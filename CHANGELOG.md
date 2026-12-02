@@ -8,6 +8,13 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.33.8] - 2026-12-02
+
+### Fixed
+
+- EWS requests send the target mailbox as `X-AnchorMailbox`, fixing delegate-access routing
+  when the credentials belong to a delegate account rather than the mailbox owner.
+
 ## [0.33.7] - 2026-12-02
 
 ### Added
