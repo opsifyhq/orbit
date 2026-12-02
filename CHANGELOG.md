@@ -8,6 +8,13 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.33.7] - 2026-12-02
+
+### Added
+
+- Exchange EWS connections support `authMode: ntlm` in addition to Basic auth, using the
+  same domain/username/password credential and HTTP/1.1 through the bundled curl client.
+
 ## [0.33.6] - 2026-12-02
 
 ### Fixed
