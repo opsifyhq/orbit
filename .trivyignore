@@ -31,3 +31,11 @@ CVE-2026-140249
 CVE-2026-140250
 CVE-2026-140251
 CVE-2026-140252
+
+# npm 12.2.3 bundles node-tar 7.5.22; no npm release with tar 8 is available yet. The web
+# and Pi images keep npm for builds/agent package management. Remove after npm upgrades.
+CVE-2026-140234
+CVE-2026-140235
+CVE-2026-140236
+CVE-2026-140238
+CVE-2026-140239
