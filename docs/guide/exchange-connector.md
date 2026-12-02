@@ -35,7 +35,8 @@ uses `DOMAIN\user` for EWS Basic auth.
 
 Set `config.authMode` to `"ntlm"` when the server rejects Basic auth. NTLM uses the same
 domain/username/password credential, HTTP/1.1 and curl inside the API/worker image; it is
-tested against the customer's Exchange environment before relying on it.
+tested against the customer's Exchange environment before relying on it. The target
+mailbox is sent as `X-AnchorMailbox`, which Exchange uses for delegate-access routing.
 
 5. Allow only the capabilities the agent needs:
    - `mail.search`

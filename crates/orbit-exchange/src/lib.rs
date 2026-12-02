@@ -462,6 +462,9 @@ impl ExchangeClient {
             .http
             .post(&self.config.ews_url)
             .header("Authorization", format!("Basic {}", self.base64_auth))
+            // Delegate access is routed by the target mailbox; Exchange uses this header
+            // for affinity. It is harmless for an own mailbox.
+            .header("X-AnchorMailbox", &self.config.mailbox)
             .header("Content-Type", "text/xml; charset=utf-8")
             .header("Accept", "text/xml")
             .body(envelope)
@@ -495,6 +498,7 @@ impl ExchangeClient {
             format!("{}\\{}", self.ntlm_domain, self.ntlm_user)
         };
         let password = self.ntlm_password.clone();
+        let mailbox = self.config.mailbox.clone();
         let ca = std::env::var("SSL_CERT_FILE")
             .or_else(|_| std::env::var("REQUESTS_CA_BUNDLE"))
             .or_else(|_| std::env::var("NODE_EXTRA_CA_CERTS"))
@@ -513,6 +517,10 @@ impl ExchangeClient {
             ));
             config.push_str("header = \"Content-Type: text/xml; charset=utf-8\"\n");
             config.push_str("header = \"Accept: text/xml\"\n");
+            config.push_str(&format!(
+                "header = \"X-AnchorMailbox: {}\"\n",
+                curl_escape(&mailbox)
+            ));
             config.push_str("data-binary = \"@-\"\n");
             if let Some(ca) = ca.as_deref() {
                 config.push_str(&format!("cacert = \"{}\"\n", curl_escape(ca)));
