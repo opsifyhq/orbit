@@ -7,7 +7,8 @@ for environments without Microsoft Graph; Exchange Online is not the target.
 
 - Exchange Server reachable over **HTTPS**.
 - EWS enabled, usually at `https://<server>/EWS/Exchange.asmx`.
-- **Basic authentication** enabled for EWS and a dedicated service account.
+- **Basic authentication** enabled for EWS and a dedicated service account, or **NTLM**
+  when Basic is disabled.
 - The certificate chain and hostname must validate. An internal CA can be supplied through
   the same global CA bundle as the rest of ORBIT (`SSL_CERT_FILE`,
   `REQUESTS_CA_BUNDLE` or `NODE_EXTRA_CA_CERTS`).
@@ -31,6 +32,10 @@ for environments without Microsoft Graph; Exchange Online is not the target.
 
 `domain` is optional. When set and the username is not already `DOMAIN\user` or a UPN, ORBIT
 uses `DOMAIN\user` for EWS Basic auth.
+
+Set `config.authMode` to `"ntlm"` when the server rejects Basic auth. NTLM uses the same
+domain/username/password credential, HTTP/1.1 and curl inside the API/worker image; it is
+tested against the customer's Exchange environment before relying on it.
 
 5. Allow only the capabilities the agent needs:
    - `mail.search`

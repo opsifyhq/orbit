@@ -27,6 +27,17 @@ pub struct Config {
     /// Exact addresses, `*@domain` and `*` (explicitly any recipient). Empty denies sends.
     #[serde(default)]
     pub allowed_recipients: Vec<String>,
+    /// `basic` (default) or `ntlm` for Exchange servers that reject Basic auth.
+    #[serde(default)]
+    pub auth_mode: AuthMode,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthMode {
+    #[default]
+    Basic,
+    Ntlm,
 }
 
 fn default_max_results() -> usize {
@@ -61,6 +72,9 @@ pub enum ExchangeError {
 pub struct ExchangeClient {
     config: Config,
     base64_auth: String,
+    ntlm_user: String,
+    ntlm_domain: String,
+    ntlm_password: String,
     http: reqwest::Client,
 }
 
@@ -95,24 +109,35 @@ impl ExchangeClient {
         if credentials.username.trim().is_empty() || credentials.password.is_empty() {
             return Err("Exchange username and password must not be empty".into());
         }
-        let user = match credentials
+        let (ntlm_domain, ntlm_user) = match credentials
             .domain
             .as_deref()
             .map(str::trim)
-            .filter(|d| !d.is_empty())
+            .filter(|domain| !domain.is_empty())
         {
-            Some(domain)
-                if !credentials.username.contains('\\') && !credentials.username.contains('@') =>
-            {
-                format!("{domain}\\{}", credentials.username)
-            }
-            _ => credentials.username,
+            Some(domain) => (domain.to_string(), credentials.username.clone()),
+            None => credentials
+                .username
+                .split_once('\\')
+                .map(|(domain, user)| (domain.to_string(), user.to_string()))
+                .unwrap_or_else(|| (String::new(), credentials.username.clone())),
+        };
+        let basic_user = if ntlm_domain.is_empty()
+            || ntlm_user.contains('@')
+            || credentials.username.contains('\\')
+        {
+            credentials.username.clone()
+        } else {
+            format!("{ntlm_domain}\\{ntlm_user}")
         };
         let base64_auth = base64::engine::general_purpose::STANDARD
-            .encode(format!("{user}:{}", credentials.password));
+            .encode(format!("{basic_user}:{}", credentials.password));
         Ok(Self {
             config,
             base64_auth,
+            ntlm_user,
+            ntlm_domain,
+            ntlm_password: credentials.password,
             http: orbit_security::guarded_client_with_policy(
                 std::time::Duration::from_secs(30),
                 policy,
@@ -430,6 +455,9 @@ impl ExchangeClient {
             r#"<?xml version="1.0" encoding="utf-8"?>
 <s:Envelope xmlns:s="{SOAP_NS}"><s:Header><t:RequestServerVersion xmlns:t="{TYPES_NS}" Version="Exchange2013"/></s:Header><s:Body>{body}</s:Body></s:Envelope>"#
         );
+        if self.config.auth_mode == AuthMode::Ntlm {
+            return self.call_ntlm(&envelope).await;
+        }
         let response = self
             .http
             .post(&self.config.ews_url)
@@ -457,6 +485,100 @@ impl ExchangeClient {
         }
         Ok(text)
     }
+    async fn call_ntlm(&self, envelope: &str) -> Result<String, ExchangeError> {
+        use std::io::Write;
+        let envelope = envelope.to_string();
+        let url = self.config.ews_url.clone();
+        let user = if self.ntlm_domain.is_empty() {
+            self.ntlm_user.clone()
+        } else {
+            format!("{}\\{}", self.ntlm_domain, self.ntlm_user)
+        };
+        let password = self.ntlm_password.clone();
+        let ca = std::env::var("SSL_CERT_FILE")
+            .or_else(|_| std::env::var("REQUESTS_CA_BUNDLE"))
+            .or_else(|_| std::env::var("NODE_EXTRA_CA_CERTS"))
+            .ok()
+            .filter(|path| !path.trim().is_empty());
+        tokio::task::spawn_blocking(move || {
+            let mut file = tempfile::NamedTempFile::new().map_err(|error| {
+                ExchangeError::Transport(format!("could not create curl config: {error}"))
+            })?;
+            let mut config = String::new();
+            config.push_str(&format!("url = \"{}\"\n", curl_escape(&url)));
+            config.push_str("request = \"POST\"\nhttp1.1\nntlm\n");
+            config.push_str(&format!(
+                "user = \"{}\"\n",
+                curl_escape(&format!("{user}:{password}"))
+            ));
+            config.push_str("header = \"Content-Type: text/xml; charset=utf-8\"\n");
+            config.push_str("header = \"Accept: text/xml\"\n");
+            config.push_str("data-binary = \"@-\"\n");
+            if let Some(ca) = ca.as_deref() {
+                config.push_str(&format!("cacert = \"{}\"\n", curl_escape(ca)));
+            }
+            file.write_all(config.as_bytes()).map_err(|error| {
+                ExchangeError::Transport(format!("could not write curl config: {error}"))
+            })?;
+            let mut child = std::process::Command::new(
+                std::env::var("ORBIT_CURL_BIN").unwrap_or_else(|_| "curl".into()),
+            )
+            .arg("--config")
+            .arg(file.path())
+            .arg("--silent")
+            .arg("--show-error")
+            .arg("--connect-timeout")
+            .arg("10")
+            .arg("--max-time")
+            .arg("30")
+            .arg("--write-out")
+            .arg("\n%{http_code}")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|error| ExchangeError::Transport(format!("could not start curl: {error}")))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(envelope.as_bytes()).map_err(|error| {
+                    ExchangeError::Transport(format!("could not write EWS request: {error}"))
+                })?;
+            }
+            let output = child.wait_with_output().map_err(|error| {
+                ExchangeError::Transport(format!("could not run curl: {error}"))
+            })?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let (body, status) = stdout.rsplit_once('\n').unwrap_or((stdout.as_ref(), ""));
+            let status = status.trim().parse::<u16>().unwrap_or(0);
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(ExchangeError::Transport(format!(
+                    "curl failed ({}): {}",
+                    output.status.code().unwrap_or(-1),
+                    stderr.trim()
+                )));
+            }
+            match status {
+                200..=299 => Ok(body.to_string()),
+                401 | 403 => Err(ExchangeError::Auth(
+                    "EWS NTLM authentication failed; check the domain, username and password"
+                        .into(),
+                )),
+                _ => Err(ExchangeError::Transport(format!(
+                    "EWS returned HTTP {status}"
+                ))),
+            }
+        })
+        .await
+        .map_err(|error| ExchangeError::Transport(format!("NTLM task failed: {error}")))?
+    }
+}
+
+fn curl_escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
 }
 
 fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str, ExchangeError> {
@@ -1148,6 +1270,22 @@ mod tests {
             Some("Recipient rejected")
         );
         assert!(parse_sent_item_id(error).is_none());
+    }
+
+    #[test]
+    fn parses_ntlm_auth_mode_and_domain_username() {
+        let client = ExchangeClient::from_connection(
+            &json!({
+                "ewsUrl": "https://exchange/EWS/Exchange.asmx",
+                "mailbox": "a@b",
+                "authMode": "ntlm"
+            }),
+            Some(r#"{"domain":"EXAMPLE","username":"svc","password":"p"}"#.into()),
+        )
+        .unwrap();
+        assert_eq!(client.config.auth_mode, AuthMode::Ntlm);
+        assert_eq!(client.ntlm_domain, "EXAMPLE");
+        assert_eq!(client.ntlm_user, "svc");
     }
 
     #[test]
