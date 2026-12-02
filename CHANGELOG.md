@@ -8,6 +8,13 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.33.5] - 2026-12-02
+
+### Fixed
+
+- Document the npm-bundled node-tar findings in `.trivyignore` until npm ships the patched
+  tar; the Pi worker keeps npm for agent package management.
+
 ## [0.33.4] - 2026-12-02
 
 ### Fixed
