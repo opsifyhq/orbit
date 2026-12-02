@@ -39,3 +39,9 @@ CVE-2026-140235
 CVE-2026-140236
 CVE-2026-140238
 CVE-2026-140239
+
+# Pi 1.7.0 (current) pins cross-spawn 7.0.6 and minimatch 11.0.3 exactly. The cross-spawn
+# advisory is Windows-only and the worker is Linux; minimatch is a bounded DoS. Remove
+# after a Pi release updates these dependencies.
+CVE-2026-137199
+CVE-2026-140008
