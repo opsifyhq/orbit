@@ -8,6 +8,13 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.33.6] - 2026-12-02
+
+### Fixed
+
+- Upgrade Alpine runtime packages in the web image. Document the npm node-tar and Pi
+  cross-spawn/minimatch findings in `.trivyignore` until upstream releases update them.
+
 ## [0.33.5] - 2026-12-02
 
 ### Fixed
