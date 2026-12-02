@@ -354,13 +354,19 @@ export function useExecution(id: string | undefined) {
   });
 }
 
+/** The API's shared page limit; asking for more returns 400. */
+const EXECUTION_EVENTS_LIMIT = 500;
+
 export function useExecutionEvents(id: string | undefined, options?: { enabled?: boolean }) {
   return useQuery<{ items: ExecutionEventRecord[] }>({
     queryKey: queryKeys.executionEvents(id ?? ""),
     queryFn: async () =>
       unwrap(
         await api.GET("/api/v1/executions/{execution_id}/events", {
-          params: { path: { execution_id: id! }, query: { limit: 1000 } },
+          params: {
+            path: { execution_id: id! },
+            query: { limit: EXECUTION_EVENTS_LIMIT },
+          },
         }),
       ),
     enabled: Boolean(id) && (options?.enabled ?? true),
