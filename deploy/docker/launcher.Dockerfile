@@ -7,7 +7,7 @@ COPY crates ./crates
 COPY services ./services
 RUN cargo build --release --locked -p orbit-launcher
 
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG DOCKER_VERSION=29.10.1
 ARG DOCKER_SHA256=061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661c2a6539197c9962
 ARG KUBECTL_VERSION=v1.35.11
