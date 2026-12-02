@@ -42,7 +42,7 @@ RUN cargo build --release --locked -p orbit-worker --bin orbit-worker
 FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS harness
 RUN apt-get update \
     && apt-get upgrade -y \
-    && apt-get install -y --no-install-recommends ca-certificates procps git \
+    && apt-get install -y --no-install-recommends ca-certificates curl procps git \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 orbit \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin orbit \

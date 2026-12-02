@@ -163,6 +163,12 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
                 "properties": {
                     "ewsUrl": { "type": "string", "description": "HTTPS EWS endpoint, usually /EWS/Exchange.asmx" },
                     "mailbox": { "type": "string", "description": "Mailbox email address the service account reads" },
+                    "authMode": {
+                        "type": "string",
+                        "enum": ["basic", "ntlm"],
+                        "default": "basic",
+                        "description": "Basic auth, or NTLM for servers that reject Basic. NTLM requires the domain/username/password credential and curl in the API/worker image."
+                    },
                     "allowedFolders": {
                         "type": "array",
                         "items": { "type": "string" },
