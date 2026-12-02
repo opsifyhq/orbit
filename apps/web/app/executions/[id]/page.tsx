@@ -100,8 +100,13 @@ function ExecutionDetail() {
   // The stream continues where the fetched page ends instead of replaying all of it.
   // If that fetch fails the stream still starts, from the beginning.
   const fetchedThrough = eventsQuery.data?.items.at(-1)?.seq ?? 0;
+  const terminalFromRest = executionQuery.data
+    ? isTerminalStatus(executionQuery.data.status)
+    : false;
   const live = useExecutionStream(executionId, {
-    enabled: !eventsQuery.isLoading,
+    // A finished run needs no live connection. This also prevents a reconnect loop when
+    // the event history request fails and the stream has no cursor to resume from.
+    enabled: !eventsQuery.isLoading && !terminalFromRest,
     afterSeq: fetchedThrough,
   });
   const workers = useWorkers();
