@@ -8,6 +8,16 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.33.4] - 2026-12-02
+
+### Fixed
+
+- Update ed25519-dalek/curve25519-dalek to the patched release, disable unused NATS nkeys
+  features, and refresh the lockfile for RUSTSEC-2026-0620.
+- Execution detail asks for at most 500 events (the API's documented page limit) instead of
+  1000, which returned 400 and left the live stream without a resume cursor. Finished runs
+  no longer open a live stream at all.
+
 ## [0.33.3] - 2026-11-27
 
 ### Fixed
