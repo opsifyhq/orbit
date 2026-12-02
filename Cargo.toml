@@ -72,7 +72,7 @@ utoipa-swagger-ui = { version = "10", features = ["axum"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 rust-embed = { version = "8", features = ["debug-embed", "include-exclude"] }
 serde_yaml = { package = "serde_norway", version = "0.9" }
-async-nats = "0.53"
+async-nats = { version = "0.53", default-features = false, features = ["ring", "jetstream", "nuid", "crypto"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["use_pem", "rust_crypto"] }
 aes-gcm = "0.11"
@@ -88,4 +88,4 @@ libc = "0.2"
 croner = "4"
 chrono-tz = "0.10"
 regex = "1"
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = { version = "3", features = ["rand_core"] }

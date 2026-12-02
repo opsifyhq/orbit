@@ -476,7 +476,13 @@ impl LicenseHandle {
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
-    use rand_core::OsRng;
+    use rand_core::{OsRng, RngCore};
+
+    fn signing_key() -> SigningKey {
+        let mut seed = [0u8; 32];
+        OsRng.fill_bytes(&mut seed);
+        SigningKey::from_bytes(&seed)
+    }
 
     fn token_for(signing: &SigningKey, kid: &str, claims: serde_json::Value) -> String {
         let header = serde_json::json!({ "alg": "EdDSA", "kid": kid });
@@ -524,7 +530,7 @@ mod tests {
 
     #[test]
     fn verifies_a_valid_license() {
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = signing_key();
         let token = token_for(&signing, "test-key", claims(30, 30));
         let status = verifier_for(&signing, "test-key").verify(&token);
         assert!(status.valid);
@@ -547,7 +553,7 @@ mod tests {
 
     #[test]
     fn grace_window_is_usable_but_flagged() {
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = signing_key();
         let token = token_for(&signing, "test-key", claims(-1, 30));
         let status = verifier_for(&signing, "test-key").verify(&token);
         assert!(status.valid);
@@ -557,7 +563,7 @@ mod tests {
 
     #[test]
     fn expired_license_falls_back_to_community() {
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = signing_key();
         let token = token_for(&signing, "test-key", claims(-40, 30));
         let status = verifier_for(&signing, "test-key").verify(&token);
         assert!(!status.valid);
@@ -654,7 +660,7 @@ mod tests {
     #[cfg(not(debug_assertions))]
     #[test]
     fn release_build_ignores_runtime_public_keys() {
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = signing_key();
         let token = token_for(&signing, "evil-key", claims(30, 30));
         std::env::set_var(
             "ORBIT_LICENSE_PUBLIC_KEYS",
@@ -671,14 +677,14 @@ mod tests {
 
     #[test]
     fn rejects_tampering_and_unknown_keys() {
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = signing_key();
         let token = token_for(&signing, "test-key", claims(30, 30));
         let mut tampered = token.clone();
         tampered.push('x');
         assert!(!verifier_for(&signing, "test-key").verify(&tampered).valid);
         assert!(!verifier_for(&signing, "other-key").verify(&token).valid);
 
-        let wrong = SigningKey::generate(&mut OsRng);
+        let wrong = signing_key();
         let status = verifier_for(&wrong, "test-key").verify(&token);
         assert!(!status.valid);
         assert!(status.error.unwrap().contains("signature"));
