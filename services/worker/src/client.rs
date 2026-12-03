@@ -192,6 +192,27 @@ struct AuditRequest<'a> {
     metadata: serde_json::Value,
 }
 
+/// PostgreSQL text and the API envelope reject NUL. Harness output and mail bodies can
+/// contain one; replace it before any worker request is serialized, so an audit or event
+/// write cannot fail and lose the run's history.
+fn sanitize_nul(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(text) => {
+            serde_json::Value::String(text.replace('\0', "\u{FFFD}"))
+        }
+        serde_json::Value::Array(values) => {
+            serde_json::Value::Array(values.into_iter().map(sanitize_nul).collect())
+        }
+        serde_json::Value::Object(values) => serde_json::Value::Object(
+            values
+                .into_iter()
+                .map(|(key, value)| (key, sanitize_nul(value)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 impl WorkerClient {
     pub fn new(base_url: impl Into<String>, token: impl Into<String>) -> anyhow::Result<Self> {
         let http = orbit_security::client_with_custom_ca(Duration::from_secs(30));
@@ -243,11 +264,12 @@ impl WorkerClient {
         path: &str,
         body: &B,
     ) -> anyhow::Result<T> {
+        let body = sanitize_nul(serde_json::to_value(body)?);
         let response = self
             .http
             .post(self.url(path))
             .bearer_auth(&self.token)
-            .json(body)
+            .json(&body)
             .send()
             .await?;
         if !response.status().is_success() {
@@ -257,11 +279,12 @@ impl WorkerClient {
     }
 
     async fn post_empty<B: Serialize>(&self, path: &str, body: &B) -> anyhow::Result<()> {
+        let body = sanitize_nul(serde_json::to_value(body)?);
         let response = self
             .http
             .post(self.url(path))
             .bearer_auth(&self.token)
-            .json(body)
+            .json(&body)
             .send()
             .await?;
         if !response.status().is_success() {
@@ -536,5 +559,26 @@ mod redaction_tests {
             assert!(!text.contains("plaintext"), "{text}");
             assert!(text.contains("[redacted]"), "{text}");
         }
+    }
+}
+
+#[cfg(test)]
+mod sanitize_tests {
+    use super::sanitize_nul;
+
+    #[test]
+    fn nul_is_replaced_recursively() {
+        let value = serde_json::json!({
+            "message": "a\u{0}b",
+            "items": ["c\u{0}d", {"nested": "e\u{0}f"}]
+        });
+        assert_eq!(
+            sanitize_nul(value).to_string(),
+            serde_json::json!({
+                "message": "a\u{FFFD}b",
+                "items": ["c\u{FFFD}d", {"nested": "e\u{FFFD}f"}]
+            })
+            .to_string()
+        );
     }
 }
