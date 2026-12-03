@@ -8,6 +8,14 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.33.9] - 2026-12-02
+
+### Added
+
+- Exchange EWS `accessType` (`delegate`, `impersonation`, `own`) so delegate routing and
+  the ExchangeImpersonation header can be selected explicitly; 400 responses now include
+  the SOAP error text.
+
 ## [0.33.8] - 2026-12-02
 
 ### Fixed
