@@ -38,6 +38,18 @@ domain/username/password credential, HTTP/1.1 and curl inside the API/worker ima
 tested against the customer's Exchange environment before relying on it. The target
 mailbox is sent as `X-AnchorMailbox`, which Exchange uses for delegate-access routing.
 
+`config.accessType` controls mailbox semantics:
+
+- `delegate` (default): the credential is a delegate that can open `mailbox`; folder IDs name
+  the target mailbox.
+- `impersonation`: ORBIT sends the `ExchangeImpersonation` header; requires
+  `ApplicationImpersonation` for the service account.
+- `own`: `mailbox` is the authenticated account's own mailbox; no target mailbox element is
+  added.
+
+For the common on-prem Exchange setup tested with Python `access_type=Delegate`, use
+`accessType: "delegate"` and `authMode: "ntlm"`.
+
 5. Allow only the capabilities the agent needs:
    - `mail.search`
    - `mail.get`

@@ -30,6 +30,9 @@ pub struct Config {
     /// `basic` (default) or `ntlm` for Exchange servers that reject Basic auth.
     #[serde(default)]
     pub auth_mode: AuthMode,
+    /// `delegate` (default), `impersonation` or `own`.
+    #[serde(default)]
+    pub access_type: AccessType,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
@@ -38,6 +41,15 @@ pub enum AuthMode {
     #[default]
     Basic,
     Ntlm,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AccessType {
+    #[default]
+    Delegate,
+    Impersonation,
+    Own,
 }
 
 fn default_max_results() -> usize {
@@ -190,7 +202,10 @@ impl ExchangeClient {
             "inbox",
             None,
             1,
-            &self.config.mailbox,
+            match self.config.access_type {
+                AccessType::Own | AccessType::Impersonation => None,
+                AccessType::Delegate => Some(&self.config.mailbox),
+            },
             false,
             None,
         ))
@@ -411,7 +426,10 @@ impl ExchangeClient {
                 &folder,
                 query,
                 limit,
-                &self.config.mailbox,
+                match self.config.access_type {
+                    AccessType::Own | AccessType::Impersonation => None,
+                    AccessType::Delegate => Some(&self.config.mailbox),
+                },
                 unread_only,
                 received_after,
             ))
@@ -451,9 +469,16 @@ impl ExchangeClient {
         )
         .await
         .map_err(|error| ExchangeError::Config(format!("EWS URL refused: {error}")))?;
+        let impersonation = match self.config.access_type {
+            AccessType::Impersonation => format!(
+                r#"<t:ExchangeImpersonation><t:ConnectingSID><t:PrimarySmtpAddress>{}</t:PrimarySmtpAddress></t:ConnectingSID></t:ExchangeImpersonation>"#,
+                xml_escape(&self.config.mailbox)
+            ),
+            AccessType::Delegate | AccessType::Own => String::new(),
+        };
         let envelope = format!(
             r#"<?xml version="1.0" encoding="utf-8"?>
-<s:Envelope xmlns:s="{SOAP_NS}"><s:Header><t:RequestServerVersion xmlns:t="{TYPES_NS}" Version="Exchange2013"/></s:Header><s:Body>{body}</s:Body></s:Envelope>"#
+<s:Envelope xmlns:s="{SOAP_NS}"><s:Header>{impersonation}<t:RequestServerVersion xmlns:t="{TYPES_NS}" Version="Exchange2013"/></s:Header><s:Body>{body}</s:Body></s:Envelope>"#
         );
         if self.config.auth_mode == AuthMode::Ntlm {
             return self.call_ntlm(&envelope).await;
@@ -810,17 +835,18 @@ fn find_item_body(
     folder: &str,
     query: Option<&str>,
     limit: usize,
-    mailbox: &str,
+    mailbox: Option<&str>,
     unread_only: bool,
     received_after: Option<&str>,
 ) -> String {
     let folder_id = match folder {
-        "inbox" | "sentitems" | "drafts" | "deleteditems" | "archive" | "outbox" => {
-            format!(
+        "inbox" | "sentitems" | "drafts" | "deleteditems" | "archive" | "outbox" => match mailbox {
+            Some(mailbox) => format!(
                 r#"<t:DistinguishedFolderId Id="{folder}"><t:Mailbox><t:EmailAddress>{}</t:EmailAddress></t:Mailbox></t:DistinguishedFolderId>"#,
                 xml_escape(mailbox)
-            )
-        }
+            ),
+            None => format!(r#"<t:DistinguishedFolderId Id="{folder}"/>"#),
+        },
         _ => format!(r#"<t:FolderId Id="{folder}"/>"#),
     };
     // The mailbox is filled by the caller's config; this function is called with a body
@@ -1230,7 +1256,7 @@ mod tests {
             "inbox",
             None,
             10,
-            "box@example.test",
+            Some("box@example.test"),
             true,
             Some("2026-01-01T00:00:00Z"),
         );
@@ -1278,6 +1304,26 @@ mod tests {
             Some("Recipient rejected")
         );
         assert!(parse_sent_item_id(error).is_none());
+    }
+
+    #[test]
+    fn parses_access_type_and_impersonation_header() {
+        let client = ExchangeClient::from_connection(
+            &json!({
+                "ewsUrl": "https://exchange/EWS/Exchange.asmx",
+                "mailbox": "target@example.test",
+                "authMode": "ntlm",
+                "accessType": "impersonation"
+            }),
+            Some(r#"{"domain":"EXAMPLE","username":"svc","password":"p"}"#.into()),
+        )
+        .unwrap();
+        assert_eq!(client.config.access_type, AccessType::Impersonation);
+        let header = format!(
+            r#"<t:ExchangeImpersonation><t:ConnectingSID><t:PrimarySmtpAddress>{}</t:PrimarySmtpAddress></t:ConnectingSID></t:ExchangeImpersonation>"#,
+            xml_escape(&client.config.mailbox)
+        );
+        assert!(header.contains("target@example.test"));
     }
 
     #[test]

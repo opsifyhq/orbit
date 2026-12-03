@@ -169,6 +169,12 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
                         "default": "basic",
                         "description": "Basic auth, or NTLM for servers that reject Basic. NTLM requires the domain/username/password credential and curl in the API/worker image."
                     },
+                    "accessType": {
+                        "type": "string",
+                        "enum": ["delegate", "impersonation", "own"],
+                        "default": "delegate",
+                        "description": "delegate: credentials access the mailbox; impersonation: ExchangeImpersonation header; own: mailbox is the authenticated account."
+                    },
                     "allowedFolders": {
                         "type": "array",
                         "items": { "type": "string" },
