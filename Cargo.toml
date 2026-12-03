@@ -85,7 +85,7 @@ quick-xml = "0.42"
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "rustls-tls", "hostname"] }
 url = "2"
 libc = "0.2"
-croner = "4"
+croner = "5"
 chrono-tz = "0.10"
 regex = "1"
 ed25519-dalek = { version = "3", features = ["rand_core"] }
