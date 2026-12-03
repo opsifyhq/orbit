@@ -8,6 +8,13 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.33.12] - 2026-12-03
+
+### Fixed
+
+- EWS SOAP envelopes declare the `t` and `m` namespaces on the Envelope, so the `FindItem`
+  and other Body elements are valid XML for Exchange instead of returning HTTP 400.
+
 ## [0.33.11] - 2026-12-03
 
 ### Fixed
