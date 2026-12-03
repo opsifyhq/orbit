@@ -8,6 +8,23 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-03
+
+### Added
+
+- S3 connections accept `allowedBuckets: ["*"]` to allow every bucket the credential can
+  reach. Matching stays exact otherwise (`orbit-*` is not a pattern); an empty list still
+  denies every operation, and `buckets.list` shows only permitted buckets.
+
+### Fixed
+
+- Rename the EWS read-state capability to the valid lowercase id `mail.mark_read`; the
+  client still accepts the old `mail.markRead` spelling for stored definitions.
+- The worker tool broker now serves Exchange connector tools; `exchange` was missing from
+  the connector filter, so agents saw zero mail tools and fell back to shell commands.
+- Worker request bodies replace NUL characters before posting, so tool results or mail
+  text containing `\u0000` no longer make execution-event and audit writes fail with 422.
+
 ## [0.33.12] - 2026-12-03
 
 ### Fixed
