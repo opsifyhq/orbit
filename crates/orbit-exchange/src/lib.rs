@@ -198,18 +198,8 @@ impl ExchangeClient {
     }
 
     pub async fn test(&self) -> Result<(), ExchangeError> {
-        self.call(&find_item_body(
-            "inbox",
-            None,
-            1,
-            match self.config.access_type {
-                AccessType::Own | AccessType::Impersonation => None,
-                AccessType::Delegate => Some(&self.config.mailbox),
-            },
-            false,
-            None,
-        ))
-        .await?;
+        self.call(&find_item_body("inbox", None, 1, false, None))
+            .await?;
         Ok(())
     }
 
@@ -426,10 +416,6 @@ impl ExchangeClient {
                 &folder,
                 query,
                 limit,
-                match self.config.access_type {
-                    AccessType::Own | AccessType::Impersonation => None,
-                    AccessType::Delegate => Some(&self.config.mailbox),
-                },
                 unread_only,
                 received_after,
             ))
@@ -483,7 +469,7 @@ impl ExchangeClient {
         if self.config.auth_mode == AuthMode::Ntlm {
             return self.call_ntlm(&envelope).await;
         }
-        let response = self
+        let mut request = self
             .http
             .post(&self.config.ews_url)
             .header("Authorization", format!("Basic {}", self.base64_auth))
@@ -491,13 +477,13 @@ impl ExchangeClient {
             // for affinity. It is harmless for an own mailbox.
             .header("X-AnchorMailbox", &self.config.mailbox)
             .header("Content-Type", "text/xml; charset=utf-8")
-            .header("Accept", "text/xml")
-            .body(envelope)
-            .send()
-            .await
-            .map_err(|error| {
-                ExchangeError::Transport(orbit_security::describe_request_error(&error))
-            })?;
+            .header("Accept", "text/xml");
+        if let Some(action) = soap_action(&envelope) {
+            request = request.header("SOAPAction", format!("\"{action}\""));
+        }
+        let response = request.body(envelope).send().await.map_err(|error| {
+            ExchangeError::Transport(orbit_security::describe_request_error(&error))
+        })?;
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
@@ -546,6 +532,9 @@ impl ExchangeClient {
                 "header = \"X-AnchorMailbox: {}\"\n",
                 curl_escape(&mailbox)
             ));
+            if let Some(action) = soap_action(&envelope) {
+                config.push_str(&format!("header = \"SOAPAction: \\\"{action}\\\"\"\n"));
+            }
             config.push_str("data-binary = \"@-\"\n");
             if let Some(ca) = ca.as_deref() {
                 config.push_str(&format!("cacert = \"{}\"\n", curl_escape(ca)));
@@ -603,6 +592,28 @@ impl ExchangeClient {
         })
         .await
         .map_err(|error| ExchangeError::Transport(format!("NTLM task failed: {error}")))?
+    }
+}
+
+fn soap_action(xml: &str) -> Option<&'static str> {
+    let rest = xml.split_once("<m:")?.1;
+    let end = rest
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(rest.len());
+    match &rest[..end] {
+        "FindItem" => Some("http://schemas.microsoft.com/exchange/services/2006/messages/FindItem"),
+        "GetItem" => Some("http://schemas.microsoft.com/exchange/services/2006/messages/GetItem"),
+        "GetAttachment" => {
+            Some("http://schemas.microsoft.com/exchange/services/2006/messages/GetAttachment")
+        }
+        "CreateItem" => {
+            Some("http://schemas.microsoft.com/exchange/services/2006/messages/CreateItem")
+        }
+        "UpdateItem" => {
+            Some("http://schemas.microsoft.com/exchange/services/2006/messages/UpdateItem")
+        }
+        "MoveItem" => Some("http://schemas.microsoft.com/exchange/services/2006/messages/MoveItem"),
+        _ => None,
     }
 }
 
@@ -835,18 +846,13 @@ fn find_item_body(
     folder: &str,
     query: Option<&str>,
     limit: usize,
-    mailbox: Option<&str>,
     unread_only: bool,
     received_after: Option<&str>,
 ) -> String {
     let folder_id = match folder {
-        "inbox" | "sentitems" | "drafts" | "deleteditems" | "archive" | "outbox" => match mailbox {
-            Some(mailbox) => format!(
-                r#"<t:DistinguishedFolderId Id="{folder}"><t:Mailbox><t:EmailAddress>{}</t:EmailAddress></t:Mailbox></t:DistinguishedFolderId>"#,
-                xml_escape(mailbox)
-            ),
-            None => format!(r#"<t:DistinguishedFolderId Id="{folder}"/>"#),
-        },
+        "inbox" | "sentitems" | "drafts" | "deleteditems" | "archive" | "outbox" => {
+            format!(r#"<t:DistinguishedFolderId Id="{folder}"/>"#)
+        }
         _ => format!(r#"<t:FolderId Id="{folder}"/>"#),
     };
     // The mailbox is filled by the caller's config; this function is called with a body
@@ -1251,15 +1257,19 @@ mod tests {
     }
 
     #[test]
-    fn unread_and_received_after_become_combined_restrictions() {
-        let xml = find_item_body(
-            "inbox",
-            None,
-            10,
-            Some("box@example.test"),
-            true,
-            Some("2026-01-01T00:00:00Z"),
+    fn find_item_uses_anchor_not_a_mailbox_element() {
+        let xml = find_item_body("inbox", None, 10, true, None);
+        assert!(xml.contains(r#"<t:DistinguishedFolderId Id="inbox"/>"#));
+        assert!(!xml.contains("<t:Mailbox>"));
+        assert_eq!(
+            soap_action(&format!("<m:FindItem>{xml}</m:FindItem>")),
+            Some("http://schemas.microsoft.com/exchange/services/2006/messages/FindItem")
         );
+    }
+
+    #[test]
+    fn unread_and_received_after_become_combined_restrictions() {
+        let xml = find_item_body("inbox", None, 10, true, Some("2026-01-01T00:00:00Z"));
         assert!(xml.contains("<t:And>"));
         assert!(xml.contains("message:IsRead"));
         assert!(xml.contains("item:DateTimeReceived"));
