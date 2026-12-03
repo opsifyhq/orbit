@@ -721,6 +721,14 @@ fn gitlab_tool_specs(
         .collect()
 }
 
+/// Connector types whose tool specs this broker can serve.
+fn is_served_connector(slug: &str) -> bool {
+    matches!(
+        slug,
+        "github" | "gitlab" | "kubernetes" | "x" | "s3" | "exchange"
+    )
+}
+
 /// Start the broker for one execution. Starts when the agent has connector tools or
 /// tool-policy rules (native harness tools use the `/policy` endpoint).
 pub async fn start(
@@ -763,12 +771,11 @@ async fn start_with_http(
     let mut bindings: Vec<Binding> = Vec::new();
     let mut tools = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
-    for binding in spec.connectors.iter().filter(|b| {
-        matches!(
-            b.connector.as_str(),
-            "github" | "gitlab" | "kubernetes" | "x" | "s3"
-        ) && !b.capabilities.is_empty()
-    }) {
+    for binding in spec
+        .connectors
+        .iter()
+        .filter(|b| is_served_connector(&b.connector) && !b.capabilities.is_empty())
+    {
         let connector_slug = binding.connector.clone();
         if bindings.iter().any(|served| served.slug == connector_slug) {
             skipped.push(connector_slug);
@@ -2831,5 +2838,15 @@ mod tests {
         assert!(!error.contains(X_TOKEN), "{error}");
         assert_eq!(x_api.requests.lock().unwrap().len(), 1);
         assert_no_credential(&control_plane, &workspace);
+    }
+}
+
+#[cfg(test)]
+mod served_connector_tests {
+    use super::is_served_connector;
+
+    #[test]
+    fn exchange_is_served_by_the_broker() {
+        assert!(is_served_connector("exchange"));
     }
 }

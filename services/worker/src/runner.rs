@@ -699,10 +699,10 @@ async fn run_execution_inner(
             ExecutionEventKind::Status,
             LogLevel::Info,
             &format!(
-                "policy-enforcing tool broker ready ({} GitHub tools)",
+                "policy-enforcing tool broker ready ({} connector tools)",
                 handle.tool_count
             ),
-            serde_json::json!({ "broker": "github", "tools": handle.tool_count }),
+            serde_json::json!({ "broker": "orbit", "tools": handle.tool_count }),
         )
         .await;
     }
