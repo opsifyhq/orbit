@@ -40,8 +40,8 @@ mailbox is sent as `X-AnchorMailbox`, which Exchange uses for delegate-access ro
 
 `config.accessType` controls mailbox semantics:
 
-- `delegate` (default): the credential is a delegate that can open `mailbox`; folder IDs name
-  the target mailbox.
+- `delegate` (default): the credential is a delegate that can open `mailbox`; the target
+  mailbox is selected through `X-AnchorMailbox`, not a `<Mailbox>` element in the folder id.
 - `impersonation`: ORBIT sends the `ExchangeImpersonation` header; requires
   `ApplicationImpersonation` for the service account.
 - `own`: `mailbox` is the authenticated account's own mailbox; no target mailbox element is
