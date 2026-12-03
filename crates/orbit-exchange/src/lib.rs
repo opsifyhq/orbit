@@ -1,8 +1,8 @@
 //! On-prem Exchange EWS read client for ORBIT connectors.
 //!
 //! Supports the common on-prem credential shape: EWS URL plus domain, username and
-//! password over HTTPS. Basic authentication is implemented first; NTLM/Kerberos need a
-//! dedicated handshake and are reported as unsupported rather than attempted insecurely.
+//! password over HTTPS. Basic, NTLM and explicit ExchangeImpersonation are supported;
+//! Kerberos/SPNEGO is not implemented.
 
 use base64::Engine;
 use quick_xml::events::Event;
@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 const TYPES_NS: &str = "http://schemas.microsoft.com/exchange/services/2006/types";
+const MESSAGES_NS: &str = "http://schemas.microsoft.com/exchange/services/2006/messages";
 const SOAP_NS: &str = "http://schemas.xmlsoap.org/soap/envelope/";
 
 #[derive(Debug, Clone, Deserialize)]
@@ -462,10 +463,7 @@ impl ExchangeClient {
             ),
             AccessType::Delegate | AccessType::Own => String::new(),
         };
-        let envelope = format!(
-            r#"<?xml version="1.0" encoding="utf-8"?>
-<s:Envelope xmlns:s="{SOAP_NS}"><s:Header>{impersonation}<t:RequestServerVersion xmlns:t="{TYPES_NS}" Version="Exchange2013"/></s:Header><s:Body>{body}</s:Body></s:Envelope>"#
-        );
+        let envelope = soap_envelope(body, &impersonation);
         if self.config.auth_mode == AuthMode::Ntlm {
             return self.call_ntlm(&envelope).await;
         }
@@ -593,6 +591,16 @@ impl ExchangeClient {
         .await
         .map_err(|error| ExchangeError::Transport(format!("NTLM task failed: {error}")))?
     }
+}
+
+fn soap_envelope(body: &str, impersonation: &str) -> String {
+    // Both `t` and `m` must be in scope for the Body. Declaring `t` only on
+    // RequestServerVersion leaves every Body prefix unbound, which Exchange rejects
+    // with HTTP 400 before it processes the SOAP operation.
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="{SOAP_NS}" xmlns:t="{TYPES_NS}" xmlns:m="{MESSAGES_NS}"><s:Header>{impersonation}<t:RequestServerVersion Version="Exchange2013"/></s:Header><s:Body>{body}</s:Body></s:Envelope>"#
+    )
 }
 
 fn soap_action(xml: &str) -> Option<&'static str> {
@@ -1254,6 +1262,15 @@ mod tests {
         )
         .unwrap();
         assert!(everyone.recipient_allowed("anyone@anywhere.test"));
+    }
+
+    #[test]
+    fn soap_envelope_declares_types_and_messages_namespaces() {
+        let envelope = soap_envelope("<m:FindItem/>", "");
+        assert!(envelope
+            .contains("xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\""));
+        assert!(envelope
+            .contains("xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\""));
     }
 
     #[test]
