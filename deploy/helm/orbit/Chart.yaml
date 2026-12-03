@@ -2,8 +2,8 @@ apiVersion: v2
 name: orbit
 description: ORBIT — self-hosted control plane for persistent AI agents (API, worker, web).
 type: application
-version: 0.33.9
-appVersion: "0.33.9"
+version: 0.33.10
+appVersion: "0.33.10"
 keywords:
   - agents
   - ai

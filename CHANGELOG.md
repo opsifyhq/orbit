@@ -8,6 +8,13 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.33.10] - 2026-12-03
+
+### Fixed
+
+- Release image scanning blocks on fixable CRITICAL findings and reports HIGH findings
+  without blocking, so upstream npm/kubectl advisories do not hold every patch release.
+
 ## [0.33.9] - 2026-12-02
 
 ### Added
