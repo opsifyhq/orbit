@@ -57,7 +57,7 @@ For the common on-prem Exchange setup tested with Python `access_type=Delegate`,
    - `mail.send` (only on a send binding; see below)
    - `mail.reply`
    - `mail.forward`
-   - `mail.markRead`
+   - `mail.mark_read`
    - `mail.move`
 
 Use **Test connection** to verify DNS/TLS, authentication and EWS access.
@@ -80,7 +80,7 @@ The recipient list accepts exact addresses (`ops@example.com`), domain wildcards
 (`*@example.com`) and the explicit global wildcard `*` (any recipient). `*` still requires
 the normal approval/autonomy rules and is shown as a warning in the connection form.
 
-`mail.markRead` and `mail.move` are bounded write capabilities for a 24/7 mailbox loop.
+`mail.mark_read` and `mail.move` are bounded write capabilities for a 24/7 mailbox loop.
 They are limited to the configured mailbox and allowed folders. A loop can search with
 `unreadOnly`, process a message, then mark it read or move it to a processed folder. That
 last step is what prevents the same message being handled repeatedly.

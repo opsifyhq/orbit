@@ -144,11 +144,11 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
                     orbit_exchange::capability_input_schema("mail.forward"),
                 ),
                 capability_with_input_schema(
-                    "mail.markRead",
+                    "mail.mark_read",
                     "Mark mail read",
                     "Marks one message read or unread so a loop can consume it.",
                     CapabilityEffect::Write,
-                    orbit_exchange::capability_input_schema("mail.markRead"),
+                    orbit_exchange::capability_input_schema("mail.mark_read"),
                 ),
                 capability_with_input_schema(
                     "mail.move",
