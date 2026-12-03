@@ -212,7 +212,9 @@ impl ExchangeClient {
             "mail.send" => self.send(args).await.map_err(|e| e.to_string()),
             "mail.reply" => self.reply(args).await.map_err(|e| e.to_string()),
             "mail.forward" => self.forward(args).await.map_err(|e| e.to_string()),
-            "mail.markRead" => self.mark_read(args).await.map_err(|e| e.to_string()),
+            "mail.mark_read" | "mail.markRead" => {
+                self.mark_read(args).await.map_err(|e| e.to_string())
+            }
             "mail.move" => self.move_item(args).await.map_err(|e| e.to_string()),
             other => Err(format!("unsupported Exchange capability '{other}'")),
         }
@@ -1156,7 +1158,7 @@ pub fn capability_input_schema(capability: &str) -> Value {
             "properties": { "attachmentId": { "type": "string" } },
             "required": ["attachmentId"]
         }),
-        "mail.markRead" => json!({
+        "mail.mark_read" => json!({
             "type": "object",
             "properties": {
                 "itemId": { "type": "string" },
