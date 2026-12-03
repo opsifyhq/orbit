@@ -997,11 +997,14 @@ async fn probe_connection(
                     Err(list_error) => {
                         // Many least-privilege credentials can list objects in one bucket
                         // but not enumerate every bucket.
-                        let bucket = client
-                            .config()
-                            .default_bucket
-                            .clone()
-                            .or_else(|| client.config().allowed_buckets.first().cloned());
+                        let bucket = client.config().default_bucket.clone().or_else(|| {
+                            client
+                                .config()
+                                .allowed_buckets
+                                .iter()
+                                .find(|bucket| bucket.as_str() != "*")
+                                .cloned()
+                        });
                         if let Some(bucket) = bucket {
                             client
                                 .list_objects(Some(&bucket), None, None)

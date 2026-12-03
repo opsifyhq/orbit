@@ -264,7 +264,7 @@ impl S3Config {
             .clone()
             .ok_or("S3 output needs a bucket")?;
         validate_bucket(&bucket)?;
-        if !parsed.allowed_buckets.is_empty() && !parsed.allowed_buckets.contains(&bucket) {
+        if !parsed.allowed_buckets.is_empty() && !parsed.allows_bucket(&bucket) {
             return Err(format!(
                 "bucket '{bucket}' is not in the output's allowedBuckets"
             ));
@@ -273,15 +273,21 @@ impl S3Config {
         Ok(parsed)
     }
 
+    /// Whether the configured allowlist permits `bucket`. Matching is exact, except
+    /// that the single entry `*` allows every bucket. An empty list allows none.
+    pub fn allows_bucket(&self, bucket: &str) -> bool {
+        self.allowed_buckets
+            .iter()
+            .any(|item| item == "*" || item == bucket)
+    }
+
     fn bucket(&self, bucket: Option<&str>) -> Result<String, String> {
         let bucket = bucket
             .or(self.default_bucket.as_deref())
             .ok_or("bucket is required (or set config.defaultBucket)")?
             .trim();
         validate_bucket(bucket)?;
-        if self.allowed_buckets.is_empty()
-            || !self.allowed_buckets.iter().any(|item| item == bucket)
-        {
+        if !self.allows_bucket(bucket) {
             return Err(format!(
                 "bucket '{bucket}' is not in the connection's allowedBuckets (an empty list denies every operation)"
             ));
@@ -544,7 +550,7 @@ impl S3Client {
                     .into_iter()
                     .filter_map(|item| item.get("Name").cloned())
                     // Only the buckets this connection allows (#388).
-                    .filter(|name| self.config.allowed_buckets.contains(name))
+                    .filter(|name| self.config.allows_bucket(name))
                     .collect()
             })
     }
@@ -1005,6 +1011,32 @@ mod tests {
     }
 
     #[test]
+    fn star_allows_every_bucket() {
+        let (mut config, _) = connection();
+        config.allowed_buckets = vec!["*".into()];
+        assert!(config.bucket(Some("orbit")).is_ok());
+        assert!(config.bucket(Some("payroll")).is_ok());
+        assert!(config.bucket(Some("other-team")).is_ok());
+
+        // Only the exact wildcard is special; prefixes are not patterns.
+        config.allowed_buckets = vec!["orbit-*".into()];
+        assert!(config.bucket(Some("orbit-logs")).is_err());
+    }
+
+    #[test]
+    fn star_output_still_targets_one_bucket() {
+        let config = serde_json::json!({
+            "provider": "rustfs",
+            "endpoint": "https://s3.example",
+            "bucket": "payroll",
+            "allowedBuckets": ["*"]
+        });
+        let parsed = S3Config::parse_output(&config).unwrap();
+        assert_eq!(parsed.allowed_buckets, vec!["payroll".to_string()]);
+        assert!(parsed.bucket(Some("other")).is_err());
+    }
+
+    #[test]
     fn path_style_urls_include_the_bucket() {
         let (config, credentials) = connection();
         let client = test_client(config, credentials).unwrap();
@@ -1199,6 +1231,17 @@ mod tests {
             tool_client(address).list_buckets().await.unwrap(),
             ["orbit"]
         );
+    }
+
+    #[tokio::test]
+    async fn bucket_listing_with_star_shows_every_bucket() {
+        let body = "<ListAllMyBucketsResult><Buckets>\
+            <Bucket><Name>orbit</Name></Bucket><Bucket><Name>payroll</Name></Bucket>\
+            </Buckets></ListAllMyBucketsResult>";
+        let address = answer_with("HTTP/1.1 200 OK", body.into()).await;
+        let mut client = tool_client(address);
+        client.config.allowed_buckets = vec!["*".into()];
+        assert_eq!(client.list_buckets().await.unwrap(), ["orbit", "payroll"]);
     }
 
     #[tokio::test]

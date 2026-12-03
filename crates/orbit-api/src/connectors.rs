@@ -345,7 +345,7 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
                     "provider": { "type": "string", "default": "amazon", "description": "amazon or rustfs" },
                     "endpoint": { "type": "string", "description": "Base URL; required for RustFS, optional for Amazon S3" },
                     "region": { "type": "string", "default": "us-east-1" },
-                    "allowedBuckets": { "type": "array", "items": { "type": "string" }, "description": "Bucket allowlist. Empty denies every operation." },
+                    "allowedBuckets": { "type": "array", "items": { "type": "string" }, "description": "Bucket allowlist. Empty denies every operation; the single entry * allows every bucket the credential can reach." },
                     "defaultBucket": { "type": "string", "description": "Bucket used when a tool omits it" },
                     "keyPrefix": { "type": "string", "description": "Enforced prefix for every object key; end with /" },
                     "pathStyle": { "type": "boolean", "default": false, "description": "Force path-style addressing (normally on for RustFS)" },
