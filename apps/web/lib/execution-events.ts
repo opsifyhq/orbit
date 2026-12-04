@@ -1,5 +1,5 @@
-import { brandName, capabilityLabel, humanizeIdentifier } from "@/lib/presentation";
-import type { ExecutionEventRecord } from "@/lib/types";
+import { brandName, capabilityLabel, humanizeIdentifier } from "./presentation.ts";
+import type { ExecutionEventRecord } from "./types.ts";
 
 /**
  * Turns raw harness/worker events into the story of a run: what the agent said,
@@ -105,8 +105,14 @@ function describeTool(tool: string, input: Record<string, unknown>): { title: st
   };
 }
 
+interface StatusView {
+  title: string;
+  tone?: EventTone;
+  detail?: string;
+}
+
 /** Friendlier wording for the worker's bookkeeping lines. */
-function describeStatus(message: string): { title: string; tone?: EventTone } {
+function describeStatus(message: string, data: Record<string, unknown> = {}): StatusView {
   let match = message.match(/^execution queued; waiting for an? (\S+) worker(?: \(placement: (\w+)\))?/);
   if (match) {
     const where = match[2] && match[2] !== "auto" ? ` on ${match[2]}` : "";
@@ -116,7 +122,18 @@ function describeStatus(message: string): { title: string; tone?: EventTone } {
   match = message.match(/^harness session (\S+) started/);
   if (match) return { title: "Harness session started", tone: "muted" };
   match = message.match(/^policy-enforcing tool broker ready \((\d+) (.+?) tools?\)/);
-  if (match) return { title: `${match[1]} ${match[2]} tools made available to the agent`, tone: "muted" };
+  if (match) {
+    // Older workers persisted "GitHub tools" even when they served another connector.
+    const subject = match[2] === "GitHub" ? "connector" : match[2];
+    const names = Array.isArray(data.toolNames)
+      ? data.toolNames.filter((name): name is string => typeof name === "string")
+      : [];
+    return {
+      title: `${match[1]} ${subject} tools made available to the agent`,
+      detail: names.length ? oneLine(names.join(", "), 300) : undefined,
+      tone: "muted",
+    };
+  }
   if (/^repository checkout skipped/.test(message)) {
     return { title: "No repository to check out; the agent starts in an empty workspace", tone: "muted" };
   }
@@ -260,14 +277,14 @@ export function describeEvent(event: ExecutionEventRecord): EventView {
   }
 
   if (event.kind === "status") {
-    const status = describeStatus(event.message);
-    return { label: "Run", tone: status.tone ?? "plain", title: status.title };
+    const status = describeStatus(event.message, d);
+    return { label: "Run", tone: status.tone ?? "plain", title: status.title, detail: status.detail };
   }
 
   if (event.kind === "error") {
-    const status = describeStatus(event.message);
+    const status = describeStatus(event.message, d);
     if (status.title !== event.message) {
-      return { label: "Run", tone: "danger", title: status.title };
+      return { label: "Run", tone: "danger", title: status.title, detail: status.detail };
     }
     const code = typeof d.code === "string" ? d.code : null;
     const codeTitle =
