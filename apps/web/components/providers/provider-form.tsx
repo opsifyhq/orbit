@@ -186,8 +186,14 @@ export function ProviderForm({
       setLastTest(outcome);
       if (outcome.ok) {
         toast.success(outcome.summary);
-        if (outcome.models.length && !models.length) setModelsText(outcome.models.join("\n"));
-        if (outcome.models.length && !draft.model) set("model", outcome.models[0]);
+        // Fetching is a refresh, not just a first fill: replace the catalog even when the
+        // provider already had models, and move the default if it disappeared.
+        if (outcome.models.length) {
+          setModelsText(outcome.models.join("\n"));
+          if (!draft.model || !outcome.models.includes(draft.model)) {
+            set("model", outcome.models[0]);
+          }
+        }
       } else {
         toast.error(outcome.summary);
       }
