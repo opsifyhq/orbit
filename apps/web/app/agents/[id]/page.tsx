@@ -50,7 +50,7 @@ import { queryKeys, unwrap, useAgent, useAgentVersions, useExecutions, useOutput
 import { errorMessage } from "@orbit/api-client";
 import { useConfirmAgentDelete } from "@/components/agents/use-confirm-agent-delete";
 import { deleteFailureMessage } from "@/lib/delete-impact";
-import { formatDateTime, relativeTime, titleCase } from "@/lib/utils";
+import { formatDateTime, formatTimeout, relativeTime, titleCase } from "@/lib/utils";
 import { autonomyName, brandName, capabilityLabel, cronDescription } from "@/lib/presentation";
 
 const AGENT_TABS = ["overview", "executions", "versions", "configuration"] as const;
@@ -540,7 +540,7 @@ export default function AgentDetailPage() {
                           : "Unlimited",
                       },
                       { label: "Concurrent runs", value: String(spec.resources.maxConcurrentExecutions) },
-                      { label: "Timeout", value: `${spec.resources.timeoutSeconds} s` },
+                      { label: "Timeout", value: formatTimeout(spec.resources.timeoutSeconds) },
                     ]}
                   />
                 </CardContent>
