@@ -19,10 +19,36 @@ impl Store {
         token_hash: &str,
         harnesses: &[String],
     ) -> StoreResult<WorkerTokenRecord> {
+        self.create_worker_token_with_expiry(
+            org_id,
+            profile_id,
+            name,
+            token_prefix,
+            token_hash,
+            harnesses,
+            None,
+        )
+        .await
+    }
+
+    /// Create a token with an explicit expiry. `None` keeps it non-expiring (legacy
+    /// callers and tests); the API always supplies a TTL.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_worker_token_with_expiry(
+        &self,
+        org_id: Uuid,
+        profile_id: Option<Uuid>,
+        name: &str,
+        token_prefix: &str,
+        token_hash: &str,
+        harnesses: &[String],
+        expires_at: Option<chrono::DateTime<Utc>>,
+    ) -> StoreResult<WorkerTokenRecord> {
         sqlx::query_as::<_, WorkerTokenRecord>(
             r#"
-            INSERT INTO worker_tokens (id, org_id, profile_id, name, token_prefix, token_hash, harnesses)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            INSERT INTO worker_tokens
+                (id, org_id, profile_id, name, token_prefix, token_hash, harnesses, expires_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             RETURNING *
             "#,
         )
@@ -33,6 +59,7 @@ impl Store {
         .bind(token_prefix)
         .bind(token_hash)
         .bind(harnesses)
+        .bind(expires_at)
         .fetch_one(&self.pool)
         .await
         .map_err(Into::into)

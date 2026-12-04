@@ -1046,6 +1046,7 @@ mod tests {
             idempotency_key: None,
             requested_by: None,
             worker_id: None,
+            worker_version: None,
             team_run_id: None,
             team_step_index: None,
             created_at: now - chrono::Duration::seconds(50),

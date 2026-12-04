@@ -5,6 +5,11 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Connector kinds the worker tool broker can serve. Workers advertise this list on
+/// heartbeat and claim, and the API only gives them executions whose agent bindings are
+/// covered. Adding a broker client means adding its slug here.
+pub const BROKER_CONNECTORS: &[&str] = &["github", "gitlab", "kubernetes", "x", "s3", "exchange"];
+
 /// Why a worker container stopped while work might still have been in flight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -132,6 +137,16 @@ impl WorkerTermination {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn broker_connectors_are_lowercase_slugs() {
+        for connector in BROKER_CONNECTORS {
+            assert!(!connector.is_empty());
+            assert!(connector
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
+        }
+    }
 
     #[test]
     fn reasons_round_trip_as_stable_codes() {

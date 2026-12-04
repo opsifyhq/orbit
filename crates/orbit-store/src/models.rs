@@ -265,6 +265,8 @@ pub struct ExecutionRecord {
     pub requested_by: Option<Uuid>,
     pub worker_id: Option<String>,
     #[sqlx(default)]
+    pub worker_version: Option<String>,
+    #[sqlx(default)]
     pub last_execution_heartbeat_at: Option<DateTime<Utc>>,
     #[sqlx(default)]
     pub execution_lease_until: Option<DateTime<Utc>>,

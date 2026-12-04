@@ -10665,6 +10665,12 @@
               "string",
               "null"
             ]
+          },
+          "workerVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -13986,6 +13992,13 @@
                   "type": "string",
                   "format": "date-time"
                 },
+                "expiresAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
                 "harnesses": {
                   "type": "array",
                   "items": {
@@ -14056,12 +14069,20 @@
               "required": [
                 "workerId",
                 "harnesses",
+                "connectors",
                 "target",
                 "startedAt",
                 "lastHeartbeatAt",
                 "live"
               ],
               "properties": {
+                "connectors": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Broker connector kinds the worker advertised."
+                },
                 "harnesses": {
                   "type": "array",
                   "items": {
@@ -14081,12 +14102,54 @@
                 "live": {
                   "type": "boolean"
                 },
+                "profileId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
+                },
                 "startedAt": {
                   "type": "string",
                   "format": "date-time"
                 },
                 "target": {
                   "type": "string"
+                },
+                "tokenExpiresAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "tokenId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid",
+                  "description": "Present when the heartbeat belongs to a worker token."
+                },
+                "tokenName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "tokenRevokedAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Worker build version; absent on legacy workers."
                 },
                 "workerId": {
                   "type": "string"
@@ -16264,6 +16327,13 @@
             "type": "string",
             "format": "date-time"
           },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
           "harnesses": {
             "type": "array",
             "items": {
@@ -16308,12 +16378,20 @@
         "required": [
           "workerId",
           "harnesses",
+          "connectors",
           "target",
           "startedAt",
           "lastHeartbeatAt",
           "live"
         ],
         "properties": {
+          "connectors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Broker connector kinds the worker advertised."
+          },
           "harnesses": {
             "type": "array",
             "items": {
@@ -16333,12 +16411,54 @@
           "live": {
             "type": "boolean"
           },
+          "profileId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "startedAt": {
             "type": "string",
             "format": "date-time"
           },
           "target": {
             "type": "string"
+          },
+          "tokenExpiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "tokenId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Present when the heartbeat belongs to a worker token."
+          },
+          "tokenName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tokenRevokedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Worker build version; absent on legacy workers."
           },
           "workerId": {
             "type": "string"

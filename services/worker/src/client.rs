@@ -135,6 +135,8 @@ pub struct HeartbeatRequest<'a> {
     pub harnesses: &'a [String],
     pub target: &'a str,
     pub hostname: Option<&'a str>,
+    pub version: Option<&'a str>,
+    pub connectors: &'a [&'a str],
     pub boot_id: Uuid,
     #[serde(rename = "startedAt")]
     pub boot_started_at: chrono::DateTime<chrono::Utc>,
@@ -148,6 +150,8 @@ pub struct ClaimRequest<'a> {
     pub harnesses: &'a [String],
     pub target: &'a str,
     pub agent_ids: &'a [Uuid],
+    pub version: Option<&'a str>,
+    pub connectors: &'a [&'a str],
 }
 
 #[derive(Debug, Clone, Serialize)]
