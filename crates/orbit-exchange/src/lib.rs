@@ -253,11 +253,7 @@ impl ExchangeClient {
                 &attachments,
             ))
             .await?;
-        let id = parse_sent_item_id(&xml).ok_or_else(|| {
-            let detail =
-                parse_ews_error(&xml).unwrap_or_else(|| "EWS did not confirm the send".into());
-            ExchangeError::Ews(detail)
-        })?;
+        let id = parse_create_item_result(&xml).map_err(ExchangeError::Ews)?;
         Ok(json!({
             "id": id,
             "to": to,
@@ -796,37 +792,60 @@ fn move_item_body(item_id: &str, folder: &str) -> String {
     )
 }
 
-fn parse_sent_item_id(xml: &str) -> Option<String> {
+/// The ResponseClass on the `CreateItemResponseMessage`. Exchange does not always
+/// include an item id after `SendAndSaveCopy`; a successful ResponseClass is the
+/// authoritative confirmation.
+fn parse_response_class(xml: &str) -> Option<String> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
-    let mut in_message = false;
     loop {
         match reader.read_event() {
-            Ok(Event::Start(event)) => {
-                let name = local(&event);
-                if name == "Message" {
-                    in_message = true;
-                } else if in_message && name == "ItemId" {
-                    if let Some(id) = attribute(&event, "Id") {
-                        return Some(id);
-                    }
-                }
-            }
-            Ok(Event::Empty(event)) => {
-                if in_message && local(&event) == "ItemId" {
-                    if let Some(id) = attribute(&event, "Id") {
-                        return Some(id);
-                    }
-                }
-            }
-            Ok(Event::End(event)) => {
-                if local_end(&event) == "Message" {
-                    in_message = false;
+            Ok(Event::Start(event)) | Ok(Event::Empty(event)) => {
+                if local(&event) == "CreateItemResponseMessage" {
+                    return attribute(&event, "ResponseClass");
                 }
             }
             Ok(Event::Eof) => return None,
             _ => {}
         }
+    }
+}
+
+/// The first ItemId anywhere in the response. Some Exchange versions put it directly
+/// under `Items`; others wrap it in `Message`.
+fn parse_item_id(xml: &str) -> Option<String> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(event)) | Ok(Event::Empty(event)) => {
+                if local(&event) == "ItemId" {
+                    if let Some(id) = attribute(&event, "Id") {
+                        return Some(id);
+                    }
+                }
+            }
+            Ok(Event::Eof) => return None,
+            _ => {}
+        }
+    }
+}
+
+fn parse_create_item_result(xml: &str) -> Result<Option<String>, String> {
+    let id = parse_item_id(xml);
+    match parse_response_class(xml).as_deref() {
+        // Warning still means Exchange accepted the item; the message may name a
+        // recipient problem, but the send itself is not a failure.
+        Some("Success" | "Warning") => Ok(id),
+        Some("Error") => {
+            Err(parse_ews_error(xml).unwrap_or_else(|| "EWS rejected the send".into()))
+        }
+        Some(other) => Err(format!("EWS returned ResponseClass={other}")),
+        // Older/mediated responses may omit ResponseClass. An item id still proves
+        // acceptance; anything else is not confirmation.
+        None => id
+            .map(Some)
+            .ok_or_else(|| "EWS did not confirm the send".into()),
     }
 }
 
@@ -1326,13 +1345,20 @@ mod tests {
     #[test]
     fn parses_sent_item_id_and_ews_error() {
         let sent = r#"<s:Envelope xmlns:s="x" xmlns:t="t" xmlns:m="m"><s:Body><m:CreateItemResponse><m:ResponseMessages><m:CreateItemResponseMessage ResponseClass="Success"><m:Items><t:Message><t:ItemId Id="SENT"/></t:Message></m:Items></m:CreateItemResponseMessage></m:ResponseMessages></m:CreateItemResponse></s:Body></s:Envelope>"#;
-        assert_eq!(parse_sent_item_id(sent).as_deref(), Some("SENT"));
+        assert_eq!(parse_create_item_result(sent), Ok(Some("SENT".into())));
+        let direct = r#"<s:Envelope xmlns:s="x" xmlns:t="t" xmlns:m="m"><s:Body><m:CreateItemResponse><m:ResponseMessages><m:CreateItemResponseMessage ResponseClass="Success"><m:Items><t:ItemId Id="SENT"/></m:Items></m:CreateItemResponseMessage></m:ResponseMessages></m:CreateItemResponse></s:Body></s:Envelope>"#;
+        assert_eq!(parse_create_item_result(direct), Ok(Some("SENT".into())));
+        let no_id = r#"<s:Envelope xmlns:s="x" xmlns:t="t" xmlns:m="m"><s:Body><m:CreateItemResponse><m:ResponseMessages><m:CreateItemResponseMessage ResponseClass="Success"/></m:ResponseMessages></m:CreateItemResponse></s:Body></s:Envelope>"#;
+        assert_eq!(parse_create_item_result(no_id), Ok(None));
         let error = r#"<s:Envelope xmlns:s="x" xmlns:t="t" xmlns:m="m"><s:Body><m:CreateItemResponse><m:ResponseMessages><m:CreateItemResponseMessage ResponseClass="Error"><m:MessageText>Recipient rejected</m:MessageText></m:CreateItemResponseMessage></m:ResponseMessages></m:CreateItemResponse></s:Body></s:Envelope>"#;
         assert_eq!(
             parse_ews_error(error).as_deref(),
             Some("Recipient rejected")
         );
-        assert!(parse_sent_item_id(error).is_none());
+        assert_eq!(
+            parse_create_item_result(error),
+            Err("Recipient rejected".into())
+        );
     }
 
     #[test]
