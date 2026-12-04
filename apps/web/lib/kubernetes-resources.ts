@@ -8,6 +8,16 @@ const KUBERNETES_RESOURCES: Record<string, string[]> = {
   "deployments.list": ["deployments"],
   "deployments.get": ["deployments"],
   "deployments.restart": ["deployments"],
+  "statefulsets.list": ["statefulsets"],
+  "statefulsets.get": ["statefulsets"],
+  "configmaps.list": ["configmaps"],
+  "configmaps.get": ["configmaps"],
+  "roles.list": ["roles"],
+  "roles.get": ["roles"],
+  "rolebindings.list": ["rolebindings"],
+  "rolebindings.get": ["rolebindings"],
+  "secrets.list": ["secrets"],
+  "secrets.get": ["secrets"],
   "events.list": ["events"],
 };
 

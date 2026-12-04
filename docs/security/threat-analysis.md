@@ -306,6 +306,10 @@ These are known gaps. They are not mitigated by ORBIT today:
 - **Secrets are only as private as the cluster's etcd and the Docker host.** Enable
   encryption at rest for Secrets, and protect access to the Docker socket
   (`docker inspect` shows container environment).
+- **Kubernetes `secrets.get` deliberately exposes one Secret to its agent.** The
+  execution event log redacts the payload, but the agent can put the value into its output,
+  files or another tool call. Grant the capability narrowly, scope the ServiceAccount and
+  namespace, and use approvals where the value is sensitive.
 - **The in-memory event bus is not durable.** It is refused in production, where the
   NATS bus is required; PostgreSQL remains the source of truth.
 

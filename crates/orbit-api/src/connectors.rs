@@ -282,8 +282,8 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
         ConnectorManifest {
             slug: "kubernetes".into(),
             name: "Kubernetes".into(),
-            version: "0.2.0".into(),
-            description: "Kubernetes inspection (namespaces, pods, logs, deployments, events) and controlled recovery (restart a deployment, delete a pod).".into(),
+            version: "0.3.0".into(),
+            description: "Kubernetes inspection (namespaces, pods, logs, deployments, statefulsets, configmaps, RBAC, secrets, events) and controlled recovery (restart a deployment, delete a pod).".into(),
             auth: vec![AuthMethod::ApiToken],
             webhooks: false,
             capabilities: vec![
@@ -293,6 +293,16 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
                 capability("pods.logs", "Pod logs", "Reads bounded pod logs (current or previous).", CapabilityEffect::Read),
                 capability("deployments.list", "List deployments", "Lists deployments in a namespace.", CapabilityEffect::Read),
                 capability("deployments.get", "Get deployment", "Reads one deployment.", CapabilityEffect::Read),
+                capability("statefulsets.list", "List statefulsets", "Lists statefulsets in a namespace.", CapabilityEffect::Read),
+                capability("statefulsets.get", "Get statefulset", "Reads one statefulset.", CapabilityEffect::Read),
+                capability("configmaps.list", "List configmaps", "Lists configmaps in a namespace, including their data.", CapabilityEffect::Read),
+                capability("configmaps.get", "Get configmap", "Reads one configmap, including its data.", CapabilityEffect::Read),
+                capability("roles.list", "List roles", "Lists namespaced RBAC roles.", CapabilityEffect::Read),
+                capability("roles.get", "Get role", "Reads one namespaced RBAC role.", CapabilityEffect::Read),
+                capability("rolebindings.list", "List role bindings", "Lists namespaced RBAC role bindings.", CapabilityEffect::Read),
+                capability("rolebindings.get", "Get role binding", "Reads one namespaced RBAC role binding.", CapabilityEffect::Read),
+                capability("secrets.list", "List secrets", "Lists secret metadata in a namespace; secret data is removed.", CapabilityEffect::Read),
+                capability("secrets.get", "Get secret", "Reads one Secret, including its base64-encoded data. Grant only where required.", CapabilityEffect::Read),
                 capability(
                     "deployments.restart",
                     "Restart deployment",
@@ -315,7 +325,7 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
                     "context": { "type": "string", "description": "Kubeconfig context (defaults to current-context)" },
                     "namespaces": { "type": "array", "items": { "type": "string" }, "description": "Namespace allowlist. Empty allows only defaultNamespace; without either, namespaced tools are refused" },
                     "defaultNamespace": { "type": "string", "description": "Namespace used when a tool call omits it" },
-                    "allowedResources": { "type": "array", "items": { "type": "string" }, "description": "Resource allowlist: pods, pods/log, deployments, events, namespaces, or * for all. Empty denies every tool" },
+                    "allowedResources": { "type": "array", "items": { "type": "string" }, "description": "Resource allowlist: pods, pods/log, deployments, statefulsets, configmaps, roles, rolebindings, secrets, events, namespaces, or * for all. Empty denies every tool" },
                     "caCert": { "type": "string", "description": "Public CA certificate PEM (optional)" },
                     "timeoutSeconds": { "type": "integer", "default": 20 },
                     "maxLogBytes": { "type": "integer", "default": 200000 }
