@@ -216,6 +216,13 @@ networkPolicy:
     #   - to: [{ ipBlock: { cidr: 10.20.0.15/32 } }]
     #     ports: [{ protocol: TCP, port: 443 }]
     extraEgress: []
+  api:
+    # Extra NetworkPolicy egress rules for orbit-api. The chart always allows DNS and the
+    # bundled database, NATS and launcher. Add destinations the control plane must reach
+    # itself, for example an on-premises Exchange server used by the connection test:
+    #   - to: [{ ipBlock: { cidr: 10.20.0.15/32 } }]
+    #     ports: [{ protocol: TCP, port: 443 }]
+    extraEgress: []
 
 # Prometheus metrics (see docs/development/observability.md). The API serves the text
 # exposition format at /metrics. The chart's ingress never routes /metrics, so by default

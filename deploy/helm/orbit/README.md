@@ -262,6 +262,9 @@ applied on the next API start.
 | `ingress.tls.enabled` / `.secretName` | `false` / `orbit-tls` | |
 | `ingress.annotations` | SSE-friendly nginx | keep `proxy-buffering: off` |
 | `caCertificates.enabled` / `.secretName` / `.key` | `false` / `""` / `ca-bundle.crt` | private CA bundle for every workload |
+| `networkPolicy.enabled` | `false` | NetworkPolicies for workers, the database, NATS, the launcher and API egress; needs a CNI that enforces them |
+| `networkPolicy.worker.extraEgress` | `[]` | extra worker egress, e.g. a private Git or model server |
+| `networkPolicy.api.extraEgress` | `[]` | extra API egress, e.g. an on-premises Exchange server used by the connection test |
 | `serviceAccount.create` / `.name` / `.annotations` | `true` / `""` / `{}` | namespaced, no cluster-admin |
 | `podAnnotations` | `{}` | |
 | `extraEnv` | `[]` | extra env for backend workloads |

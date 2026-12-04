@@ -2,8 +2,9 @@
 NetworkPolicies (issue #212). Agent and tool code runs in worker pods, so workers get the
 tightest rules: no inbound connections, outbound only to DNS, orbit-api and addresses
 outside `networkPolicy.worker.egressExcept`. The database, NATS and the launcher accept
-connections only from orbit-api. orbit-api and orbit-web serve the ingress and are not
-restricted here.
+connections only from orbit-api. The API also gets an egress policy so a namespace
+default-deny can allow its own dependencies and explicit destinations such as an Exchange
+or Git server; orbit-web serves the ingress and is not restricted here.
 */ -}}
 {{- define "orbit.workerNetworkPolicySpec" -}}
 policyTypes:
@@ -43,6 +44,49 @@ egress:
           {{- end }}
   {{- end }}
   {{- with .Values.networkPolicy.worker.extraEgress }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
+{{- end -}}
+{{- define "orbit.apiNetworkPolicySpec" -}}
+policyTypes:
+  - Egress
+egress:
+  - ports:
+      - protocol: UDP
+        port: 53
+      - protocol: TCP
+        port: 53
+{{- if .Values.postgresql.enabled }}
+  - to:
+      - podSelector:
+          matchLabels:
+            {{- include "orbit.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: postgresql
+    ports:
+      - protocol: TCP
+        port: 5432
+{{- end }}
+{{- if .Values.nats.enabled }}
+  - to:
+      - podSelector:
+          matchLabels:
+            {{- include "orbit.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: nats
+    ports:
+      - protocol: TCP
+        port: 4222
+{{- end }}
+{{- if .Values.launcher.enabled }}
+  - to:
+      - podSelector:
+          matchLabels:
+            {{- include "orbit.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: launcher
+    ports:
+      - protocol: TCP
+        port: 8090
+{{- end }}
+  {{- with .Values.networkPolicy.api.extraEgress }}
   {{- toYaml . | nindent 2 }}
   {{- end }}
 {{- end -}}
@@ -129,6 +173,22 @@ spec:
           port: 4222
 ---
 {{- end }}
+# API egress for cluster default-deny setups: DNS, bundled dependencies and any
+# explicit connector or identity-provider destinations.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "orbit.fullname" . }}-api-egress
+  labels:
+    {{- include "orbit.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "orbit.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: api
+  {{- include "orbit.apiNetworkPolicySpec" . | nindent 2 }}
+---
 # Fixed worker Deployments from this chart.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
