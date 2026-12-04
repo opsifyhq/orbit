@@ -702,7 +702,12 @@ async fn run_execution_inner(
                 "policy-enforcing tool broker ready ({} connector tools)",
                 handle.tool_count
             ),
-            serde_json::json!({ "broker": "orbit", "tools": handle.tool_count }),
+            serde_json::json!({
+                "broker": "orbit",
+                "tools": handle.tool_count,
+                "connectors": handle.connectors,
+                "toolNames": handle.tool_names,
+            }),
         )
         .await;
     }

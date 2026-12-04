@@ -1,5 +1,5 @@
 import { AUTONOMY_LEVELS } from "@orbit/contracts";
-import { describeSchedule } from "@/lib/schedule";
+import { describeSchedule } from "./schedule.ts";
 
 // Human-friendly labels for the technical primitives ORBIT exposes in the UI.
 // Kept in one place so capability ids, effects and cron expressions read like

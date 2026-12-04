@@ -147,6 +147,10 @@ pub struct BrokerHandle {
     pub url: String,
     pub token: String,
     pub tool_count: usize,
+    /// Connector slugs with at least one served tool.
+    pub connectors: Vec<String>,
+    /// MCP tool names exposed to the harness, in registration order.
+    pub tool_names: Vec<String>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -927,6 +931,12 @@ async fn start_with_http(
         url: format!("http://{address}"),
         token: state.token.clone(),
         tool_count: state.tools.len(),
+        connectors: state
+            .bindings
+            .iter()
+            .map(|binding| binding.slug.clone())
+            .collect(),
+        tool_names: state.tools.iter().map(|tool| tool.name.clone()).collect(),
         task,
     }))
 }
