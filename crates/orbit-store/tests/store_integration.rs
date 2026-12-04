@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use base64::Engine;
 use orbit_domain::{
-    AgentDefinition, AgentMetadata, AgentSpec, AgentStatus, AutonomySpec, ExecutionMode,
-    ExecutionStatus, HarnessKind, HarnessSpec, Instructions, LogLevel, MemorySpec, ModelSpec,
-    ResourceLimits, TriggerSource, TriggerSpec, UserRole,
+    AgentDefinition, AgentMetadata, AgentSpec, AgentStatus, AutonomySpec, ConnectorBinding,
+    ExecutionMode, ExecutionStatus, HarnessKind, HarnessSpec, Instructions, LogLevel, MemorySpec,
+    ModelSpec, ResourceLimits, TriggerSource, TriggerSpec, UserRole,
 };
 use orbit_security::{SecretCipher, SecretValue};
 use orbit_store::executions::{EventFilter, NewExecution};
@@ -5724,4 +5724,153 @@ async fn provider_rename_updates_current_agent_and_team_references() {
         stored_team.definition["steps"][0]["model"]["provider"],
         "Renamed Gateway"
     );
+}
+
+#[tokio::test]
+async fn claims_require_the_workers_advertised_connectors() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let mut definition = definition("Exchange Agent");
+    definition.spec.connectors = vec![ConnectorBinding {
+        connector: "exchange".into(),
+        connection_id: Some(uuid::Uuid::now_v7()),
+        capabilities: vec!["mail.search".into()],
+    }];
+    definition.spec.triggers.clear();
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition)
+        .await
+        .unwrap();
+    let execution = store
+        .create_execution(NewExecution {
+            org_id: org,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: HarnessKind::Mock,
+            trigger_source: TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: serde_json::json!({
+                "task": "x", "payload": {},
+                "provenance": { "source": "test", "trusted": true, "receivedAt": chrono::Utc::now() }
+            }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 30,
+            requested_by: Some(user),
+            idempotency_key: Some("exchange-claim"),
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+
+    let legacy = ["github".to_string(), "kubernetes".to_string()];
+    assert!(
+        store
+            .claim_next_queued_with_capabilities(
+                org,
+                "legacy-worker",
+                &["mock".into()],
+                "local",
+                &[],
+                None,
+                None,
+                &legacy,
+                Some("0.30.2"),
+            )
+            .await
+            .unwrap()
+            .is_none(),
+        "a worker without exchange tools must not claim the run"
+    );
+
+    let capable = ["exchange".to_string()];
+    let claimed = store
+        .claim_next_queued_with_capabilities(
+            org,
+            "current-worker",
+            &["mock".into()],
+            "local",
+            &[],
+            None,
+            None,
+            &capable,
+            Some("0.34.0"),
+        )
+        .await
+        .unwrap()
+        .expect("exchange-capable worker should claim");
+    assert_eq!(claimed.id, execution.id);
+    assert_eq!(claimed.worker_version.as_deref(), Some("0.34.0"));
+}
+
+#[tokio::test]
+async fn worker_heartbeats_keep_version_and_connector_capabilities() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let issued = orbit_security::issue_worker_token();
+    let token = store
+        .create_worker_token(org, None, "capabilities", &issued.prefix, &issued.hash, &[])
+        .await
+        .unwrap();
+    let worker_id = format!("worker-caps-{}", uuid::Uuid::now_v7());
+    store
+        .upsert_worker_heartbeat_with_metadata(
+            org,
+            token.id,
+            &worker_id,
+            &["opencode".into()],
+            "kubernetes",
+            Some("worker-caps-pod"),
+            Some("0.34.0"),
+            &["github".into(), "exchange".into()],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let workers = store.list_worker_heartbeats(org).await.unwrap();
+    let worker = workers
+        .iter()
+        .find(|worker| worker.worker_id == worker_id)
+        .expect("heartbeat");
+    assert_eq!(worker.version.as_deref(), Some("0.34.0"));
+    assert_eq!(worker.connectors, ["github", "exchange"]);
+    assert_eq!(worker.token_id, Some(token.id));
+    assert_eq!(worker.token_name.as_deref(), Some("capabilities"));
+    let _ = user;
+}
+
+#[tokio::test]
+async fn worker_tokens_can_expire() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, _user) = seed_org(&store).await;
+    let issued = orbit_security::issue_worker_token();
+    let token = store
+        .create_worker_token_with_expiry(
+            org,
+            None,
+            "expiring",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+            Some(chrono::Utc::now() - chrono::Duration::seconds(1)),
+        )
+        .await
+        .unwrap();
+    assert!(token.expires_at.is_some());
+    assert!(store
+        .find_worker_token_by_hash(&issued.hash)
+        .await
+        .unwrap()
+        .is_none());
 }

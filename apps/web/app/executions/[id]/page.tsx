@@ -508,6 +508,11 @@ function ExecutionDetail() {
                   { label: "Finished", value: formatDateTime(execution.finishedAt) },
                   { label: "Timeout", value: `${execution.timeoutSeconds} s` },
                   execution.workerId && { label: "Worker", value: execution.workerId, mono: true },
+                  execution.workerVersion && {
+                    label: "Worker version",
+                    value: execution.workerVersion,
+                    mono: true,
+                  },
                   execution.workerBootId && {
                     label: "Worker boot",
                     value: execution.workerBootId,

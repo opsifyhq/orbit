@@ -45,6 +45,8 @@ pub async fn beat(state: &WorkerState) {
             harnesses: &state.harnesses,
             target: &state.target,
             hostname: hostname.as_deref(),
+            version: Some(env!("CARGO_PKG_VERSION")),
+            connectors: orbit_contracts::BROKER_CONNECTORS,
             boot_id: state.boot_id,
             boot_started_at: state.boot_started_at,
             active_execution_ids: &active_execution_ids,
@@ -178,6 +180,11 @@ mod tests {
         assert_eq!(
             bodies[0]["activeExecutionIds"],
             serde_json::json!([execution_id])
+        );
+        assert_eq!(bodies[0]["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            bodies[0]["connectors"],
+            serde_json::json!(orbit_contracts::BROKER_CONNECTORS)
         );
     }
 }

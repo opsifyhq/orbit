@@ -2597,6 +2597,7 @@ export interface components {
             /** Format: date-time */
             workerBootStartedAt?: string | null;
             workerId?: string | null;
+            workerVersion?: string | null;
         };
         /**
          * @description Execution lifecycle. Terminal states are final and immutable.
@@ -3785,6 +3786,8 @@ export interface components {
             items: {
                 /** Format: date-time */
                 createdAt: string;
+                /** Format: date-time */
+                expiresAt?: string | null;
                 harnesses: string[];
                 /** Format: uuid */
                 id: string;
@@ -3812,14 +3815,30 @@ export interface components {
         Page_WorkerView: {
             /** @description Items on this page, in the endpoint's documented order. */
             items: {
+                /** @description Broker connector kinds the worker advertised. */
+                connectors: string[];
                 harnesses: string[];
                 hostname?: string | null;
                 /** Format: date-time */
                 lastHeartbeatAt: string;
                 live: boolean;
+                /** Format: uuid */
+                profileId?: string | null;
                 /** Format: date-time */
                 startedAt: string;
                 target: string;
+                /** Format: date-time */
+                tokenExpiresAt?: string | null;
+                /**
+                 * Format: uuid
+                 * @description Present when the heartbeat belongs to a worker token.
+                 */
+                tokenId?: string | null;
+                tokenName?: string | null;
+                /** Format: date-time */
+                tokenRevokedAt?: string | null;
+                /** @description Worker build version; absent on legacy workers. */
+                version?: string | null;
                 workerId: string;
             }[];
             /** @description Pass back as `cursor` to fetch the next page; `null` at the end of the list. */
@@ -4528,6 +4547,8 @@ export interface components {
         WorkerTokenView: {
             /** Format: date-time */
             createdAt: string;
+            /** Format: date-time */
+            expiresAt?: string | null;
             harnesses: string[];
             /** Format: uuid */
             id: string;
@@ -4541,14 +4562,30 @@ export interface components {
             tokenPrefix: string;
         };
         WorkerView: {
+            /** @description Broker connector kinds the worker advertised. */
+            connectors: string[];
             harnesses: string[];
             hostname?: string | null;
             /** Format: date-time */
             lastHeartbeatAt: string;
             live: boolean;
+            /** Format: uuid */
+            profileId?: string | null;
             /** Format: date-time */
             startedAt: string;
             target: string;
+            /** Format: date-time */
+            tokenExpiresAt?: string | null;
+            /**
+             * Format: uuid
+             * @description Present when the heartbeat belongs to a worker token.
+             */
+            tokenId?: string | null;
+            tokenName?: string | null;
+            /** Format: date-time */
+            tokenRevokedAt?: string | null;
+            /** @description Worker build version; absent on legacy workers. */
+            version?: string | null;
             workerId: string;
         };
         WorkflowDefinition: {

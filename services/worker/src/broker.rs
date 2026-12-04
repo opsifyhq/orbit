@@ -727,10 +727,7 @@ fn gitlab_tool_specs(
 
 /// Connector types whose tool specs this broker can serve.
 fn is_served_connector(slug: &str) -> bool {
-    matches!(
-        slug,
-        "github" | "gitlab" | "kubernetes" | "x" | "s3" | "exchange"
-    )
+    orbit_contracts::BROKER_CONNECTORS.contains(&slug)
 }
 
 /// Start the broker for one execution. Starts when the agent has connector tools or
@@ -2364,6 +2361,7 @@ mod tests {
             idempotency_key: None,
             requested_by: None,
             worker_id: None,
+            worker_version: None,
             team_run_id: None,
             team_step_index: None,
             created_at: now,

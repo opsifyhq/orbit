@@ -358,6 +358,7 @@ pub struct WorkerTokenView {
     pub profile_id: Option<Uuid>,
     pub harnesses: Vec<String>,
     pub token_prefix: String,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
     pub last_used_at: Option<chrono::DateTime<chrono::Utc>>,
     pub revoked_at: Option<chrono::DateTime<chrono::Utc>>,
     pub created_at: chrono::DateTime<chrono::Utc>,
@@ -430,13 +431,14 @@ pub async fn create_token(
     let issued = issue_worker_token();
     let record = state
         .store
-        .create_worker_token(
+        .create_worker_token_with_expiry(
             auth.org_id,
             body.profile_id,
             body.name.trim(),
             &issued.prefix,
             &issued.hash,
             &harnesses,
+            Some(crate::worker_tokens::worker_token_expiry()),
         )
         .await?;
     audit::record(
@@ -510,6 +512,7 @@ pub async fn list_tokens(
             profile_id: record.profile_id,
             harnesses: record.harnesses,
             token_prefix: record.token_prefix,
+            expires_at: record.expires_at,
             last_used_at: record.last_used_at,
             revoked_at: record.revoked_at,
             created_at: record.created_at,

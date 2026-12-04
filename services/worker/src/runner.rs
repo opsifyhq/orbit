@@ -121,6 +121,8 @@ pub async fn claim_and_dispatch(
                 harnesses: &state.harnesses,
                 target: &state.target,
                 agent_ids: &state.profile_agent_ids,
+                version: Some(env!("CARGO_PKG_VERSION")),
+                connectors: orbit_contracts::BROKER_CONNECTORS,
             })
             .await
         {
