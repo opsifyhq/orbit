@@ -16,7 +16,7 @@ contain an execution loop; a worker runs it through a harness adapter.
 | `spec.connectors` | Connector bindings and the capabilities the agent may request |
 | `spec.triggers` | `manual`, `schedule` (cron, an optional IANA `timezone` that is UTC when omitted, and an optional `task`), `event` or `webhook`. Only manual and schedule start runs today; see [Triggers](#triggers) |
 | `spec.autonomy` | `level` 1–4 (default 2, Recommend), `approvalMode` and `maxExecutionsPerHour` (1–10000) |
-| `spec.resources` | Execution timeout, concurrency, max output tokens. Worker CPU/memory live on the worker profile. `network` (egress mode and allowed hosts) is validated and recorded but **not yet enforced** (see below) |
+| `spec.resources` | Execution timeout (`timeoutSeconds`, default 300 = 5 minutes; Agent Studio edits it in minutes), concurrency, max output tokens. Worker CPU/memory live on the worker profile. `network` (egress mode and allowed hosts) is validated and recorded but **not yet enforced** (see below) |
 | `spec.memory` | `enabled`, `strategy` (`none`, `short_term` or `summary`; required when memory is enabled) and `retentionDays` (1–3650). When enabled, the worker adds stored memory entries to the run's payload. Agent Studio has no control for memory; set it through the API or an import |
 | `spec.skills` | SKILL.md bundles materialized into the workspace |
 

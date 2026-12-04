@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { formatDuration, formatElapsed, formatTokens } from "./utils.ts";
+import { formatDuration, formatElapsed, formatTimeout, formatTokens, timeoutMinutes } from "./utils.ts";
 
 test("elapsed time never shows 60 of a smaller unit", () => {
   assert.equal(formatElapsed(0), "0ms");
@@ -36,4 +36,13 @@ test("token counts switch unit before they overflow it", () => {
   assert.equal(formatTokens(999_940), "999.9k");
   assert.equal(formatTokens(999_960), "1.0M");
   assert.equal(formatTokens(2_500_000), "2.5M");
+});
+
+test("timeouts read in minutes and convert back to seconds", () => {
+  assert.equal(formatTimeout(300), "5 min");
+  assert.equal(formatTimeout(30), "30 s");
+  assert.equal(formatTimeout(90), "1m 30s");
+  assert.equal(formatTimeout(0), "—");
+  assert.equal(timeoutMinutes(300), 5);
+  assert.equal(timeoutMinutes(30), 0.5);
 });
