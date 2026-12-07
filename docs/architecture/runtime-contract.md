@@ -25,21 +25,16 @@ pub trait HarnessAdapter: Send + Sync {
     async fn validate_config(&self, config: &HarnessConfig) -> ValidationReport;
     async fn health(&self, config: &HarnessConfig) -> Result<HarnessHealth, HarnessError>;
 
-    // Instance lifecycle. Part of the contract, but the platform does not call it today.
-    async fn create_instance(&self, request: CreateInstanceRequest) -> Result<HarnessInstance, HarnessError>;
-    async fn start_instance(&self, instance: &HarnessInstanceRef) -> Result<(), HarnessError>;
-    async fn stop_instance(&self, instance: &HarnessInstanceRef) -> Result<(), HarnessError>;
-    async fn delete_instance(&self, instance: &HarnessInstanceRef) -> Result<(), HarnessError>;
-    async fn instance_status(&self, instance: &HarnessInstanceRef) -> Result<HarnessInstanceStatus, HarnessError>;
-
     async fn execute(&self, request: ExecutionRequest) -> Result<ExecutionOutcome, HarnessError>;
-    // Default implementation returns `Unsupported`.
-    async fn resume(&self, request: ResumeRequest) -> Result<ExecutionOutcome, HarnessError>;
+
+    // Default implementation returns `Unsupported`. See "Long-running instances".
+    async fn start_instance(&self, request: InstanceRequest) -> Result<Box<dyn HarnessInstance>, HarnessError>;
 }
 ```
 
-The platform's continuous mode does not use instances; it starts one execution after
-another (see `AgentRuntime` in the domain model).
+The platform's continuous mode starts one execution after another (see `AgentRuntime` in
+the domain model). It does not use instances yet: no built-in adapter implements
+`start_instance`, and the worker has no code that owns one.
 
 `execute` is a long-running future. Cancellation and timeouts are delivered through
 `ExecutionRequest::cancel: CancellationToken` and `ResourceLimits::timeout_seconds`;
@@ -65,14 +60,79 @@ Advertised per adapter and surfaced to the UI (`GET /api/v1/harnesses`):
 | `supports_resume` | a prior session can be continued |
 | `supports_streaming` | incremental log/tool events are emitted |
 | `supports_cancel` | an in-flight execution can be cancelled |
-| `supports_instances` | long-running instances are meaningful |
+| `supports_instances` | the adapter implements `start_instance` |
 | `supports_tool_events` | tool/connector invocations are reported |
 | `supports_usage_reporting` | token/CPU usage is reported |
-| `execution_modes` | `[on_demand]`, `[long_running]` or both |
+| `execution_modes` | `[on_demand]`, `[long_running]` or both. Long-running is offered only together with `supports_instances`; check with `HarnessCapabilities::supports_mode` / `require_mode`, never by reading one field. These read the descriptor: a planned harness can describe a mode it cannot run yet, so selection also checks `implementation_status` |
 | `max_timeout_seconds` | upper bound on requested timeouts |
 | `harness_managed_providers` | harness owns provider inventory/auth |
 | `supports_platform_providers` | harness can use a provider configured in ORBIT |
 | `max_memory_mb` | upper bound on requested memory |
+
+## Long-running instances
+
+Contract for a harness process or session that stays alive between executions (#88).
+It is defined and tested, but not used by the platform yet: no built-in adapter offers
+it and the worker does not start instances. Every built-in adapter is tested to refuse
+`start_instance`.
+
+`start_instance(InstanceRequest)` returns an owned `HarnessInstance`:
+
+```rust
+#[async_trait]
+pub trait HarnessInstance: Send + Sync {
+    fn instance_id(&self) -> Uuid;
+    fn agent_version_id(&self) -> Uuid;
+    async fn status(&self) -> InstanceStatus;
+    async fn run_turn(&self, turn: TurnRequest) -> Result<ExecutionOutcome, HarnessError>;
+    async fn stop(&self, grace: Duration) -> InstanceStatus;
+}
+```
+
+What is fixed when the instance starts and what arrives with each turn:
+
+| Instance (`InstanceRequest`) | Turn (`TurnRequest`) |
+|---|---|
+| agent version, instructions | execution id |
+| model and its leased credential, subagent models | input: task, payload, provenance |
+| grants and autonomy | timeout for this turn |
+| `harness_config`, including the tool bridge (`orbitMcp`) | turn event channel |
+| environment (`extra_env`) | cancellation of this turn |
+| workspace, session to resume | `PauseClock` |
+| channel for instance lifecycle events | |
+
+A harness reads the left column once, at start. A new agent version, a rotated credential
+or changed grants therefore mean stopping the instance and starting another.
+
+The tool bridge is instance-scoped, while the broker's token, approvals and credential
+leases are execution-scoped today. The owner of an instance must attribute every tool call
+to the turn in progress and refuse calls made while no turn is running.
+
+Rules. `orbit_harness::testing::assert_instance_contract` checks the ones marked ✓ for
+any adapter; the others are the adapter's own tests to prove (a dead harness is covered
+for the in-memory test instance only).
+
+- ✓ One turn at a time. An overlapping `run_turn` fails with a retryable `Unavailable` and
+  does not disturb the running turn.
+- ✓ A turn for another agent version is refused with `InvalidConfig`
+  (`TurnRequest::ensure_matches`).
+- ✓ A turn never ends the instance: success, failure, timeout and cancellation are
+  outcomes, after which the instance takes the next turn (checked for success and
+  cancellation).
+- A dead harness is visible: `status` reports `failed` and `run_turn` fails with a
+  retryable `Unavailable`. The instance does not restart itself. Restart, backoff, idle
+  timeout and maximum lifetime belong to the owner.
+- ✓ `stop(grace)` is bounded and idempotent; it ends a turn in progress and keeps the
+  session reference in the returned status.
+- Dropping the handle must not leave child processes or containers behind.
+- ✓ Resume is a new instance started with the previous `session_ref`.
+
+`InstanceState`: `starting`, `idle`, `busy`, `degraded`, `stopping`, `stopped`, `failed`.
+`idle` and `degraded` accept a turn; `stopped` and `failed` are terminal.
+
+An instance lives in the worker process that started it. A single-execution worker (a
+Kubernetes Job, or a container of the `docker` execution driver) exits after one
+execution and cannot host one.
 
 ## Streaming events
 

@@ -122,6 +122,9 @@ helm template orbit deploy/helm/orbit -f deploy/helm/orbit/values.yaml
 6. Add a compliance test against the real harness binary/container and document the
    tested version in `docs/architecture/runtime-contract.md`.
 7. Never hardcode provider names or model inventories.
+8. Long-running mode is opt-in: advertise `long_running` with `supports_instances` only when
+   the adapter implements `start_instance` and passes
+   `orbit_harness::testing::assert_instance_contract`.
 
 ## Adding a provider kind
 

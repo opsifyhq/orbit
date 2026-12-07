@@ -24,3 +24,4 @@ libc.workspace = true
 [dev-dependencies]
 tokio = { workspace = true }
 futures.workspace = true
+chrono.workspace = true

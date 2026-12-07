@@ -100,9 +100,9 @@ The `definition_yaml` column retains the original YAML for export.
 The `agent_instances` table exists (`agent_version_id`, `harness_id`, `state`,
 `harness_instance_ref`, `health`, `config`), but no code creates or reads instances; the
 `GET /api/v1/agent-instances` endpoint, which always returned an empty list, was removed
-(#452). The `create_instance`
-family of methods on `HarnessAdapter` is likewise not used by the platform. Continuous
-operation is modelled by `AgentRuntime`.
+(#452). `HarnessAdapter::start_instance` defines a long-running instance (see the harness
+adapter contract), but no built-in adapter implements it and the platform does not call it.
+Continuous operation is modelled by `AgentRuntime`.
 
 ### AgentRuntime
 The continuous "keep running" mode of an agent, controlled with
