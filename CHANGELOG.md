@@ -8,6 +8,43 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-07
+
+### Added
+
+- The Helm chart emits an API egress NetworkPolicy and accepts
+  `networkPolicy.api.extraEgress`, so a namespace default-deny can allow the connection
+  test to reach an on-premises Exchange or Git server. DNS and the bundled database,
+  NATS and launcher are always allowed; extra rules are additive.
+- The Kubernetes connector can read StatefulSets, ConfigMaps, Roles, RoleBindings and
+  Secrets. `secrets.list` strips secret data; `secrets.get` returns one explicitly granted
+  Secret to the agent, and its payload is redacted from execution events. The connection
+  resource allowlist applies to every new capability.
+- Workers report their build version and broker connectors on heartbeat and claim. The API
+  only gives a run to a worker that supports every connector bound by the agent, so an old
+  worker cannot claim an Exchange run without Exchange tools.
+- The Workers page shows version, connector support and the owning token/profile, marks
+  legacy, outdated and unmanaged workers, and can revoke a worker token.
+- Execution details show the worker version that ran the execution.
+
+### Changed
+
+- Agent Studio edits the run timeout in minutes, defaulting to 5 minutes. The API and
+  stored spec keep `timeoutSeconds`, so existing definitions and imports are unchanged.
+- The execution timeline now shows which tools the worker broker made available, and
+  normalises old "GitHub tools" broker events to "connector tools".
+- Worker tokens issued through the API now expire after 90 days by default, configurable
+  with `ORBIT_WORKER_TOKEN_TTL_DAYS` (1–3650). Existing non-revoked tokens without an
+  expiry get one 90-day expiry at migration time.
+
+### Fixed
+
+- EWS `mail.send`, `mail.reply` and `mail.forward` accept a successful `CreateItem`
+  response even when Exchange omits the sent item id, and read ItemId directly under
+  `Items`. A successful send no longer reports "EWS did not confirm the send".
+- "Fetch from the endpoint" now replaces an existing provider model catalog instead of
+  only filling an empty list, and moves the default model when the old one disappeared.
+
 ## [0.34.0] - 2026-12-03
 
 ### Added
