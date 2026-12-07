@@ -130,6 +130,30 @@ for the in-memory test instance only).
 `InstanceState`: `starting`, `idle`, `busy`, `degraded`, `stopping`, `stopped`, `failed`.
 `idle` and `degraded` accept a turn; `stopped` and `failed` are terminal.
 
+### What the pinned harnesses offer
+
+Read from the pinned versions in the worker images, offline and without running a model.
+This shows the rules above are achievable; it is not adapter evidence. An adapter still
+needs a compliance test with a turn in progress before it may advertise the mode.
+
+| | OpenCode 2.3.0 | Pi 1.5.2 |
+|---|---|---|
+| Stays alive | `opencode serve` (HTTP server; CLI clients attach with `--server`) | `pi --mode rpc` (JSONL on stdin/stdout) |
+| Start a turn | `POST /api/session/{id}/prompt` admits the input and schedules the agent loop | `prompt` command; the response means accepted, not finished |
+| End of a turn | `POST /api/experimental/session/{id}/wait` | session events; `get_state` reports `isStreaming` |
+| Cancel one turn | `POST /api/session/{id}/interrupt`; returns `interrupted: false` when idle and the server keeps serving (exercised idle only) | `abort` waits until the session is idle (from the RPC command reference bundled with the Pi package; not exercised) |
+| Events | `GET /api/event`, volatile: a slow or disconnected consumer misses events | session events on stdout |
+
+Points an adapter must handle:
+
+- OpenCode's event stream may drop events, so a turn's result and usage have to be read
+  back from the session, not assembled from the stream alone.
+- OpenCode labels this HTTP surface experimental; pin and re-test on every version bump.
+- Pi's `abort` continues queued messages. Send `clear_queue` first so a cancelled turn
+  cannot run on.
+- OpenCode's server requires a password it generates at start; it is a credential and must
+  not reach logs or events.
+
 An instance lives in the worker process that started it. A single-execution worker (a
 Kubernetes Job, or a container of the `docker` execution driver) exits after one
 execution and cannot host one.
