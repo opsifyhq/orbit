@@ -5874,3 +5874,89 @@ async fn worker_tokens_can_expire() {
         .unwrap()
         .is_none());
 }
+
+/// #425: a team-run idempotency key is unique per organization, can be looked up, and a
+/// run without a key never collides.
+#[tokio::test]
+async fn team_run_idempotency_keys_are_unique_per_org() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (other_org, other_user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(
+            org,
+            "Idempotent Team",
+            "",
+            &serde_json::json!({}),
+            Some(user),
+        )
+        .await
+        .unwrap();
+    let other_team = store
+        .create_agent_team(
+            other_org,
+            "Idempotent Team",
+            "",
+            &serde_json::json!({}),
+            Some(other_user),
+        )
+        .await
+        .unwrap();
+
+    let first = store
+        .create_team_run_with_key(
+            org,
+            team.id,
+            &serde_json::json!({}),
+            Some(user),
+            Some("k-1"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.idempotency_key.as_deref(), Some("k-1"));
+    let duplicate = store
+        .create_team_run_with_key(
+            org,
+            team.id,
+            &serde_json::json!({}),
+            Some(user),
+            Some("k-1"),
+        )
+        .await
+        .unwrap_err();
+    assert!(duplicate.is_unique_violation(), "{duplicate}");
+
+    let found = store
+        .get_team_run_by_idempotency_key(org, "k-1")
+        .await
+        .unwrap()
+        .expect("run by key");
+    assert_eq!(found.id, first.id);
+    assert!(store
+        .get_team_run_by_idempotency_key(other_org, "k-1")
+        .await
+        .unwrap()
+        .is_none());
+
+    // The same key in another organization is a different run.
+    store
+        .create_team_run_with_key(
+            other_org,
+            other_team.id,
+            &serde_json::json!({}),
+            Some(other_user),
+            Some("k-1"),
+        )
+        .await
+        .unwrap();
+    // Runs without a key never collide.
+    for _ in 0..2 {
+        let run = store
+            .create_team_run(org, team.id, &serde_json::json!({}), Some(user))
+            .await
+            .unwrap();
+        assert!(run.idempotency_key.is_none());
+    }
+}

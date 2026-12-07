@@ -1851,10 +1851,13 @@ name = "orbit-mcp"
 version = "0.35.0"
 dependencies = [
  "anyhow",
+ "axum",
  "orbit-security",
  "reqwest",
  "serde_json",
  "tokio",
+ "tower",
+ "uuid",
 ]
 
 [[package]]

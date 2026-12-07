@@ -450,6 +450,10 @@ pub struct TeamRun {
     pub archived_at: Option<DateTime<Utc>>,
     #[sqlx(default)]
     pub advance_claimed_at: Option<DateTime<Utc>>,
+    /// Client-supplied key that made starting this run safe to retry.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
 }
 
 /// One incoming workflow edge that activated a team step. `step` is `null` for an

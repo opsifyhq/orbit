@@ -34,6 +34,15 @@ spec:
                 name: {{ include "orbit.webHost" . }}
                 port:
                   number: 80
+          {{- if and .Values.mcp.enabled .Values.mcp.ingress }}
+          - path: /mcp
+            pathType: Exact
+            backend:
+              service:
+                name: {{ include "orbit.fullname" . }}-mcp
+                port:
+                  number: {{ .Values.mcp.port }}
+          {{- end }}
           - path: /docs
             pathType: Prefix
             backend:
