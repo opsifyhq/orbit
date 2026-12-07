@@ -101,8 +101,9 @@ The `agent_instances` table exists (`agent_version_id`, `harness_id`, `state`,
 `harness_instance_ref`, `health`, `config`), but no code creates or reads instances; the
 `GET /api/v1/agent-instances` endpoint, which always returned an empty list, was removed
 (#452). `HarnessAdapter::start_instance` defines a long-running instance (see the harness
-adapter contract), but no built-in adapter implements it and the platform does not call it.
-Continuous operation is modelled by `AgentRuntime`.
+adapter contract). Only the mock adapter implements it, and a worker hosts instances only
+with `ORBIT_WORKER_INSTANCES=true`; they live in worker memory and are not recorded in
+this table. Continuous operation is modelled by `AgentRuntime`.
 
 ### AgentRuntime
 The continuous "keep running" mode of an agent, controlled with

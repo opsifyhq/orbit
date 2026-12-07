@@ -39,6 +39,11 @@ execution (`GET /api/v1/worker/executions/{id}/context`).
   process. A `docker` driver runs each execution in a short-lived container started by the
   worker itself, which needs the Docker socket; that is root-equivalent and intended for
   single-user installations.
+- **Instances** (`ORBIT_WORKER_INSTANCES=true`, off by default): a long-lived worker with
+  the `process` driver keeps one harness instance per continuous runtime and runs that
+  runtime's executions on it as turns. Only the mock harness supports it, and there is no
+  lease between workers yet; see
+  [the runtime contract](runtime-contract.md#how-the-worker-owns-an-instance).
 
 ## Launcher and worker launches
 
@@ -72,7 +77,9 @@ archiving a launch is done through `POST /api/v1/worker-launches/{id}/{stop,arch
 
 When an agent has connector tools or tool policies apply, the worker starts a tool broker
 for the execution: an HTTP server on `127.0.0.1` with a random port and a random bearer
-token that exists only for that execution.
+token that exists only for that execution. A long-running instance is configured with a
+stable loopback endpoint instead, which forwards to the broker of the turn in progress and
+refuses calls between turns.
 
 - `GET /tools` and `POST /tools/call` serve brokered connector tools (GitHub, GitLab,
   Kubernetes). The broker only exposes capabilities that are in both the connector

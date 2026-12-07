@@ -46,6 +46,8 @@ pub struct WorkerState {
     pub shutdown: tokio_util::sync::CancellationToken,
     /// Backoff for the calls that move an execution's lifecycle.
     pub retry: crate::retry::RetryPolicy,
+    /// Long-running harness instances, when this worker hosts them (#88).
+    pub instances: Option<Arc<crate::instances::InstanceSupervisor>>,
 }
 
 pub type ActiveMap =
@@ -269,6 +271,10 @@ pub async fn shutdown(state: &WorkerState, grace: Duration) {
     while !active_ids(state).is_empty() && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    // Turns were interrupted above; now end the harness instances themselves.
+    if let Some(instances) = &state.instances {
+        instances.stop_all().await;
+    }
     let remaining = active_ids(state);
     if !remaining.is_empty() {
         tracing::warn!(
@@ -357,9 +363,51 @@ pub async fn run_execution(
     cancel: tokio_util::sync::CancellationToken,
 ) -> anyhow::Result<()> {
     let execution_id = context.execution.id;
+    // A continuous runtime's execution becomes a turn on a live instance when this worker
+    // hosts instances and the harness supports them. Everything else runs as before.
+    if let Some(route) = instance_route(&state, &context).await {
+        // The instance's directory outlives the execution: no cleanup here.
+        let workspace = route.workspace().to_path_buf();
+        return run_execution_inner(state, context, workspace, cancel, Some(route)).await;
+    }
     let workspace = state.workspace_root.join(execution_id.to_string());
-    let result = run_execution_inner(state, context, workspace.clone(), cancel).await;
+    let result = run_execution_inner(state, context, workspace.clone(), cancel, None).await;
     finish_execution_workspace(&workspace, execution_id, result).await
+}
+
+/// The instance this execution should run on, if any.
+async fn instance_route(
+    state: &WorkerState,
+    context: &crate::client::WorkerExecutionContext,
+) -> Option<crate::instances::InstanceRoute> {
+    let supervisor = state.instances.as_ref()?;
+    let runtime_id = crate::instances::runtime_of(&context.execution.input)?;
+    // A checkout expects an empty directory, and an instance keeps its workspace between
+    // turns. Until that is designed, an agent that checks out a repository runs on demand.
+    let checks_out = context.spec.connectors.iter().any(|binding| {
+        binding
+            .capabilities
+            .iter()
+            .any(|capability| capability == "repo.checkout")
+    });
+    if checks_out {
+        return None;
+    }
+    let kind = context
+        .execution
+        .harness_kind
+        .parse::<orbit_domain::HarnessKind>()
+        .ok()?;
+    let adapter = state.registry.require(kind).ok()?;
+    let descriptor = adapter.descriptor();
+    if descriptor.implementation_status != orbit_domain::ImplementationStatus::Available
+        || !descriptor
+            .capabilities
+            .supports_mode(orbit_domain::ExecutionMode::LongRunning)
+    {
+        return None;
+    }
+    supervisor.route(runtime_id).await
 }
 
 async fn finish_execution_workspace(
@@ -386,6 +434,7 @@ async fn run_execution_inner(
     context: crate::client::WorkerExecutionContext,
     workspace: std::path::PathBuf,
     cancel: tokio_util::sync::CancellationToken,
+    instance: Option<crate::instances::InstanceRoute>,
 ) -> anyhow::Result<()> {
     let execution = context.execution.clone();
     let execution_id = execution.id;
@@ -837,11 +886,17 @@ async fn run_execution_inner(
         if !harness_config.is_object() {
             harness_config = serde_json::json!({});
         }
+        // An instance is configured once, so it gets its stable router; the router
+        // forwards to this execution's broker for the duration of the turn.
+        let (url, token) = match &instance {
+            Some(route) => route.bridge(),
+            None => (handle.url.as_str(), handle.token.as_str()),
+        };
         harness_config["orbitMcp"] = serde_json::json!({
             "command": handle.mcp_command(),
             "environment": {
-                "ORBIT_BROKER_URL": handle.url,
-                "ORBIT_BROKER_TOKEN": handle.token,
+                "ORBIT_BROKER_URL": url,
+                "ORBIT_BROKER_TOKEN": token,
             }
         });
     }
@@ -910,14 +965,30 @@ async fn run_execution_inner(
 
     let timeout_seconds = request.resources.timeout_seconds;
     let started = std::time::Instant::now();
-    let mut outcome = drive_adapter(
-        adapter.execute(request),
-        &cancel,
-        &pause,
-        timeout_seconds,
-        CANCEL_BACKSTOP,
-    )
-    .await;
+    let run: std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<ExecutionOutcome, HarnessError>> + Send + '_>,
+    > = match (&instance, &state.instances) {
+        (Some(route), Some(supervisor)) => {
+            append_event(
+                &state,
+                &execution,
+                ExecutionEventKind::Status,
+                LogLevel::Info,
+                "running as a turn on the runtime's long-running harness instance",
+                serde_json::json!({ "runtimeId": route.runtime_id() }),
+            )
+            .await;
+            let target = broker
+                .as_ref()
+                .map(|handle| crate::instances::BrokerTarget {
+                    url: handle.url.clone(),
+                    token: handle.token.clone(),
+                });
+            Box::pin(supervisor.run_turn(route, adapter.clone(), request, target))
+        }
+        _ => Box::pin(adapter.execute(request)),
+    };
+    let mut outcome = drive_adapter(run, &cancel, &pause, timeout_seconds, CANCEL_BACKSTOP).await;
 
     // The run is over: stop polling for cancellation.
     let user_cancelled = watcher.user_cancelled();
@@ -1382,6 +1453,7 @@ mod tests {
                 base: Duration::from_millis(5),
                 max_delay: Duration::from_millis(20),
             },
+            instances: None,
         }
     }
 
@@ -1722,6 +1794,7 @@ mod cleanup_tests {
                 base: Duration::from_millis(5),
                 max_delay: Duration::from_millis(20),
             },
+            instances: None,
         };
 
         for index in 0..10 {
@@ -1931,6 +2004,7 @@ mod lifecycle_tests {
                 base: Duration::from_millis(5),
                 max_delay: Duration::from_millis(20),
             },
+            instances: None,
         };
         (api, state)
     }
@@ -2305,5 +2379,124 @@ mod lifecycle_tests {
         assert_eq!(completes[0]["status"], "failed");
         assert_eq!(completes[0]["error"]["details"]["code"], "worker_shutdown");
         assert!(state.active.lock().unwrap().is_empty());
+    }
+
+    fn runtime_context(runtime_id: Uuid, session: Option<&str>) -> WorkerExecutionContext {
+        let mut context = context_json("continue the work", "mock", plain_spec());
+        context["execution"]["input"]["payload"] = json!({ "runtimeId": runtime_id });
+        context["execution"]["input"]["provenance"] = json!({
+            "source": "runtime",
+            "subject": runtime_id,
+            "trusted": true,
+            "receivedAt": chrono::Utc::now()
+        });
+        context["execution"]["sessionRef"] = json!(session);
+        // Every iteration of a runtime runs the same agent version; only the execution
+        // id changes.
+        context["execution"]["agentId"] = json!(Uuid::from_u128(runtime_id.as_u128() ^ 1));
+        context["execution"]["agentVersionId"] = json!(Uuid::from_u128(runtime_id.as_u128() ^ 2));
+        serde_json::from_value(context).unwrap()
+    }
+
+    #[tokio::test]
+    async fn runtime_executions_run_as_turns_on_one_instance() {
+        let (api, mut state) = serve(Api::default()).await;
+        let supervisor = crate::instances::InstanceSupervisor::new(
+            crate::instances::InstanceSettings::default(),
+            &state.workspace_root,
+        );
+        state.instances = Some(supervisor.clone());
+        let runtime_id = Uuid::now_v7();
+
+        run_execution(
+            state.clone(),
+            runtime_context(runtime_id, None),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let first = api.completes();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0]["status"], "succeeded");
+        let session = first[0]["sessionRef"].as_str().map(str::to_string);
+        assert!(session.is_some(), "the first turn reports a session");
+        assert_eq!(supervisor.len(), 1);
+        let (instance_id, status) = supervisor.inspect(runtime_id).await.unwrap();
+        assert_eq!(status.turns_completed, 1);
+
+        // The control plane hands the session back on the next iteration; the same
+        // instance takes it.
+        run_execution(
+            state.clone(),
+            runtime_context(runtime_id, session.as_deref()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let completes = api.completes();
+        assert_eq!(completes.len(), 2);
+        assert_eq!(completes[1]["status"], "succeeded");
+        assert_eq!(completes[1]["sessionRef"], first[0]["sessionRef"]);
+        assert_eq!(supervisor.len(), 1);
+        // The same instance, not a replacement: a request built by the runner keeps its
+        // fingerprint from one execution to the next.
+        let (second_id, status) = supervisor.inspect(runtime_id).await.unwrap();
+        assert_eq!(second_id, instance_id);
+        assert_eq!(status.turns_completed, 2);
+        let turns = api
+            .events()
+            .iter()
+            .filter(|event| {
+                event["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("long-running harness instance"))
+            })
+            .count();
+        assert_eq!(turns, 2);
+
+        // The instance workspace outlives a turn; an on-demand run still gets its own.
+        let instance_dir = state
+            .workspace_root
+            .join("instances")
+            .join(runtime_id.to_string());
+        assert!(instance_dir.is_dir());
+        run_execution(
+            state.clone(),
+            context_for("hello", "mock", plain_spec()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(api.completes().len(), 3);
+        assert_eq!(supervisor.len(), 1);
+
+        shutdown(&state, Duration::from_millis(100)).await;
+        assert_eq!(supervisor.len(), 0);
+        assert!(!instance_dir.exists());
+    }
+
+    #[tokio::test]
+    async fn a_runtime_run_that_checks_out_a_repository_stays_on_demand() {
+        let (api, mut state) = serve(Api::default()).await;
+        let supervisor = crate::instances::InstanceSupervisor::new(
+            crate::instances::InstanceSettings::default(),
+            &state.workspace_root,
+        );
+        state.instances = Some(supervisor.clone());
+        let runtime_id = Uuid::now_v7();
+        let mut context = context_json("continue the work", "mock", checkout_spec());
+        context["execution"]["input"]["provenance"] = json!({
+            "source": "runtime",
+            "subject": runtime_id,
+            "trusted": true,
+            "receivedAt": chrono::Utc::now()
+        });
+        let context: WorkerExecutionContext = serde_json::from_value(context).unwrap();
+
+        run_execution(state, context, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(api.completes().len(), 1);
+        assert_eq!(supervisor.len(), 0);
     }
 }

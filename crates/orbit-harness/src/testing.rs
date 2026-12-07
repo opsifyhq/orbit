@@ -187,8 +187,13 @@ pub async fn assert_instances_fail_closed(adapter: Arc<dyn HarnessAdapter>) {
 
 /// Verify the [`orbit_contracts::HarnessInstance`] rules for an adapter that offers
 /// long-running mode. `slow_task` is a task the harness under test needs at least a
-/// second for; the checks for overlapping turns and cancellation run against it.
-pub async fn assert_instance_contract(adapter: Arc<dyn HarnessAdapter>, slow_task: &str) {
+/// second for with `harness_config`; the checks for overlapping turns and cancellation
+/// run against it.
+pub async fn assert_instance_contract(
+    adapter: Arc<dyn HarnessAdapter>,
+    harness_config: serde_json::Value,
+    slow_task: &str,
+) {
     use orbit_contracts::InstanceState;
 
     adapter
@@ -196,7 +201,8 @@ pub async fn assert_instance_contract(adapter: Arc<dyn HarnessAdapter>, slow_tas
         .require_mode(ExecutionMode::LongRunning)
         .expect("adapter must advertise long-running mode with instance support");
 
-    let request = instance_request(None);
+    let mut request = instance_request(None);
+    request.harness_config = harness_config.clone();
     let (instance_id, version) = (request.instance_id, request.agent_version_id);
     let instance: Arc<dyn orbit_contracts::HarnessInstance> = Arc::from(
         adapter
@@ -315,8 +321,10 @@ pub async fn assert_instance_contract(adapter: Arc<dyn HarnessAdapter>, slow_tas
 
     // A replacement instance continues the session where the harness can resume.
     if adapter.capabilities().supports_resume {
+        let mut request = instance_request(session.clone());
+        request.harness_config = harness_config;
         let replacement = adapter
-            .start_instance(instance_request(session.clone()))
+            .start_instance(request)
             .await
             .expect("replacement instance starts");
         assert_eq!(replacement.status().await.session_ref, session);

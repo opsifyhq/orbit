@@ -6,6 +6,7 @@ mod git;
 mod github;
 mod gitlab;
 mod harness_files;
+mod instances;
 mod liveness;
 mod mcp_broker;
 mod prompt;
@@ -151,6 +152,33 @@ async fn main() -> anyhow::Result<()> {
     let boot_id = uuid::Uuid::now_v7();
     let boot_started_at = chrono::Utc::now();
 
+    // Long-running instances live in this process, so only a long-lived worker that runs
+    // harnesses itself can host them: not a single-execution container, and not a worker
+    // that hands each execution to a container.
+    let single_execution = std::env::var("ORBIT_SINGLE_EXECUTION_ID").is_ok();
+    let instances = match instances::InstanceSettings::from_env() {
+        Some(_) if single_execution || execution_driver != "process" => {
+            tracing::warn!(
+                driver = %execution_driver,
+                single_execution,
+                "ORBIT_WORKER_INSTANCES is set but this worker cannot host instances; ignoring it"
+            );
+            None
+        }
+        Some(settings) => {
+            tracing::warn!(
+                ?settings,
+                "hosting long-running harness instances; there is no control-plane lease yet, \
+                 so run a single worker for continuous runtimes"
+            );
+            Some(instances::InstanceSupervisor::new(
+                settings,
+                std::path::Path::new(&config.workspace_root),
+            ))
+        }
+        None => None,
+    };
+
     let state = runner::WorkerState {
         worker_id: config.worker_id.clone(),
         boot_id,
@@ -169,6 +197,7 @@ async fn main() -> anyhow::Result<()> {
         active: Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new())),
         shutdown: tokio_util::sync::CancellationToken::new(),
         retry: retry::RetryPolicy::lifecycle(),
+        instances,
     };
 
     tracing::info!(
@@ -210,6 +239,9 @@ async fn main() -> anyhow::Result<()> {
 
     let semaphore = Arc::new(Semaphore::new(config.concurrency));
     let heartbeat = liveness::spawn(state.clone(), config.heartbeat_interval);
+    if let Some(instances) = &state.instances {
+        instances.spawn_reaper(state.shutdown.clone());
+    }
 
     // The signal only flips `state.shutdown`; it never drops the dispatch loop, so a claim
     // request already in flight finishes and its execution is tracked and reported.

@@ -33,8 +33,9 @@ pub trait HarnessAdapter: Send + Sync {
 ```
 
 The platform's continuous mode starts one execution after another (see `AgentRuntime` in
-the domain model). It does not use instances yet: no built-in adapter implements
-`start_instance`, and the worker has no code that owns one.
+the domain model). A worker can deliver those executions as turns to one long-running
+instance, but only when it is switched on and only for the mock harness today; see
+"Long-running instances".
 
 `execute` is a long-running future. Cancellation and timeouts are delivered through
 `ExecutionRequest::cancel: CancellationToken` and `ResourceLimits::timeout_seconds`;
@@ -72,9 +73,9 @@ Advertised per adapter and surfaced to the UI (`GET /api/v1/harnesses`):
 ## Long-running instances
 
 Contract for a harness process or session that stays alive between executions (#88).
-It is defined and tested, but not used by the platform yet: no built-in adapter offers
-it and the worker does not start instances. Every built-in adapter is tested to refuse
-`start_instance`.
+Only the mock adapter implements it. OpenCode and Pi are tested to refuse
+`start_instance` and keep running one harness per execution. The worker hosts instances
+only when `ORBIT_WORKER_INSTANCES=true`; see "How the worker owns an instance" below.
 
 `start_instance(InstanceRequest)` returns an owned `HarnessInstance`:
 
@@ -105,7 +106,7 @@ A harness reads the left column once, at start. A new agent version, a rotated c
 or changed grants therefore mean stopping the instance and starting another.
 
 The tool bridge is instance-scoped, while the broker's token, approvals and credential
-leases are execution-scoped today. The owner of an instance must attribute every tool call
+leases are execution-scoped. The owner of an instance must attribute every tool call
 to the turn in progress and refuse calls made while no turn is running.
 
 Rules. `orbit_harness::testing::assert_instance_contract` checks the ones marked ✓ for
@@ -129,6 +130,51 @@ for the in-memory test instance only).
 
 `InstanceState`: `starting`, `idle`, `busy`, `degraded`, `stopping`, `stopped`, `failed`.
 `idle` and `degraded` accept a turn; `stopped` and `failed` are terminal.
+
+### How the worker owns an instance
+
+Off by default. With `ORBIT_WORKER_INSTANCES=true`, a long-lived worker using the
+`process` driver keeps one instance per continuous runtime and runs each of that
+runtime's executions on it as a turn. Everything else runs on demand, as before:
+single-execution workers, the `docker` driver, a harness whose adapter is not `available`
+or does not offer `long_running`, an agent with `repo.checkout` (a checkout expects an
+empty workspace), and runs beyond `ORBIT_INSTANCE_MAX` instances.
+
+- **Which runs.** Only executions the runtime tick created: provenance `source: "runtime"`
+  with the runtime id as `subject`. The API sets provenance itself, so a caller cannot
+  steer a run onto an instance.
+- **Started inside a claimed execution.** The instance starts with the first turn, so its
+  model credential, events and broker belong to a real run. The control plane does not
+  know the instance exists; the execution is reported exactly as an on-demand one.
+- **Tool calls belong to a turn.** The harness is configured once with a loopback endpoint
+  and token that live as long as the instance. For each turn the worker starts the usual
+  execution-scoped broker and binds it to that endpoint; `GET /tools`, `POST /tools/call`
+  and `POST /policy` are forwarded to it, and between turns every call is refused (409).
+  Approvals, grants, policy and credential leases are therefore those of the turn's
+  execution.
+- **Replacement.** The worker stops the instance and starts another, resuming the session,
+  when anything fixed at start has changed (agent version, instructions, model, grants,
+  autonomy, harness settings, environment), when the instance is `stopped` or `failed`,
+  when a turn was abandoned on it, when the run expects another session, or when it is
+  older than `ORBIT_INSTANCE_MAX_LIFETIME_SECONDS`.
+- **Workspace.** `<workspace root>/instances/<runtime id>`, kept between turns and removed
+  with the instance.
+- **Stopping.** After `ORBIT_INSTANCE_IDLE_SECONDS` without a turn, and at worker
+  shutdown. Retry and backoff after a failed turn stay in the control plane's runtime
+  loop.
+
+Not done yet (#88):
+
+- No control-plane lease or fencing. Two workers that both enable instances can each hold
+  one for the same runtime, with separate workspaces. Enable it on one worker only.
+- A stopped or deleted runtime's instance stays until the idle timeout.
+- A rotated model credential reaches the instance only when it is replaced.
+- Instances are not visible in the API or UI, and there is no restart endpoint.
+- No real harness: OpenCode and Pi instance adapters are not implemented. The worker
+  starts a broker only for those two, so forwarding a turn's tool calls is tested on the
+  endpoint itself, not yet through a harness. What the runner writes into a workspace
+  before each run (skills, harness files) has not been reviewed for a workspace that
+  persists.
 
 ### What the pinned harnesses offer
 

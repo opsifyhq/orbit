@@ -1,7 +1,6 @@
-//! The long-running instance contract (`orbit_contracts::HarnessInstance`), checked with
-//! an in-memory instance. No built-in adapter offers long-running mode yet: each one is
-//! verified to refuse it, and the scripted instance below proves that the contract and its
-//! shared checker (`assert_instance_contract`) are implementable and consistent.
+//! The long-running instance contract (`orbit_contracts::HarnessInstance`). The mock
+//! adapter implements it; every other built-in adapter is verified to refuse. The scripted
+//! instance below also covers a harness that dies, which the mock cannot do.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,56 +15,57 @@ use orbit_domain::{
     ExecutionMode, ExecutionStatus, HarnessKind, ImplementationStatus, ValidationReport,
 };
 use orbit_harness::registry::HarnessRegistry;
-use orbit_harness::testing::{
-    assert_instance_contract, assert_instances_fail_closed, instance_request, turn_request,
-};
+use orbit_harness::testing::{assert_instance_contract, instance_request, turn_request};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+/// An adapter either implements instances and offers the mode, or refuses to start one.
+/// A planned descriptor may describe the mode it is meant to get; it still refuses.
 #[tokio::test]
-async fn built_in_adapters_refuse_to_start_an_instance() {
+async fn adapters_start_an_instance_only_when_they_implement_it() {
     let registry = HarnessRegistry::builtin();
     for kind in HarnessKind::ALL {
         let adapter = registry.require(kind).unwrap();
         let descriptor = adapter.descriptor();
-        // A planned descriptor may describe the long-running mode it is meant to get.
-        // An available one must not offer what it cannot do.
-        if descriptor.implementation_status == ImplementationStatus::Available {
-            assert!(
-                !descriptor
-                    .capabilities
-                    .supports_mode(ExecutionMode::LongRunning),
-                "{kind} is available and offers long-running mode without implementing it"
-            );
+        let offered = descriptor
+            .capabilities
+            .supports_mode(ExecutionMode::LongRunning);
+        let available = descriptor.implementation_status == ImplementationStatus::Available;
+        match adapter.start_instance(instance_request(None)).await {
+            Ok(instance) => {
+                assert!(
+                    offered && available,
+                    "{kind} starts an instance it does not offer"
+                );
+                instance.stop(Duration::from_millis(50)).await;
+            }
+            Err(error) => {
+                assert!(
+                    !(offered && available),
+                    "{kind} is available and offers long-running mode without implementing it"
+                );
+                assert_eq!(error.kind, orbit_contracts::HarnessErrorKind::Unsupported);
+            }
         }
-        // Whatever the descriptor says, nothing built in starts an instance today.
-        assert_instances_fail_closed(adapter).await;
     }
 }
 
-/// `supports_mode` reads the descriptor; it is not proof of an implementation.
 #[tokio::test]
-async fn a_planned_descriptor_can_offer_long_running_without_implementing_it() {
-    let registry = HarnessRegistry::builtin();
-    let planned = HarnessKind::ALL
-        .into_iter()
-        .map(|kind| registry.require(kind).unwrap())
-        .find(|adapter| {
-            adapter
-                .capabilities()
-                .supports_mode(ExecutionMode::LongRunning)
-        })
-        .expect("a planned harness describes long-running mode");
-    assert_ne!(
-        planned.descriptor().implementation_status,
-        ImplementationStatus::Available
-    );
-    assert_instances_fail_closed(planned).await;
+async fn mock_instance_satisfies_the_contract() {
+    let adapter = HarnessRegistry::builtin()
+        .require(HarnessKind::Mock)
+        .unwrap();
+    assert_instance_contract(adapter, serde_json::json!({ "slowMs": 1500 }), "slow task").await;
 }
 
 #[tokio::test]
 async fn scripted_instance_satisfies_the_contract() {
-    assert_instance_contract(Arc::new(ScriptedAdapter), "slow task").await;
+    assert_instance_contract(
+        Arc::new(ScriptedAdapter),
+        serde_json::json!({}),
+        "slow task",
+    )
+    .await;
 }
 
 #[tokio::test]

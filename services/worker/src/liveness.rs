@@ -115,6 +115,7 @@ mod tests {
                 base: Duration::from_millis(5),
                 max_delay: Duration::from_millis(5),
             },
+            instances: None,
         };
         (state, capture)
     }
