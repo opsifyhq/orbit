@@ -51,6 +51,7 @@ export type AgentTeam = Omit<components["schemas"]["AgentTeam"], "definition"> &
     harness?: string | null;
     connectionIds?: string[];
     envMappingIds?: string[];
+    triggers?: Array<{ type: "schedule"; cron: string; timezone?: string; task?: string }>;
     timeoutSeconds?: number | null;
     autonomy?: {
       mode?: "follow_primary" | "fixed";

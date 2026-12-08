@@ -59,6 +59,7 @@ The team `definition` (`TeamDefinition` in `crates/orbit-api/src/team_runs.rs`):
 |---|---|
 | `mode` | `pipeline` (default), `native` or `workflow` |
 | `workflow` | for `workflow` mode: `nodes` (id, name, agentId, instructions, outcomes, maxRuns, model, position) and `edges` (id, from, to, when, outcome); `steps` is then derived |
+| `triggers` | schedule-only team triggers (`cron`, optional `timezone` and `task`). Stored with the team definition and reconciled into the `triggers` table. |
 | `instructions` | team goal, configured system context for every step |
 | `steps` | ordered agents, each with an optional `model` override |
 | `skills` | skill slugs materialized for every step |

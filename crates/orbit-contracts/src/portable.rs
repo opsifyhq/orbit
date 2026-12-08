@@ -319,6 +319,9 @@ pub struct AgentTeamSpec {
     pub connections: Vec<String>,
     #[serde(default)]
     pub env_mappings: Vec<String>,
+    /// Schedule triggers stored with the team definition.
+    #[serde(default)]
+    pub triggers: Vec<orbit_domain::TriggerSpec>,
     #[serde(default)]
     pub timeout_seconds: Option<u64>,
     /// Optional explicit team autonomy policy.
