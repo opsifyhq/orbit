@@ -18,6 +18,7 @@ use crate::state::AppState;
 #[serde(rename_all = "camelCase")]
 pub struct TriggerListQuery {
     pub agent_id: Option<Uuid>,
+    pub team_id: Option<Uuid>,
     pub limit: Option<i64>,
     pub cursor: Option<String>,
 }
@@ -39,10 +40,25 @@ pub async fn list_triggers(
 ) -> Result<Json<Page<Trigger>>, ApiError> {
     auth.require(Permission::AgentsRead)?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
-    let triggers = state
-        .store
-        .list_triggers(auth.org_id, query.agent_id, Some(&access.store_access()))
-        .await?;
+    let triggers = match (query.agent_id, query.team_id) {
+        (Some(_), Some(_)) => {
+            return Err(ApiError::bad_request(
+                "choose either agentId or teamId, not both",
+            ))
+        }
+        (_, Some(team_id)) => {
+            state
+                .store
+                .list_team_triggers(auth.org_id, team_id, Some(&access.store_access()))
+                .await?
+        }
+        (agent_id, None) => {
+            state
+                .store
+                .list_triggers(auth.org_id, agent_id, Some(&access.store_access()))
+                .await?
+        }
+    };
     Ok(Json(Page::from_vec(triggers, &query.page(), 100)?))
 }
 
@@ -53,6 +69,29 @@ pub async fn create_trigger(
     crate::extract::ApiJson(body): crate::extract::ApiJson<CreateTriggerRequest>,
 ) -> Result<(StatusCode, Json<Trigger>), ApiError> {
     auth.require(Permission::TriggersWrite)?;
+    if body.agent_id.is_some() == body.team_id.is_some() {
+        return Err(ApiError::validation(vec![
+            orbit_domain::ValidationIssue::new(
+                "agentId",
+                "choose exactly one target: agentId or teamId",
+            ),
+        ]));
+    }
+    if body.team_id.is_some() {
+        if body.harness.is_some() {
+            return Err(ApiError::validation(vec![
+                orbit_domain::ValidationIssue::new(
+                    "harness",
+                    "worker and harness are chosen by the team, not the trigger",
+                ),
+            ]));
+        }
+        if body.kind != "schedule" {
+            return Err(ApiError::validation(vec![
+                orbit_domain::ValidationIssue::new("kind", "team triggers support only schedule"),
+            ]));
+        }
+    }
     if let Some(harness) = &body.harness {
         if harness.parse::<orbit_domain::HarnessKind>().is_err() {
             return Err(ApiError::validation(vec![
@@ -106,51 +145,102 @@ pub async fn create_trigger(
         return Err(ApiError::validation(issues));
     }
 
-    // A trigger makes its owner run the target agent, so creation needs use rights on the
-    // agent and on every connection/provider its current spec references. Without this an
-    // Operator could attach a trigger to a private agent and execute it via the scheduler.
-    let agent = state.store.get_agent(auth.org_id, body.agent_id).await?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
-    access.require_use(
-        "agent",
-        agent.owner_user_id,
-        agent.owner_team_id,
-        &agent.visibility,
-    )?;
-    // An archived agent cannot run, so a trigger on it could only fail (#438).
-    if agent.status == "archived" {
-        return Err(ApiError::conflict(
-            "the agent is archived; restore it before adding a trigger",
-        ));
-    }
-    let version = state.store.get_current_version(auth.org_id, &agent).await?;
-    let spec = crate::handlers::parse_spec(&version)?;
-    crate::preflight::require_spec_references_use(&state, auth.org_id, &access, &spec).await?;
-
-    let trigger = state
-        .store
-        .create_trigger(
+    let trigger = if let Some(team_id) = body.team_id {
+        // A team trigger makes its owner run the whole team, so creation needs use rights
+        // on the team and on every step agent it will execute.
+        let team = state.store.get_agent_team(auth.org_id, team_id).await?;
+        access.require_use(
+            "agent team",
+            team.owner_user_id,
+            team.owner_team_id,
+            &team.visibility,
+        )?;
+        let definition = crate::team_runs::parse_definition(&team)?;
+        let step_agent_ids: Vec<Uuid> = definition.steps.iter().map(|step| step.agent_id).collect();
+        crate::preflight::authorize_team_run(
+            &state,
             auth.org_id,
-            body.agent_id,
-            &body.kind,
-            body.harness.as_deref(),
-            body.config,
-            body.enabled.unwrap_or(true),
+            &access,
+            &team,
+            &step_agent_ids,
+            &crate::team_runs::team_connection_ids(&definition),
         )
         .await?;
-    state
-        .store
-        .assign_resource_owner(auth.org_id, "triggers", trigger.id, auth.user_id)
-        .await?;
-    audit::record(
-        &state,
-        &auth,
-        "trigger.created",
-        Some("trigger"),
-        Some(trigger.id),
-        serde_json::json!({ "agentId": body.agent_id, "kind": trigger.kind }),
-    )
-    .await;
+        let trigger = state
+            .store
+            .create_team_trigger(
+                auth.org_id,
+                team_id,
+                &body.kind,
+                body.config,
+                body.enabled.unwrap_or(true),
+            )
+            .await?;
+        state
+            .store
+            .assign_resource_owner(auth.org_id, "triggers", trigger.id, auth.user_id)
+            .await?;
+        audit::record(
+            &state,
+            &auth,
+            "trigger.created",
+            Some("trigger"),
+            Some(trigger.id),
+            serde_json::json!({ "teamId": team_id, "kind": trigger.kind }),
+        )
+        .await;
+        trigger
+    } else {
+        let agent_id = body
+            .agent_id
+            .ok_or_else(|| ApiError::bad_request("agentId or teamId is required"))?;
+        // A trigger makes its owner run the target agent, so creation needs use rights on
+        // the agent and on every connection/provider its current spec references. Without
+        // this an Operator could attach a trigger to a private agent and execute it via
+        // the scheduler.
+        let agent = state.store.get_agent(auth.org_id, agent_id).await?;
+        access.require_use(
+            "agent",
+            agent.owner_user_id,
+            agent.owner_team_id,
+            &agent.visibility,
+        )?;
+        // An archived agent cannot run, so a trigger on it could only fail (#438).
+        if agent.status == "archived" {
+            return Err(ApiError::conflict(
+                "the agent is archived; restore it before adding a trigger",
+            ));
+        }
+        let version = state.store.get_current_version(auth.org_id, &agent).await?;
+        let spec = crate::handlers::parse_spec(&version)?;
+        crate::preflight::require_spec_references_use(&state, auth.org_id, &access, &spec).await?;
+        let trigger = state
+            .store
+            .create_trigger(
+                auth.org_id,
+                agent_id,
+                &body.kind,
+                body.harness.as_deref(),
+                body.config,
+                body.enabled.unwrap_or(true),
+            )
+            .await?;
+        state
+            .store
+            .assign_resource_owner(auth.org_id, "triggers", trigger.id, auth.user_id)
+            .await?;
+        audit::record(
+            &state,
+            &auth,
+            "trigger.created",
+            Some("trigger"),
+            Some(trigger.id),
+            serde_json::json!({ "agentId": agent_id, "kind": trigger.kind }),
+        )
+        .await;
+        trigger
+    };
     Ok((StatusCode::CREATED, Json(trigger)))
 }
 

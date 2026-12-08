@@ -8,7 +8,8 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use orbit_domain::{
-    HarnessKind, TeamAutonomy, TeamAutonomyMode, ValidationIssue, WorkflowDefinition, WORKFLOW_MODE,
+    HarnessKind, TeamAutonomy, TeamAutonomyMode, TriggerSpec, ValidationIssue, WorkflowDefinition,
+    WORKFLOW_MODE,
 };
 use orbit_security::{AuthContext, Permission};
 use orbit_store::{AgentTeam, TeamRun};
@@ -85,6 +86,9 @@ pub struct CreateTeamRequest {
     pub connection_ids: Vec<Uuid>,
     #[serde(default)]
     pub env_mapping_ids: Vec<Uuid>,
+    /// Schedule triggers for automatic team runs. Team triggers are schedule-only.
+    #[serde(default)]
+    pub triggers: Vec<TriggerSpec>,
     /// Per-step wall-clock timeout; defaults to 1 hour for team runs.
     #[serde(default)]
     pub timeout_seconds: Option<u64>,
@@ -548,6 +552,35 @@ async fn validate_team_request(
         }
     }
     let mut issues = Vec::new();
+    if body.triggers.len() > 20 {
+        issues.push(ValidationIssue::new(
+            "triggers",
+            "at most 20 triggers per team",
+        ));
+    }
+    for (index, trigger) in body.triggers.iter().enumerate() {
+        match trigger {
+            TriggerSpec::Schedule { cron, timezone, .. } => {
+                if cron.parse::<croner::Cron>().is_err() {
+                    issues.push(ValidationIssue::new(
+                        format!("triggers[{index}].cron"),
+                        "invalid cron expression (standard 5-field cron)",
+                    ));
+                }
+                if let Err(error) = orbit_domain::parse_timezone(timezone.as_deref()) {
+                    issues.push(ValidationIssue::new(
+                        format!("triggers[{index}].timezone"),
+                        error.to_string(),
+                    ));
+                }
+            }
+            TriggerSpec::Manual => {}
+            _ => issues.push(ValidationIssue::new(
+                format!("triggers[{index}]"),
+                "team triggers support only schedule",
+            )),
+        }
+    }
     if let Some(source) = &body.work_source {
         issues.extend(validate_work_source(source));
     }
@@ -680,6 +713,7 @@ async fn validate_team_request(
         "harness": body.harness,
         "connectionIds": body.connection_ids,
         "envMappingIds": body.env_mapping_ids,
+        "triggers": body.triggers,
         "timeoutSeconds": body.timeout_seconds,
         "autonomy": autonomy,
         "steps": body.steps.iter().map(|step| serde_json::json!({
@@ -707,6 +741,7 @@ pub async fn create_team(
         elevations,
         autonomy,
     } = validate_team_request(&state, &auth, &mut body).await?;
+    let triggers = body.triggers.clone();
     let team = state
         .store
         .create_agent_team(
@@ -720,6 +755,18 @@ pub async fn create_team(
     state
         .store
         .assign_resource_owner(auth.org_id, "agent_teams", team.id, auth.user_id)
+        .await?;
+    let team = state.store.get_agent_team(auth.org_id, team.id).await?;
+    state
+        .store
+        .sync_team_triggers(
+            auth.org_id,
+            team.id,
+            &triggers,
+            team.owner_user_id,
+            team.owner_team_id,
+            &team.visibility,
+        )
         .await?;
     audit_team_autonomy_elevations(&state, &auth, team.id, &elevations, autonomy.as_ref()).await;
     crate::audit::record(
@@ -776,6 +823,7 @@ pub(crate) async fn replace_team(
         elevations,
         autonomy,
     } = validate_team_request(state, auth, &mut body).await?;
+    let triggers = body.triggers.clone();
     let team = state
         .store
         .update_agent_team(
@@ -785,6 +833,17 @@ pub(crate) async fn replace_team(
             body.description.trim(),
             &definition,
             expected_updated_at,
+        )
+        .await?;
+    state
+        .store
+        .sync_team_triggers(
+            auth.org_id,
+            team.id,
+            &triggers,
+            team.owner_user_id,
+            team.owner_team_id,
+            &team.visibility,
         )
         .await?;
     audit_team_autonomy_elevations(state, auth, team.id, &elevations, autonomy.as_ref()).await;

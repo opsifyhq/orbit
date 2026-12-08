@@ -228,7 +228,9 @@ pub struct Trigger {
     pub owner_team_id: Option<Uuid>,
     #[sqlx(default)]
     pub visibility: String,
-    pub agent_id: Uuid,
+    pub agent_id: Option<Uuid>,
+    #[sqlx(default)]
+    pub agent_team_id: Option<Uuid>,
     pub kind: String,
     #[sqlx(default)]
     pub harness_kind: Option<String>,

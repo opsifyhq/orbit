@@ -441,11 +441,14 @@ pub async fn fire_trigger(state: &AppState, trigger: Trigger) -> anyhow::Result<
 }
 
 async fn fire_trigger_inner(state: &AppState, trigger: Trigger) -> anyhow::Result<()> {
+    if let Some(team_id) = trigger.agent_team_id {
+        return fire_team_trigger(state, trigger, team_id).await;
+    }
+    let agent_id = trigger
+        .agent_id
+        .ok_or_else(|| anyhow::anyhow!("trigger has no target"))?;
     // `claim_due_triggers` already stored the next occurrence atomically with the claim.
-    let agent = state
-        .store
-        .get_agent(trigger.org_id, trigger.agent_id)
-        .await?;
+    let agent = state.store.get_agent(trigger.org_id, agent_id).await?;
     if AgentStatus::parse(&agent.status) != Some(AgentStatus::Active) {
         tracing::debug!(agent_id = %agent.id, "scheduled trigger skipped: agent is not active");
         return Ok(());
@@ -620,6 +623,112 @@ async fn fire_trigger_inner(state: &AppState, trigger: Trigger) -> anyhow::Resul
         agent_id = %agent.id,
         status = ExecutionStatus::Queued.as_str(),
         "scheduled execution queued"
+    );
+    Ok(())
+}
+
+/// Fire a schedule trigger that targets a team. The team owner (or the trigger's owner)
+/// is the identity for access and background launches; a team with a live run skips the
+/// tick instead of stacking overlapping runs.
+async fn fire_team_trigger(
+    state: &AppState,
+    trigger: Trigger,
+    team_id: Uuid,
+) -> anyhow::Result<()> {
+    let team = state.store.get_agent_team(trigger.org_id, team_id).await?;
+    if state
+        .store
+        .has_running_team_run(trigger.org_id, team_id)
+        .await?
+    {
+        tracing::info!(team_id = %team_id, "scheduled team trigger skipped: a run is active");
+        return Ok(());
+    }
+    let owners = [trigger.owner_user_id, team.owner_user_id, team.created_by];
+    let Some(access) = crate::preflight::background_access(state, trigger.org_id, &owners).await?
+    else {
+        anyhow::bail!("scheduled team trigger has no active owner identity");
+    };
+    let definition = crate::team_runs::parse_definition(&team)?;
+    let step_agent_ids: Vec<Uuid> = definition.steps.iter().map(|step| step.agent_id).collect();
+    crate::preflight::authorize_team_run(
+        state,
+        trigger.org_id,
+        &access,
+        &team,
+        &step_agent_ids,
+        &crate::team_runs::team_connection_ids(&definition),
+    )
+    .await?;
+
+    let fired_at = trigger.last_fired_at.unwrap_or_else(Utc::now);
+    let configured_task = trigger
+        .config
+        .get("task")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|task| !task.is_empty());
+    let task = configured_task.map(str::to_string).unwrap_or_else(|| {
+        if definition.instructions.trim().is_empty() {
+            format!(
+                "Scheduled run for team '{}'. Perform your configured task.",
+                team.name
+            )
+        } else {
+            definition.instructions.clone()
+        }
+    });
+    let instructions = if configured_task.is_some() {
+        definition.instructions.clone()
+    } else {
+        String::new()
+    };
+    let input = serde_json::json!({
+        "task": task,
+        "instructions": instructions,
+        "payload": { "triggerId": trigger.id, "firedAt": fired_at },
+        "definition": definition.clone(),
+        "autoApprove": false,
+    });
+    let idempotency_key = format!("trigger:{}:{}", trigger.id, fired_at.timestamp_millis());
+    let run = state
+        .store
+        .create_team_run_with_key(
+            trigger.org_id,
+            team_id,
+            &input,
+            owners[0].or(owners[1]).or(owners[2]),
+            Some(&idempotency_key),
+        )
+        .await?;
+
+    let started = async {
+        let first = crate::team_runs::start_first_steps(state, &run, &definition).await?;
+        for step in &first.started {
+            crate::team_runs::auto_launch_step(state, &run, &definition, step, None).await?;
+        }
+        Ok::<_, crate::error::ApiError>(first)
+    }
+    .await;
+    if let Err(error) = started {
+        if let Ok(cancelled) = state
+            .store
+            .request_team_run_cancel(run.org_id, run.id)
+            .await
+        {
+            crate::team_runs::announce_cancel(state, run.org_id, &cancelled).await;
+        }
+        let _ = state
+            .store
+            .update_team_run(run.id, "failed", None, Some(&error.message))
+            .await;
+        return Err(error.into());
+    }
+    tracing::info!(
+        team_id = %team_id,
+        team_run_id = %run.id,
+        trigger_id = %trigger.id,
+        "scheduled team run started"
     );
     Ok(())
 }

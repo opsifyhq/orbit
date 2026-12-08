@@ -7388,6 +7388,18 @@
             }
           },
           {
+            "name": "teamId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
@@ -11022,6 +11034,13 @@
             "description": "Per-step wall-clock timeout; defaults to 1 hour for team runs.",
             "minimum": 0
           },
+          "triggers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TriggerSpec"
+            },
+            "description": "Schedule triggers for automatic team runs. Team triggers are schedule-only."
+          },
           "workSource": {
             "oneOf": [
               {
@@ -11085,12 +11104,14 @@
       "CreateTriggerRequest": {
         "type": "object",
         "required": [
-          "agentId",
           "kind"
         ],
         "properties": {
           "agentId": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "uuid"
           },
           "config": {},
@@ -11109,6 +11130,14 @@
           },
           "kind": {
             "type": "string"
+          },
+          "teamId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "A team trigger when set. Exactly one of agentId/teamId is required."
           }
         }
       },
@@ -14852,7 +14881,6 @@
                 "id",
                 "orgId",
                 "visibility",
-                "agentId",
                 "kind",
                 "enabled",
                 "config",
@@ -14861,7 +14889,17 @@
               ],
               "properties": {
                 "agentId": {
-                  "type": "string",
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
+                },
+                "agentTeamId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
                   "format": "uuid"
                 },
                 "config": {},
@@ -17115,7 +17153,6 @@
           "id",
           "orgId",
           "visibility",
-          "agentId",
           "kind",
           "enabled",
           "config",
@@ -17124,7 +17161,17 @@
         ],
         "properties": {
           "agentId": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "agentTeamId": {
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "uuid"
           },
           "config": {},

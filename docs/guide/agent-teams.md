@@ -28,6 +28,19 @@ An Agent Team coordinates several agents for one outcome. Teams have three modes
 for Pi and other harnesses. The API and Team Studio both refuse a native team whose
 primary agent is not OpenCode.
 
+## Scheduled runs
+
+A team can have **schedule** triggers, like an agent. Choose the team's **Triggers**
+section, add a schedule (cron plus optional timezone) and optionally a task. When it
+fires, ORBIT starts a normal team run with that task or the team's configured goal.
+
+- A team with a live run skips that tick instead of stacking overlapping runs.
+- The scheduler evaluates the team owner's current access to the team, its step agents,
+  connections and providers before starting the run.
+- Team triggers are schedule-only today. Webhook and event delivery is a separate slice.
+- Trigger rows are managed with the team definition: removing a schedule and saving the
+  team removes it.
+
 ## Workflows
 
 A workflow is a team whose agents are arranged as a graph instead of a line. Choose

@@ -845,3 +845,17 @@ impl Store {
         .await?)
     }
 }
+
+impl Store {
+    /// Whether this team already has a live run. Scheduled team triggers skip a tick
+    /// instead of stacking overlapping runs.
+    pub async fn has_running_team_run(&self, org_id: Uuid, team_id: Uuid) -> StoreResult<bool> {
+        Ok(sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM team_runs WHERE org_id = $1 AND team_id = $2 AND status = 'running')",
+        )
+        .bind(org_id)
+        .bind(team_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+}

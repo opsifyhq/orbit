@@ -316,6 +316,13 @@ export default function AgentTeamPage() {
                       { label: "Harness", value: definition.harness ? brandName(definition.harness) : "Each agent's own" },
                       { label: "Team model", value: teamModel ?? "Each agent's own", mono: Boolean(teamModel) },
                       { label: "Timeout", value: definition.timeoutSeconds ? `${definition.timeoutSeconds} s per step` : "Each agent's limit" },
+                      {
+                        label: "Schedules",
+                        value:
+                          definition.triggers?.length
+                            ? `${definition.triggers.length} ${definition.triggers.length === 1 ? "schedule" : "schedules"}`
+                            : "Manual only",
+                      },
                     ]}
                   />
                 </CardContent>

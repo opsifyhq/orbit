@@ -3,7 +3,7 @@
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { ArrowDown, ArrowUp, ChevronLeft, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronLeft, Plus, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -11,6 +11,7 @@ import {
   type ResourceAccessHandle,
   type ResourceSubmit,
 } from "@/components/resource-access-fields";
+import { ScheduleEditor } from "@/components/schedule-editor";
 import { SkillPicker } from "@/components/skill-picker";
 import {
   SectionCard,
@@ -19,6 +20,7 @@ import {
   sectionNeighbours,
   type NavSection,
 } from "@/components/ui/section-nav";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
@@ -31,6 +33,7 @@ import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { AUTONOMY_LEVELS } from "@orbit/contracts";
 import { brandName } from "@/lib/presentation";
+import { browserTimeZone } from "@/lib/schedule";
 import {
   useAllAgents,
   useConnections,
@@ -39,7 +42,7 @@ import {
   useSkills,
   useWorkerProfiles,
 } from "@/lib/queries";
-import type { TeamAutonomy, TeamInput, TeamModel, TeamStepInput } from "@/lib/teams";
+import type { TeamAutonomy, TeamInput, TeamModel, TeamStepInput, TeamTrigger } from "@/lib/teams";
 import { autonomyDraft, teamAutonomyInput, type TeamApprovalChoice } from "@/lib/team-autonomy";
 import type { AgentTeam, TeamRepository, WorkSource } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -56,19 +59,20 @@ import {
 import { MODE_HINT, MODE_LABEL, StepNumber, modelLabel, type TeamMode } from "./team-parts";
 import { WorkflowEditor } from "./workflow/workflow-editor";
 
-type SectionId = "goal" | "agents" | "workspace" | "skills" | "access" | "runtime" | "sharing";
+type SectionId = "goal" | "agents" | "workspace" | "triggers" | "skills" | "access" | "runtime" | "sharing";
 
 const SECTION_TITLES: Record<SectionId, string> = {
   goal: "Goal",
   agents: "Agents",
   workspace: "Repository and work",
+  triggers: "Triggers",
   skills: "Skills",
   access: "Connections and environment",
   runtime: "Worker and limits",
   sharing: "Access control",
 };
 
-const SECTION_ORDER: SectionId[] = ["goal", "agents", "workspace", "skills", "access", "runtime", "sharing"];
+const SECTION_ORDER: SectionId[] = ["goal", "agents", "workspace", "triggers", "skills", "access", "runtime", "sharing"];
 
 const isSectionId = (value: string): value is SectionId => (SECTION_ORDER as string[]).includes(value);
 
@@ -90,6 +94,7 @@ interface Draft {
   branch: string;
   repositories: TeamRepository[];
   workSource: WorkSource | null;
+  triggers: TeamTrigger[];
   skills: string[];
   connectionIds: string[];
   envMappingIds: string[];
@@ -118,6 +123,9 @@ function draftFrom(team?: AgentTeam): Draft {
     branch: definition?.branch ?? "",
     repositories: definition?.repositories ?? [],
     workSource: definition?.workSource ?? null,
+    triggers: (definition?.triggers ?? []).filter(
+      (trigger): trigger is TeamTrigger => trigger.type === "schedule",
+    ),
     skills: definition?.skills ?? [],
     connectionIds: definition?.connectionIds ?? [],
     envMappingIds: definition?.envMappingIds ?? [],
@@ -151,6 +159,7 @@ function toInput(draft: Draft): TeamInput {
     repository: draft.repository.trim() || null,
     branch: draft.branch.trim() || null,
     workSource: draft.workSource,
+    triggers: draft.triggers,
     repositories: draft.repositories,
     workerProfileId: draft.workerProfileId || null,
     autoLaunch: draft.autoLaunch,
@@ -405,6 +414,11 @@ export function TeamForm({
         : draft.timeout
           ? `Timeout ${draft.timeout} s`
           : "Defaults",
+    },
+    triggers: {
+      value: draft.triggers.length
+        ? `${plural(draft.triggers.length, "schedule")}`
+        : "Manual only",
     },
     sharing: { value: team ? "Who can see and use it" : "After the first save" },
   };
@@ -945,6 +959,90 @@ export function TeamForm({
                 </div>
               ) : null}
             </Disclosure>
+          </FormSection>
+
+          <FormSection
+            id="triggers"
+            active={active}
+            go={go}
+            description="When this team runs by itself. Scheduled runs start a normal team run."
+          >
+            {sectionIssues("triggers")}
+            {draft.triggers.length === 0 ? (
+              <p className="text-[13px] text-muted-foreground">
+                No schedules. The team only runs when someone starts it.
+              </p>
+            ) : null}
+            {draft.triggers.map((trigger, index) => (
+              <div key={index} className="space-y-3 rounded-lg border p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <Badge variant="secondary">Schedule</Badge>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={`Remove schedule ${index + 1}`}
+                    onClick={() =>
+                      set("triggers", draft.triggers.filter((_, item) => item !== index))
+                    }
+                  >
+                    <Trash2 />
+                  </Button>
+                </div>
+                <ScheduleEditor
+                  id={`team-trigger-${index}`}
+                  value={{ cron: trigger.cron, timezone: trigger.timezone }}
+                  onChange={(next) =>
+                    set(
+                      "triggers",
+                      draft.triggers.map((item, position) =>
+                        position === index
+                          ? { ...item, cron: next.cron, timezone: next.timezone || undefined }
+                          : item,
+                      ),
+                    )
+                  }
+                />
+                <Field
+                  label="Task"
+                  optional
+                  htmlFor={`team-trigger-task-${index}`}
+                  hint="What the team is asked to do each time this schedule fires. Leave empty for the team goal."
+                >
+                  <Textarea
+                    id={`team-trigger-task-${index}`}
+                    className="min-h-[72px]"
+                    value={trigger.task ?? ""}
+                    onChange={(event) =>
+                      set(
+                        "triggers",
+                        draft.triggers.map((item, position) =>
+                          position === index
+                            ? { ...item, task: event.target.value || undefined }
+                            : item,
+                        ),
+                      )
+                    }
+                    placeholder="Review the open pull requests and report what needs attention."
+                  />
+                </Field>
+              </div>
+            ))}
+            <div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  set("triggers", [
+                    ...draft.triggers,
+                    { type: "schedule", cron: "0 9 * * 1-5", timezone: browserTimeZone() },
+                  ])
+                }
+              >
+                <Plus /> Schedule
+              </Button>
+            </div>
           </FormSection>
 
           <FormSection id="skills" active={active} go={go} description="Skills every agent in the team can use, on top of its own.">

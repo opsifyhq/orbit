@@ -778,6 +778,7 @@ async fn translate(
                 harness: spec.harness,
                 connection_ids,
                 env_mapping_ids,
+                triggers: spec.triggers,
                 timeout_seconds: spec.timeout_seconds,
                 autonomy,
                 steps,
@@ -824,7 +825,8 @@ async fn translate(
                 other => found.issue("spec.kind", format!("unknown trigger kind '{other}'")),
             }
             Some(Translated::Trigger(CreateTriggerRequest {
-                agent_id,
+                agent_id: Some(agent_id),
+                team_id: None,
                 kind: spec.kind,
                 harness: spec.harness,
                 config,
@@ -1008,18 +1010,15 @@ async fn existing_id(
             }
         }
         Translated::Trigger(request) => {
-            if request.agent_id.is_nil() {
-                None
-            } else {
-                store
-                    .list_triggers(org_id, Some(request.agent_id), None)
-                    .await?
-                    .into_iter()
-                    .find(|trigger| {
-                        trigger.kind == request.kind && trigger.config == request.config
-                    })
-                    .map(|trigger| trigger.id)
-            }
+            let Some(agent_id) = request.agent_id.filter(|id| !id.is_nil()) else {
+                return Ok(None);
+            };
+            store
+                .list_triggers(org_id, Some(agent_id), None)
+                .await?
+                .into_iter()
+                .find(|trigger| trigger.kind == request.kind && trigger.config == request.config)
+                .map(|trigger| trigger.id)
         }
     })
 }

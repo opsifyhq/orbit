@@ -3608,6 +3608,126 @@ async fn trigger_creation_requires_use_on_the_target_agent() {
 }
 
 #[tokio::test]
+async fn team_schedule_trigger_is_created_and_listed_by_team() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/triggers",
+            "test-token",
+            json!({
+                "teamId": team_id,
+                "kind": "schedule",
+                "config": { "cron": "0 9 * * 1-5", "task": "Daily review" }
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert!(body["agentId"].is_null(), "{body}");
+    assert_eq!(body["agentTeamId"], team_id.to_string());
+    assert_eq!(body["config"]["task"], "Daily review");
+    let trigger_id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+
+    let (status, listed) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/triggers?teamId={team_id}"), "test-token"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["items"][0]["agentTeamId"], team_id.to_string());
+
+    // The scheduler starts a normal team run from a due team trigger.
+    sqlx::query("UPDATE triggers SET next_run_at = now() - interval '1 minute' WHERE id = $1")
+        .bind(trigger_id)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    let trigger = app.store.get_trigger(app.org_id, trigger_id).await.unwrap();
+    orbit_api::background::fire_trigger(&app.state, trigger)
+        .await
+        .unwrap();
+    let (runs, _, _) = app
+        .store
+        .list_team_runs(app.org_id, None, Some(team_id), None, None, 10, None)
+        .await
+        .unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(
+        runs[0].input["payload"]["triggerId"],
+        trigger_id.to_string()
+    );
+
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/triggers",
+            "test-token",
+            json!({ "teamId": team_id, "kind": "webhook" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+}
+
+#[tokio::test]
+async fn team_definition_saves_and_syncs_schedule_triggers() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/agent-teams",
+            "test-token",
+            json!({
+                "name": "Scheduled team",
+                "mode": "pipeline",
+                "instructions": "do the work",
+                "steps": [{ "agentId": app.agent_id }],
+                "triggers": [{ "type": "schedule", "cron": "0 9 * * 1-5", "task": "Daily review" }]
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let team_id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    let (status, listed) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/triggers?teamId={team_id}"), "test-token"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["items"][0]["config"]["task"], "Daily review");
+
+    // Saving without the trigger removes the managed schedule.
+    let (status, body) = send(
+        &app.router,
+        auth_json(
+            "PATCH",
+            &format!("/api/v1/agent-teams/{team_id}"),
+            "test-token",
+            json!({ "triggers": [] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, listed) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/triggers?teamId={team_id}"), "test-token"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert!(listed["items"].as_array().unwrap().is_empty(), "{listed}");
+}
+
+#[tokio::test]
 async fn team_queue_requires_team_view_and_use() {
     let Some(app) = test_app(false).await else {
         return;

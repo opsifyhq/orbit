@@ -2636,6 +2636,8 @@ export interface components {
              * @description Per-step wall-clock timeout; defaults to 1 hour for team runs.
              */
             timeoutSeconds?: number | null;
+            /** @description Schedule triggers for automatic team runs. Team triggers are schedule-only. */
+            triggers?: components["schemas"]["TriggerSpec"][];
             workSource?: components["schemas"]["WorkSourceDefinition"] | null;
             /**
              * Format: uuid
@@ -2660,12 +2662,17 @@ export interface components {
         };
         CreateTriggerRequest: {
             /** Format: uuid */
-            agentId: string;
+            agentId?: string | null;
             config?: unknown;
             enabled?: boolean | null;
             /** @description Optional harness for executions fired by this trigger. */
             harness?: string | null;
             kind: string;
+            /**
+             * Format: uuid
+             * @description A team trigger when set. Exactly one of agentId/teamId is required.
+             */
+            teamId?: string | null;
         };
         CreateWorkerProfileRequest: {
             agentIds?: string[];
@@ -3978,7 +3985,9 @@ export interface components {
             /** @description Items on this page, in the endpoint's documented order. */
             items: {
                 /** Format: uuid */
-                agentId: string;
+                agentId?: string | null;
+                /** Format: uuid */
+                agentTeamId?: string | null;
                 config: unknown;
                 /** Format: date-time */
                 createdAt: string;
@@ -4770,7 +4779,9 @@ export interface components {
         };
         Trigger: {
             /** Format: uuid */
-            agentId: string;
+            agentId?: string | null;
+            /** Format: uuid */
+            agentTeamId?: string | null;
             config: unknown;
             /** Format: date-time */
             createdAt: string;
@@ -9111,6 +9122,7 @@ export interface operations {
         parameters: {
             query?: {
                 agentId?: string | null;
+                teamId?: string | null;
                 limit?: number | null;
                 cursor?: string | null;
             };
