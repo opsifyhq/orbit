@@ -194,6 +194,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/harnesses", get(handlers::catalog::list_harnesses))
         .route("/api/v1/workers", get(handlers::catalog::list_workers))
         .route(
+            "/api/v1/worker-tools",
+            get(handlers::catalog::list_worker_tools),
+        )
+        .route(
             "/api/v1/skills",
             get(handlers::skills::list_skills).post(handlers::skills::create_skill),
         )

@@ -188,3 +188,5 @@ sections:
         title: 0015 Team workflows
       - path: decisions/0016-chrono-dependencies.md
         title: 0016 chrono dependencies
+      - path: decisions/0018-worker-tool-palette.md
+        title: 0018 Worker tool palette

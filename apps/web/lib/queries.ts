@@ -7,6 +7,7 @@ import { apiErrorFromBody, handleUnauthorized, isNoAccessError, isSessionError, 
 import { listEnvMappings, workerProfileEnvMappings } from "./env-mappings";
 import { listOutputs } from "./outputs";
 import { queryKeys } from "./query-keys";
+import type { CatalogTool } from "./worker-tools";
 import type {
   AgentDetail,
   AgentPage,
@@ -385,6 +386,15 @@ export function useDefaultHarness() {
     retry: false,
   });
   return { defaultHarness: query.data?.defaultHarness ?? null, known: query.isSuccess };
+}
+
+/** The tools a worker profile can add, with what this installation allows. */
+export function useWorkerToolCatalog() {
+  return useQuery<CatalogTool[]>({
+    queryKey: queryKeys.workerTools,
+    queryFn: async () => (unwrap(await api.GET("/api/v1/worker-tools"))).items as CatalogTool[],
+    staleTime: 5 * 60_000,
+  });
 }
 
 export function useHarnesses() {

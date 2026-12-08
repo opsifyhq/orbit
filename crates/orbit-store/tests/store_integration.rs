@@ -59,6 +59,7 @@ fn definition(name: &str) -> AgentDefinition {
             },
             connectors: vec![],
             skills: vec![],
+            required_tools: vec![],
             triggers: vec![TriggerSpec::Schedule {
                 cron: "*/15 * * * *".into(),
                 timezone: None,
@@ -5781,6 +5782,7 @@ async fn claims_require_the_workers_advertised_connectors() {
                 None,
                 &legacy,
                 Some("0.30.2"),
+                &[],
             )
             .await
             .unwrap()
@@ -5800,12 +5802,206 @@ async fn claims_require_the_workers_advertised_connectors() {
             None,
             &capable,
             Some("0.34.0"),
+            &[],
         )
         .await
         .unwrap()
         .expect("exchange-capable worker should claim");
     assert_eq!(claimed.id, execution.id);
     assert_eq!(claimed.worker_version.as_deref(), Some("0.34.0"));
+}
+
+#[tokio::test]
+async fn claims_require_every_tool_the_execution_needs() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let mut definition = definition("Cluster Agent");
+    definition.spec.required_tools = vec!["kubectl".into(), "helm".into()];
+    definition.spec.triggers.clear();
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition)
+        .await
+        .unwrap();
+    let execution = store
+        .create_execution(NewExecution {
+            org_id: org,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: HarnessKind::Mock,
+            trigger_source: TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: serde_json::json!({
+                "task": "x", "payload": {},
+                "provenance": { "source": "test", "trusted": true, "receivedAt": chrono::Utc::now() }
+            }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 30,
+            requested_by: Some(user),
+            idempotency_key: Some("tools-claim"),
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(execution.required_tools, vec!["helm", "kubectl"]);
+
+    let connectors: Vec<String> = orbit_contracts::BROKER_CONNECTORS
+        .iter()
+        .map(|connector| (*connector).to_string())
+        .collect();
+    for (worker, tools) in [
+        ("no-tools", vec![]),
+        (
+            "kubectl-only",
+            vec!["kubectl".to_string(), "jq".to_string()],
+        ),
+    ] {
+        assert!(
+            store
+                .claim_next_queued_with_capabilities(
+                    org,
+                    worker,
+                    &["mock".into()],
+                    "local",
+                    &[],
+                    None,
+                    None,
+                    &connectors,
+                    Some("0.38.0"),
+                    &tools,
+                )
+                .await
+                .unwrap()
+                .is_none(),
+            "{worker} must not claim a run that needs helm and kubectl"
+        );
+    }
+    // The legacy claim (no capability report) never takes a run that needs tools.
+    assert!(store
+        .claim_next_queued(org, "legacy", &["mock".into()], "local", &[], None, None)
+        .await
+        .unwrap()
+        .is_none());
+
+    let claimed = store
+        .claim_next_queued_with_capabilities(
+            org,
+            "cluster-worker",
+            &["mock".into()],
+            "local",
+            &[],
+            None,
+            None,
+            &connectors,
+            Some("0.38.0"),
+            &["helm".into(), "kubectl".into(), "yq".into()],
+        )
+        .await
+        .unwrap()
+        .expect("a worker with both tools should claim");
+    assert_eq!(claimed.id, execution.id);
+    assert_eq!(claimed.required_tools, vec!["helm", "kubectl"]);
+}
+
+#[tokio::test]
+async fn executions_snapshot_the_tools_their_skills_require() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let suffix = &uuid::Uuid::now_v7().simple().to_string()[20..];
+    let agent_skill = format!("deploy-{suffix}");
+    let run_skill = format!("plan-{suffix}");
+    store
+        .create_skill_by(
+            org,
+            Some(user),
+            &agent_skill,
+            "Deploy",
+            "",
+            "x\n",
+            &serde_json::json!({}),
+            &["helm".into(), "kubectl".into()],
+        )
+        .await
+        .unwrap();
+    let plan = store
+        .create_skill_by(
+            org,
+            Some(user),
+            &run_skill,
+            "Plan",
+            "",
+            "x\n",
+            &serde_json::json!({}),
+            &[],
+        )
+        .await
+        .unwrap();
+    // A requirement change is a new version with its own checksum.
+    let (plan, changed) = store
+        .update_skill_versioned(
+            org,
+            plan.id,
+            Some(user),
+            &orbit_store::SkillChange {
+                required_tools: Some(&["tofu".to_string()]),
+                ..Default::default()
+            },
+            Some(1),
+        )
+        .await
+        .unwrap();
+    assert!(changed);
+    assert_eq!(plan.version, 2);
+    let v1 = store.get_skill_version(org, plan.id, 1).await.unwrap();
+    let v2 = store.get_skill_version(org, plan.id, 2).await.unwrap();
+    assert!(v1.required_tools.is_empty());
+    assert_eq!(v2.required_tools, vec!["tofu"]);
+    assert_ne!(v1.checksum, v2.checksum);
+
+    let mut definition = definition("Skilled Agent");
+    definition.spec.skills = vec![agent_skill.clone()];
+    definition.spec.required_tools = vec!["kubectl".into(), "jq".into()];
+    definition.spec.triggers.clear();
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition)
+        .await
+        .unwrap();
+    let run_skills = [run_skill.clone()];
+    let execution = store
+        .create_execution(NewExecution {
+            org_id: org,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: HarnessKind::Mock,
+            trigger_source: TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: serde_json::json!({
+                "task": "x", "payload": {},
+                "provenance": { "source": "test", "trusted": true, "receivedAt": chrono::Utc::now() }
+            }),
+            session_ref: None,
+            skills: &run_skills,
+            timeout_seconds: 30,
+            requested_by: Some(user),
+            idempotency_key: Some("skill-tools"),
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        execution.required_tools,
+        vec!["helm", "jq", "kubectl", "tofu"]
+    );
 }
 
 #[tokio::test]
@@ -5830,6 +6026,10 @@ async fn worker_heartbeats_keep_version_and_connector_capabilities() {
             Some("worker-caps-pod"),
             Some("0.34.0"),
             &["github".into(), "exchange".into()],
+            &[orbit_contracts::WorkerToolReport {
+                slug: "kubectl".into(),
+                version: Some("1.31.0".into()),
+            }],
             None,
             None,
         )
@@ -5843,6 +6043,9 @@ async fn worker_heartbeats_keep_version_and_connector_capabilities() {
         .expect("heartbeat");
     assert_eq!(worker.version.as_deref(), Some("0.34.0"));
     assert_eq!(worker.connectors, ["github", "exchange"]);
+    assert_eq!(worker.tools.0.len(), 1);
+    assert_eq!(worker.tools.0[0].slug, "kubectl");
+    assert_eq!(worker.tools.0[0].version.as_deref(), Some("1.31.0"));
     assert_eq!(worker.token_id, Some(token.id));
     assert_eq!(worker.token_name.as_deref(), Some("capabilities"));
     let _ = user;

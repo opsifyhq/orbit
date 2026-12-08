@@ -73,7 +73,7 @@ impl Store {
         content: &str,
         files: &serde_json::Value,
     ) -> StoreResult<Skill> {
-        self.create_skill_by(org_id, None, slug, name, description, content, files)
+        self.create_skill_by(org_id, None, slug, name, description, content, files, &[])
             .await
     }
 
@@ -93,6 +93,7 @@ impl Store {
             description,
             content,
             files,
+            required_tools: None,
         };
         Ok(self
             .update_skill_versioned(org_id, skill_id, None, &change, None)

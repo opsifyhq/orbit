@@ -338,6 +338,7 @@ fn demo_definition(
             },
             connectors,
             skills: vec![],
+            required_tools: vec![],
             triggers,
             autonomy: AutonomySpec {
                 level: autonomy_level,

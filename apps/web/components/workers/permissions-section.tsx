@@ -4,6 +4,7 @@ import { Field } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
 
 import { FormGroup } from "./shared";
+import { ToolPaletteGroup } from "./tools-section";
 import { nativeToolsError, type WorkerFormApi } from "./worker-form";
 
 /** Web search and fetch for OpenCode. */
@@ -96,6 +97,7 @@ export function PermissionGroups({ form }: { form: WorkerFormApi }) {
       <FormGroup {...CLI_TOOLS_GROUP}>
         <CliToolFields form={form} />
       </FormGroup>
+      <ToolPaletteGroup form={form} />
       <FormGroup title="Native tool permissions">
         <NativeToolFields form={form} />
       </FormGroup>

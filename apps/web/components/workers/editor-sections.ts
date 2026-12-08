@@ -82,6 +82,7 @@ export function sectionSummaries(
   const rules = countJsonKeys(values.nativeToolsText);
   const permissionParts = [
     allowed.length ? `Allows ${allowed.join(", ")}` : null,
+    values.tools.length ? `Adds ${values.tools.join(", ")}` : null,
     rules ? `${rules} tool ${rules === 1 ? "rule" : "rules"}` : null,
   ].filter(Boolean);
   const inline = values.envMappings.length;

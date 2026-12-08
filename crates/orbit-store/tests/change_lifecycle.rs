@@ -44,6 +44,7 @@ fn change<'a>(content: &'a str) -> SkillChange<'a> {
         description: None,
         content: Some(content),
         files: None,
+        required_tools: None,
     }
 }
 
@@ -63,6 +64,7 @@ async fn skill_saves_keep_versions_and_refuse_stale_writes() {
             "Ship it",
             "one\n",
             &files,
+            &[],
         )
         .await
         .unwrap();
@@ -127,6 +129,7 @@ async fn backfilled_versions_match_store_written_versions() {
             "Uses \"quotes\" and\nnew lines",
             "---\nname: x\n---\nBody ✓\n",
             &json!({ "b.txt": "2", "a/scripts/run.py": "print('hi')\n" }),
+            &[],
         )
         .await
         .unwrap();
@@ -159,7 +162,16 @@ async fn stale_approvals_change_nothing_and_decisions_happen_once() {
     };
     let (org, user) = seed_org(&store).await;
     let skill = store
-        .create_skill_by(org, Some(user), "notes", "Notes", "", "v1\n", &json!({}))
+        .create_skill_by(
+            org,
+            Some(user),
+            "notes",
+            "Notes",
+            "",
+            "v1\n",
+            &json!({}),
+            &[],
+        )
         .await
         .unwrap();
     let proposed =
@@ -194,6 +206,7 @@ async fn stale_approvals_change_nothing_and_decisions_happen_once() {
                 description: Some(""),
                 content: Some("proposed\n"),
                 files: Some(&json!({})),
+                required_tools: None,
             },
             user,
             "owner@changes.test",
