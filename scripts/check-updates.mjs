@@ -40,10 +40,10 @@ const safely = async (name, fn) => {
     proposals.push({ name: `watcher:${name}`, current: "", candidate: "", note: error.message });
   }
 };
-await safely("opencode", async () => consider("OpenCode", versions.opencode.version, await github("anomalyco/opencode"), "run OpenCode E2E before merging"));
+await safely("opencode", async () => consider("OpenCode", versions.opencode.version, await github("anomalyco/opencode"), "update the x64 and arm64 SHA256, run OpenCode E2E before merging"));
 await safely("pi", async () => consider("Pi", versions.pi, await npm("@earendil-works/pi-coding-agent"), "run Pi E2E before merging"));
-await safely("gh", async () => consider("gh", versions.gh.version, await github("cli/cli"), "update the release SHA256 from checksums.txt"));
-await safely("glab", async () => consider("glab", versions.glab.version, await gitlab("34675721"), "update the release SHA256 from checksums.txt"));
+await safely("gh", async () => consider("gh", versions.gh.version, await github("cli/cli"), "update the amd64 and arm64 SHA256 from checksums.txt"));
+await safely("glab", async () => consider("glab", versions.glab.version, await gitlab("34675721"), "update the amd64 and arm64 SHA256 from checksums.txt"));
 await safely("helm", async () => consider("Helm", versions.helm, await github("helm/helm"), "setup-helm action version"));
 const rust = await (await get("https://static.rust-lang.org/dist/channel-rust-stable.toml")).text();
 const stable = /\[pkg\.rust\]\nversion = "([0-9.]+)/.exec(rust)?.[1];
