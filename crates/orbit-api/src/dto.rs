@@ -386,8 +386,43 @@ pub struct ProviderView {
     pub capabilities: serde_json::Value,
     pub owner_team_id: Option<Uuid>,
     pub visibility: String,
+    /// The last connection test, or `null` when the provider was never tested or its base
+    /// URL or credential changed since.
+    pub last_test: Option<ProviderLastTest>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// The outcome of a provider's last connection test.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderLastTest {
+    pub at: DateTime<Utc>,
+    pub ok: bool,
+    pub latency_ms: u64,
+    /// Models the endpoint listed.
+    pub model_count: u32,
+    pub error: Option<String>,
+}
+
+/// What still uses a provider.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderUsage {
+    /// Labels such as "agent Triage" or "worker profile ci", sorted.
+    pub used_by: Vec<String>,
+    /// The list is cut off: more records use the provider than are named.
+    pub truncated: bool,
+}
+
+/// Options of `POST /providers/{id}/test`.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct ProviderTestQuery {
+    /// `false` only reports what the endpoint lists. By default the listed models replace
+    /// the provider's stored catalog.
+    pub save_models: Option<bool>,
 }
 
 impl ProviderView {
@@ -407,6 +442,13 @@ impl ProviderView {
             capabilities,
             owner_team_id: provider.owner_team_id,
             visibility: provider.visibility,
+            last_test: provider.last_test_at.map(|at| ProviderLastTest {
+                at,
+                ok: provider.last_test_ok.unwrap_or(false),
+                latency_ms: provider.last_test_latency_ms.unwrap_or(0).max(0) as u64,
+                model_count: provider.last_test_model_count.unwrap_or(0).max(0) as u32,
+                error: provider.last_test_error,
+            }),
             created_at: provider.created_at,
             updated_at: provider.updated_at,
         }

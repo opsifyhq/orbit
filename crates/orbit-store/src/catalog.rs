@@ -180,14 +180,16 @@ impl Store {
         enabled: Option<bool>,
     ) -> StoreResult<Provider> {
         let mut tx = self.begin().await?;
-        let old_name: String = sqlx::query_scalar(
-            "SELECT name FROM providers WHERE org_id = $1 AND id = $2 FOR UPDATE",
+        let (old_name, old_config): (String, Value) = sqlx::query_as(
+            "SELECT name, config FROM providers WHERE org_id = $1 AND id = $2 FOR UPDATE",
         )
         .bind(org_id)
         .bind(provider_id)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| StoreError::NotFound("provider".into()))?;
+        let forget_test = secret_ref.is_some()
+            || config.is_some_and(|config| tested_target(config) != tested_target(&old_config));
         let provider = sqlx::query_as::<_, Provider>(
             r#"
             UPDATE providers
@@ -195,6 +197,13 @@ impl Store {
                 config = COALESCE($4, config),
                 secret_ref = COALESCE($5, secret_ref),
                 enabled = COALESCE($6, enabled),
+                -- A test result describes the stored base URL and credential. Once either
+                -- changes it says nothing about the provider any more.
+                last_test_at = CASE WHEN $7 THEN NULL ELSE last_test_at END,
+                last_test_ok = CASE WHEN $7 THEN NULL ELSE last_test_ok END,
+                last_test_latency_ms = CASE WHEN $7 THEN NULL ELSE last_test_latency_ms END,
+                last_test_model_count = CASE WHEN $7 THEN NULL ELSE last_test_model_count END,
+                last_test_error = CASE WHEN $7 THEN NULL ELSE last_test_error END,
                 updated_at = now()
             WHERE org_id = $1 AND id = $2
             RETURNING *
@@ -206,6 +215,7 @@ impl Store {
         .bind(config)
         .bind(secret_ref)
         .bind(enabled)
+        .bind(forget_test)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| StoreError::NotFound("provider".into()))?;
@@ -214,6 +224,53 @@ impl Store {
         }
         tx.commit().await?;
         Ok(provider)
+    }
+
+    /// Remember the outcome of a connection test. Does not touch `updated_at`: testing a
+    /// provider does not change it.
+    pub async fn record_provider_test(
+        &self,
+        org_id: Uuid,
+        provider_id: Uuid,
+        ok: bool,
+        latency_ms: i64,
+        model_count: i32,
+        error: Option<&str>,
+    ) -> StoreResult<()> {
+        let error = error.map(|message| message.chars().take(TEST_ERROR_MAX).collect::<String>());
+        sqlx::query(
+            r#"
+            UPDATE providers
+            SET last_test_at = now(),
+                last_test_ok = $3,
+                last_test_latency_ms = $4,
+                last_test_model_count = $5,
+                last_test_error = $6
+            WHERE org_id = $1 AND id = $2
+            "#,
+        )
+        .bind(org_id)
+        .bind(provider_id)
+        .bind(ok)
+        .bind(latency_ms)
+        .bind(model_count)
+        .bind(error)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The agents, agent teams and worker profiles that name the provider, as the delete
+    /// refusal lists them: at most [`crate::IN_USE_LIMIT`] labels.
+    pub async fn provider_used_by(
+        &self,
+        org_id: Uuid,
+        provider_id: Uuid,
+    ) -> StoreResult<Vec<String>> {
+        let mut tx = self.begin().await?;
+        let used_by = crate::in_use::provider_used_by(&mut tx, org_id, provider_id).await?;
+        tx.commit().await?;
+        Ok(used_by)
     }
 
     /// Delete a provider. Refused with [`StoreError::InUse`] while an agent, agent team or
@@ -587,4 +644,18 @@ async fn rename_provider_references(
         .execute(&mut **tx)
         .await?;
     Ok(())
+}
+
+/// A stored test error is shown to everyone who can see the provider, so keep it short.
+const TEST_ERROR_MAX: usize = 300;
+
+/// What a connection test depends on in a provider config: where it points.
+fn tested_target(config: &Value) -> String {
+    config
+        .get("baseUrl")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
 }

@@ -1,9 +1,11 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Boxes, Plus } from "lucide-react";
+import { Boxes, Plus, Zap } from "lucide-react";
+import { toast } from "sonner";
 
 import { BulkAccessDialog } from "@/components/bulk-access-dialog";
 import { ImportPortableButton } from "@/components/import-portable-dialog";
@@ -20,7 +22,6 @@ import {
   ListToolbar,
   ROW_LINK,
   SearchField,
-  SelectAllButton,
   SelectionBar,
   toggleId,
   toggleShown,
@@ -33,13 +34,14 @@ import {
   PROVIDER_STATUS,
   catalogOf,
   endpointLabel,
+  explainTestError,
   kindLabel,
   plural,
   providerState,
   type ProviderKind,
 } from "@/lib/provider-meta";
-import { useProviderTests } from "@/lib/providers";
-import { queryKeys, useProviders } from "@/lib/queries";
+import { useTestProvider } from "@/lib/providers";
+import { queryKeys, useLicense, useProviders } from "@/lib/queries";
 import { listAccessTeams } from "@/lib/access-teams";
 import type { ProviderView } from "@/lib/types";
 import { relativeTime } from "@/lib/utils";
@@ -53,22 +55,63 @@ const FILTER_LABEL: Record<Filter, string> = {
   anthropic: "Anthropic",
   harness_managed: "Harness-managed",
 };
+const isFilter = (value: string | null): value is Filter => value !== null && value in FILTER_LABEL;
+
+const VISIBILITY_LABEL: Record<string, string> = { private: "Private", team: "Team", org: "Organization" };
 
 function modelOf(provider: ProviderView): string {
   return String(((provider.config ?? {}) as Record<string, unknown>).model ?? "");
 }
 
 export default function ModelsPage() {
+  // `useSearchParams` suspends during prerendering.
+  return (
+    <Suspense fallback={<ListSkeleton />}>
+      <ModelsList />
+    </Suspense>
+  );
+}
+
+function ModelsList() {
   const providers = useProviders();
-  const tests = useProviderTests();
+  const testProvider = useTestProvider();
   const queryClient = useQueryClient();
-  const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState<Filter>("all");
-  const [teamFilter, setTeamFilter] = useState("all");
-  const [visibilityFilter, setVisibilityFilter] = useState("all");
-  const accessTeams = useQuery({ queryKey: ["access-teams"], queryFn: listAccessTeams, staleTime: 60_000 });
+  const router = useRouter();
+  const pathname = usePathname();
+  const params = useSearchParams();
+
+  // Filters live in the URL, so a filtered view can be linked and survives Back.
+  const search = params.get("q") ?? "";
+  const filter: Filter = isFilter(params.get("type")) ? (params.get("type") as Filter) : "all";
+  const teamFilter = params.get("team") ?? "all";
+  const visibilityFilter = params.get("access") ?? "all";
+  function setParams(changes: Record<string, string>) {
+    const next = new URLSearchParams(params.toString());
+    for (const [key, value] of Object.entries(changes)) {
+      if (!value || value === "all") next.delete(key);
+      else next.set(key, value);
+    }
+    const query = next.toString();
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+  }
+  const clearFilters = () => router.replace(pathname, { scroll: false });
+
+  // Team and private access are licensed. Without the licence every provider is visible
+  // to the organization, so the column and its two filters would only repeat that.
+  const license = useLicense();
+  const features = license.data?.license.features ?? [];
+  const accessControl = features.includes("teams") && features.includes("resource_permissions");
+  const accessTeams = useQuery({
+    queryKey: ["access-teams"],
+    queryFn: listAccessTeams,
+    staleTime: 60_000,
+    enabled: accessControl,
+  });
+
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testingId, setTestingId] = useState<string | null>(null);
 
   const all = useMemo(() => providers.data ?? [], [providers.data]);
   const counts = useMemo(() => {
@@ -80,9 +123,11 @@ export default function ModelsPage() {
     const terms = search.toLowerCase().split(/\s+/).filter(Boolean);
     return all.filter((provider) => {
       if (filter !== "all" && provider.kind !== filter) return false;
-      if (teamFilter === "none" && provider.ownerTeamId) return false;
-      if (teamFilter !== "all" && teamFilter !== "none" && provider.ownerTeamId !== teamFilter) return false;
-      if (visibilityFilter !== "all" && provider.visibility !== visibilityFilter) return false;
+      if (accessControl) {
+        if (teamFilter === "none" && provider.ownerTeamId) return false;
+        if (teamFilter !== "all" && teamFilter !== "none" && provider.ownerTeamId !== teamFilter) return false;
+        if (visibilityFilter !== "all" && provider.visibility !== visibilityFilter) return false;
+      }
       const haystack = [
         provider.name,
         kindLabel(provider.kind),
@@ -94,13 +139,71 @@ export default function ModelsPage() {
         .toLowerCase();
       return terms.every((term) => haystack.includes(term));
     });
-  }, [all, filter, search, teamFilter, visibilityFilter]);
+  }, [all, filter, search, teamFilter, visibilityFilter, accessControl]);
+
+  // Bulk actions act on what is selected and on screen.
+  const shownSelected = visible.filter((provider) => selected.has(provider.id));
+  const testable = shownSelected.filter((provider) => provider.kind !== "harness_managed");
+
+  async function testSelected() {
+    setTesting(true);
+    try {
+      const outcomes = await Promise.all(testable.map((provider) => testProvider(provider.id)));
+      const failed = outcomes.filter((outcome) => !outcome.ok).length;
+      const reachable = outcomes.length - failed;
+      if (failed) {
+        toast.error(
+          reachable
+            ? `${plural(failed, "provider", "providers")} failed the test; ${reachable} reachable.`
+            : `${plural(failed, "provider", "providers")} failed the test.`,
+        );
+      } else {
+        toast.success(`${plural(reachable, "provider", "providers")} reachable.`);
+      }
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  async function testOne(provider: { id: string; name: string }) {
+    setTestingId(provider.id);
+    try {
+      const outcome = await testProvider(provider.id);
+      // The row's status and reason carry the detail; the toast confirms which one ran.
+      if (outcome.ok) toast.success(`${provider.name}: ${outcome.summary}`);
+      else toast.error(`${provider.name}: ${outcome.summary}`);
+    } finally {
+      setTestingId(null);
+    }
+  }
+
+  // What is narrowing the list, in words, for the filtered-empty state.
+  const activeFilters = [
+    search ? `“${search}”` : null,
+    filter !== "all" ? FILTER_LABEL[filter] : null,
+    accessControl && teamFilter !== "all"
+      ? teamFilter === "none"
+        ? "no team"
+        : (accessTeams.data?.find((team) => team.id === teamFilter)?.name ?? "one team")
+      : null,
+    accessControl && visibilityFilter !== "all" ? `${VISIBILITY_LABEL[visibilityFilter] ?? visibilityFilter} access` : null,
+  ].filter((item): item is string => Boolean(item));
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Model providers"
-        description="Where agents get their models: an OpenAI-compatible endpoint, the native Anthropic API, or a provider a harness manages. Credentials are encrypted and never shown again."
+        description={
+          <>
+            Where agents get their models.{" "}
+            <span className="max-sm:hidden">
+              An OpenAI-compatible endpoint, the Anthropic API, or a provider a harness signs in to.{" "}
+            </span>
+            <Link href="/documentation/guide/providers" className="font-medium text-primary underline-offset-4 hover:underline">
+              How providers work
+            </Link>
+          </>
+        }
         actions={
           <div className="flex flex-wrap gap-2">
             <ImportPortableButton />
@@ -113,55 +216,80 @@ export default function ModelsPage() {
         }
       />
 
-      <ListToolbar>
-        <SearchField value={search} onChange={setSearch} placeholder="Filter by name, URL or model" label="Filter providers" />
+      <ListToolbar wrap>
+        <SearchField
+          value={search}
+          onChange={(value) => setParams({ q: value })}
+          placeholder="Filter by name, URL or model"
+          label="Filter providers"
+        />
         <Segmented
           label="Provider type"
           value={filter}
-          onChange={setFilter}
+          onChange={(value) => setParams({ type: value })}
           options={(Object.keys(FILTER_LABEL) as Filter[]).map((value) => ({
             value,
             label: FILTER_LABEL[value],
             count: providers.data ? counts[value] : undefined,
           }))}
         />
-        <div className="flex flex-wrap gap-2">
-          <Select aria-label="Filter by team" value={teamFilter} onChange={(event) => setTeamFilter(event.target.value)} className="w-auto min-w-40">
-            <option value="all">All teams</option>
-            <option value="none">No team</option>
-            {(accessTeams.data ?? []).map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
-          </Select>
-          <Select aria-label="Filter by visibility" value={visibilityFilter} onChange={(event) => setVisibilityFilter(event.target.value)} className="w-auto min-w-40">
-            <option value="all">All access</option>
-            <option value="private">Private</option>
-            <option value="team">Team</option>
-            <option value="org">Organization</option>
-          </Select>
-          <SelectAllButton
-            count={visible.length}
-            selected={selected.size}
-            onSelectAll={() => setSelected(new Set(visible.map((provider) => provider.id)))}
-          />
-        </div>
+        {accessControl ? (
+          <div className="flex flex-wrap gap-2">
+            <Select
+              aria-label="Filter by team"
+              value={teamFilter}
+              onChange={(event) => setParams({ team: event.target.value })}
+              className="w-auto min-w-40"
+            >
+              <option value="all">All teams</option>
+              <option value="none">No team</option>
+              {(accessTeams.data ?? []).map((team) => (
+                <option key={team.id} value={team.id}>
+                  {team.name}
+                </option>
+              ))}
+            </Select>
+            <Select
+              aria-label="Filter by access"
+              value={visibilityFilter}
+              onChange={(event) => setParams({ access: event.target.value })}
+              className="w-auto min-w-40"
+            >
+              <option value="all">All access</option>
+              <option value="private">Private</option>
+              <option value="team">Team</option>
+              <option value="org">Organization</option>
+            </Select>
+          </div>
+        ) : null}
       </ListToolbar>
 
       <SelectionBar
-        count={selected.size}
+        floating
+        count={shownSelected.length}
         noun="providers"
         allShownSelected={visible.length > 0 && visible.every((provider) => selected.has(provider.id))}
         onSelectAllShown={(checked) => setSelected((current) => toggleShown(current, visible.map((provider) => provider.id), checked))}
         onClear={() => setSelected(new Set())}
       >
-        <Button size="sm" variant="outline" onClick={() => setBulkOpen(true)}>
-          Change access
+        <Button size="sm" variant="outline" onClick={() => void testSelected()} loading={testing} disabled={!testable.length}>
+          <Zap /> Test connection
         </Button>
+        {accessControl ? (
+          <Button size="sm" variant="outline" onClick={() => setBulkOpen(true)}>
+            Change access
+          </Button>
+        ) : null}
+        {shownSelected.length && !testable.length ? (
+          <span className="text-[13px] text-muted-foreground">A harness tests its own providers.</span>
+        ) : null}
       </SelectionBar>
 
       <BulkAccessDialog
         open={bulkOpen}
         onOpenChange={setBulkOpen}
         resource="providers"
-        ids={[...selected]}
+        ids={shownSelected.map((provider) => provider.id)}
         onDone={() => {
           setSelected(new Set());
           void queryClient.invalidateQueries({ queryKey: queryKeys.providers });
@@ -170,41 +298,54 @@ export default function ModelsPage() {
 
       {providers.isLoading ? (
         <ListSkeleton />
-      ) : providers.isError ? (
+      ) : providers.isError && !providers.data ? (
         <Callout tone="danger" title="Providers could not be loaded">
           {errorMessage(providers.error)}
         </Callout>
       ) : visible.length ? (
         <>
-          <ListCard columns={["Provider", "Status", "Models", "Updated"]} accessColumn="Team & access">
+          <ListCard columns={["Provider", "Status", "Models", "Updated"]} accessColumn={accessControl ? "Team & access" : undefined}>
             {visible.map((provider) => {
               const isEndpoint = provider.kind !== "harness_managed";
               const model = modelOf(provider);
               const catalog = catalogOf(provider.config);
-              const test = tests[provider.id];
+              const state = providerState(provider);
+              const failure = state === "failing" ? explainTestError(provider.lastTest?.error).message : null;
               const modelText = model || (isEndpoint ? "No default model" : "Harness default");
+              // A harness keeps its own model list, so an empty one here is not a fact worth a count.
+              const countText = isEndpoint || catalog.length ? plural(catalog.length, "model", "models") : null;
+              const noCredential = isEndpoint && !provider.hasCredential;
               const credential = provider.hasCredential
                 ? "Credential stored"
                 : isEndpoint
                   ? "No credential"
                   : "Harness signs in";
+              const isSelected = selected.has(provider.id);
               return (
                 <ListRow
                   key={provider.id}
+                  selected={isSelected}
                   checkbox={
-                    <Checkbox
-                      aria-label={`Select ${provider.name}`}
-                      checked={selected.has(provider.id)}
-                      onChange={(event) => setSelected((current) => toggleId(current, provider.id, event.target.checked))}
-                    />
+                    // The padding makes the target 32px without moving the box, so a near
+                    // miss does not open the provider.
+                    <label className="-m-2 flex cursor-pointer p-2">
+                      <Checkbox
+                        aria-label={`Select ${provider.name}`}
+                        checked={isSelected}
+                        onChange={(event) => setSelected((current) => toggleId(current, provider.id, event.target.checked))}
+                      />
+                    </label>
                   }
                   name={
                     <>
                       <p className="flex items-center gap-2">
-                        <Link href={`/models/${provider.id}`} className={ROW_LINK}>
+                        <Link href={`/models/${provider.id}`} className={ROW_LINK} title={provider.name}>
                           {provider.name}
                         </Link>
-                        <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline">{kindLabel(provider.kind)}</span>
+                        {/* The name outranks its type: the label waits for a wide list. */}
+                        <span className="hidden shrink-0 text-xs text-muted-foreground [@container(min-width:60rem)]:inline">
+                          {kindLabel(provider.kind)}
+                        </span>
                       </p>
                       <p
                         className={
@@ -214,31 +355,54 @@ export default function ModelsPage() {
                         }
                         title={endpointLabel(provider)}
                       >
-                        {test && !test.ok ? <span className="font-sans text-[13px] text-destructive">{test.error}</span> : endpointLabel(provider)}
+                        {endpointLabel(provider)}
                       </p>
+                      {failure ? (
+                        <p className="mt-0.5 truncate text-[13px] text-destructive" title={failure}>
+                          {failure}
+                        </p>
+                      ) : null}
                       <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground [@container(min-width:60rem)]:hidden">
-                        <span className="sm:hidden">{kindLabel(provider.kind)}</span>
+                        <span>{kindLabel(provider.kind)}</span>
                         <span className="max-w-full truncate font-mono">{modelText}</span>
-                        <span>{plural(catalog.length, "model", "models")}</span>
-                        <span>{relativeTime(provider.updatedAt)}</span>
+                        {countText ? <span>{countText}</span> : null}
+                        {noCredential ? <span className="font-medium text-warning">No credential</span> : null}
+                        <span className="[@container(min-width:40rem)]:hidden">{relativeTime(provider.updatedAt)}</span>
                       </p>
                     </>
                   }
-                  status={<Status meta={PROVIDER_STATUS[providerState(provider, test)]} />}
-                  access={<ResourceAccess ownerTeamId={provider.ownerTeamId} visibility={provider.visibility} />}
+                  status={
+                    <span className="flex items-center gap-1.5">
+                      <span title={provider.lastTest ? `Tested ${relativeTime(provider.lastTest.at)}` : undefined}>
+                        <Status meta={PROVIDER_STATUS[state]} />
+                      </span>
+                      {isEndpoint ? (
+                        // Above the row link, so testing does not open the provider.
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          className="relative z-10 text-muted-foreground"
+                          aria-label={`Test connection to ${provider.name}`}
+                          title="Test connection"
+                          loading={testingId === provider.id}
+                          disabled={testing || testingId !== null}
+                          onClick={() => void testOne(provider)}
+                        >
+                          {testingId === provider.id ? null : <Zap />}
+                        </Button>
+                      ) : null}
+                    </span>
+                  }
+                  access={
+                    accessControl ? <ResourceAccess ownerTeamId={provider.ownerTeamId} visibility={provider.visibility} /> : undefined
+                  }
                   details={
                     <>
                       <p className={model ? "truncate font-mono text-xs" : "truncate"} title={model || undefined}>
                         {modelText}
                       </p>
-                      <p
-                        className={
-                          isEndpoint && !provider.hasCredential
-                            ? "mt-0.5 truncate text-xs text-warning"
-                            : "mt-0.5 truncate text-xs text-muted-foreground"
-                        }
-                      >
-                        {plural(catalog.length, "model", "models")} · {credential}
+                      <p className={noCredential ? "mt-0.5 truncate text-xs text-warning" : "mt-0.5 truncate text-xs text-muted-foreground"}>
+                        {countText ? `${countText} · ${credential}` : credential}
                       </p>
                     </>
                   }
@@ -247,47 +411,30 @@ export default function ModelsPage() {
               );
             })}
           </ListCard>
-          <ListCount
-            shown={visible.length}
-            total={counts[filter]}
-            singular="provider"
-            plural="providers"
-            note={Object.keys(tests).length ? "Test results are kept until you reload." : undefined}
-          />
+          <ListCount shown={visible.length} total={all.length} singular="provider" plural="providers" />
         </>
+      ) : all.length === 0 ? (
+        <EmptyState
+          icon={<Boxes />}
+          title="No model providers yet"
+          description="Add vLLM, LiteLLM, an API gateway or any OpenAI-compatible endpoint, the Anthropic API, or a provider your harness signs in to."
+          action={
+            <Button asChild variant="outline">
+              <Link href="/models/new">
+                <Plus /> Add provider
+              </Link>
+            </Button>
+          }
+        />
       ) : (
         <EmptyState
           icon={<Boxes />}
-          title={
-            search
-              ? `No providers match “${search}”`
-              : all.length === 0
-                ? "No model providers yet"
-                : `No ${FILTER_LABEL[filter]} providers`
-          }
-          description={
-            search
-              ? "Try a shorter term, or clear the filter to see every provider."
-              : all.length === 0
-                ? "Add vLLM, LiteLLM, an API gateway or any OpenAI-compatible endpoint, the Anthropic API, or a provider your harness signs in to."
-                : "Providers of another type are one tap away in the filter."
-          }
+          title="No providers match these filters"
+          description={`Filtered by ${activeFilters.join(", ")}. ${plural(all.length, "provider is", "providers are")} hidden.`}
           action={
-            search ? (
-              <Button variant="outline" onClick={() => setSearch("")}>
-                Clear filter
-              </Button>
-            ) : all.length === 0 ? (
-              <Button asChild variant="outline">
-                <Link href="/models/new">
-                  <Plus /> Add provider
-                </Link>
-              </Button>
-            ) : (
-              <Button variant="outline" onClick={() => setFilter("all")}>
-                Show all providers
-              </Button>
-            )
+            <Button variant="outline" onClick={clearFilters}>
+              Clear filters
+            </Button>
           }
         />
       )}
