@@ -46,6 +46,32 @@ impl Default for HarnessCapabilities {
     }
 }
 
+impl HarnessCapabilities {
+    /// Whether the descriptor offers `mode`. Long-running needs both the advertised mode
+    /// and `supports_instances`.
+    ///
+    /// This reads the descriptor only. A planned harness may describe a mode it cannot run
+    /// yet, so callers that select a harness also check
+    /// [`HarnessDescriptor::implementation_status`].
+    pub fn supports_mode(&self, mode: orbit_domain::ExecutionMode) -> bool {
+        self.execution_modes.contains(&mode)
+            && (mode != orbit_domain::ExecutionMode::LongRunning || self.supports_instances)
+    }
+
+    /// Capability negotiation for an execution mode: `Unsupported` instead of a surprise
+    /// at run time.
+    pub fn require_mode(&self, mode: orbit_domain::ExecutionMode) -> Result<(), HarnessError> {
+        if self.supports_mode(mode) {
+            Ok(())
+        } else {
+            Err(HarnessError::unsupported(format_args!(
+                "execution mode {}",
+                mode.as_str()
+            )))
+        }
+    }
+}
+
 /// Static description of a harness family, exposed through `GET /api/v1/harnesses`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -599,6 +625,183 @@ impl std::fmt::Display for HarnessError {
 
 impl std::error::Error for HarnessError {}
 
+/// Lifecycle state of a long-running harness instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstanceState {
+    /// The harness process or session is coming up; no turn can run yet.
+    Starting,
+    /// Alive and waiting for a turn.
+    Idle,
+    /// A turn is in progress.
+    Busy,
+    /// Alive, but the last health check or turn reported a problem. Turns are still
+    /// accepted; the owner decides whether to restart.
+    Degraded,
+    /// A stop was requested and is within its grace period.
+    Stopping,
+    /// Stopped on request. Terminal.
+    Stopped,
+    /// The harness process died or cannot be reached. Terminal: the owner starts a new
+    /// instance, passing the last `session_ref` where the harness can resume.
+    Failed,
+}
+
+impl InstanceState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Idle => "idle",
+            Self::Busy => "busy",
+            Self::Degraded => "degraded",
+            Self::Stopping => "stopping",
+            Self::Stopped => "stopped",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// No further turn can ever run on the instance.
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Stopped | Self::Failed)
+    }
+
+    /// A turn may be started now.
+    pub fn accepts_turn(self) -> bool {
+        matches!(self, Self::Idle | Self::Degraded)
+    }
+}
+
+/// Point-in-time view of an instance. Contains no credentials, environment or prompts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceStatus {
+    pub state: InstanceState,
+    /// The harness session the instance holds, once known. A replacement instance is
+    /// started with this value to continue the conversation.
+    #[serde(default)]
+    pub session_ref: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    /// Turns that reached an outcome on this instance (any status).
+    #[serde(default)]
+    pub turns_completed: u64,
+    pub started_at: chrono::DateTime<chrono::Utc>,
+    pub checked_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Everything that is fixed for the lifetime of a long-running instance.
+///
+/// A harness process reads its instructions, model, permissions, tool bridge and
+/// environment when it starts, so these cannot change between turns. A change to any of
+/// them (a new agent version, a rotated credential, different grants) means stopping the
+/// instance and starting another.
+///
+/// `harness_config` carries the tool bridge (`orbitMcp`) like an execution does. The
+/// bridge is therefore instance-scoped: the platform must attribute each tool call to
+/// the turn in progress and refuse calls made while no turn is running.
+///
+/// Deliberately neither `Serialize` nor `Debug`: it never crosses a process boundary and
+/// holds leased credentials and environment values.
+pub struct InstanceRequest {
+    /// Chosen by the owner (the continuous runtime's id). Stable across restarts.
+    pub instance_id: Uuid,
+    pub agent_id: Uuid,
+    pub agent_version_id: Uuid,
+    pub agent_name: String,
+    pub instructions: InstructionsBlock,
+    pub model: Option<crate::provider::ResolvedModel>,
+    pub subagent_models: Vec<crate::provider::ResolvedModel>,
+    pub grants: Vec<orbit_domain::GrantedCapability>,
+    pub autonomy: orbit_domain::AutonomyLevel,
+    /// Memory and CPU bounds for the instance. `timeout_seconds` is ignored here: each
+    /// turn brings its own.
+    pub resources: orbit_domain::ResourceLimits,
+    pub harness_config: serde_json::Value,
+    pub extra_env: std::collections::BTreeMap<String, String>,
+    /// Session to continue, from the `InstanceStatus` of a previous instance.
+    pub session_ref: Option<String>,
+    /// Lives as long as the instance, unlike an execution workspace.
+    pub workspace: WorkspaceSpec,
+    /// Instance lifecycle events (started, degraded, exited). Turn events go to
+    /// [`TurnRequest::events`], never here.
+    pub events: Option<tokio::sync::mpsc::Sender<HarnessEvent>>,
+}
+
+/// One execution delivered to a running instance: only what differs per turn.
+pub struct TurnRequest {
+    pub execution_id: Uuid,
+    /// Must equal the version the instance was started with; see
+    /// [`TurnRequest::ensure_matches`].
+    pub agent_version_id: Uuid,
+    pub input: ExecutionInput,
+    /// Active-time limit for this turn, enforced with [`PauseClock::deadline`].
+    pub timeout_seconds: u64,
+    pub events: Option<tokio::sync::mpsc::Sender<HarnessEvent>>,
+    /// Cancels this turn only. The instance must survive it.
+    pub cancel: tokio_util::sync::CancellationToken,
+    pub pause: PauseClock,
+}
+
+impl TurnRequest {
+    /// Refuse a turn that was created for another agent version than the instance runs.
+    /// Instances call this first, so a stale instance can never answer for a new version.
+    pub fn ensure_matches(&self, instance_agent_version_id: Uuid) -> Result<(), HarnessError> {
+        if self.agent_version_id == instance_agent_version_id {
+            Ok(())
+        } else {
+            Err(HarnessError::new(
+                HarnessErrorKind::InvalidConfig,
+                format!(
+                    "turn is for agent version {} but the instance runs {}",
+                    self.agent_version_id, instance_agent_version_id
+                ),
+            ))
+        }
+    }
+}
+
+/// A harness process or session that stays alive between executions.
+///
+/// Returned by [`HarnessAdapter::start_instance`] and owned by the worker that started
+/// it; it cannot move to another process. Rules every implementation follows:
+///
+/// - **One turn at a time.** A second [`run_turn`](Self::run_turn) while one is in
+///   progress fails with a retryable `Unavailable` and does not disturb the first.
+/// - **A turn never ends the instance.** Success, failure, timeout and cancellation are
+///   outcomes; afterwards the instance is `Idle` (or `Degraded`) and takes the next turn.
+/// - **A dead harness is visible.** When the process exits or stops answering, `status`
+///   reports `Failed` and `run_turn` fails with a retryable `Unavailable`. The instance
+///   does not restart itself: restart and backoff belong to the owner.
+/// - **Stop is bounded.** [`stop`](Self::stop) asks the harness to finish, cancels a
+///   running turn, and kills what is left when `grace` ends. It is idempotent.
+/// - **Drop cleans up.** Dropping the handle without `stop` must not leave child
+///   processes or containers behind.
+#[async_trait::async_trait]
+pub trait HarnessInstance: Send + Sync {
+    fn instance_id(&self) -> Uuid;
+    fn agent_version_id(&self) -> Uuid;
+
+    /// Cheap enough to call on every heartbeat. Never fails: an unreachable harness is a
+    /// `Failed` status.
+    async fn status(&self) -> InstanceStatus;
+
+    /// Run one execution on the live instance and return when it has an outcome.
+    async fn run_turn(&self, turn: TurnRequest) -> Result<ExecutionOutcome, HarnessError>;
+
+    /// Stop the instance and return its final status (`Stopped`, or `Failed` if the
+    /// harness had already died).
+    async fn stop(&self, grace: std::time::Duration) -> InstanceStatus;
+}
+
+impl fmt::Debug for dyn HarnessInstance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HarnessInstance")
+            .field("instance_id", &self.instance_id())
+            .field("agent_version_id", &self.agent_version_id())
+            .finish()
+    }
+}
+
 /// Adapter contract. See `docs/architecture/runtime-contract.md`.
 #[async_trait::async_trait]
 pub trait HarnessAdapter: Send + Sync {
@@ -617,6 +820,19 @@ pub trait HarnessAdapter: Send + Sync {
     /// Run one execution to completion. Must honour cancellation and timeouts and clean
     /// up all child processes/containers before returning.
     async fn execute(&self, request: ExecutionRequest) -> Result<ExecutionOutcome, HarnessError>;
+
+    /// Start a long-running instance that takes one turn after another.
+    ///
+    /// Only adapters whose capabilities pass
+    /// `supports_mode(ExecutionMode::LongRunning)` override this. The default fails
+    /// closed, so a harness can never be kept alive by accident.
+    async fn start_instance(
+        &self,
+        request: InstanceRequest,
+    ) -> Result<Box<dyn HarnessInstance>, HarnessError> {
+        let _ = request;
+        Err(HarnessError::unsupported("long-running instances"))
+    }
 }
 
 #[cfg(test)]
@@ -740,5 +956,73 @@ mod prompt_input_event_tests {
                 kind.as_str()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod instance_contract_tests {
+    use super::*;
+    use orbit_domain::ExecutionMode;
+
+    #[test]
+    fn long_running_needs_the_mode_and_instance_support() {
+        let on_demand = HarnessCapabilities::default();
+        assert!(on_demand.supports_mode(ExecutionMode::OnDemand));
+        assert!(!on_demand.supports_mode(ExecutionMode::LongRunning));
+        let error = on_demand
+            .require_mode(ExecutionMode::LongRunning)
+            .unwrap_err();
+        assert_eq!(error.kind, HarnessErrorKind::Unsupported);
+        assert!(error.message.contains("long_running"));
+
+        // Listing the mode without instance support is not enough.
+        let listed_only = HarnessCapabilities {
+            execution_modes: vec![ExecutionMode::OnDemand, ExecutionMode::LongRunning],
+            ..Default::default()
+        };
+        assert!(!listed_only.supports_mode(ExecutionMode::LongRunning));
+
+        let long_running = HarnessCapabilities {
+            supports_instances: true,
+            ..listed_only
+        };
+        assert!(long_running
+            .require_mode(ExecutionMode::LongRunning)
+            .is_ok());
+    }
+
+    #[test]
+    fn instance_states_classify_turn_acceptance_and_terminality() {
+        use InstanceState::*;
+        for state in [Starting, Idle, Busy, Degraded, Stopping, Stopped, Failed] {
+            assert_eq!(state.accepts_turn(), matches!(state, Idle | Degraded));
+            assert_eq!(state.is_terminal(), matches!(state, Stopped | Failed));
+            assert_eq!(
+                serde_json::to_value(state).unwrap(),
+                serde_json::json!(state.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn a_turn_for_another_agent_version_is_refused() {
+        let version = Uuid::now_v7();
+        let turn = TurnRequest {
+            execution_id: Uuid::now_v7(),
+            agent_version_id: version,
+            input: ExecutionInput {
+                task: "t".into(),
+                payload: serde_json::Value::Null,
+                provenance: InputProvenance::external("test"),
+            },
+            timeout_seconds: 1,
+            events: None,
+            cancel: Default::default(),
+            pause: Default::default(),
+        };
+        assert!(turn.ensure_matches(version).is_ok());
+        let error = turn.ensure_matches(Uuid::now_v7()).unwrap_err();
+        assert_eq!(error.kind, HarnessErrorKind::InvalidConfig);
+        assert!(!error.retryable);
     }
 }
