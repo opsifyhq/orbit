@@ -79,6 +79,22 @@ export default function OverviewPage() {
         </Callout>
       ) : null}
 
+      {summary && (summary.pendingChanges ?? 0) > 0 ? (
+        <Callout
+          tone="warning"
+          title={`${plural(summary.pendingChanges ?? 0, "change")} waiting for review`}
+          action={
+            <Button asChild size="sm" variant="outline">
+              <Link href="/changes">
+                Review <ArrowRight />
+              </Link>
+            </Button>
+          }
+        >
+          Proposed changes to agents and skills take effect only when approved.
+        </Callout>
+      ) : null}
+
       {dashboard.isLoading || !summary ? (
         <Skeleton className="h-[212px] rounded-xl lg:h-[108px]" />
       ) : (

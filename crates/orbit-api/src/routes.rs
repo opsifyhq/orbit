@@ -79,6 +79,38 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::agents::list_versions),
         )
         .route(
+            "/api/v1/agents/{agent_id}/versions/compare",
+            get(handlers::agents::compare_versions),
+        )
+        .route(
+            "/api/v1/agents/{agent_id}/versions/{version}/restore",
+            post(handlers::agents::restore_version),
+        )
+        .route(
+            "/api/v1/agents/{agent_id}/proposals",
+            post(handlers::changes::propose_agent_change),
+        )
+        .route(
+            "/api/v1/change-proposals",
+            get(handlers::changes::list_change_proposals),
+        )
+        .route(
+            "/api/v1/change-proposals/{proposal_id}",
+            get(handlers::changes::get_change_proposal),
+        )
+        .route(
+            "/api/v1/change-proposals/{proposal_id}/approve",
+            post(handlers::changes::approve_change_proposal),
+        )
+        .route(
+            "/api/v1/change-proposals/{proposal_id}/reject",
+            post(handlers::changes::reject_change_proposal),
+        )
+        .route(
+            "/api/v1/change-proposals/{proposal_id}/withdraw",
+            post(handlers::changes::withdraw_change_proposal),
+        )
+        .route(
             "/api/v1/agents/{agent_id}/export",
             get(handlers::agents::export_agent),
         )
@@ -174,6 +206,26 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::skills::get_skill)
                 .patch(handlers::skills::update_skill)
                 .delete(handlers::skills::delete_skill),
+        )
+        .route(
+            "/api/v1/skills/{skill_id}/versions",
+            get(handlers::changes::list_skill_versions),
+        )
+        .route(
+            "/api/v1/skills/{skill_id}/versions/compare",
+            get(handlers::changes::compare_skill_versions),
+        )
+        .route(
+            "/api/v1/skills/{skill_id}/versions/{version}",
+            get(handlers::changes::get_skill_version),
+        )
+        .route(
+            "/api/v1/skills/{skill_id}/versions/{version}/restore",
+            post(handlers::changes::restore_skill_version),
+        )
+        .route(
+            "/api/v1/skills/{skill_id}/proposals",
+            post(handlers::changes::propose_skill_change),
         )
         .route(
             "/api/v1/worker-profiles",
@@ -296,6 +348,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/settings/harness",
             get(handlers::settings::get_harness).put(handlers::settings::update_harness),
+        )
+        .route(
+            "/api/v1/settings/change-review",
+            get(handlers::changes::get_change_review).put(handlers::changes::update_change_review),
         )
         .route(
             "/api/v1/settings/approvals",

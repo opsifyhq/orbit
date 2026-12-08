@@ -1,15 +1,21 @@
-import { Server } from "lucide-react";
+import { Ban, Server } from "lucide-react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Card } from "@/components/ui/card";
+import { useConfirm } from "@/components/ui/confirm";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Section } from "@/components/ui/section";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Status } from "@/components/ui/status";
-import type { useWorkers } from "@/lib/queries";
+import { api } from "@/lib/api";
+import { useMeta, useMe, useWorkers, queryKeys, unwrap } from "@/lib/queries";
 import { brandName } from "@/lib/presentation";
 import { relativeTime } from "@/lib/utils";
+import { workerVersionState } from "@/lib/worker-versions";
 import { errorMessage } from "@orbit/api-client";
 
 import { targetLabel } from "./shared";
@@ -17,6 +23,40 @@ import { targetLabel } from "./shared";
 /** Workers that have reported a heartbeat. */
 export function LiveWorkersSection({ workers }: { workers: ReturnType<typeof useWorkers> }) {
   const workerList = workers.data ?? [];
+  const meta = useMeta();
+  const me = useMe();
+  const queryClient = useQueryClient();
+  const confirm = useConfirm();
+  const canRevoke = me.data?.permissions?.includes("settings:write") ?? false;
+  const platformVersion = meta.data?.version;
+  const revoke = useMutation({
+    mutationFn: async (tokenId: string) =>
+      unwrap(
+        await api.DELETE("/api/v1/worker-tokens/{token_id}", {
+          params: { path: { token_id: tokenId } },
+        }),
+      ),
+    onSuccess: () => {
+      toast.success("Worker token revoked");
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workers });
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+
+  async function revokeWorker(workerId: string, tokenId: string) {
+    const approved = await confirm({
+      title: "Revoke this worker token?",
+      description: (
+        <>
+          <span className="font-mono">{workerId}</span> loses access after its next request.
+          A running execution can still finish, but the worker cannot claim new work.
+        </>
+      ),
+      confirmLabel: "Revoke token",
+      destructive: true,
+    });
+    if (approved) revoke.mutate(tokenId);
+  }
   return (
     <Section
       title="Live workers"
@@ -63,7 +103,33 @@ export function LiveWorkersSection({ workers }: { workers: ReturnType<typeof use
                   <p className="mt-0.5 truncate text-[13px] text-muted-foreground">
                     {targetLabel(worker.target)} target
                     {worker.hostname ? ` on ${worker.hostname}` : ""}
+                    {worker.version ? ` · v${worker.version}` : " · version unknown"}
+                    {worker.tokenName ? ` · ${worker.tokenName}` : ""}
                   </p>
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    {(() => {
+                      const state = workerVersionState(worker.version ?? undefined, platformVersion);
+                      if (state === "legacy") return <Badge variant="warning">Legacy worker</Badge>;
+                      if (state === "outdated") return <Badge variant="warning">Outdated</Badge>;
+                      if (state === "newer") return <Badge variant="outline">Newer than platform</Badge>;
+                      return <Badge variant="success">Current version</Badge>;
+                    })()}
+                    {!worker.tokenId || !worker.tokenName ? (
+                      <Badge variant="warning">Unmanaged</Badge>
+                    ) : null}
+                    {worker.tokenId && !worker.profileId ? (
+                      <Badge variant="outline">Org-wide token</Badge>
+                    ) : null}
+                    {worker.tokenRevokedAt ? <Badge variant="destructive">Token revoked</Badge> : null}
+                    {worker.tokenExpiresAt && !worker.tokenRevokedAt ? (
+                      <Badge variant="outline">Token expires {relativeTime(worker.tokenExpiresAt)}</Badge>
+                    ) : null}
+                  </div>
+                  {worker.connectors.length ? (
+                    <p className="mt-1 truncate text-xs text-muted-foreground" title={worker.connectors.join(", ")}>
+                      Connectors: {worker.connectors.join(", ")}
+                    </p>
+                  ) : null}
                 </div>
                 <Status
                   className="justify-self-end md:justify-self-start"
@@ -80,10 +146,24 @@ export function LiveWorkersSection({ workers }: { workers: ReturnType<typeof use
                     </Badge>
                   ))}
                 </div>
-                <p className="tabular col-span-2 text-xs text-muted-foreground md:col-span-1 md:text-right md:text-[13px]">
-                  <span className="md:hidden">Last heartbeat </span>
-                  {relativeTime(worker.lastHeartbeatAt)}
-                </p>
+                <div className="col-span-2 flex items-center justify-end gap-2 md:col-span-1">
+                  <p className="tabular text-xs text-muted-foreground md:text-[13px]">
+                    <span className="md:hidden">Last heartbeat </span>
+                    {relativeTime(worker.lastHeartbeatAt)}
+                  </p>
+                  {canRevoke && worker.tokenId && worker.tokenName && !worker.tokenRevokedAt ? (
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      aria-label={`Revoke the token for ${worker.workerId}`}
+                      title="Revoke this worker token"
+                      loading={revoke.isPending && revoke.variables === worker.tokenId}
+                      onClick={() => void revokeWorker(worker.workerId, worker.tokenId!)}
+                    >
+                      <Ban />
+                    </Button>
+                  ) : null}
+                </div>
               </li>
             ))}
           </ul>

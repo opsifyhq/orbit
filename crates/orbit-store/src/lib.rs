@@ -37,6 +37,7 @@ pub mod agents;
 pub mod approvals;
 pub mod audit;
 pub mod catalog;
+pub mod changes;
 pub mod custom_roles;
 pub mod dashboard;
 pub mod env_mappings;
@@ -60,6 +61,10 @@ pub mod worker_profiles;
 pub mod worker_tokens;
 pub mod workers;
 
+pub use changes::{
+    ChangeProposal, ChangeProposalFilter, ChangeReviewPolicy, NewChangeProposal, SkillChange,
+    SkillVersion, SkillVersionSummary, CHANGE_REVIEW_MODES,
+};
 pub use models::*;
 
 #[derive(Debug, thiserror::Error)]

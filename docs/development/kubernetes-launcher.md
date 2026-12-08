@@ -140,6 +140,9 @@ The launcher adds `imagePullSecrets` to every pod it creates.
   connections and may connect only to DNS, the API and addresses outside
   `networkPolicy.worker.egressExcept` (private, CGNAT and link-local ranges by default).
   Add private Git hosts or model servers with `networkPolicy.worker.extraEgress`.
+  The API's egress policy always allows DNS and the bundled database, NATS and launcher;
+  add services the API must reach itself, such as an on-premises Exchange server for the
+  connection test, with `networkPolicy.api.extraEgress`.
 - Docker launches run with `--cap-drop ALL`, `--security-opt no-new-privileges`, a PID
   limit, the image's `orbit` user (`10001:10001`) and the profile's CPU and memory
   limits. `host.docker.internal` is mapped only when the API URL uses it. See

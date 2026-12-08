@@ -147,6 +147,10 @@ pub struct BrokerHandle {
     pub url: String,
     pub token: String,
     pub tool_count: usize,
+    /// Connector slugs with at least one served tool.
+    pub connectors: Vec<String>,
+    /// MCP tool names exposed to the harness, in registration order.
+    pub tool_names: Vec<String>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -368,6 +372,17 @@ fn kubernetes_tool_specs(
                     "properties": { "namespace": { "type": "string" }, "name": { "type": "string" } },
                     "required": ["name"]
                 }),
+                "statefulsets.list" | "configmaps.list" | "roles.list" | "rolebindings.list"
+                | "secrets.list" => json!({
+                    "type": "object",
+                    "properties": { "namespace": { "type": "string" } }
+                }),
+                "statefulsets.get" | "configmaps.get" | "roles.get" | "rolebindings.get"
+                | "secrets.get" => json!({
+                    "type": "object",
+                    "properties": { "namespace": { "type": "string" }, "name": { "type": "string" } },
+                    "required": ["name"]
+                }),
                 "pods.delete" => json!({
                     "type": "object",
                     "properties": {
@@ -386,6 +401,16 @@ fn kubernetes_tool_specs(
             let description = match capability.as_str() {
                 "deployments.restart" => "Restart a deployment with a rolling update.",
                 "pods.delete" => "Delete one pod so its controller recreates it. Without gracePeriodSeconds the pod's own grace period applies; 0 force-deletes.",
+                "secrets.list" => "List secret names and metadata in a namespace; the secret data is not included.",
+                "secrets.get" => "Read one Secret, including its base64-encoded data. Use only when explicitly granted.",
+                "configmaps.list" => "List configmaps in a namespace, including their data.",
+                "configmaps.get" => "Read one configmap, including its data.",
+                "roles.list" => "List namespaced RBAC roles.",
+                "roles.get" => "Read one namespaced RBAC role.",
+                "rolebindings.list" => "List namespaced RBAC role bindings.",
+                "rolebindings.get" => "Read one namespaced RBAC role binding.",
+                "statefulsets.list" => "List statefulsets in a namespace.",
+                "statefulsets.get" => "Read one statefulset.",
                 _ => "Kubernetes read capability.",
             };
             ToolSpec {
@@ -721,6 +746,11 @@ fn gitlab_tool_specs(
         .collect()
 }
 
+/// Connector types whose tool specs this broker can serve.
+fn is_served_connector(slug: &str) -> bool {
+    orbit_contracts::BROKER_CONNECTORS.contains(&slug)
+}
+
 /// Start the broker for one execution. Starts when the agent has connector tools or
 /// tool-policy rules (native harness tools use the `/policy` endpoint).
 pub async fn start(
@@ -763,12 +793,11 @@ async fn start_with_http(
     let mut bindings: Vec<Binding> = Vec::new();
     let mut tools = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
-    for binding in spec.connectors.iter().filter(|b| {
-        matches!(
-            b.connector.as_str(),
-            "github" | "gitlab" | "kubernetes" | "x" | "s3"
-        ) && !b.capabilities.is_empty()
-    }) {
+    for binding in spec
+        .connectors
+        .iter()
+        .filter(|b| is_served_connector(&b.connector) && !b.capabilities.is_empty())
+    {
         let connector_slug = binding.connector.clone();
         if bindings.iter().any(|served| served.slug == connector_slug) {
             skipped.push(connector_slug);
@@ -920,6 +949,12 @@ async fn start_with_http(
         url: format!("http://{address}"),
         token: state.token.clone(),
         tool_count: state.tools.len(),
+        connectors: state
+            .bindings
+            .iter()
+            .map(|binding| binding.slug.clone())
+            .collect(),
+        tool_names: state.tools.iter().map(|tool| tool.name.clone()).collect(),
         task,
     }))
 }
@@ -1116,7 +1151,7 @@ async fn call_tool(
                     "decision": decision.as_str(),
                     "approvalId": approval_id,
                     "arguments": truncate_json(&call.arguments, 4000),
-                    "result": truncate_json(&result, 8000),
+                    "result": event_result(&tool.capability, &result),
                 }),
             )
             .await;
@@ -1752,6 +1787,17 @@ fn truncate(value: &str, limit: usize) -> String {
 /// Shortened arguments for events and audit payloads. A value over the limit becomes a
 /// string that says it was cut and how large the original was, so a reader never takes a
 /// shortened value for the whole one.
+/// Tool results go into the execution event log, which is readable beyond the agent.
+/// Secret payloads are returned to the harness but never copied into that log.
+fn event_result(capability: &str, result: &Value) -> Value {
+    if capability == "secrets.get" {
+        return json!({
+            "redacted": "Kubernetes Secret data is omitted from execution events"
+        });
+    }
+    truncate_json(result, 8000)
+}
+
 fn truncate_json(value: &Value, limit: usize) -> Value {
     match serde_json::to_string(value) {
         Ok(serialized) if serialized.len() <= limit => value.clone(),
@@ -2347,6 +2393,7 @@ mod tests {
             idempotency_key: None,
             requested_by: None,
             worker_id: None,
+            worker_version: None,
             team_run_id: None,
             team_step_index: None,
             created_at: now,
@@ -2831,5 +2878,30 @@ mod tests {
         assert!(!error.contains(X_TOKEN), "{error}");
         assert_eq!(x_api.requests.lock().unwrap().len(), 1);
         assert_no_credential(&control_plane, &workspace);
+    }
+}
+
+#[cfg(test)]
+mod served_connector_tests {
+    use super::is_served_connector;
+
+    #[test]
+    fn exchange_is_served_by_the_broker() {
+        assert!(is_served_connector("exchange"));
+    }
+}
+
+#[cfg(test)]
+mod event_result_tests {
+    use super::*;
+
+    #[test]
+    fn kubernetes_secret_results_are_not_written_to_events() {
+        let secret = json!({ "data": { "password": "aHVudGVyMg==" } });
+        let logged = event_result("secrets.get", &secret);
+        assert!(!logged.to_string().contains("aHVudGVyMg=="), "{logged}");
+        assert!(logged["redacted"].is_string());
+        let normal = event_result("pods.get", &json!({ "kind": "Pod" }));
+        assert_eq!(normal["kind"], "Pod");
     }
 }

@@ -11,10 +11,28 @@ pub const HEADER: &str = "x-request-id";
 
 tokio::task_local! {
     static REQUEST_ID: String;
+    static CLIENT: Option<String>;
 }
 
 pub fn current() -> String {
     REQUEST_ID.try_with(|id| id.clone()).unwrap_or_default()
+}
+
+/// The `User-Agent` the caller declared for this request, cleaned up for the audit log.
+/// It is client-reported, not proof of origin: `orbit-mcp` sends `orbit-mcp/<version>`.
+pub fn current_client() -> Option<String> {
+    CLIENT.try_with(Clone::clone).ok().flatten()
+}
+
+/// Printable ASCII only, at most 128 characters; anything else is dropped.
+fn audit_client(value: &str) -> Option<String> {
+    let cleaned: String = value
+        .chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .take(128)
+        .collect();
+    let cleaned = cleaned.trim().to_string();
+    (!cleaned.is_empty()).then_some(cleaned)
 }
 
 /// Generates/propagates a request id, opens a tracing span and records metrics.
@@ -30,6 +48,11 @@ pub async fn instrument(
         .map(str::to_string)
         .filter(|value| is_acceptable_request_id(value));
     let request_id = incoming.unwrap_or_else(|| Uuid::now_v7().to_string());
+    let client = request
+        .headers()
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .and_then(audit_client);
 
     let method = request.method().clone();
     let path = request.uri().path().to_string();
@@ -61,7 +84,7 @@ pub async fn instrument(
     let response = REQUEST_ID
         .scope(
             request_id.clone(),
-            next.run(request).instrument(span.clone()),
+            CLIENT.scope(client, next.run(request).instrument(span.clone())),
         )
         .await;
 
@@ -99,7 +122,18 @@ fn is_acceptable_request_id(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_acceptable_request_id;
+    use super::{audit_client, is_acceptable_request_id};
+
+    #[test]
+    fn audit_client_is_printable_and_bounded() {
+        assert_eq!(
+            audit_client("orbit-mcp/0.35.0").as_deref(),
+            Some("orbit-mcp/0.35.0")
+        );
+        assert_eq!(audit_client("a\u{7}b\nc").as_deref(), Some("abc"));
+        assert_eq!(audit_client("   "), None);
+        assert_eq!(audit_client(&"x".repeat(300)).map(|c| c.len()), Some(128));
+    }
 
     #[test]
     fn only_plain_request_ids_are_kept() {

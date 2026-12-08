@@ -6,6 +6,7 @@ import {
   Cable,
   Cpu,
   Gauge,
+  GitPullRequestArrow,
   LifeBuoy,
   Megaphone,
   Server,
@@ -46,6 +47,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: "/", label: "Overview", icon: Gauge, keywords: "dashboard home status" },
       { href: "/executions", label: "Executions", icon: Activity, keywords: "runs history logs" },
       { href: "/approvals", label: "Approvals", icon: ShieldCheck, keywords: "review pending human" },
+      { href: "/changes", label: "Changes", icon: GitPullRequestArrow, keywords: "proposals review restore rollback versions diff" },
     ],
   },
   {

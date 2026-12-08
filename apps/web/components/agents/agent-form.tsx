@@ -36,7 +36,7 @@ import {
   agentDefinitionSchema,
   emptyAgentDefinition,
 } from "@orbit/contracts";
-import { cn, titleCase } from "@/lib/utils";
+import { cn, timeoutMinutes, titleCase } from "@/lib/utils";
 import { isOrbitManagedProvider } from "@/lib/provider-meta";
 import { connectorIssues, formatValidationPath } from "@/lib/connector-validation";
 import { brandName, cronDescription, effectLabel } from "@/lib/presentation";
@@ -1291,18 +1291,29 @@ export function AgentForm({
                 Workers.
               </p>
               <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Timeout" htmlFor="agent-timeout" hint="Seconds before a run is stopped.">
+                <Field
+                  label="Timeout (minutes)"
+                  htmlFor="agent-timeout"
+                  hint="Minutes before a run is stopped. Defaults to 5."
+                >
                   <Input
                     id="agent-timeout"
                     type="number"
-                    min={1}
-                    max={86400}
-                    value={spec.resources.timeoutSeconds}
-                    onChange={(event) =>
+                    min={0.02}
+                    max={1440}
+                    step="any"
+                    value={timeoutMinutes(spec.resources.timeoutSeconds)}
+                    onChange={(event) => {
+                      const minutes = Number(event.target.value);
                       updateSpec({
-                        resources: { ...spec.resources, timeoutSeconds: Number(event.target.value) },
-                      })
-                    }
+                        resources: {
+                          ...spec.resources,
+                          timeoutSeconds: Number.isFinite(minutes)
+                            ? Math.min(86_400, Math.max(1, Math.round(minutes * 60)))
+                            : 1,
+                        },
+                      });
+                    }}
                   />
                 </Field>
                 <Field

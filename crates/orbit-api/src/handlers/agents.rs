@@ -194,6 +194,29 @@ pub async fn get_agent(
     Ok(Json(load_agent_detail(&state, &auth, agent_id).await?))
 }
 
+/// The checks every write of an agent definition runs: references, harness settings
+/// and the caller's right to use what the spec binds (#140). Direct saves, proposals,
+/// approvals and restores all go through it.
+pub(crate) async fn check_agent_definition(
+    state: &AppState,
+    auth: &AuthContext,
+    definition: &AgentDefinition,
+) -> Result<(), ApiError> {
+    let mut report = state
+        .store
+        .validate_agent_references(auth.org_id, definition)
+        .await?;
+    report
+        .issues
+        .extend(validate_harness_config(state, &definition.spec).await);
+    if !report.is_valid() {
+        return Err(ApiError::validation(report.issues));
+    }
+    let access = crate::access::AccessScope::load(state, auth).await?;
+    crate::preflight::require_spec_use(state, auth.org_id, &access, &definition.spec).await?;
+    Ok(())
+}
+
 #[utoipa::path(patch, path = "/api/v1/agents/{agent_id}", tag = "agents", request_body = UpdateAgentRequest, responses((status = 200, body = AgentDetail)))]
 pub async fn update_agent(
     State(state): State<AppState>,
@@ -204,18 +227,7 @@ pub async fn update_agent(
     auth.require(Permission::AgentsWrite)?;
     require_agent_manage(&state, &auth, agent_id).await?;
     if let Some(definition) = &body.definition {
-        let mut report = state
-            .store
-            .validate_agent_references(auth.org_id, definition)
-            .await?;
-        report
-            .issues
-            .extend(validate_harness_config(&state, &definition.spec).await);
-        if !report.is_valid() {
-            return Err(ApiError::validation(report.issues));
-        }
-        let access = crate::access::AccessScope::load(&state, &auth).await?;
-        crate::preflight::require_spec_use(&state, auth.org_id, &access, &definition.spec).await?;
+        check_agent_definition(&state, &auth, definition).await?;
         let agent = state.store.get_agent(auth.org_id, agent_id).await?;
         // Someone else saved a newer version since this edit was opened: refuse rather
         // than silently overwrite their work (the version write re-checks under a lock).
@@ -252,6 +264,9 @@ pub async fn update_agent(
             )
             .await;
         } else {
+            // A new spec changes what the agent does; under a review policy it must be
+            // proposed instead (#86). Name, description and labels stay directly editable.
+            crate::changes::require_direct_change(&state, &auth, "agent definitions").await?;
             let (_, version) = state
                 .store
                 .add_agent_version_expecting(
@@ -444,6 +459,121 @@ pub async fn list_versions(
         .await?;
     let versions: Vec<AgentVersionView> = versions.into_iter().map(Into::into).collect();
     Ok(Json(Page::from_vec(versions, &query, 100)?))
+}
+
+/// Body of a version restore.
+#[derive(Debug, Clone, Default, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreVersionRequest {
+    /// The current version the caller saw. When the resource has moved on, the restore
+    /// is refused with 409.
+    #[serde(default)]
+    pub expected_version: Option<i32>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/agents/{agent_id}/versions/{version}/restore",
+    tag = "agents",
+    request_body = RestoreVersionRequest,
+    responses(
+        (status = 200, body = AgentDetail, description = "The earlier configuration is now the newest version"),
+        (status = 403, description = "The review policy requires a proposal (`review_required`)", body = crate::error::ErrorEnvelope),
+        (status = 409, description = "Nothing to restore, or the agent moved on since `expectedVersion`", body = crate::error::ErrorEnvelope)
+    )
+)]
+pub async fn restore_version(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path((agent_id, version)): Path<(Uuid, i32)>,
+    crate::extract::OptionalJson(body): crate::extract::OptionalJson<RestoreVersionRequest>,
+) -> Result<Json<AgentDetail>, ApiError> {
+    auth.require(Permission::AgentsWrite)?;
+    let agent = require_agent_manage(&state, &auth, agent_id).await?;
+    crate::changes::require_direct_change(&state, &auth, "agent definitions").await?;
+    let expected = body.expected_version;
+    let earlier = state
+        .store
+        .get_agent_version(auth.org_id, agent_id, version)
+        .await?;
+    let mut definition = crate::changes::agent_version_definition(&agent, &earlier)?;
+    // Name, description and labels are not versioned: a restore brings back the
+    // configuration and keeps them as they are now.
+    definition.metadata = crate::changes::current_metadata(&agent);
+    let current = state.store.get_current_version(auth.org_id, &agent).await?;
+    let spec = serde_json::to_value(&definition.spec)
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    if current.spec == spec {
+        return Err(ApiError::conflict(
+            "nothing to restore: this version's configuration is already the current version",
+        ));
+    }
+    // An old version can name providers, connections or skills that are gone, or that
+    // this caller may not use: it is checked like a new save.
+    check_agent_definition(&state, &auth, &definition).await?;
+    let (_, created) = state
+        .store
+        .add_agent_version_expecting(
+            auth.org_id,
+            agent_id,
+            Some(auth.user_id),
+            &definition,
+            expected,
+        )
+        .await?;
+    audit::record(
+        &state,
+        &auth,
+        "agent.version_restored",
+        Some("agent"),
+        Some(agent_id),
+        serde_json::json!({ "fromVersion": version, "version": created.version }),
+    )
+    .await;
+    Ok(Json(load_agent_detail(&state, &auth, agent_id).await?))
+}
+
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct CompareQuery {
+    /// Left side: a version number.
+    pub from: i32,
+    /// Right side: a version number (default: the current version).
+    pub to: Option<i32>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/agents/{agent_id}/versions/compare",
+    tag = "agents",
+    params(CompareQuery),
+    responses((status = 200, body = crate::changes::ChangeDiff))
+)]
+pub async fn compare_versions(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(agent_id): Path<Uuid>,
+    Query(query): Query<CompareQuery>,
+) -> Result<Json<crate::changes::ChangeDiff>, ApiError> {
+    auth.require(Permission::AgentsRead)?;
+    let agent = load_visible_agent(&state, &auth, agent_id).await?;
+    let to = query.to.unwrap_or(agent.current_version);
+    let left = state
+        .store
+        .get_agent_version(auth.org_id, agent_id, query.from)
+        .await?;
+    let right = state
+        .store
+        .get_agent_version(auth.org_id, agent_id, to)
+        .await?;
+    let left = crate::changes::agent_version_definition(&agent, &left)?;
+    let right = crate::changes::agent_version_definition(&agent, &right)?;
+    Ok(Json(crate::changes::diff_snapshots(
+        &format!("version {}", query.from),
+        &crate::changes::agent_snapshot(&left),
+        &format!("version {to}"),
+        &crate::changes::agent_snapshot(&right),
+    )))
 }
 
 #[utoipa::path(get, path = "/api/v1/agents/{agent_id}/export", tag = "agents", responses((status = 200, description = "Agent definition YAML")))]

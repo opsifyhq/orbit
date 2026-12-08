@@ -63,7 +63,7 @@ impl Store {
         .await?)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Create a skill and its version 1. See [`Self::create_skill_by`] to record the author.
     pub async fn create_skill(
         &self,
         org_id: Uuid,
@@ -73,34 +73,12 @@ impl Store {
         content: &str,
         files: &serde_json::Value,
     ) -> StoreResult<Skill> {
-        sqlx::query_as::<_, Skill>(
-            r#"
-            INSERT INTO skills (id, org_id, slug, name, description, content, files)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
-            RETURNING *
-            "#,
-        )
-        .bind(Uuid::now_v7())
-        .bind(org_id)
-        .bind(slug)
-        .bind(name)
-        .bind(description)
-        .bind(content)
-        .bind(files)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|e| {
-            if e.as_database_error()
-                .map(|d| d.is_unique_violation())
-                .unwrap_or(false)
-            {
-                StoreError::Conflict(format!("skill '{slug}' already exists"))
-            } else {
-                e.into()
-            }
-        })
+        self.create_skill_by(org_id, None, slug, name, description, content, files)
+            .await
     }
 
+    /// Save a skill as a new version (see [`Self::update_skill_versioned`]). A save that
+    /// changes nothing keeps the current version.
     pub async fn update_skill(
         &self,
         org_id: Uuid,
@@ -110,28 +88,16 @@ impl Store {
         content: Option<&str>,
         files: Option<&serde_json::Value>,
     ) -> StoreResult<Skill> {
-        sqlx::query_as::<_, Skill>(
-            r#"
-            UPDATE skills
-            SET name = COALESCE($3, name),
-                description = COALESCE($4, description),
-                content = COALESCE($5, content),
-                files = COALESCE($6, files),
-                version = version + 1,
-                updated_at = now()
-            WHERE org_id = $1 AND id = $2
-            RETURNING *
-            "#,
-        )
-        .bind(org_id)
-        .bind(skill_id)
-        .bind(name)
-        .bind(description)
-        .bind(content)
-        .bind(files)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| StoreError::NotFound("skill".into()))
+        let change = crate::changes::SkillChange {
+            name,
+            description,
+            content,
+            files,
+        };
+        Ok(self
+            .update_skill_versioned(org_id, skill_id, None, &change, None)
+            .await?
+            .0)
     }
 
     /// Delete a skill that nothing references. Agents and worker profiles name skills
@@ -148,6 +114,14 @@ impl Store {
         if result.rows_affected() == 0 {
             return Err(StoreError::NotFound("skill".into()));
         }
+        // Proposals have no foreign key (they cover agents and skills).
+        sqlx::query(
+            "DELETE FROM change_proposals WHERE org_id = $1 AND resource_type = 'skill' AND resource_id = $2",
+        )
+        .bind(org_id)
+        .bind(skill_id)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(())
     }

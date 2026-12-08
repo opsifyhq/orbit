@@ -137,6 +137,7 @@ impl Store {
             enabled_triggers,
             recent_executions,
             pending_approvals,
+            pending_changes: self.count_pending_change_proposals(org_id, access).await?,
         })
     }
 

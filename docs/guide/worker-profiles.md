@@ -107,7 +107,21 @@ may be interrupted). API: `GET/POST /api/v1/env-mappings`,
   moves it from History to Archived, and **Delete**, which removes the launch record after
   you confirm.
 - **Live workers**: workers that have reported a heartbeat, marked Live or Stale. A
-  worker is stale when its heartbeat stops.
+  worker is stale when its heartbeat stops. Each row shows the worker build version and
+  the connector kinds it advertised. A worker older than the platform is marked
+  **Outdated**; one that predates capability reporting is **Legacy**; one without a
+  worker token is **Unmanaged**. **Revoke token** stops that worker from claiming new
+  work after its next request.
+
+Workers advertise their version and broker connectors on every heartbeat and claim. The
+API only gives an execution to a worker that supports every connector bound by the
+agent's current version, so an old worker without Exchange tools cannot claim an Exchange
+run. A profile-bound token still narrows this further to its harness, target and agents.
+
+Worker tokens issued through the API expire after 90 days by default. Set
+`ORBIT_WORKER_TOKEN_TTL_DAYS` (1–3650) on the API to change that. Tokens created before
+this policy get a 90-day expiry when the migration runs. Launcher-issued tokens are also
+revoked when their launch stops; revoking a token is immediate for new requests.
 
 Launches that are old enough are archived automatically (see
 [Executions](executions.md#statuses-and-retention)). Creating, changing, launching and

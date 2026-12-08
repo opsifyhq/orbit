@@ -8,6 +8,128 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-07
+
+### Added
+
+- The Helm chart emits an API egress NetworkPolicy and accepts
+  `networkPolicy.api.extraEgress`, so a namespace default-deny can allow the connection
+  test to reach an on-premises Exchange or Git server. DNS and the bundled database,
+  NATS and launcher are always allowed; extra rules are additive.
+- The Kubernetes connector can read StatefulSets, ConfigMaps, Roles, RoleBindings and
+  Secrets. `secrets.list` strips secret data; `secrets.get` returns one explicitly granted
+  Secret to the agent, and its payload is redacted from execution events. The connection
+  resource allowlist applies to every new capability.
+- Workers report their build version and broker connectors on heartbeat and claim. The API
+  only gives a run to a worker that supports every connector bound by the agent, so an old
+  worker cannot claim an Exchange run without Exchange tools.
+- The Workers page shows version, connector support and the owning token/profile, marks
+  legacy, outdated and unmanaged workers, and can revoke a worker token.
+- Execution details show the worker version that ran the execution.
+
+### Changed
+
+- Agent Studio edits the run timeout in minutes, defaulting to 5 minutes. The API and
+  stored spec keep `timeoutSeconds`, so existing definitions and imports are unchanged.
+- The execution timeline now shows which tools the worker broker made available, and
+  normalises old "GitHub tools" broker events to "connector tools".
+- Worker tokens issued through the API now expire after 90 days by default, configurable
+  with `ORBIT_WORKER_TOKEN_TTL_DAYS` (1–3650). Existing non-revoked tokens without an
+  expiry get one 90-day expiry at migration time.
+
+### Fixed
+
+- EWS `mail.send`, `mail.reply` and `mail.forward` accept a successful `CreateItem`
+  response even when Exchange omits the sent item id, and read ItemId directly under
+  `Items`. A successful send no longer reports "EWS did not confirm the send".
+- "Fetch from the endpoint" now replaces an existing provider model catalog instead of
+  only filling an empty list, and moves the default model when the old one disappeared.
+
+## [0.34.0] - 2026-12-03
+
+### Added
+
+- S3 connections accept `allowedBuckets: ["*"]` to allow every bucket the credential can
+  reach. Matching stays exact otherwise (`orbit-*` is not a pattern); an empty list still
+  denies every operation, and `buckets.list` shows only permitted buckets.
+
+### Fixed
+
+- Rename the EWS read-state capability to the valid lowercase id `mail.mark_read`; the
+  client still accepts the old `mail.markRead` spelling for stored definitions.
+- The worker tool broker now serves Exchange connector tools; `exchange` was missing from
+  the connector filter, so agents saw zero mail tools and fell back to shell commands.
+- Worker request bodies replace NUL characters before posting, so tool results or mail
+  text containing `\u0000` no longer make execution-event and audit writes fail with 422.
+
+## [0.33.12] - 2026-12-03
+
+### Fixed
+
+- EWS SOAP envelopes declare the `t` and `m` namespaces on the Envelope, so the `FindItem`
+  and other Body elements are valid XML for Exchange instead of returning HTTP 400.
+
+## [0.33.11] - 2026-12-03
+
+### Fixed
+
+- EWS folder requests no longer add a `<Mailbox>` element for delegate access; the target
+  mailbox is routed with `X-AnchorMailbox`, matching working Exchange clients. Requests now
+  also send the correct `SOAPAction` header.
+
+## [0.33.10] - 2026-12-03
+
+### Fixed
+
+- Release image scanning blocks on fixable CRITICAL findings and reports HIGH findings
+  without blocking, so upstream npm/kubectl advisories do not hold every patch release.
+
+## [0.33.9] - 2026-12-02
+
+### Added
+
+- Exchange EWS `accessType` (`delegate`, `impersonation`, `own`) so delegate routing and
+  the ExchangeImpersonation header can be selected explicitly; 400 responses now include
+  the SOAP error text.
+
+## [0.33.8] - 2026-12-02
+
+### Fixed
+
+- EWS requests send the target mailbox as `X-AnchorMailbox`, fixing delegate-access routing
+  when the credentials belong to a delegate account rather than the mailbox owner.
+
+## [0.33.7] - 2026-12-02
+
+### Added
+
+- Exchange EWS connections support `authMode: ntlm` in addition to Basic auth, using the
+  same domain/username/password credential and HTTP/1.1 through the bundled curl client.
+
+## [0.33.6] - 2026-12-02
+
+### Fixed
+
+- Upgrade Alpine runtime packages in the web image. Document the npm node-tar and Pi
+  cross-spawn/minimatch findings in `.trivyignore` until upstream releases update them.
+
+## [0.33.5] - 2026-12-02
+
+### Fixed
+
+- Document the npm-bundled node-tar findings in `.trivyignore` until npm ships the patched
+  tar; the Pi worker keeps npm for agent package management.
+
+## [0.33.4] - 2026-12-02
+
+### Fixed
+
+- Update ed25519-dalek/curve25519-dalek to the patched release, disable unused NATS nkeys
+  features, and refresh the lockfile for RUSTSEC-2026-0620.
+- Execution detail asks for at most 500 events (the API's documented page limit) instead of
+  1000, which returned 400 and left the live stream without a resume cursor. Finished runs
+  no longer open a live stream at all.
+
 ## [0.33.3] - 2026-11-27
 
 ### Fixed

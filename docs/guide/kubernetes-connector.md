@@ -1,8 +1,10 @@
 # Kubernetes connector
 
 Cluster inspection and controlled recovery for agents: list
-namespaces/pods/deployments/events, read pod details and bounded logs, restart a deployment
-or delete a pod. No arbitrary apply, exec, port-forward or Secret access.
+namespaces/pods/deployments/statefulsets/configmaps/RBAC/events, read pod details and
+bounded logs, restart a deployment or delete a pod. Secrets are available only through
+explicitly granted `secrets.list`/`secrets.get` capabilities. No arbitrary apply, exec or
+port-forward.
 
 ## Connection
 
@@ -50,10 +52,16 @@ For example:
 > that now get "not allowed on this connection" errors; add the namespaces and resources
 > the agents need to the connection.
 
-Pod and deployment results have container `env[].value` and the
+Pod, deployment and statefulset results have container `env[].value` and the
 `kubectl.kubernetes.io/last-applied-configuration` annotation replaced with `[redacted]`,
 so plain environment values in a manifest do not reach the agent. `valueFrom` references
 (Secret or ConfigMap name and key) are kept.
+
+`secrets.list` returns names and metadata with `data`/`stringData` removed. `secrets.get`
+returns the selected Secret's base64-encoded `data` to the agent, but the execution event
+log stores only a redacted marker; grant it only to agents that need the value, keep the
+connection namespace-scoped, and prefer a dedicated ServiceAccount plus approvals.
+ConfigMap data is returned as-is because it is ordinary configuration.
 
 Object names must be Kubernetes names (lowercase letters, digits, `-` and `.`, starting and
 ending with a letter or digit) and namespaces must be DNS labels, so `.`, `..` and empty
@@ -80,7 +88,9 @@ connection that tests successfully behaves the same during an execution.
 ## Capabilities
 
 `namespaces.list`, `pods.list`, `pods.get`, `pods.logs` (tail/previous, capped),
-`deployments.list`, `deployments.get`, `events.list`.
+`deployments.list`, `deployments.get`, `statefulsets.list`, `statefulsets.get`,
+`configmaps.list`, `configmaps.get`, `roles.list`, `roles.get`, `rolebindings.list`,
+`rolebindings.get`, `secrets.list`, `secrets.get`, `events.list`.
 
 Recovery capabilities are explicit external side effects:
 
@@ -104,7 +114,9 @@ Read-only: `deploy/examples/kubernetes-reader-rbac.yaml`.
 Recovery (delete pods and patch deployments in one namespace):
 `deploy/examples/kubernetes-recovery-rbac.yaml`.
 
-Do not grant Secrets, pods/exec, port-forward, arbitrary create/patch or cluster-wide access.
+Do not grant `pods/exec`, port-forward, arbitrary create/patch or cluster-wide access. Add
+`secrets` read permissions only for agents that explicitly need `secrets.get`; a Secret
+read can expose every key in that Secret.
 
 ## Verification
 

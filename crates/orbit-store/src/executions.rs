@@ -678,6 +678,8 @@ impl Store {
             profile_team_id.is_some(),
             profile_team_id,
             worker_token_id,
+            None,
+            None,
         )
         .await
     }
@@ -706,6 +708,68 @@ impl Store {
             true,
             profile_owner_team_id,
             worker_token_id,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Claim only when the worker advertises every broker connector the execution's
+    /// agent version binds. Used by the worker API so an old worker cannot take a run
+    /// whose tools it does not implement (#566).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn claim_next_queued_with_capabilities(
+        &self,
+        org_id: Uuid,
+        worker_id: &str,
+        harnesses: &[String],
+        worker_target: &str,
+        agent_ids: &[Uuid],
+        profile_team_id: Option<Uuid>,
+        worker_token_id: Option<Uuid>,
+        worker_connectors: &[String],
+        worker_version: Option<&str>,
+    ) -> StoreResult<Option<ExecutionRecord>> {
+        self.claim_next_queued_inner(
+            org_id,
+            worker_id,
+            harnesses,
+            worker_target,
+            agent_ids,
+            profile_team_id.is_some(),
+            profile_team_id,
+            worker_token_id,
+            Some(worker_connectors),
+            worker_version,
+        )
+        .await
+    }
+
+    /// Profile-scoped variant of [`Self::claim_next_queued_with_capabilities`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn claim_next_queued_for_profile_with_capabilities(
+        &self,
+        org_id: Uuid,
+        worker_id: &str,
+        harnesses: &[String],
+        worker_target: &str,
+        agent_ids: &[Uuid],
+        profile_owner_team_id: Option<Uuid>,
+        worker_token_id: Option<Uuid>,
+        worker_connectors: &[String],
+        worker_version: Option<&str>,
+    ) -> StoreResult<Option<ExecutionRecord>> {
+        self.claim_next_queued_inner(
+            org_id,
+            worker_id,
+            harnesses,
+            worker_target,
+            agent_ids,
+            true,
+            profile_owner_team_id,
+            worker_token_id,
+            Some(worker_connectors),
+            worker_version,
         )
         .await
     }
@@ -721,14 +785,20 @@ impl Store {
         visibility_scoped: bool,
         team_id: Option<Uuid>,
         worker_token_id: Option<Uuid>,
+        worker_connectors: Option<&[String]>,
+        worker_version: Option<&str>,
     ) -> StoreResult<Option<ExecutionRecord>> {
+        let broker_connectors: Vec<String> = orbit_contracts::BROKER_CONNECTORS
+            .iter()
+            .map(|connector| (*connector).to_string())
+            .collect();
         let team_filter = match (visibility_scoped, team_id.is_some()) {
             (true, true) => {
                 r#"
                   AND EXISTS (
                       SELECT 1 FROM agents a
                       WHERE a.id = executions.agent_id
-                        AND (a.visibility = 'org' OR a.owner_team_id = $7)
+                        AND (a.visibility = 'org' OR a.owner_team_id = $10)
                   )
             "#
             }
@@ -746,16 +816,29 @@ impl Store {
             r#"
             UPDATE executions
             SET status = 'dispatched', worker_id = $2, worker_token_id = $6,
+                worker_version = $8,
                 started_at = COALESCE(started_at, now()), updated_at = now()
             WHERE id = (
-                SELECT id FROM executions
-                WHERE org_id = $1
-                  AND status = 'queued'
-                  AND harness_kind = ANY($3)
-                  AND (placement = 'auto' OR placement = $4)
-                  AND (cardinality($5::uuid[]) = 0 OR agent_id = ANY($5))
+                SELECT executions.id FROM executions
+                JOIN agent_versions v ON v.id = executions.agent_version_id
+                WHERE executions.org_id = $1
+                  AND executions.status = 'queued'
+                  AND executions.harness_kind = ANY($3)
+                  AND (executions.placement = 'auto' OR executions.placement = $4)
+                  AND (cardinality($5::uuid[]) = 0 OR executions.agent_id = ANY($5))
+                  AND (
+                      $7::text[] IS NULL
+                      OR NOT EXISTS (
+                          SELECT 1
+                          FROM jsonb_array_elements(
+                              COALESCE(v.spec->'connectors', '[]'::jsonb)
+                          ) AS binding
+                          WHERE binding->>'connector' = ANY($9::text[])
+                            AND NOT (binding->>'connector' = ANY($7::text[]))
+                      )
+                  )
                   {team_filter}
-                ORDER BY created_at ASC
+                ORDER BY executions.created_at ASC
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED
             )
@@ -769,7 +852,10 @@ impl Store {
             .bind(harnesses)
             .bind(worker_target)
             .bind(agent_ids)
-            .bind(worker_token_id);
+            .bind(worker_token_id)
+            .bind(worker_connectors)
+            .bind(worker_version)
+            .bind(broker_connectors);
         if visibility_scoped {
             if let Some(team_id) = team_id {
                 query = query.bind(team_id);

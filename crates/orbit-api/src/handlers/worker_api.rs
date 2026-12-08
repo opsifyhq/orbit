@@ -120,6 +120,12 @@ pub struct HeartbeatRequest {
     pub target: String,
     #[serde(default)]
     pub hostname: Option<String>,
+    /// Worker build version. Missing on workers that predate capability reporting.
+    #[serde(default)]
+    pub version: Option<String>,
+    /// Broker connector kinds this worker can serve. Empty means unknown/legacy.
+    #[serde(default)]
+    pub connectors: Vec<String>,
     /// Changes when the worker process restarts. Lets the platform fail work left over
     /// from the previous boot instead of waiting for the heartbeat to go stale.
     #[serde(default)]
@@ -140,6 +146,10 @@ pub struct ClaimRequest {
     pub target: String,
     #[serde(default)]
     pub agent_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub connectors: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -361,13 +371,15 @@ pub async fn heartbeat(
     let boot_started_at = body.boot_started_at;
     let outcome = state
         .store
-        .upsert_worker_heartbeat_with_boot(
+        .upsert_worker_heartbeat_with_metadata(
             auth.org_id,
             auth.token_id,
             &body.worker_id,
             &harnesses,
             &body.target,
             body.hostname.as_deref(),
+            body.version.as_deref(),
+            &body.connectors,
             body.boot_id,
             boot_started_at,
         )
@@ -425,7 +437,7 @@ pub async fn claim(
         Some(profile) => {
             state
                 .store
-                .claim_next_queued_for_profile(
+                .claim_next_queued_for_profile_with_capabilities(
                     auth.org_id,
                     &body.worker_id,
                     &harnesses,
@@ -433,13 +445,15 @@ pub async fn claim(
                     &agent_ids,
                     profile.owner_team_id,
                     Some(auth.token_id),
+                    &body.connectors,
+                    body.version.as_deref(),
                 )
                 .await?
         }
         None => {
             state
                 .store
-                .claim_next_queued(
+                .claim_next_queued_with_capabilities(
                     auth.org_id,
                     &body.worker_id,
                     &harnesses,
@@ -447,6 +461,8 @@ pub async fn claim(
                     &agent_ids,
                     None,
                     Some(auth.token_id),
+                    &body.connectors,
+                    body.version.as_deref(),
                 )
                 .await?
         }

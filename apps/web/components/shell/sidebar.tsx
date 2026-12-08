@@ -15,6 +15,8 @@ import { cn } from "@/lib/utils";
 
 export interface NavSignals {
   pendingApprovals: number;
+  /** Change proposals waiting for review (#86). */
+  pendingChanges: number;
   runningExecutions: number;
 }
 
@@ -27,6 +29,16 @@ export function NavSignal({ href, signals }: { href: string; signals: NavSignals
         aria-label={`${signals.pendingApprovals} waiting`}
       >
         {signals.pendingApprovals > 99 ? "99+" : signals.pendingApprovals}
+      </span>
+    );
+  }
+  if (href === "/changes" && signals.pendingChanges > 0) {
+    return (
+      <span
+        className="tabular min-w-5 rounded-full bg-warning px-1.5 text-center text-xs font-semibold leading-5 text-ink"
+        aria-label={`${signals.pendingChanges} waiting for review`}
+      >
+        {signals.pendingChanges > 99 ? "99+" : signals.pendingChanges}
       </span>
     );
   }
