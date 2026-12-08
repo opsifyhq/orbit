@@ -11,7 +11,7 @@ use orbit_domain::{
     HarnessKind, TeamAutonomy, TeamAutonomyMode, ValidationIssue, WorkflowDefinition, WORKFLOW_MODE,
 };
 use orbit_security::{AuthContext, Permission};
-use orbit_store::AgentTeam;
+use orbit_store::{AgentTeam, TeamRun};
 
 use crate::dto::{TeamRunListQuery, TeamRunPage};
 use crate::error::ApiError;
@@ -115,6 +115,9 @@ pub struct CreateTeamRunRequest {
     /// Override the agent's stored harness for this run.
     #[serde(default)]
     pub harness_override: Option<String>,
+    /// Client-generated key for this run. The `Idempotency-Key` header takes precedence.
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
 }
 
 /// Check the mode and, for a workflow, the graph; then derive `steps` from it so access
@@ -969,11 +972,22 @@ pub async fn cancel_run(
     Ok(Json(TeamRunDetail { run, steps }))
 }
 
-#[utoipa::path(post, path = "/api/v1/agent-teams/{team_id}/runs", tag = "agent-teams", request_body = CreateTeamRunRequest, responses((status = 201, body = TeamRunDetail)))]
+#[utoipa::path(
+    post,
+    path = "/api/v1/agent-teams/{team_id}/runs",
+    tag = "agent-teams",
+    request_body = CreateTeamRunRequest,
+    params(("Idempotency-Key" = Option<String>, Header, description = "Client-generated key for this run. Takes precedence over the `idempotencyKey` body field. A repeated key returns the run created by the first request (200); reusing it for a different team is a 409.")),
+    responses(
+        (status = 201, body = TeamRunDetail, description = "The run was started"),
+        (status = 200, body = TeamRunDetail, description = "A run with this idempotency key already exists and is returned")
+    )
+)]
 pub async fn create_run(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(team_id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
     crate::extract::ApiJson(body): crate::extract::ApiJson<CreateTeamRunRequest>,
 ) -> Result<(StatusCode, Json<TeamRunDetail>), ApiError> {
     auth.require(Permission::ExecutionsCreate)?;
@@ -1006,6 +1020,25 @@ pub async fn create_run(
         &team_connection_ids(&definition),
     )
     .await?;
+    let idempotency_key = headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+        .or(body.idempotency_key.clone())
+        .filter(|key| !key.trim().is_empty() && key.len() <= 200);
+    // A retried start returns the first run before quota checks, so a client retry never
+    // starts a second run or sees a spurious limit error. Only a run of this team is
+    // returned, after the same use checks as a new start: access was checked for this team,
+    // not for whichever run carries the key.
+    if let Some(key) = &idempotency_key {
+        if let Some(existing) = state
+            .store
+            .get_team_run_by_idempotency_key(auth.org_id, key)
+            .await?
+        {
+            return replay_team_run(&state, existing, team.id).await;
+        }
+    }
     validate_requested_repositories(&definition, &body.payload)?;
     let requested_task = body.task.trim();
     let configured_instructions = definition.instructions.trim();
@@ -1057,17 +1090,42 @@ pub async fn create_run(
         "definition": definition,
         "autoApprove": body.auto_approve,
     });
-    let run = state
+    let run = match state
         .store
-        .create_team_run(auth.org_id, team.id, &input, Some(auth.user_id))
-        .await?;
+        .create_team_run_with_key(
+            auth.org_id,
+            team.id,
+            &input,
+            Some(auth.user_id),
+            idempotency_key.as_deref(),
+        )
+        .await
+    {
+        Ok(run) => run,
+        // Two requests with the same key raced past the lookup; the loser returns the
+        // winner's run.
+        Err(error) if error.is_unique_violation() && idempotency_key.is_some() => {
+            let key = idempotency_key.as_deref().unwrap_or_default();
+            let existing = state
+                .store
+                .get_team_run_by_idempotency_key(auth.org_id, key)
+                .await?
+                .ok_or_else(|| ApiError::conflict("this idempotency key is being used"))?;
+            return replay_team_run(&state, existing, team.id).await;
+        }
+        Err(error) => return Err(error.into()),
+    };
     crate::audit::record(
         &state,
         &auth,
         "team_run.started",
         Some("team_run"),
         Some(run.id),
-        serde_json::json!({ "teamId": team.id, "autoApprove": body.auto_approve }),
+        serde_json::json!({
+            "teamId": team.id,
+            "autoApprove": body.auto_approve,
+            "idempotencyKey": idempotency_key,
+        }),
     )
     .await;
     let started = async {
@@ -1103,6 +1161,27 @@ pub async fn create_run(
         Json(TeamRunDetail {
             run,
             steps: first.steps,
+        }),
+    ))
+}
+
+/// The response for a start request whose idempotency key already names a run.
+async fn replay_team_run(
+    state: &AppState,
+    existing: TeamRun,
+    team_id: Uuid,
+) -> Result<(StatusCode, Json<TeamRunDetail>), ApiError> {
+    if existing.team_id != team_id {
+        return Err(ApiError::conflict(
+            "this idempotency key was already used for another team run",
+        ));
+    }
+    let steps = state.store.list_team_steps(existing.id).await?;
+    Ok((
+        StatusCode::OK,
+        Json(TeamRunDetail {
+            run: existing,
+            steps,
         }),
     ))
 }

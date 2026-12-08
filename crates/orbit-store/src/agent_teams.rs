@@ -221,10 +221,25 @@ impl Store {
         input: &Value,
         requested_by: Option<Uuid>,
     ) -> StoreResult<TeamRun> {
+        self.create_team_run_with_key(org_id, team_id, input, requested_by, None)
+            .await
+    }
+
+    /// Like [`Self::create_team_run`], with an optional client idempotency key. A key
+    /// already used in the organization fails with a unique violation; callers look the
+    /// existing run up with [`Self::get_team_run_by_idempotency_key`].
+    pub async fn create_team_run_with_key(
+        &self,
+        org_id: Uuid,
+        team_id: Uuid,
+        input: &Value,
+        requested_by: Option<Uuid>,
+        idempotency_key: Option<&str>,
+    ) -> StoreResult<TeamRun> {
         sqlx::query_as::<_, TeamRun>(
             r#"
-            INSERT INTO team_runs (id, org_id, team_id, status, input, requested_by)
-            VALUES ($1, $2, $3, 'running', $4, $5)
+            INSERT INTO team_runs (id, org_id, team_id, status, input, requested_by, idempotency_key)
+            VALUES ($1, $2, $3, 'running', $4, $5, $6)
             RETURNING *
             "#,
         )
@@ -233,7 +248,23 @@ impl Store {
         .bind(team_id)
         .bind(input)
         .bind(requested_by)
+        .bind(idempotency_key)
         .fetch_one(&self.pool)
+        .await
+        .map_err(Into::into)
+    }
+
+    pub async fn get_team_run_by_idempotency_key(
+        &self,
+        org_id: Uuid,
+        key: &str,
+    ) -> StoreResult<Option<TeamRun>> {
+        sqlx::query_as::<_, TeamRun>(
+            "SELECT * FROM team_runs WHERE org_id = $1 AND idempotency_key = $2",
+        )
+        .bind(org_id)
+        .bind(key)
+        .fetch_optional(&self.pool)
         .await
         .map_err(Into::into)
     }

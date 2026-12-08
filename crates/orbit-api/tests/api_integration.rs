@@ -16894,3 +16894,151 @@ async fn bulk_activate_restores_archived_agents_with_a_preview() {
         .unwrap();
     assert_eq!(logs.len(), 1);
 }
+
+fn post_with_headers(path: &str, body: Value, headers: &[(&str, &str)]) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("content-type", "application/json");
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    builder.body(Body::from(body.to_string())).unwrap()
+}
+
+/// #425: a team-run start with an idempotency key is safe to retry. The repeat returns
+/// the first run (200), a key used for another team is a 409, and the body field works
+/// like the header.
+#[tokio::test]
+async fn team_run_start_is_idempotent() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+    let other_team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let path = format!("/api/v1/agent-teams/{team_id}/runs");
+
+    let (status, first) = send(
+        &app.router,
+        post_with_headers(
+            &path,
+            json!({ "task": "once" }),
+            &[("idempotency-key", "mcp-k1")],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    assert_eq!(first["run"]["idempotencyKey"], "mcp-k1");
+
+    let (status, again) = send(
+        &app.router,
+        post_with_headers(
+            &path,
+            json!({ "task": "once" }),
+            &[("idempotency-key", "mcp-k1")],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["run"]["id"], first["run"]["id"]);
+    assert!(!again["steps"].as_array().unwrap().is_empty());
+
+    let (rows, _, _) = app
+        .store
+        .list_team_runs(app.org_id, None, Some(team_id), None, None, 50, None)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1, "the retry must not start a second run");
+
+    let (status, body) = send(
+        &app.router,
+        post_with_headers(
+            &format!("/api/v1/agent-teams/{other_team}/runs"),
+            json!({ "task": "once" }),
+            &[("idempotency-key", "mcp-k1")],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    let (status, by_body) = send(
+        &app.router,
+        post(&path, json!({ "task": "two", "idempotencyKey": "mcp-k2" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{by_body}");
+    let (status, replay) = send(
+        &app.router,
+        post(&path, json!({ "task": "two", "idempotencyKey": "mcp-k2" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(replay["run"]["id"], by_body["run"]["id"]);
+
+    // Without a key every start is a new run, as before.
+    let (status, plain) = send(&app.router, post(&path, json!({ "task": "three" }))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(plain["run"].get("idempotencyKey").is_none());
+}
+
+/// #425: audit entries record which API token made the request and the client it
+/// reported, so runs started through `orbit-mcp` can be told apart from the web app.
+#[tokio::test]
+async fn audit_records_api_token_and_client() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let user = app
+        .store
+        .ensure_user(
+            app.org_id,
+            "mcp-operator@test.local",
+            "MCP",
+            UserRole::Owner,
+        )
+        .await
+        .unwrap();
+    let issued = orbit_security::issue_api_token();
+    let token = app
+        .store
+        .create_api_token(
+            app.org_id,
+            user.id,
+            "mcp",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+    let bearer = format!("Bearer {}", issued.token);
+    let (status, body) = send(
+        &app.router,
+        post_with_headers(
+            &format!("/api/v1/agents/{}/executions", app.agent_id),
+            json!({ "task": "from mcp" }),
+            &[
+                ("authorization", bearer.as_str()),
+                ("user-agent", "orbit-mcp/9.9.9"),
+                ("idempotency-key", "mcp-audit-1"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let execution_id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    let (rows, _) = app
+        .store
+        .list_audit_logs(app.org_id, 20, None, Some("execution.requested"))
+        .await
+        .unwrap();
+    let row = rows
+        .iter()
+        .find(|row| row.target_id == Some(execution_id))
+        .expect("execution.requested audited");
+    assert_eq!(row.actor_type, "api_token");
+    assert_eq!(row.metadata["client"], "orbit-mcp/9.9.9");
+    assert_eq!(row.metadata["tokenId"], json!(token.id));
+    assert_eq!(row.metadata["idempotencyKey"], "mcp-audit-1");
+}

@@ -22,6 +22,7 @@ services/api/          orbit-api binary (control plane HTTP)
 services/worker/       orbit-worker binary (execution plane supervisor; also `orbit-worker mcp-broker`)
 services/launcher/     orbit-launcher binary (starts worker pods, Jobs and containers for the API)
 services/license-cli/  orbit-license-cli (vendor-side licence signing tool, not in runtime images)
+services/mcp/          orbit-mcp: optional control-plane MCP server for external clients (stdio/HTTP; not the worker broker)
 crates/orbit-domain/   Pure domain types + validation + autonomy policy
 crates/orbit-contracts/ Harness/provider/connector/event contracts (traits + DTOs)
 crates/orbit-store/    PostgreSQL repositories + SQL migrations
