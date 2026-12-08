@@ -5,6 +5,14 @@ import type { WorkerFormApi } from "./worker-form";
 
 type Named = { id: string; name: string };
 
+function FieldError({ message }: { message?: string }) {
+  return message ? (
+    <p className="text-[13px] text-destructive" role="alert">
+      {message}
+    </p>
+  ) : null;
+}
+
 /** Which agents the worker may claim. */
 export function AgentScopeFields({ form, agents }: { form: WorkerFormApi; agents: Named[] }) {
   const { values, set } = form;
@@ -34,6 +42,7 @@ export function AgentScopeFields({ form, agents }: { form: WorkerFormApi; agents
           empty="There are no agents to select yet."
         />
       ) : null}
+      <FieldError message={form.errors.agents} />
     </>
   );
 }
@@ -47,13 +56,16 @@ export function SkillFields({
   skills: Array<{ slug: string; name: string }>;
 }) {
   return (
-    <PickList
-      label="skills"
-      idPrefix="wp-skill"
-      selected={form.values.skillSlugs}
-      onChange={(skillSlugs) => form.set({ skillSlugs })}
-      items={skills.map((skill) => ({ id: skill.slug, label: skill.name }))}
-      empty="There are no skills to select yet."
-    />
+    <>
+      <PickList
+        label="skills"
+        idPrefix="wp-skill"
+        selected={form.values.skillSlugs}
+        onChange={(skillSlugs) => form.set({ skillSlugs })}
+        items={skills.map((skill) => ({ id: skill.slug, label: skill.name }))}
+        empty="There are no skills to select yet."
+      />
+      <FieldError message={form.errors.skills} />
+    </>
   );
 }

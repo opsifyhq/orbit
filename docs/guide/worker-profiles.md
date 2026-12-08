@@ -10,7 +10,7 @@ in-cluster launcher; the API mints a scoped token per launch and revokes it on s
 |---|---|
 | `harnessKind` | Harness the worker claims (`mock`, `opencode`, `pi`, …) |
 | `image` / `imageTag` | Execution-plane image. Empty tag defaults to `ORBIT_IMAGE_TAG`, which the chart sets to the release version (never `latest` in a release install) |
-| `target` / `executionDriver` | `local`, `docker`, `kubernetes` (default `docker`); `process` or `docker` (default `process`) |
+| `target` / `executionDriver` | `local`, `docker`, `kubernetes` (default `docker`); `process` or `docker` (default `process`). Kubernetes worker pods have no Docker socket, so the editor offers only `process` there |
 | `agentScope` | `all` (dynamic: new agents included) or `selected` |
 | `agentIds` | Allowlist when scope is `selected` |
 | `skillSlugs`, `agentIds` | What the worker may run |
@@ -256,6 +256,12 @@ worker profile (`nativeToolPermissions`):
   "read": "allow"
 }
 ```
+
+In the web app, **Permissions** shows this map as a table for OpenCode profiles: each known
+tool is Default (left out of the map), Allow, Ask or Deny, and **Another tool** adds a rule
+for any other tool name. A rule can only tighten what the agent's autonomy level allows (the
+stricter decision wins), and `webfetch` and `websearch` always follow `allowWebFetch` and
+`allowWebSearch`.
 
 ORBIT writes this into `opencode.json` under `permission`. Tool names are OpenCode's
 native tool names (`bash`, `edit`, `read`, `webfetch`, `websearch`, …); `shell` only

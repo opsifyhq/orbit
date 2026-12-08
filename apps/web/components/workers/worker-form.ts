@@ -1,8 +1,31 @@
 import { useState } from "react";
 
 import type { WorkerProfile } from "@/lib/types";
+import {
+  authSecretIssue,
+  driverIssue,
+  envMappingIssues,
+  FIELD_SECTION,
+  imageIssue,
+  resourceIssues,
+  tagIssue,
+  toolRuleIssues,
+  toolRulesBody,
+  toolRulesFrom,
+  type ProfileField,
+  type ProfileSection,
+  type ToolRule,
+} from "@/lib/worker-profile-validation";
 
-export type InlineMapping = { envVar: string; connectionId: string; secretKey: string };
+export type InlineMapping = {
+  envVar: string;
+  /** A variable has one source: a connection's credential or a stored secret. */
+  source: "connection" | "secret";
+  connectionId: string;
+  secretKey: string;
+  /** Carried through untouched so a save never drops a field the form does not show. */
+  secretRef?: string | null;
+};
 
 export type WorkerFormValues = {
   name: string;
@@ -26,15 +49,23 @@ export type WorkerFormValues = {
   allowWebFetch: boolean;
   allowGlab: boolean;
   allowGh: boolean;
-  nativeToolsText: string;
+  toolRules: ToolRule[];
   /** Catalog tool slugs the launcher adds to the worker (ADR 0018). */
   tools: string[];
 };
 
+export type FieldErrors = Partial<Record<ProfileField, string>>;
+
 export type WorkerFormApi = {
   values: WorkerFormValues;
-  /** Merge a patch into the form. */
+  /** Merge a patch into the form. Clears what the server last said about it. */
   set: (patch: Partial<WorkerFormValues>) => void;
+  /** Field errors to show now: format problems at once, missing values after a save attempt, and the server's. */
+  errors: FieldErrors;
+  /** Per-row problems in the inline environment mappings, shown under the same rules. */
+  envRowErrors: Array<{ envVar?: string; source?: string }>;
+  /** Per-row problems in the custom tool rules. */
+  toolRowErrors: Array<string | undefined>;
 };
 
 type Resources = {
@@ -70,7 +101,7 @@ export const DEFAULT_WORKER_FORM: WorkerFormValues = {
   allowWebFetch: false,
   allowGlab: false,
   allowGh: false,
-  nativeToolsText: "{}",
+  toolRules: [],
   tools: [],
 };
 
@@ -79,7 +110,12 @@ export function valuesFromProfile(profile: WorkerProfile): WorkerFormValues {
   // Older installs stored `{}` here instead of a list; treat anything but a list as empty.
   const rawMappings: unknown = (profile as { envMappings?: unknown }).envMappings;
   const mappings = Array.isArray(rawMappings)
-    ? (rawMappings as Array<{ envVar?: string; connectionId?: string | null; secretKey?: string | null }>)
+    ? (rawMappings as Array<{
+        envVar?: string;
+        connectionId?: string | null;
+        secretKey?: string | null;
+        secretRef?: string | null;
+      }>)
     : [];
   const scoped = (profile as WorkerProfile & { agentScope?: string }).agentScope === "selected";
   const resources = ((profile as WorkerProfile & { resources?: Record<string, unknown> }).resources ??
@@ -94,8 +130,11 @@ export function valuesFromProfile(profile: WorkerProfile): WorkerFormValues {
     authSecret: profile.authSecretName ?? "",
     envMappings: mappings.map((m) => ({
       envVar: m.envVar ?? "",
+      // The worker reads the connection first, so a row with one is a connection row.
+      source: m.connectionId ? "connection" : "secret",
       connectionId: m.connectionId ?? "",
       secretKey: m.secretKey ?? "",
+      ...(m.secretRef ? { secretRef: m.secretRef } : {}),
     })),
     envMappingIds: [],
     agentScope: scoped ? "selected" : "all",
@@ -110,26 +149,94 @@ export function valuesFromProfile(profile: WorkerProfile): WorkerFormValues {
     allowWebFetch: profile.allowWebFetch,
     allowGlab: profile.allowGlab,
     allowGh: profile.allowGh,
-    nativeToolsText: JSON.stringify(profile.nativeToolPermissions ?? {}, null, 2),
+    toolRules: toolRulesFrom(profile.nativeToolPermissions),
     tools: profile.tools ?? [],
   };
 }
 
-export function useWorkerForm(initial: () => WorkerFormValues): WorkerFormApi {
-  const [values, setValues] = useState<WorkerFormValues>(initial);
-  return {
-    values,
-    set: (patch) => setValues((current) => ({ ...current, ...patch })),
-  };
+export type EditorIssue = {
+  section: ProfileSection;
+  message: string;
+  field?: ProfileField;
+  /** Shown while typing (a format problem), not only after a save attempt (a missing value). */
+  live: boolean;
+};
+
+const SECTION_ORDER: ProfileSection[] = ["runtime", "model", "scope", "permissions", "environment", "resources"];
+
+/** Problems that stop a save, in section order. Everything else is left to the API. */
+export function validateWorkerForm(values: WorkerFormValues): EditorIssue[] {
+  const issues: EditorIssue[] = [];
+  const add = (field: ProfileField, message: string, live: boolean) =>
+    issues.push({ section: FIELD_SECTION[field], field, message, live });
+
+  if (!values.name.trim()) add("name", "Give the profile a name.", false);
+  if (!values.harness) add("harness", "Choose a harness.", false);
+  const driver = driverIssue(values.target, values.driver);
+  if (driver) add("driver", driver, true);
+  const image = imageIssue(values.image);
+  if (image) add("image", image, true);
+  const tag = tagIssue(values.tag);
+  if (tag) add("tag", tag, true);
+
+  const secret = authSecretIssue(values.authSecret);
+  if (secret) add("authSecret", secret, true);
+
+  if (values.agentScope === "selected" && values.agentIds.length === 0) {
+    add("agents", "Select at least one agent, or let the worker claim all agents.", false);
+  }
+
+  // Tool rules are only edited (and shown) for OpenCode; elsewhere they are kept as stored.
+  const toolRows = values.harness === "opencode" ? toolRuleIssues(values.toolRules).filter(Boolean).length : 0;
+  if (toolRows) {
+    add("nativeTools", `${toolRows} tool ${toolRows === 1 ? "rule needs" : "rules need"} fixing.`, true);
+  }
+
+  const env = envMappingIssues(values.envMappings);
+  if (env.count) {
+    add("envMappings", `${env.count} ${env.count === 1 ? "variable needs" : "variables need"} fixing.`, false);
+  }
+
+  for (const issue of resourceIssues(values)) add(issue.field, issue.message, true);
+
+  return issues.sort((a, b) => SECTION_ORDER.indexOf(a.section) - SECTION_ORDER.indexOf(b.section));
 }
 
-export function nativeToolsError(text: string): string | null {
-  try {
-    JSON.parse(text || "{}");
-    return null;
-  } catch {
-    return "This is not valid JSON.";
+/** Form state, its client-side issues and the errors to show, server errors included. */
+export function useWorkerForm(initial: () => WorkerFormValues, attempted: boolean) {
+  const [values, setValues] = useState<WorkerFormValues>(initial);
+  const [serverErrors, setServerErrors] = useState<FieldErrors>({});
+  const issues = validateWorkerForm(values);
+
+  const errors: FieldErrors = {};
+  for (const issue of issues) {
+    if (issue.field && (issue.live || attempted) && !errors[issue.field]) errors[issue.field] = issue.message;
   }
+  for (const [field, message] of Object.entries(serverErrors) as Array<[ProfileField, string]>) {
+    errors[field] ??= message;
+  }
+
+  const env = envMappingIssues(values.envMappings);
+  // A missing name or source shows after a save attempt; a malformed name as soon as it is typed.
+  const envRowErrors = env.rows.map((row, index) => {
+    const typed = Boolean(values.envMappings[index]?.envVar.trim());
+    return {
+      envVar: row.envVar && (attempted || typed) ? row.envVar : undefined,
+      source: attempted ? row.source : undefined,
+    };
+  });
+
+  const form: WorkerFormApi = {
+    values,
+    set: (patch) => {
+      setValues((current) => ({ ...current, ...patch }));
+      setServerErrors({});
+    },
+    errors,
+    envRowErrors,
+    toolRowErrors: toolRuleIssues(values.toolRules),
+  };
+  return { form, issues, setServerErrors };
 }
 
 function resourcesFrom(values: WorkerFormValues) {
@@ -143,30 +250,36 @@ function resourcesFrom(values: WorkerFormValues) {
 /** The request body for creating or updating a profile. Every field the form owns is sent. */
 export function buildProfileBody(values: WorkerFormValues, editing: WorkerProfile | null) {
   return {
-    name: values.name,
+    name: values.name.trim(),
     harnessKind: values.harness,
     target: values.target,
     executionDriver: values.driver,
-    image: values.image,
-    imageTag: values.tag,
+    image: values.image.trim(),
+    imageTag: values.tag.trim(),
     agentScope: values.agentScope,
     agentIds: values.agentScope === "selected" ? values.agentIds : [],
     skillSlugs: values.skillSlugs,
-    authSecretName: values.authSecret || undefined,
+    authSecretName: values.authSecret.trim() || undefined,
     // Stored values are never sent back by the API. `null` keeps each one as it is; this
     // form does not edit them (they are set through the API or an import).
     env: Object.fromEntries(Object.keys(editing?.env ?? {}).map((name) => [name, null])),
-    envMappings: values.envMappings.map((m) => ({
-      envVar: m.envVar,
-      connectionId: m.connectionId || null,
-      secretKey: m.secretKey || null,
-    })),
+    // One source per variable, so a stale secret key never rides along with a connection.
+    envMappings: values.envMappings.map((m) =>
+      m.source === "connection"
+        ? { envVar: m.envVar.trim(), connectionId: m.connectionId || null, secretKey: null }
+        : {
+            envVar: m.envVar.trim(),
+            connectionId: null,
+            secretKey: m.secretKey.trim() || null,
+            ...(m.secretRef ? { secretRef: m.secretRef } : {}),
+          },
+    ),
     envMappingIds: values.envMappingIds,
     allowWebSearch: values.allowWebSearch,
     allowWebFetch: values.allowWebFetch,
     allowGlab: values.allowGlab,
     allowGh: values.allowGh,
-    nativeToolPermissions: JSON.parse(values.nativeToolsText || "{}"),
+    nativeToolPermissions: toolRulesBody(values.toolRules),
     tools: values.tools,
     resources: resourcesFrom(values),
   };
