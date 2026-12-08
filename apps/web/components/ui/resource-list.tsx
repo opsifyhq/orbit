@@ -104,6 +104,7 @@ export function SelectionBar({
       <Checkbox
         aria-label={`Select all shown ${noun}`}
         checked={allShownSelected}
+        indeterminate={!allShownSelected}
         onChange={(event) => onSelectAllShown(event.target.checked)}
       />
       <span className="text-[13px] font-medium">{count} selected</span>
@@ -118,18 +119,24 @@ export function SelectionBar({
 /**
  * The list card with its column header. `columns` are the name, status, details and
  * updated labels. Set `selectable={false}` (and leave out each row's checkbox) for a list
- * without bulk actions, so rows do not keep an empty checkbox column.
+ * without bulk actions, so rows do not keep an empty checkbox column. `selectAll` puts a
+ * select-all checkbox above the row checkboxes; it shows a dash when only some are selected.
+ *
+ * The column labels are visual only: rows are list items, not table cells, so a row that
+ * needs context for a screen reader says it in the cell (see `CellLabel`).
  */
 export function ListCard({
   columns,
   accessColumn,
   selectable = true,
+  selectAll,
   children,
 }: {
   columns: [string, string, string, string];
   /** Optional Team & access column between status and details. */
   accessColumn?: string;
   selectable?: boolean;
+  selectAll?: { checked: boolean; indeterminate: boolean; onChange: (checked: boolean) => void; label: string };
   children: ReactNode;
 }) {
   const [name, status, details, updated] = columns;
@@ -137,7 +144,6 @@ export function ListCard({
   return (
     <Card className="overflow-hidden [container-type:inline-size]">
       <div
-        aria-hidden
         className={cn(
           selectable
             ? withAccess
@@ -149,12 +155,30 @@ export function ListCard({
           "hidden border-b bg-subtle py-2 text-xs font-medium text-muted-foreground [@container(min-width:40rem)]:grid",
         )}
       >
-        {selectable ? <span /> : null}
-        <span>{name}</span>
-        <span>{status}</span>
-        {withAccess ? <span>{accessColumn}</span> : null}
-        <span className="hidden [@container(min-width:60rem)]:block">{details}</span>
-        <span className="text-right">{updated}</span>
+        {selectable ? (
+          selectAll ? (
+            <span className="flex">
+              <Checkbox
+                data-target="lg"
+                aria-label={selectAll.label}
+                checked={selectAll.checked}
+                indeterminate={selectAll.indeterminate}
+                onChange={(event) => selectAll.onChange(event.target.checked)}
+              />
+            </span>
+          ) : (
+            <span />
+          )
+        ) : null}
+        <span aria-hidden>{name}</span>
+        <span aria-hidden>{status}</span>
+        {withAccess ? <span aria-hidden>{accessColumn}</span> : null}
+        <span aria-hidden className="hidden [@container(min-width:60rem)]:block">
+          {details}
+        </span>
+        <span aria-hidden className="text-right">
+          {updated}
+        </span>
       </div>
       <ul>{children}</ul>
     </Card>
@@ -220,6 +244,11 @@ export function ListRow({
       {footer ? <div className="relative flex flex-wrap gap-2 px-4 pb-3.5 sm:px-5">{footer}</div> : null}
     </li>
   );
+}
+
+/** A column name for screen readers, read before a cell's value: "Last run: Failed". */
+export function CellLabel({ children }: { children: ReactNode }) {
+  return <span className="sr-only">{children}: </span>;
 }
 
 /** Select every row in the current filter/search result. */

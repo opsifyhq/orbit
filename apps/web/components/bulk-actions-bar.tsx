@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useConfirm } from "@/components/ui/confirm";
 import { request } from "@/lib/http";
+import { cn } from "@/lib/utils";
 
 type Resource = "agents" | "skills";
 type Action = "activate" | "archive" | "delete";
@@ -56,6 +57,7 @@ export function BulkActionsBar({
   onSucceeded,
   onClear,
   archivedIds = [],
+  className,
 }: {
   resource: Resource;
   selectedIds: string[];
@@ -67,6 +69,7 @@ export function BulkActionsBar({
   onClear: () => void;
   /** Agent ids already archived; used to disable a no-op archive. */
   archivedIds?: string[];
+  className?: string;
 }) {
   const confirm = useConfirm();
   const [busy, setBusy] = useState<Action | null>(null);
@@ -81,7 +84,7 @@ export function BulkActionsBar({
   }
 
   function describe(preview: BulkResult, action: Action): ReactNode {
-    const changed = (action === "archive" ? preview.updated : preview.deleted)?.length ?? 0;
+    const changed = (action === "delete" ? preview.deleted : preview.updated)?.length ?? 0;
     const unchanged = preview.unchanged?.length ?? 0;
     const failed = preview.failed.length;
     return (
@@ -197,10 +200,11 @@ export function BulkActionsBar({
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-subtle px-3 py-2.5">
+    <div className={cn("flex flex-wrap items-center gap-2 rounded-lg border bg-subtle px-3 py-2.5", className)}>
       <Checkbox
         aria-label={resource === "agents" ? "Select all shown agents" : "Select all shown skills"}
         checked={allShownSelected}
+        indeterminate={!allShownSelected}
         onChange={(event) => onToggleAllShown(event.target.checked)}
       />
       <span className="tabular text-[13px] font-medium">{selectedIds.length} selected</span>
@@ -238,7 +242,7 @@ export function BulkActionsBar({
         loading={busy === "delete"}
         disabled={busy !== null}
       >
-        <Trash2 /> Delete
+        <Trash2 /> {resource === "agents" ? "Delete permanently" : "Delete"}
       </Button>
       <Button size="sm" variant="ghost" onClick={onClear} disabled={busy !== null}>
         Clear selection
