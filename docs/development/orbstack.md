@@ -21,7 +21,8 @@ All three use `scripts/orbstack/compose.sh`, which runs `docker compose` with th
 the stack was started with:
 
 - `deploy/compose/.env` and the repository's `.env`, whichever exist;
-- `deploy/compose/compose.override.yaml` when present.
+- a local, untracked `compose.override.yaml` next to `deploy/compose/compose.yaml`, when
+  present.
 
 The helpers start only their own services (`--no-deps`), so the database and the mock
 worker are never recreated. `make fakes-up` and `make fakes-down` do recreate the API
