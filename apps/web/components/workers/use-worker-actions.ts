@@ -12,6 +12,7 @@ import {
   workerLaunchLogs,
 } from "@/lib/launcher";
 import { queryKeys, unwrap } from "@/lib/queries";
+import { isLauncherUnreachable } from "@/lib/worker-launches";
 import type { WorkerLaunch, WorkerProfile } from "@/lib/types";
 import { errorMessage } from "@orbit/api-client";
 
@@ -23,6 +24,7 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
   const confirm = useConfirm();
   const [logsLaunch, setLogsLaunch] = useState<{ id: string; name: string } | null>(null);
   const [logs, setLogs] = useState("");
+  const [logsError, setLogsError] = useState<string | null>(null);
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
 
@@ -37,7 +39,7 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
       // The launcher is an optional service; its absence should not read as a crash.
       toast.error(
         /launcher/i.test(message)
-          ? "No worker launcher is reachable, so ORBIT cannot start this worker itself. Use Bootstrap to start it by hand, or configure the launcher."
+          ? "No worker launcher is reachable, so ORBIT cannot start this worker itself. Choose Bootstrap in the profile's menu to start it by hand, or configure the launcher."
           : `Launch failed: ${message}`,
       );
     },
@@ -116,24 +118,39 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
     onError: (error) => toast.error(errorMessage(error)),
   });
 
-  async function openLogs(launchId: string, launchName: string) {
-    setLogsLaunch({ id: launchId, name: launchName });
-    setLogsOpen(true);
+  async function loadLogs(launchId: string) {
     setLogs("");
+    setLogsError(null);
     setLogsLoading(true);
     try {
       const result = await workerLaunchLogs(launchId);
-      setLogs(result.logs || "No log output yet.");
+      setLogs(result.logs);
     } catch (error) {
       const message = errorMessage(error);
-      setLogs(
-        /worker launcher request failed|launcher.*error sending request|no worker launcher/i.test(message)
-          ? "No logs: ORBIT could not reach the worker launcher, which keeps them. Logs from a worker you started yourself are in its own container or process output."
+      setLogsError(
+        isLauncherUnreachable(message)
+          ? "ORBIT could not reach the worker launcher, which keeps these logs. Logs from a worker you started yourself are in its own container or process output."
           : message,
       );
     } finally {
       setLogsLoading(false);
     }
+  }
+
+  async function openLogs(launchId: string, launchName: string) {
+    setLogsLaunch({ id: launchId, name: launchName });
+    setLogsOpen(true);
+    await loadLogs(launchId);
+  }
+
+  async function confirmStopLaunch(item: WorkerLaunch) {
+    const confirmed = await confirm({
+      title: `Stop ${item.name}?`,
+      description: "The worker is stopped. Agents running on it may be interrupted.",
+      confirmLabel: "Stop worker",
+      destructive: true,
+    });
+    if (confirmed) stop.mutate(item.id);
   }
 
   async function confirmRelaunchProfile(profile: WorkerProfile) {
@@ -180,6 +197,15 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
     openLogs,
     confirmRelaunchProfile,
     confirmDeleteProfile,
-    logsDialog: { open: logsOpen, onOpenChange: setLogsOpen, launch: logsLaunch, logs, loading: logsLoading },
+    confirmStopLaunch,
+    logsDialog: {
+      open: logsOpen,
+      onOpenChange: setLogsOpen,
+      launch: logsLaunch,
+      logs,
+      error: logsError,
+      loading: logsLoading,
+      refresh: () => (logsLaunch ? void loadLogs(logsLaunch.id) : undefined),
+    },
   };
 }

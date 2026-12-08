@@ -44,7 +44,12 @@ export function EnvironmentFields({
             type="button"
             size="sm"
             variant="outline"
-            onClick={() => setMappings((current) => [...current, { envVar: "", source: "connection", connectionId: "", secretKey: "" }])}
+            onClick={() => {
+              const index = envMappings.length;
+              setMappings((current) => [...current, { envVar: "", source: "connection", connectionId: "", secretKey: "" }]);
+              // The new row's name is the next thing to type.
+              window.requestAnimationFrame(() => document.getElementById(`wp-env-${index}-var`)?.focus());
+            }}
           >
             <Plus /> Add mapping
           </Button>
@@ -93,6 +98,7 @@ export function EnvironmentFields({
                           <Select
                             aria-labelledby={`wp-env-${index}-source`}
                             aria-invalid={rowErrors.source ? true : undefined}
+                            aria-describedby={rowErrors.source ? `wp-env-${index}-source-error` : undefined}
                             value={mapping.connectionId}
                             onChange={(e) => {
                               const connectionId = e.target.value;
@@ -117,6 +123,7 @@ export function EnvironmentFields({
                           <Input
                             aria-labelledby={`wp-env-${index}-source`}
                             aria-invalid={rowErrors.source ? true : undefined}
+                            aria-describedby={rowErrors.source ? `wp-env-${index}-source-error` : undefined}
                             className="font-mono text-base md:text-[13px]"
                             value={mapping.secretKey}
                             placeholder={mapping.secretRef ? "Stored secret (kept)" : "Key of the stored secret"}
@@ -126,7 +133,7 @@ export function EnvironmentFields({
                           />
                         )}
                         {rowErrors.source ? (
-                          <p className="text-[13px] text-destructive" role="alert">
+                          <p id={`wp-env-${index}-source-error`} className="text-[13px] text-destructive" role="alert">
                             {rowErrors.source}
                           </p>
                         ) : mapping.source === "connection" && chosen && chosen.hasCredential === false ? (
@@ -164,7 +171,7 @@ export function EnvironmentFields({
           <p id="wp-reusable-mappings" className="text-sm font-medium">
             Reusable mappings
           </p>
-          <Link href="/environments" className="text-[13px] text-primary hover:underline">
+          <Link href="/environments" className="inline-flex min-h-8 items-center text-[13px] text-primary hover:underline">
             Manage mappings
           </Link>
         </div>

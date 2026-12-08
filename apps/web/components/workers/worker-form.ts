@@ -183,9 +183,12 @@ export function validateWorkerForm(values: WorkerFormValues): EditorIssue[] {
   }
 
   // Tool rules are only edited (and shown) for OpenCode; elsewhere they are kept as stored.
-  const toolRows = values.harness === "opencode" ? toolRuleIssues(values.toolRules).filter(Boolean).length : 0;
+  const toolIssues = values.harness === "opencode" ? toolRuleIssues(values.toolRules) : [];
+  const toolRows = toolIssues.filter(Boolean).length;
   if (toolRows) {
-    add("nativeTools", `${toolRows} tool ${toolRows === 1 ? "rule needs" : "rules need"} fixing.`, true);
+    // A row just added has no name yet: that is a missing value, not a mistake to flag at once.
+    const typed = toolIssues.some((issue, index) => issue && values.toolRules[index].tool.trim());
+    add("nativeTools", `${toolRows} tool ${toolRows === 1 ? "rule needs" : "rules need"} fixing.`, typed);
   }
 
   const env = envMappingIssues(values.envMappings);
@@ -230,7 +233,10 @@ export function useWorkerForm(initial: () => WorkerFormValues, attempted: boolea
     },
     errors,
     envRowErrors,
-    toolRowErrors: toolRuleIssues(values.toolRules),
+    // An unnamed row says so after a save attempt; a bad name as soon as it is typed.
+    toolRowErrors: toolRuleIssues(values.toolRules).map((issue, index) =>
+      issue && (attempted || values.toolRules[index].tool.trim()) ? issue : undefined,
+    ),
   };
   return { form, issues, setServerErrors };
 }

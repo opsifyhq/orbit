@@ -15,6 +15,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { listAccessTeams } from "@/lib/access-teams";
 import type { useWorkerProfiles } from "@/lib/queries";
 import type { WorkerLaunch, WorkerProfile } from "@/lib/types";
+import { lastLaunchByProfile } from "@/lib/worker-launches";
 import { errorMessage } from "@orbit/api-client";
 
 import type { SectionId } from "./editor-sections";
@@ -25,6 +26,7 @@ import { WorkerCard } from "./worker-card";
 export function ProfilesSection({
   profiles,
   launches,
+  liveWorkers,
   platformVersion,
   launchPendingFor,
   launchPending,
@@ -33,12 +35,15 @@ export function ProfilesSection({
   onLaunch,
   onRelaunch,
   onBootstrap,
+  onLogs,
   onEdit,
   onToggle,
   onDelete,
 }: {
   profiles: ReturnType<typeof useWorkerProfiles>;
   launches: WorkerLaunch[];
+  /** Live workers by profile id, to count the ones no launch accounts for. */
+  liveWorkers: Array<{ live: boolean; profileId?: string | null; workerId: string }>;
   platformVersion: string | undefined;
   launchPendingFor: (profile: WorkerProfile) => boolean;
   launchPending: boolean;
@@ -47,6 +52,7 @@ export function ProfilesSection({
   onLaunch: (profile: WorkerProfile) => void;
   onRelaunch: (profile: WorkerProfile) => void;
   onBootstrap: (profile: WorkerProfile) => void;
+  onLogs: (launch: WorkerLaunch) => void;
   onEdit: (profile: WorkerProfile, section?: SectionId) => void;
   onToggle: (profile: WorkerProfile) => void;
   onDelete: (profile: WorkerProfile) => void;
@@ -66,6 +72,10 @@ export function ProfilesSection({
       }),
     [profiles.data, teamFilter, visibilityFilter],
   );
+  const lastLaunches = useMemo(() => lastLaunchByProfile(launches), [launches]);
+  const filtered = teamFilter !== "all" || visibilityFilter !== "all";
+  // Filters and bulk selection earn their row once there is something to narrow down.
+  const showTools = (profiles.data?.length ?? 0) > 1 || filtered;
   const selectedIds = visible.filter((profile) => selected.has(profile.id)).map((profile) => profile.id);
   return (
     <Section
@@ -82,22 +92,31 @@ export function ProfilesSection({
           ))}
         </Card>
       ) : profiles.isError ? (
-        <Callout tone="danger" title="Profiles could not be loaded">
+        <Callout
+          tone="danger"
+          title="Profiles could not be loaded"
+          action={
+            <Button size="sm" variant="outline" onClick={() => void profiles.refetch()}>
+              Try again
+            </Button>
+          }
+        >
           {errorMessage(profiles.error)}
         </Callout>
       ) : !profiles.data?.length ? (
         <EmptyState
           icon={<Server />}
           title="No worker profiles yet"
-          description="A profile pins the harness, image, target, agents, skills and auth secret. Workers start with ORBIT_WORKER_PROFILE_ID."
+          description="A profile says what a worker runs: its harness, where it starts, and which agents and skills it serves. Create one, then launch it."
           action={
-            <Button onClick={onCreate}>
+            <Button variant="outline" onClick={onCreate}>
               <Plus /> New profile
             </Button>
           }
         />
       ) : (
         <>
+          {showTools ? (
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <Select aria-label="Filter profiles by team" value={teamFilter} onChange={(event) => setTeamFilter(event.target.value)} className="w-auto min-w-40">
               <option value="all">All teams</option>
@@ -111,7 +130,13 @@ export function ProfilesSection({
               <option value="org">Organization</option>
             </Select>
             <SelectAllButton count={visible.length} selected={selectedIds.length} onSelectAll={() => setSelected(new Set(visible.map((profile) => profile.id)))} />
+            {filtered ? (
+              <p className="tabular text-[13px] text-muted-foreground" aria-live="polite">
+                {visible.length} of {profiles.data.length} shown
+              </p>
+            ) : null}
           </div>
+          ) : null}
           <SelectionBar
             count={selectedIds.length}
             noun="worker profiles"
@@ -128,6 +153,23 @@ export function ProfilesSection({
             ids={selectedIds}
             onDone={() => setSelected(new Set())}
           />
+          {visible.length === 0 ? (
+            <EmptyState
+              title="No profiles match these filters"
+              description="Change the team or access filter to see the others."
+              action={
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setTeamFilter("all");
+                    setVisibilityFilter("all");
+                  }}
+                >
+                  Clear filters
+                </Button>
+              }
+            />
+          ) : (
           <Card className="overflow-hidden">
           <ul>
             {visible.map((profile) => (
@@ -135,12 +177,27 @@ export function ProfilesSection({
                 key={profile.id}
                 profile={profile}
                 checkbox={
-                  <Checkbox
-                    aria-label={`Select ${profile.name}`}
-                    checked={selected.has(profile.id)}
-                    onChange={(event) => setSelected((current) => toggleShown(current, [profile.id], event.target.checked))}
-                  />
+                  showTools ? (
+                    // The label pads the 16px box out to a 32px target.
+                    <label className="relative z-10 -m-2 inline-flex cursor-pointer p-2">
+                      <Checkbox
+                        aria-label={`Select ${profile.name}`}
+                        checked={selected.has(profile.id)}
+                        onChange={(event) => setSelected((current) => toggleShown(current, [profile.id], event.target.checked))}
+                      />
+                    </label>
+                  ) : undefined
                 }
+                connectedCount={
+                  liveWorkers.filter(
+                    (worker) =>
+                      worker.live &&
+                      worker.profileId === profile.id &&
+                      !launches.some((item) => item.workerId === worker.workerId && isActive(item)),
+                  ).length
+                }
+                lastLaunch={lastLaunches.get(profile.id)}
+                onLogs={onLogs}
                 runningCount={
                   launches.filter((item) => item.profileId === profile.id && isActive(item)).length
                 }
@@ -158,6 +215,7 @@ export function ProfilesSection({
             ))}
           </ul>
           </Card>
+          )}
         </>
       )}
     </Section>

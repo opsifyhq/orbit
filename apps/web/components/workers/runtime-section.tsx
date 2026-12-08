@@ -31,6 +31,12 @@ function harnessOptions(harnesses: HarnessView[] | undefined, current: string): 
   return offered;
 }
 
+/** The secret each harness signs in with by default; Mock needs none. */
+const DEFAULT_AUTH_SECRET: Record<string, string> = {
+  opencode: "orbit-opencode-auth",
+  pi: "orbit-pi-auth",
+};
+
 /** Name, harness and target. */
 export function BasicsFields({ form, harnesses }: { form: WorkerFormApi; harnesses: HarnessView[] | undefined }) {
   const { values, set, errors } = form;
@@ -40,21 +46,32 @@ export function BasicsFields({ form, harnesses }: { form: WorkerFormApi; harness
         <Input id="wp-name" value={values.name} onChange={(event) => set({ name: event.target.value })} />
       </Field>
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Harness" htmlFor="wp-harness" error={errors.harness}>
+        <Field
+          label="Harness"
+          htmlFor="wp-harness"
+          error={errors.harness}
+          hint="Changing it resets the image and the harness auth secret to that harness's defaults."
+        >
           <Select
             id="wp-harness"
             value={values.harness}
             onChange={(event) => {
               const nextHarness = event.target.value;
               // An empty image lets the API choose the installation's image for this harness.
-              set({ harness: nextHarness, image: "" });
-              if (nextHarness === "opencode" && !values.authSecret) {
-                set({ authSecret: "orbit-opencode-auth" });
-              } else if (nextHarness === "pi" && !values.authSecret) {
-                set({ authSecret: "orbit-pi-auth" });
-              } else if (nextHarness === "mock") {
-                set({ authSecret: "" });
-              }
+              // The auth secret follows the harness unless the user typed one of their own:
+              // another harness's default would never sign this one in.
+              const previousDefault = DEFAULT_AUTH_SECRET[values.harness] ?? "";
+              const ownSecret = values.authSecret.trim() && values.authSecret !== previousDefault;
+              set({
+                harness: nextHarness,
+                image: "",
+                authSecret:
+                  nextHarness === "mock"
+                    ? ""
+                    : ownSecret
+                      ? values.authSecret
+                      : (DEFAULT_AUTH_SECRET[nextHarness] ?? ""),
+              });
             }}
           >
             <option value="">Choose a harness</option>
@@ -180,7 +197,12 @@ export function VersionFields({
         />
       </div>
       {pinning ? (
-        <Field label="Tag" htmlFor="wp-tag" error={tagError}>
+        <Field
+          label="Tag"
+          htmlFor="wp-tag"
+          error={tagError}
+          hint={tag.trim() ? undefined : "Enter the tag to pin. Left empty, the profile follows the platform."}
+        >
           <Input
             id="wp-tag"
             className="font-mono text-base md:text-[13px]"
@@ -192,7 +214,7 @@ export function VersionFields({
           />
         </Field>
       ) : null}
-      {pinning && outdated ? (
+      {pinning && outdated && !tagError ? (
         <Callout
           tone="warning"
           title="This tag is not the platform's version"

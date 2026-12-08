@@ -36,7 +36,7 @@ export const SECTION_DESCRIPTIONS: Record<SectionId, string> = {
   runtime: "What the worker is, where it runs and which image it starts from.",
   model: "The secret the harness signs in with. Provider and model are chosen on each agent or team.",
   scope: "Which agents this worker may claim, and the skills it prepares at startup.",
-  permissions: "Which tools the worker may use. Everything is off until you allow it.",
+  permissions: "Which tools the worker may use. The switches here are off until you turn them on.",
   environment: "Credentials the worker fetches at startup and injects into its process and every script it spawns.",
   resources: "Requests and limits for the worker container.",
   sharing: "Who can see and use this profile. Saved together with the profile.",

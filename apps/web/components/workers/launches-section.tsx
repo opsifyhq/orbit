@@ -1,4 +1,4 @@
-import { Archive, Rocket, ScrollText, Square, Trash2 } from "lucide-react";
+import { Archive, Boxes, ChevronRight, Rocket, ScrollText, Square, Trash2 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,10 +12,32 @@ import { Status } from "@/components/ui/status";
 import type { useWorkerLaunches } from "@/lib/queries";
 import { launchEndActions, launchesForView, type LaunchView } from "@/lib/run-controls";
 import type { WorkerLaunch } from "@/lib/types";
-import { relativeTime } from "@/lib/utils";
+import { formatDateTime, relativeTime } from "@/lib/utils";
+import { launchErrorParts, launchViewCounts } from "@/lib/worker-launches";
 import { errorMessage } from "@orbit/api-client";
 
-import { isActive, launchErrorText, launchStatusMeta, targetLabel } from "./shared";
+import { ImageRef, isActive, launchStatusMeta, targetLabel } from "./shared";
+
+/** The launcher's error as one sentence, with its own words a click away. */
+function LaunchError({ error }: { error: string }) {
+  const parts = launchErrorParts(error);
+  return (
+    <div className="space-y-1.5 pt-0.5">
+      <p className="break-words text-[13px] text-destructive">{parts.summary}</p>
+      {parts.detail && parts.detail !== parts.summary ? (
+        <details className="group text-[13px]">
+          <summary className="inline-flex min-h-8 cursor-pointer list-none items-center gap-1 rounded-md pr-2 font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+            <ChevronRight className="h-3.5 w-3.5 transition-transform group-open:rotate-90" aria-hidden />
+            Launcher output
+          </summary>
+          <pre className="code-block mt-1 max-h-48 whitespace-pre-wrap text-xs [overflow-wrap:anywhere]" tabIndex={0}>
+            {parts.detail}
+          </pre>
+        </details>
+      ) : null}
+    </div>
+  );
+}
 
 function LaunchRow({
   item,
@@ -26,6 +48,7 @@ function LaunchRow({
   onLogs,
   onStop,
   onRelaunch,
+  onBootstrap,
   onArchive,
   onDelete,
 }: {
@@ -37,15 +60,20 @@ function LaunchRow({
   onLogs: () => void;
   onStop: () => void;
   onRelaunch: () => void;
+  onBootstrap?: () => void;
   onArchive: () => void;
   onDelete: () => void;
 }) {
   const active = isActive(item);
   const end = launchEndActions(item, permissions);
   const relaunchRequired = item.relaunchRequired;
+  // Launches of one profile share its name; the start time tells them apart.
+  const started = formatDateTime(item.createdAt);
+  const which = `${item.name}, started ${started}`;
+  const needsBootstrap = Boolean(item.error && launchErrorParts(item.error).launcherUnreachable && onBootstrap);
   return (
     <li className="border-b px-4 py-3 last:border-b-0 sm:px-5">
-      <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between md:gap-6">
+      <div className="flex flex-col gap-2.5 md:flex-row md:items-start md:justify-between md:gap-6">
         <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <Status meta={launchStatusMeta(item.status)} />
@@ -59,35 +87,41 @@ function LaunchRow({
               <>
                 worker <span className="break-all font-mono text-xs">{item.workerId}</span>
               </>
-            ) : (
+            ) : active ? (
               "no worker connected yet"
+            ) : (
+              "no worker connected"
             )}{" "}
-            · updated {relativeTime(item.updatedAt)}
+            · <span title={`Updated ${relativeTime(item.updatedAt)}`}>started {started}</span>
           </p>
-          <p className="truncate font-mono text-xs text-muted-foreground" title={item.image}>
-            {item.image}
-          </p>
-          {item.error ? (
-            <p className="break-words text-[13px] text-destructive" title={item.error}>
-              {launchErrorText(item.error)}
-            </p>
-          ) : null}
+          <ImageRef image={item.image} />
+          {item.error ? <LaunchError error={item.error} /> : null}
         </div>
-        <div className="flex flex-wrap items-center gap-2 md:shrink-0">
+        <div className="grid grid-cols-2 gap-2 md:flex md:shrink-0 md:items-center">
           {active ? (
-            <Button size="sm" variant="outline" className="max-md:flex-1" loading={stopping} onClick={onStop}>
+            <Button size="sm" variant="outline" loading={stopping} onClick={onStop} aria-label={`Stop ${which}`}>
               <Square /> Stop
             </Button>
+          ) : needsBootstrap ? (
+            <Button size="sm" variant="outline" onClick={onBootstrap} aria-label={`Bootstrap ${item.name} by hand`}>
+              <Boxes /> Bootstrap
+            </Button>
           ) : (
-            <Button size="sm" variant="outline" className="max-md:flex-1" loading={relaunching} onClick={onRelaunch}>
+            <Button
+              size="sm"
+              variant="outline"
+              loading={relaunching}
+              onClick={onRelaunch}
+              aria-label={`Launch ${item.name} again`}
+            >
               <Rocket /> Launch again
             </Button>
           )}
-          <Button size="sm" variant="ghost" className="max-md:flex-1" onClick={onLogs}>
+          <Button size="sm" variant="ghost" onClick={onLogs} aria-label={`Logs for ${which}`}>
             <ScrollText /> Logs
           </Button>
           {end.archive ? (
-            <Button size="sm" variant="ghost" className="max-md:flex-1" disabled={ending} onClick={onArchive}>
+            <Button size="sm" variant="ghost" disabled={ending} onClick={onArchive} aria-label={`Archive ${which}`}>
               <Archive /> Archive
             </Button>
           ) : null}
@@ -95,9 +129,10 @@ function LaunchRow({
             <Button
               size="sm"
               variant="ghost"
-              className="text-destructive hover:text-destructive max-md:flex-1"
+              className="text-destructive hover:text-destructive"
               disabled={ending}
               onClick={onDelete}
+              aria-label={`Delete ${which}`}
             >
               <Trash2 /> Delete
             </Button>
@@ -120,9 +155,11 @@ export function LaunchesSection({
   onLogs,
   onStop,
   onRelaunch,
+  onBootstrap,
   onArchive,
   onDelete,
 }: {
+  /** Every launch, ended and archived ones included; the view picks what is shown. */
   launches: ReturnType<typeof useWorkerLaunches>;
   view: LaunchView;
   onViewChange: (value: LaunchView) => void;
@@ -133,15 +170,19 @@ export function LaunchesSection({
   onLogs: (item: WorkerLaunch) => void;
   onStop: (item: WorkerLaunch) => void;
   onRelaunch: (item: WorkerLaunch) => void;
+  /** Open the by-hand bootstrap for the launch's profile; absent when the profile is gone. */
+  onBootstrap: (item: WorkerLaunch) => (() => void) | undefined;
   onArchive: (item: WorkerLaunch) => void;
   onDelete: (item: WorkerLaunch) => void;
 }) {
-  const launchList = launchesForView(launches.data ?? [], view);
+  const all = launches.data ?? [];
+  const launchList =
+    view === "active" ? all.filter((item) => !item.archivedAt && isActive(item)) : launchesForView(all, view);
+  const counts = launchViewCounts(all);
   const showInactive = view !== "active";
   return (
     <Section
       title="Launches"
-      count={launches.data ? launchList.length : undefined}
       description="Worker instances started from a profile by the launcher."
       actions={
         <Segmented
@@ -149,9 +190,9 @@ export function LaunchesSection({
           value={view}
           onChange={(value) => onViewChange(value as LaunchView)}
           options={[
-            { value: "active", label: "Active" },
-            { value: "history", label: "History" },
-            { value: "archived", label: "Archived" },
+            { value: "active", label: "Active", count: launches.data ? counts.active : undefined },
+            { value: "history", label: "History", count: launches.data ? counts.history : undefined },
+            { value: "archived", label: "Archived", count: launches.data ? counts.archived : undefined },
           ]}
         />
       }
@@ -163,7 +204,15 @@ export function LaunchesSection({
           </div>
         </Card>
       ) : launches.isError ? (
-        <Callout tone="danger" title="Launches could not be loaded">
+        <Callout
+          tone="danger"
+          title="Launches could not be loaded"
+          action={
+            <Button size="sm" variant="outline" onClick={() => void launches.refetch()}>
+              Try again
+            </Button>
+          }
+        >
           {errorMessage(launches.error)}
         </Callout>
       ) : !launchList.length ? (
@@ -174,15 +223,17 @@ export function LaunchesSection({
             view === "archived"
               ? "Archive an ended launch in History to move it here."
               : showInactive
-              ? "Launch an enabled profile to start a worker."
-              : "Launch an enabled profile to start a worker, or switch to History to see past launches."
+                ? "Launch an enabled profile to start a worker."
+                : counts.history
+                  ? "Nothing is starting or running. Ended launches are in History."
+                  : "Launch an enabled profile to start a worker."
           }
           action={
-            showInactive ? undefined : (
+            !showInactive && counts.history ? (
               <Button variant="outline" onClick={() => onViewChange("history")}>
                 Show history
               </Button>
-            )
+            ) : undefined
           }
         />
       ) : (
@@ -199,6 +250,7 @@ export function LaunchesSection({
                 onLogs={() => onLogs(item)}
                 onStop={() => onStop(item)}
                 onRelaunch={() => onRelaunch(item)}
+                onBootstrap={onBootstrap(item)}
                 onArchive={() => onArchive(item)}
                 onDelete={() => onDelete(item)}
               />

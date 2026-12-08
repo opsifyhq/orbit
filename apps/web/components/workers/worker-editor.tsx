@@ -9,6 +9,7 @@ import { ResourceAccessFields, type ResourceAccessHandle } from "@/components/re
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
+import { useConfirm } from "@/components/ui/confirm";
 import { PageHeader } from "@/components/ui/page-header";
 import { Status } from "@/components/ui/status";
 import { api } from "@/lib/api";
@@ -27,6 +28,7 @@ import {
 } from "@/lib/queries";
 import type { WorkerLaunch, WorkerProfile } from "@/lib/types";
 import { brandName } from "@/lib/presentation";
+import { cn } from "@/lib/utils";
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
 import { errorMessage } from "@orbit/api-client";
 
@@ -104,6 +106,7 @@ export function WorkerEditor({
   const { values } = form;
   const [accessDirty, setAccessDirty] = useState(false);
   const [confirmRelaunch, setConfirmRelaunch] = useState(false);
+  const confirm = useConfirm();
 
   const agents = useAllAgents({ status: "current" });
   const skills = useSkills();
@@ -137,7 +140,7 @@ export function WorkerEditor({
   // Seeding the attached mappings after they load is not an edit; ticking one afterwards
   // (or arriving with one pre-ticked from Environments) is.
   const { envMappingIds, ...guardedValues } = values;
-  useUnsavedChanges({
+  const dirty = useUnsavedChanges({
     values: guardedValues,
     envMappingsChanged: !sameIds(envMappingIds, storedEnvMappingIds ?? (editing ? envMappingIds : [])),
     accessDirty,
@@ -163,6 +166,23 @@ export function WorkerEditor({
   const [active, setActive] = useState<SectionId>(editor.section ?? (attachMappingId ? "environment" : "runtime"));
   const [focusRequest, setFocusRequest] = useState(0);
   const pushed = useRef(false);
+  // Read by listeners registered once, so they see the current values.
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const leaving = useRef(false);
+
+  async function askToDiscard() {
+    return confirm({
+      title: "Leave without saving?",
+      description: "Your changes to this profile have not been saved and will be lost.",
+      confirmLabel: "Discard changes",
+      cancelLabel: "Keep editing",
+      destructive: true,
+    });
+  }
+
   useEffect(() => {
     if (!pushed.current) {
       pushed.current = true;
@@ -170,8 +190,21 @@ export function WorkerEditor({
     }
     const sync = () => {
       const fromHash = window.location.hash.replace(/^#/, "");
-      if (isSectionId(fromHash)) setActive(fromHash);
-      else onClose();
+      if (isSectionId(fromHash)) {
+        setActive(fromHash);
+        return;
+      }
+      if (leaving.current || !dirtyRef.current) {
+        onClose();
+        return;
+      }
+      // Browser Back on a changed form: put the editor's entry back, then ask.
+      window.history.pushState(null, "", `#${activeRef.current}`);
+      void askToDiscard().then((leave) => {
+        if (!leave) return;
+        leaving.current = true;
+        window.history.back();
+      });
     };
     window.addEventListener("hashchange", sync);
     window.addEventListener("popstate", sync);
@@ -184,18 +217,28 @@ export function WorkerEditor({
   }, []);
 
   /** Close through history so the editor's entry does not linger behind the list. */
-  function close() {
+  function leave() {
+    leaving.current = true;
     if (isSectionId(window.location.hash.replace(/^#/, ""))) window.history.back();
     else onClose();
+  }
+
+  /** Cancel and the back link: ask first when there is something to lose. */
+  async function close() {
+    if (dirty && !(await askToDiscard())) return;
+    leave();
   }
 
   useEffect(() => {
     if (!focusRequest) return;
     const node = document.getElementById(`section-${active}`);
     node?.scrollIntoView({ block: "start" });
-    node
-      ?.querySelector<HTMLElement>("input:not([type=hidden]), textarea, select")
-      ?.focus({ preventScroll: true });
+    // After a failed save the field to fix comes first; otherwise the section's first control.
+    const target =
+      node?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
+      node?.querySelector<HTMLElement>("input:not([type=hidden]), textarea, select");
+    target?.focus({ preventScroll: true });
+    if (target?.getAttribute("aria-invalid") === "true") target.scrollIntoView({ block: "center" });
   }, [focusRequest, active]);
 
   useEffect(() => {
@@ -224,19 +267,31 @@ export function WorkerEditor({
         );
         // Access is a separate write: only attempt it once the profile itself was saved.
         const accessFailed = (await accessRef.current?.save()) === false;
+        // The profile is saved by now. A relaunch that fails is its own problem, reported
+        // as such, never as a failed save.
+        let relaunchError: string | null = null;
         if (applyNow) {
-          for (const item of activeProfileLaunches) {
-            await stopWorkerLaunch(item.id);
+          try {
+            for (const item of activeProfileLaunches) {
+              await stopWorkerLaunch(item.id);
+            }
+            await launchWorkerProfile(editing.id);
+          } catch (error) {
+            relaunchError = errorMessage(error);
           }
-          await launchWorkerProfile(editing.id);
         }
-        return { profile, accessFailed };
+        return { profile, accessFailed, relaunchError };
       }
       const profile = unwrap(await api.POST("/api/v1/worker-profiles", { body }));
-      return { profile, accessFailed: false };
+      return { profile, accessFailed: false, relaunchError: null };
     },
-    onSuccess: ({ profile, accessFailed }, applyNow) => {
-      if (accessFailed) {
+    onSuccess: ({ profile, accessFailed, relaunchError }, applyNow) => {
+      if (relaunchError) {
+        toast.error("Profile saved, but the worker was not relaunched", {
+          description: `${relaunchError} Check Launches, then launch the profile again.`,
+          duration: 12_000,
+        });
+      } else if (accessFailed) {
         toast.warning("Profile saved, but access could not be updated");
       } else if (applyNow) {
         toast.success("Profile saved and worker relaunched");
@@ -246,7 +301,7 @@ export function WorkerEditor({
           needsRelaunch ? { description: "Relaunch the worker to apply the new configuration." } : undefined,
         );
       }
-      close();
+      leave();
       void queryClient.invalidateQueries({ queryKey: queryKeys.workerProfiles });
       void queryClient.invalidateQueries({ queryKey: queryKeys.workerLaunches });
       void queryClient.invalidateQueries({ queryKey: ["worker-profile-env-mappings"] });
@@ -280,8 +335,12 @@ export function WorkerEditor({
     },
   });
   const summaries = sectionSummaries(values, Boolean(editing));
+  // A value still missing on an untouched form is not an error yet: it counts once a save
+  // was attempted. A malformed value counts as soon as it is typed.
+  const shownIssues = issues.filter((issue) => issue.live || attempted);
 
   async function requestSave() {
+    if (nothingToSave || save.isPending) return;
     if (envMappingsBlocked) {
       toast.error(envMappingsReason ?? "Attached environment mappings are unavailable.");
       return;
@@ -300,12 +359,36 @@ export function WorkerEditor({
     save.mutate(false);
   }
 
+  // Cmd/Ctrl+S saves from anywhere in the editor.
+  const requestSaveRef = useRef(requestSave);
+  requestSaveRef.current = requestSave;
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        void requestSaveRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const saveLabel = editing ? "Save changes" : "Create profile";
+  // Nothing to save on an untouched existing profile; a new one can be created as it stands.
+  const nothingToSave = Boolean(editing) && !dirty;
+  const saveNote =
+    shownIssues.length > 0
+      ? `${shownIssues.length} ${shownIssues.length === 1 ? "issue needs" : "issues need"} fixing.`
+      : nothingToSave
+        ? "No changes to save."
+        : editing
+          ? "Unsaved changes."
+          : null;
   const saveButton = (className?: string) => (
     <Button
       onClick={() => void requestSave()}
       loading={save.isPending}
-      disabled={envMappingsBlocked}
+      disabled={envMappingsBlocked || nothingToSave}
       title={envMappingsReason ?? undefined}
       size="lg"
       className={className}
@@ -332,12 +415,12 @@ export function WorkerEditor({
       />
 
       <div className="mb-5 space-y-3">
-        <Button type="button" variant="ghost" size="sm" className="-ml-2" onClick={close}>
+        <Button type="button" variant="ghost" size="sm" className="-ml-2" onClick={() => void close()}>
           <ChevronLeft /> Workers
         </Button>
         <PageHeader
           title={editing ? `Edit ${editing.name}` : "New worker profile"}
-          description="The worker loads this profile at startup, claims only its agents and prepares its skills. Secrets stay outside ORBIT."
+          description="A worker loads this profile at startup: what it runs, which agents it claims and what it may use."
           meta={
             editing ? (
               <>
@@ -351,20 +434,23 @@ export function WorkerEditor({
         />
       </div>
 
-      <SectionPills active={active} onSelect={goToSection} issues={issues} />
+      <SectionPills active={active} onSelect={goToSection} issues={shownIssues} />
 
       <div className="grid gap-6 lg:grid-cols-[15rem_minmax(0,1fr)] lg:items-start">
         {/* Desktop: section nav with the live summary, and Save in view. */}
         <aside className="hidden lg:sticky lg:top-6 lg:block">
-          <SectionNav active={active} onSelect={goToSection} summaries={summaries} issues={issues} />
+          <SectionNav active={active} onSelect={goToSection} summaries={summaries} issues={shownIssues} />
           <div className="mt-4 space-y-2 border-t pt-4">
-            {issues.length > 0 ? (
-              <p className="text-[13px] text-destructive" role="status">
-                {issues.length} {issues.length === 1 ? "issue needs" : "issues need"} fixing.
+            {saveNote ? (
+              <p
+                className={cn("text-[13px]", shownIssues.length ? "text-destructive" : "text-muted-foreground")}
+                role="status"
+              >
+                {saveNote}
               </p>
             ) : null}
             {saveButton("w-full")}
-            <Button variant="ghost" className="w-full" onClick={close}>
+            <Button variant="ghost" className="w-full" onClick={() => void close()}>
               Cancel
             </Button>
           </div>
@@ -387,13 +473,16 @@ export function WorkerEditor({
             <Callout tone="danger" title="Fix these before saving">
               <ul className="mt-1 space-y-1">
                 {issues.map((issue) => (
-                  <li key={`${issue.section}-${issue.message}`}>
+                  <li key={`${issue.section}-${issue.field ?? ""}-${issue.message}`}>
                     <button
                       type="button"
                       onClick={() => goToSection(issue.section)}
                       className="text-left underline decoration-destructive/40 underline-offset-2 hover:decoration-destructive"
                     >
-                      <span className="font-medium text-foreground">{SECTION_TITLES[issue.section]}:</span>{" "}
+                      <span className="font-medium text-foreground">
+                        {SECTION_TITLES[issue.section]}
+                        {issue.field && FIELD_LABELS[issue.field] ? `, ${FIELD_LABELS[issue.field]}` : ""}:
+                      </span>{" "}
                       {issue.message}
                     </button>
                   </li>
@@ -413,17 +502,12 @@ export function WorkerEditor({
           </SectionCard>
 
           <SectionCard id="scope" active={active} onGo={goToSection}>
-            <FormGroup title="Agents" description="Which agents this worker may claim.">
+            <FormGroup
+              title="Agents"
+              description="Which agents this worker may claim. It can only claim agents that are visible to the organization or owned by this profile's team; who can see the profile does not change that."
+            >
               <AgentScopeFields form={form} agents={agents.data?.items ?? []} />
             </FormGroup>
-            <Callout tone="neutral" title="Claim scope is not the same as profile visibility">
-              A worker claims organization-visible agents plus agents owned by the worker
-              profile&apos;s access team. With <strong>Selected agents</strong>, only the
-              picked ids are claimable. Making the profile organization-visible does not
-              widen this claim scope; move the agent to the profile&apos;s team, make it
-              organization-visible, select it explicitly, or remove the profile&apos;s owning
-              team.
-            </Callout>
             <FormGroup title="Skills" description="Shared skills the worker prepares at startup.">
               <SkillFields form={form} skills={skills.data ?? []} />
             </FormGroup>
@@ -461,15 +545,43 @@ export function WorkerEditor({
       {/* Phone and tablet: Save pinned above the 56px tab bar. */}
       <div className="fixed inset-x-0 bottom-14 z-30 border-t bg-background/95 p-3 backdrop-blur lg:hidden">
         <div className="flex items-center justify-between gap-3">
-          <Button variant="ghost" onClick={close}>
+          <Button variant="ghost" onClick={() => void close()}>
             Cancel
           </Button>
-          {saveButton()}
+          {saveNote ? (
+            <p
+              className={cn(
+                "min-w-0 flex-1 text-right text-[13px] leading-tight",
+                shownIssues.length ? "text-destructive" : "text-muted-foreground",
+              )}
+            >
+              {saveNote}
+            </p>
+          ) : null}
+          {saveButton("shrink-0")}
         </div>
       </div>
     </div>
   );
 }
+
+/** How the error summary names a field, so each line says where to look. */
+const FIELD_LABELS: Partial<Record<ProfileField, string>> = {
+  name: "Name",
+  harness: "Harness",
+  target: "Target",
+  driver: "Execution driver",
+  image: "Image",
+  tag: "Tag",
+  authSecret: "Harness auth secret",
+  cpuRequest: "CPU request",
+  cpuLimit: "CPU limit",
+  memoryRequest: "Memory request",
+  memoryLimit: "Memory limit",
+  workspaceSize: "Workspace size",
+  agents: "Agents",
+  skills: "Skills",
+};
 
 function sameIds(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((id) => b.includes(id));

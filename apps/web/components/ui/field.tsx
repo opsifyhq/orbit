@@ -29,6 +29,7 @@ export function Field({
   error,
   optional,
   htmlFor,
+  messageId: givenMessageId,
   className,
   children,
 }: {
@@ -37,11 +38,16 @@ export function Field({
   error?: React.ReactNode;
   optional?: boolean;
   htmlFor?: string;
+  /**
+   * The id of the hint or error text. Pass it when the control sits inside a wrapper, and
+   * set the same id as the control's `aria-describedby`, so the message is still announced.
+   */
+  messageId?: string;
   className?: string;
   children: React.ReactNode;
 }) {
   const generatedId = React.useId();
-  const messageId = `${generatedId}-message`;
+  const messageId = givenMessageId ?? `${generatedId}-message`;
   const hasMessage = Boolean(error || hint);
 
   let control = children;
