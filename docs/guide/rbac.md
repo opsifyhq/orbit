@@ -11,7 +11,8 @@
 
 Operators and viewers cannot decide approvals (`approvals:decide`), read the audit log
 (`audit:read`) or manage providers (`providers:write`); admins can. Skills are managed
-with `agents:write`.
+with `agents:write`. `approvals:decide` together with `agents:write` also approves and
+rejects proposed changes to agents and skills ([change review](change-review.md)).
 
 `settings:write` is not limited to "platform settings". It also gates worker profiles,
 launches and worker tokens, agent team create/update/delete, outputs, tool policies,

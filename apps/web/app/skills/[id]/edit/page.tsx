@@ -3,14 +3,18 @@
 import { type CommitAccess } from "@/components/resource-access-fields";
 import { resourceSaveOutcome } from "@/lib/resource-save";
 import { LoadFailure } from "@/components/load-failure";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
+import { ProposeDialog } from "@/components/changes/propose-dialog";
 import { SkillForm, type SkillInput } from "@/components/skills/skill-form";
+import { Button } from "@/components/ui/button";
+import { Callout } from "@/components/ui/callout";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
+import { changeKeys, isReviewRequired, proposeSkillChange, useChangeReview } from "@/lib/changes";
 import { queryKeys, useSkill } from "@/lib/queries";
 import { updateSkill, validationDetails } from "@/lib/skills";
 import { errorMessage } from "@orbit/api-client";
@@ -29,6 +33,12 @@ function EditSkillEditor({ skillId }: { skillId: string }) {
   const skill = useSkill(skillId);
   const [submitting, setSubmitting] = useState(false);
   const [serverIssues, setServerIssues] = useState<Array<{ path: string; message: string }>>([]);
+  const review = useChangeReview();
+  // The version this edit started from; a save against an older one is refused (409).
+  const startedFrom = useRef<number | null>(null);
+  if (skill.data && startedFrom.current === null) startedFrom.current = skill.data.version;
+  // A save the review policy turned into a proposal, waiting for its reason.
+  const [proposal, setProposal] = useState<{ input: SkillInput; commitAccess: CommitAccess } | null>(null);
 
   if (skill.isLoading) {
     return (
@@ -54,7 +64,8 @@ function EditSkillEditor({ skillId }: { skillId: string }) {
     setSubmitting(true);
     setServerIssues([]);
     try {
-      const updated = await updateSkill(skillId, input);
+      const updated = await updateSkill(skillId, input, startedFrom.current ?? undefined);
+      startedFrom.current = updated.version;
       const accessSaved = await commitAccess();
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.skills }),
@@ -69,6 +80,39 @@ function EditSkillEditor({ skillId }: { skillId: string }) {
       toast[outcome.tone](outcome.message);
       if (outcome.href) router.push(outcome.href);
     } catch (error) {
+      if (isReviewRequired(error)) {
+        void queryClient.invalidateQueries({ queryKey: changeKeys.review });
+        setProposal({ input, commitAccess });
+      } else {
+        setServerIssues(validationDetails(error));
+        toast.error(errorMessage(error));
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function submitProposal(reason: string) {
+    if (!proposal) return;
+    setSubmitting(true);
+    try {
+      const { name, description, content, files } = proposal.input;
+      const created = await proposeSkillChange(skillId, {
+        name,
+        description,
+        content,
+        files,
+        reason,
+        baseVersion: startedFrom.current ?? skill.data!.version,
+      });
+      // Access is not reviewed; it is saved now.
+      await proposal.commitAccess();
+      setProposal(null);
+      await queryClient.invalidateQueries({ queryKey: changeKeys.lists });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
+      toast.success("Change submitted for review");
+      router.push(`/changes/${created.id}`);
+    } catch (error) {
       setServerIssues(validationDetails(error));
       toast.error(errorMessage(error));
     } finally {
@@ -76,20 +120,47 @@ function EditSkillEditor({ skillId }: { skillId: string }) {
     }
   }
 
+  const movedOn = startedFrom.current !== null && skill.data.version > startedFrom.current;
+  const reviewed = review.data?.reviewRequiredForMe === true;
+
   return (
     <div className="space-y-6">
       <PageHeader
         back={{ href: `/skills/${skillId}`, label: skill.data.name }}
         title={`Edit ${skill.data.name}`}
-        description="Saving creates the next version. Agents pick it up on their next run."
+        description={
+          reviewed
+            ? "Changes are reviewed before they take effect. Agents pick up the approved version on their next run."
+            : "Saving creates the next version. Agents pick it up on their next run."
+        }
       />
+      {movedOn ? (
+        <Callout
+          tone="warning"
+          title={`Someone saved version ${skill.data.version} while you were editing`}
+          action={
+            <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
+              Reload
+            </Button>
+          }
+        >
+          You started from version {startedFrom.current}. Saving now would be refused so their changes are not
+          overwritten. Copy anything you want to keep, then reload.
+        </Callout>
+      ) : null}
       <SkillForm
         skill={skill.data}
-        submitLabel="Save changes"
+        submitLabel={reviewed ? "Submit for review" : "Save changes"}
         submitting={submitting}
         onSubmit={handleSubmit}
         cancelHref={`/skills/${skillId}`}
         serverIssues={serverIssues}
+      />
+      <ProposeDialog
+        open={proposal !== null}
+        onOpenChange={(open) => (open ? null : setProposal(null))}
+        submitting={submitting}
+        onSubmit={(reason) => void submitProposal(reason)}
       />
     </div>
   );

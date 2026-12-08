@@ -6,7 +6,9 @@ Enforced by `crates/orbit-api/src/access.rs` (`AccessScope`). Invisible resource
 | Resource | List filter | Get | Write | Execution/approval |
 |---|---|---|---|---|
 | Agents | yes | yes | yes | parent visibility |
-| Agent versions (`/agents/{id}/versions`) | — | parent visibility (404) | — | — |
+| Agent versions (`/agents/{id}/versions`, `/versions/compare`) | — | parent visibility (404) | restore: `agents:write` + manage, and the review policy (403 `review_required`) | — |
+| Skill versions (`/skills/{id}/versions`, `/versions/{v}`, `/versions/compare`) | — | parent visibility (404) | restore: `agents:write` + manage, and the review policy | — |
+| Change proposals (`/change-proposals`, `/agents/{id}/proposals`, `/skills/{id}/proposals`) | view of the agent or skill, filtered in SQL | same (404) | propose: `agents:write` + manage; approve/reject: `approvals:decide` + `agents:write` + manage, no API token while review is on, not the author when a different reviewer is required; withdraw: the author only | approval is refused (409) once the resource moved past the proposal's base version |
 | Agent export / agent executions list | — | parent visibility (404) | — | — |
 | Agent runtime / activate / pause | — | manage (404 if invisible) | manage | — |
 | Skills | yes | yes | yes | the run principal needs **use** of every skill the agent or the run names (the worker profile's own skills excepted); a skill that agents or worker profiles reference cannot be deleted |
@@ -25,7 +27,7 @@ Enforced by `crates/orbit-api/src/access.rs` (`AccessScope`). Invisible resource
 | Tool policies | yes | yes | yes | — |
 | Executions | via agent | via agent | cancel via agent | events/SSE via agent; an idempotent replay only returns an execution of the target agent (409 otherwise), and keys starting with `team:`, `trigger:`, `runtime:` or `rerun:` are reserved |
 | Approvals | via execution → agent | — | decision inherits execution | — |
-| Dashboard summary | agent/execution/approval/connection/trigger counts, recent executions and usage filtered in SQL (`ResourceAccess`, joined via agent) | — | — | pending approvals via execution → agent |
+| Dashboard summary | agent/execution/approval/connection/trigger counts, recent executions and usage filtered in SQL (`ResourceAccess`, joined via agent) | — | — | pending approvals via execution → agent; pending changes via agent or skill visibility |
 | Access teams | member list | member | lead/owner/admin | — |
 | Team access overview (`GET /api/v1/teams/{team_id}/resources`) | caller must be a member/viewer of that team or org owner/admin; rows filtered by the same `AccessScope` predicate as resource lists, then restricted to resources owned by that team or with no owning team and `org` visibility | `404` for non-members and other orgs | membership changes remain lead/owner/admin; the overview only reports the caller's effective level | `view`/`use`/`manage` derived from `can_view`/`can_use`/`can_manage` |
 | Agent Team queue | team **view** | team **view** | team **use** (enqueue/run/retry/requeue/cancel) | — |

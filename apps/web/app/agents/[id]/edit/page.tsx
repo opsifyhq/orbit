@@ -10,6 +10,7 @@ import { useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { AgentForm } from "@/components/agents/agent-form";
+import { ProposeDialog } from "@/components/changes/propose-dialog";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -17,6 +18,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import { toAgentDefinitionBody } from "@/lib/agent-body";
+import { changeKeys, isReviewRequired, proposeAgentChange, useChangeReview } from "@/lib/changes";
 import { queryKeys, unwrap, useAgent } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
 import { agentSpecSchema, type AgentDefinition } from "@orbit/contracts";
@@ -39,6 +41,9 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
   // The version this edit started from. The agent keeps refreshing in the background,
   // so the latest known version is not it; the API refuses a save based on an older one.
   const startedFrom = useRef<number | null>(null);
+  const review = useChangeReview();
+  // A save the review policy turned into a proposal, waiting for its reason.
+  const [proposal, setProposal] = useState<{ definition: AgentDefinition; commitAccess: CommitAccess } | null>(null);
   if (agent.data && startedFrom.current === null) startedFrom.current = agent.data.currentVersion;
 
   if (agent.isLoading) {
@@ -112,6 +117,53 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
       toast[outcome.tone](outcome.message);
       if (outcome.href) router.push(outcome.href);
     } catch (error) {
+      if (isReviewRequired(error)) {
+        // Name, description and labels save directly; a changed configuration is proposed.
+        void queryClient.invalidateQueries({ queryKey: changeKeys.review });
+        setProposal({ definition, commitAccess });
+      } else {
+        const details = validationDetails(error);
+        setServerIssues(details);
+        toast.error(details.length > 1 ? "Fix the highlighted fields" : errorMessage(error));
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function submitProposal(reason: string) {
+    if (!proposal) return;
+    setSubmitting(true);
+    try {
+      // Name, description and labels are not reviewed: save them now. The proposal
+      // carries only the configuration.
+      const { name, description, labels } = proposal.definition.metadata;
+      const current = agent.data!;
+      const metadataChanged =
+        name !== current.name ||
+        (description ?? "") !== (current.description ?? "") ||
+        JSON.stringify(labels ?? {}) !== JSON.stringify(current.labels ?? {});
+      if (metadataChanged) {
+        unwrap(
+          await api.PATCH("/api/v1/agents/{agent_id}", {
+            params: { path: { agent_id: agentId } },
+            body: { name, description, labels },
+          }),
+        );
+      }
+      const created = await proposeAgentChange(agentId, {
+        definition: toAgentDefinitionBody(proposal.definition),
+        reason,
+        baseVersion: startedFrom.current ?? agent.data!.currentVersion,
+      });
+      // Access is not reviewed; it is saved now.
+      await proposal.commitAccess();
+      setProposal(null);
+      await queryClient.invalidateQueries({ queryKey: changeKeys.lists });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
+      toast.success("Change submitted for review");
+      router.push(`/changes/${created.id}`);
+    } catch (error) {
       const details = validationDetails(error);
       setServerIssues(details);
       toast.error(details.length > 1 ? "Fix the highlighted fields" : errorMessage(error));
@@ -120,6 +172,8 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
     }
   }
 
+  const reviewed = review.data?.reviewRequiredForMe === true;
+
   const movedOn = startedFrom.current !== null && agent.data.currentVersion > startedFrom.current;
 
   return (
@@ -127,7 +181,11 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
       <PageHeader
         back={{ href: `/agents/${agentId}`, label: agent.data.name }}
         title={`Edit ${agent.data.name}`}
-        description="Saving creates a new immutable version. Past executions keep the configuration they ran with."
+        description={
+          reviewed
+            ? "Configuration changes are reviewed before they take effect; name, description and labels save directly. Past executions keep the configuration they ran with."
+            : "Saving creates a new immutable version. Past executions keep the configuration they ran with."
+        }
       />
       {movedOn ? (
         <Callout
@@ -151,6 +209,12 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
         submitting={submitting}
         onSubmit={handleSubmit}
         resourceId={agentId}
+      />
+      <ProposeDialog
+        open={proposal !== null}
+        onOpenChange={(open) => (open ? null : setProposal(null))}
+        submitting={submitting}
+        onSubmit={(reason) => void submitProposal(reason)}
       />
     </div>
   );

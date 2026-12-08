@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Bot, CalendarClock, Play, Plug, Plus, Server, Sparkles, Workflow, Zap } from "lucide-react";
 import { toast } from "sonner";
+import { changeKeys, isReviewRequired, proposeAgentChange } from "@/lib/changes";
 
 import { ScheduleEditor, type ScheduleValue } from "@/components/schedule-editor";
 import { Badge } from "@/components/ui/badge";
@@ -211,16 +212,31 @@ export default function WorkPage() {
         triggers: [...(spec.triggers ?? []), trigger],
       },
     };
-    unwrap(
-      await api.PATCH("/api/v1/agents/{agent_id}", {
-        params: { path: { agent_id: who } },
-        // Read-then-write of the whole definition: refuse to clobber an edit made in between.
-        body: {
-          definition: toAgentDefinitionBody(definition as never),
-          expectedVersion: detail.currentVersion,
-        },
-      }),
-    );
+    try {
+      unwrap(
+        await api.PATCH("/api/v1/agents/{agent_id}", {
+          params: { path: { agent_id: who } },
+          // Read-then-write of the whole definition: refuse to clobber an edit made in between.
+          body: {
+            definition: toAgentDefinitionBody(definition as never),
+            expectedVersion: detail.currentVersion,
+          },
+        }),
+      );
+    } catch (error) {
+      if (!isReviewRequired(error)) throw error;
+      // The organization reviews agent changes: the schedule becomes a proposal.
+      const proposal = await proposeAgentChange(who, {
+        definition: toAgentDefinitionBody(definition as never),
+        baseVersion: detail.currentVersion,
+        reason: `Add a schedule (${trigger.cron}) from Start work`,
+      });
+      void queryClient.invalidateQueries({ queryKey: changeKeys.lists });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
+      toast.success("Schedule submitted for review");
+      router.push(`/changes/${proposal.id}`);
+      return;
+    }
     void queryClient.invalidateQueries({ queryKey: queryKeys.agent(who) });
     void queryClient.invalidateQueries({ queryKey: queryKeys.agents() });
     toast.success("Schedule created");

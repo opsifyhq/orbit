@@ -373,6 +373,9 @@ pub struct DashboardSummary {
     pub enabled_triggers: i64,
     pub recent_executions: Vec<ExecutionRecord>,
     pub pending_approvals: i64,
+    /// Pending change proposals on agents and skills the caller can see (#86).
+    #[serde(default)]
+    pub pending_changes: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]

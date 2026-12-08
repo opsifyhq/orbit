@@ -302,6 +302,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agents/{agent_id}/proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["propose_agent_change"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agents/{agent_id}/runtime": {
         parameters: {
             query?: never;
@@ -344,6 +360,38 @@ export interface paths {
         get: operations["list_versions"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agent_id}/versions/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["compare_versions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agent_id}/versions/{version}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["restore_version"];
         delete?: never;
         options?: never;
         head?: never;
@@ -474,6 +522,86 @@ export interface paths {
         put?: never;
         /** Exchange an authorization code for tokens. The client secret stays on the server. */
         post: operations["token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/change-proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_change_proposals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/change-proposals/{proposal_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_change_proposal"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/change-proposals/{proposal_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["approve_change_proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/change-proposals/{proposal_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["reject_change_proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/change-proposals/{proposal_id}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["withdraw_change_proposal"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1051,6 +1179,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/change-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Anyone who can read agents may read the policy: the web app needs it to know whether
+         *     a save will be proposed.
+         */
+        get: operations["get_change_review"];
+        put: operations["update_change_review"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/harness": {
         parameters: {
             query?: never;
@@ -1174,6 +1322,86 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["update_skill"];
+        trace?: never;
+    };
+    "/api/v1/skills/{skill_id}/proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["propose_skill_change"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/skills/{skill_id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_skill_versions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/skills/{skill_id}/versions/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["compare_skill_versions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/skills/{skill_id}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_skill_version"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/skills/{skill_id}/versions/{version}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["restore_skill_version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/team-runs": {
@@ -2126,6 +2354,101 @@ export interface components {
         };
         /** @enum {string} */
         CapabilityEffect: "read" | "write" | "external_side_effect";
+        ChangeDiff: {
+            /** Format: int32 */
+            additions: number;
+            /** Format: int32 */
+            deletions: number;
+            files: components["schemas"]["DiffFile"][];
+            /** @description What the left side is, for example `version 3`. */
+            fromLabel: string;
+            /** @description What the right side is, for example `proposal` or `version 5`. */
+            toLabel: string;
+        };
+        ChangeProposal: {
+            authorEmail?: string | null;
+            /** Format: uuid */
+            authorTokenId?: string | null;
+            /** @description `user` or `api_token`. */
+            authorType: string;
+            /** Format: uuid */
+            authorUserId?: string | null;
+            /**
+             * Format: int32
+             * @description The version the proposal was written against.
+             */
+            baseVersion: number;
+            /** @description The client the author reported (`User-Agent`); informational only. */
+            client?: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            decidedAt?: string | null;
+            /** Format: uuid */
+            decidedBy?: string | null;
+            decidedByEmail?: string | null;
+            decisionNote?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** @description `edit` or `restore`. */
+            kind: string;
+            /** Format: uuid */
+            orgId: string;
+            /** @description Agent: the proposed `AgentDefinition`. Skill: `{ name, description, content, files }`. */
+            proposed: unknown;
+            reason: string;
+            /** Format: uuid */
+            resourceId: string;
+            /** @description The agent or skill name; filled in lists only. */
+            resourceName?: string | null;
+            /** @description `agent` or `skill`. */
+            resourceType: string;
+            /** Format: int32 */
+            restoreFrom?: number | null;
+            /**
+             * Format: int32
+             * @description The version created when the proposal was approved.
+             */
+            resultVersion?: number | null;
+            /** @description `pending`, `approved`, `rejected`, `withdrawn` or `superseded`. */
+            status: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        ChangeProposalDetail: {
+            /** @description What the caller may do with it. */
+            canDecide: boolean;
+            canWithdraw: boolean;
+            /**
+             * Format: int32
+             * @description The resource's version now.
+             */
+            currentVersion: number;
+            /** @description The proposal compared with its base version. */
+            diff: components["schemas"]["ChangeDiff"];
+            proposal: components["schemas"]["ChangeProposal"];
+            /** @description The agent or skill name. */
+            resourceName: string;
+            /** @description The resource moved past the proposal's base version: approving it is refused. */
+            stale: boolean;
+        };
+        ChangeProposalPage: {
+            items: components["schemas"]["ChangeProposal"][];
+            nextCursor?: string | null;
+            /** Format: int64 */
+            total: number;
+        };
+        ChangeReviewSettings: {
+            /** @description `off`, `api_tokens` or `all`. */
+            mode: string;
+            requireDifferentReviewer: boolean;
+            /** @description Whether changes made by this caller (with this sign-in or token) need review. */
+            reviewRequiredForMe: boolean;
+            /** Format: date-time */
+            updatedAt?: string | null;
+            /** Format: uuid */
+            updatedBy?: string | null;
+        };
         Connection: {
             config: unknown;
             /** Format: uuid */
@@ -2428,6 +2751,11 @@ export interface components {
             pausedAgents: number;
             /** Format: int64 */
             pendingApprovals: number;
+            /**
+             * Format: int64
+             * @description Pending change proposals on agents and skills the caller can see (#86).
+             */
+            pendingChanges?: number;
             recentExecutions: components["schemas"]["ExecutionRecord"][];
             /** Format: int64 */
             runningExecutions: number;
@@ -2435,6 +2763,38 @@ export interface components {
             totalAgents: number;
             /** Format: int64 */
             totalConnections: number;
+        };
+        DecideChangeRequest: {
+            /** @description Shown with the decision. */
+            note?: string | null;
+        };
+        DiffFile: {
+            /** Format: int32 */
+            additions: number;
+            /** Format: int32 */
+            deletions: number;
+            /** @description Lines of the file; empty when `tooLarge`. */
+            lines: components["schemas"]["DiffLine"][];
+            path: string;
+            /** @description `added`, `removed`, `modified` or `unchanged`. */
+            status: string;
+            /** @description One side exceeds the diff limit; only the status is reported. */
+            tooLarge: boolean;
+        };
+        DiffLine: {
+            /**
+             * Format: int32
+             * @description 1-based line number on the new side (absent for deletes).
+             */
+            newLine?: number | null;
+            /**
+             * Format: int32
+             * @description 1-based line number on the old side (absent for inserts).
+             */
+            oldLine?: number | null;
+            /** @description `equal`, `insert` or `delete`. */
+            op: string;
+            text: string;
         };
         DocCategory: {
             id: string;
@@ -3875,6 +4235,38 @@ export interface components {
             credential?: string | null;
             kind: string;
         };
+        ProposeAgentChangeRequest: {
+            /**
+             * Format: int32
+             * @description The version the change was written against (default: the current one). A
+             *     proposal against an older version is refused with 409.
+             */
+            baseVersion?: number | null;
+            /** @description The proposed definition. Give this or `restoreFrom`. */
+            definition?: Record<string, never> | null;
+            /** @description Why the change is proposed (shown to reviewers). */
+            reason?: string | null;
+            /**
+             * Format: int32
+             * @description Propose bringing back this earlier version.
+             */
+            restoreFrom?: number | null;
+        };
+        ProposeSkillChangeRequest: {
+            /** Format: int32 */
+            baseVersion?: number | null;
+            content?: string | null;
+            description?: string | null;
+            files?: unknown;
+            /** @description Fields left out keep their current value. */
+            name?: string | null;
+            reason?: string | null;
+            /**
+             * Format: int32
+             * @description Propose bringing back this earlier version instead.
+             */
+            restoreFrom?: number | null;
+        };
         Provider: {
             config: unknown;
             /** Format: date-time */
@@ -3971,6 +4363,15 @@ export interface components {
             /** Format: int64 */
             timeoutSeconds?: number;
         };
+        /** @description Body of a version restore. */
+        RestoreVersionRequest: {
+            /**
+             * Format: int32
+             * @description The current version the caller saw. When the resource has moved on, the restore
+             *     is refused with 409.
+             */
+            expectedVersion?: number | null;
+        };
         RoleRequest: {
             name: string;
             permissions?: string[];
@@ -4005,6 +4406,49 @@ export interface components {
             /** Format: int32 */
             version: number;
             visibility: string;
+        };
+        /** @description One immutable skill version. */
+        SkillVersion: {
+            checksum: string;
+            content: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: uuid */
+            createdBy?: string | null;
+            description: string;
+            files: unknown;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: uuid */
+            orgId: string;
+            /** Format: uuid */
+            skillId: string;
+            /** Format: int32 */
+            version: number;
+        };
+        /** @description A skill version without its content, for lists. */
+        SkillVersionSummary: {
+            checksum: string;
+            /**
+             * Format: int32
+             * @description Size of `SKILL.md` in bytes.
+             */
+            contentBytes: number;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: uuid */
+            createdBy?: string | null;
+            /**
+             * Format: int32
+             * @description Number of bundled files besides `SKILL.md`.
+             */
+            fileCount: number;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: int32 */
+            version: number;
         };
         StartRuntimeRequest: {
             harness?: string | null;
@@ -4391,6 +4835,10 @@ export interface components {
             labels?: unknown;
             name?: string | null;
         };
+        UpdateChangeReviewRequest: {
+            mode: string;
+            requireDifferentReviewer?: boolean;
+        };
         UpdateConnectionRequest: {
             config?: unknown;
             /** @description Replacement credential. Omit to keep the current secret. */
@@ -4415,6 +4863,12 @@ export interface components {
         UpdateSkillRequest: {
             content?: string | null;
             description?: string | null;
+            /**
+             * Format: int32
+             * @description The version the caller saw. When the skill has moved on, the save is refused
+             *     with 409 instead of overwriting the newer content.
+             */
+            expectedVersion?: number | null;
             files?: unknown;
             name?: string | null;
         };
@@ -5477,6 +5931,38 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    propose_agent_change: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProposeAgentChangeRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeProposal"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     get: {
         parameters: {
             query?: never;
@@ -5600,6 +6086,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Page_AgentVersionView"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    compare_versions: {
+        parameters: {
+            query: {
+                /** @description Left side: a version number. */
+                from: number;
+                /** @description Right side: a version number (default: the current version). */
+                to?: number | null;
+            };
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeDiff"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    restore_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreVersionRequest"];
+            };
+        };
+        responses: {
+            /** @description The earlier configuration is now the newest version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentDetail"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -5900,6 +6453,166 @@ export interface operations {
                 };
                 content?: never;
             };
+        };
+    };
+    list_change_proposals: {
+        parameters: {
+            query?: {
+                /** @description `pending`, `approved`, `rejected`, `withdrawn` or `superseded`. */
+                status?: string | null;
+                /** @description `agent` or `skill`. */
+                resourceType?: string | null;
+                resourceId?: string | null;
+                cursor?: string | null;
+                /** @description 1 to 100 (default 50). */
+                limit?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeProposalPage"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_change_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeProposalDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    approve_change_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideChangeRequest"];
+            };
+        };
+        responses: {
+            /** @description Approved; the change is now the newest version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeProposalDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    reject_change_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideChangeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeProposalDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    withdraw_change_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideChangeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeProposalDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
         };
     };
     list_connections: {
@@ -7323,6 +8036,62 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    get_change_review: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeReviewSettings"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    update_change_review: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateChangeReviewRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeReviewSettings"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     get_harness: {
         parameters: {
             query?: never;
@@ -7690,6 +8459,162 @@ export interface operations {
             };
         };
         responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Skill"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    propose_skill_change: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                skill_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProposeSkillChangeRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeProposal"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    list_skill_versions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                skill_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillVersionSummary"][];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    compare_skill_versions: {
+        parameters: {
+            query: {
+                /** @description Left side: a version number. */
+                from: number;
+                /** @description Right side: a version number (default: the current version). */
+                to?: number | null;
+            };
+            header?: never;
+            path: {
+                skill_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeDiff"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_skill_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                skill_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillVersion"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    restore_skill_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                skill_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreVersionRequest"];
+            };
+        };
+        responses: {
+            /** @description The earlier content is now the newest version */
             200: {
                 headers: {
                     [name: string]: unknown;

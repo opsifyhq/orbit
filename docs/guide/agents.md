@@ -85,8 +85,10 @@ page names them so you can remove it there first (the API answers `409` with the
 Editing creates a new immutable version; executions pin the version they started with.
 Undoing a change (returning to an earlier configuration) is saved as a new version too;
 saving without changes creates none, and a change to only the name, description or labels
-does not create a version. Run an agent from its page, [Start work](start-work.md), or the
-API.
+does not create a version. The **Versions** tab compares any two versions and restores an
+earlier one; an organization can require changes to be proposed and approved first (see
+[Versions and change review](change-review.md)). Run an agent from its page,
+[Start work](start-work.md), or the API.
 
 `GET /api/v1/agents` accepts `status` as `draft`, `active`, `paused`, `archived` or
 `current` (everything that is not archived).

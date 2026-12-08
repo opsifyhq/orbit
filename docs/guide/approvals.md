@@ -6,6 +6,9 @@ run pauses, the request appears here with the exact call, and nothing happens un
 someone approves or rejects it. Approvals are enforced by the platform, never by the
 agent's prompt.
 
+Proposed changes to agents and skills are reviewed separately, under **Changes** (see
+[Versions and change review](change-review.md)).
+
 ## When an approval is created
 
 A call needs approval when the platform decision for it is "require approval". That

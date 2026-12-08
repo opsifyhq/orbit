@@ -6,12 +6,13 @@ export async function createSkill(input: SkillInput) {
   return unwrap(await api.POST("/api/v1/skills", { body: input }));
 }
 
-export async function updateSkill(id: string, input: SkillInput) {
+/** `expectedVersion` refuses the save (409) when someone saved a newer version meanwhile. */
+export async function updateSkill(id: string, input: SkillInput, expectedVersion?: number) {
   const { name, description, content, files } = input;
   return unwrap(
     await api.PATCH("/api/v1/skills/{skill_id}", {
       params: { path: { skill_id: id } },
-      body: { name, description, content, files },
+      body: { name, description, content, files, expectedVersion },
     }),
   );
 }
