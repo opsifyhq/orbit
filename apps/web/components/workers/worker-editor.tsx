@@ -12,6 +12,7 @@ import { Callout } from "@/components/ui/callout";
 import { PageHeader } from "@/components/ui/page-header";
 import { Status } from "@/components/ui/status";
 import { api } from "@/lib/api";
+import { ApiError } from "@/lib/api-error";
 import { launchWorkerProfile, stopWorkerLaunch } from "@/lib/launcher";
 import {
   queryKeys,
@@ -19,6 +20,7 @@ import {
   useAllAgents,
   useConnections,
   useEnvMappings,
+  useHarnesses,
   useMeta,
   useSkills,
   useWorkerProfileEnvMappings,
@@ -34,7 +36,6 @@ import {
   SECTION_TITLES,
   isSectionId,
   sectionSummaries,
-  validateWorkerForm,
   type SectionId,
 } from "./editor-sections";
 import { EnvironmentFields } from "./environment-section";
@@ -45,6 +46,7 @@ import { ResourceFields } from "./resources-section";
 import { BasicsFields, ImageFields, VersionFields } from "./runtime-section";
 import { AgentScopeFields, SkillFields } from "./scope-section";
 import { FormGroup, isActive } from "./shared";
+import { fieldForServerIssue, FIELD_SECTION, type ProfileField } from "@/lib/worker-profile-validation";
 import {
   DEFAULT_WORKER_FORM,
   buildProfileBody,
@@ -86,7 +88,8 @@ export function WorkerEditor({
   const attachMappingId = editor.attachMappingId ?? null;
   const queryClient = useQueryClient();
   const newHarness = editor.harness ?? DEFAULT_WORKER_FORM.harness;
-  const form = useWorkerForm(() =>
+  const [attempted, setAttempted] = useState(false);
+  const { form, issues, setServerErrors } = useWorkerForm(() =>
     editing
       ? valuesFromProfile(editing)
       : {
@@ -96,15 +99,16 @@ export function WorkerEditor({
           harness: newHarness,
           target: editor.target ?? DEFAULT_WORKER_FORM.target,
         },
+    attempted,
   );
   const { values } = form;
   const [accessDirty, setAccessDirty] = useState(false);
   const [confirmRelaunch, setConfirmRelaunch] = useState(false);
-  const [attempted, setAttempted] = useState(false);
 
   const agents = useAllAgents({ status: "current" });
   const skills = useSkills();
   const connections = useConnections();
+  const harnesses = useHarnesses();
   const meta = useMeta();
   const platformVersion = meta.data?.version;
   const envMappingLibrary = useEnvMappings();
@@ -248,10 +252,33 @@ export function WorkerEditor({
       void queryClient.invalidateQueries({ queryKey: ["worker-profile-env-mappings"] });
       if (!editing) onCreated(profile as WorkerProfile);
     },
-    onError: (error) => toast.error(errorMessage(error)),
+    onError: (error) => {
+      // A validation failure names its fields: show each message on its field and open the
+      // first section with one, instead of a toast that is gone before it is read.
+      const details = error instanceof ApiError && error.status === 422 ? (error.details ?? []) : [];
+      const placed: Partial<Record<ProfileField, string>> = {};
+      const unplaced: string[] = [];
+      for (const detail of details) {
+        const field = fieldForServerIssue(detail);
+        // Field errors capitalise their first letter, which would rewrite a quoted name.
+        const message = /^[A-Za-z]/.test(detail.message) ? detail.message : `Not accepted: ${detail.message}`;
+        if (field && !placed[field]) placed[field] = message;
+        else if (!field) unplaced.push(detail.message);
+      }
+      const fields = Object.keys(placed) as ProfileField[];
+      if (!fields.length) {
+        toast.error(errorMessage(error));
+        return;
+      }
+      setServerErrors(placed);
+      const first = SECTION_ORDER.find((id) => fields.some((field) => FIELD_SECTION[field] === id));
+      if (first) goToSection(first);
+      // Anything the form cannot place on a field still has to be read somewhere.
+      toast.error(fields.length === 1 ? "One field needs fixing." : `${fields.length} fields need fixing.`, {
+        description: unplaced.length ? unplaced.join(" ") : undefined,
+      });
+    },
   });
-
-  const issues = validateWorkerForm(values);
   const summaries = sectionSummaries(values, Boolean(editing));
 
   async function requestSave() {
@@ -376,7 +403,7 @@ export function WorkerEditor({
           ) : null}
 
           <SectionCard id="runtime" active={active} onGo={goToSection}>
-            <BasicsFields form={form} />
+            <BasicsFields form={form} harnesses={harnesses.isSuccess ? harnesses.data : undefined} />
             <ImageFields form={form} />
             <VersionFields form={form} platformVersion={platformVersion} />
           </SectionCard>

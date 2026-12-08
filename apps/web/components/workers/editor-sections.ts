@@ -1,7 +1,7 @@
 import { brandName } from "@/lib/presentation";
 
 import { targetLabel } from "./shared";
-import { nativeToolsError, type WorkerFormValues } from "./worker-form";
+import type { WorkerFormValues } from "./worker-form";
 
 export type SectionId =
   | "runtime"
@@ -46,27 +46,7 @@ export function isSectionId(value: string): value is SectionId {
   return (SECTION_ORDER as string[]).includes(value);
 }
 
-export type EditorIssue = { section: SectionId; message: string };
-
-/** Problems that stop a save. Everything else the API accepts is left to the API. */
-export function validateWorkerForm(values: WorkerFormValues): EditorIssue[] {
-  const issues: EditorIssue[] = [];
-  if (!values.name.trim()) issues.push({ section: "runtime", message: "Give the profile a name." });
-  if (!values.harness) issues.push({ section: "runtime", message: "Choose a harness." });
-  if (nativeToolsError(values.nativeToolsText)) {
-    issues.push({ section: "permissions", message: "Native tool permissions are not valid JSON." });
-  }
-  return issues;
-}
-
-function countJsonKeys(text: string): number {
-  try {
-    const parsed: unknown = JSON.parse(text || "{}");
-    return parsed && typeof parsed === "object" ? Object.keys(parsed).length : 0;
-  } catch {
-    return 0;
-  }
-}
+export { validateWorkerForm, type EditorIssue } from "./worker-form";
 
 /** What each section currently holds. The section nav doubles as the summary. */
 export function sectionSummaries(
@@ -79,7 +59,7 @@ export function sectionSummaries(
     values.allowGlab ? "glab" : null,
     values.allowGh ? "gh" : null,
   ].filter((item): item is string => Boolean(item));
-  const rules = countJsonKeys(values.nativeToolsText);
+  const rules = values.toolRules.filter((rule) => rule.tool.trim()).length;
   const permissionParts = [
     allowed.length ? `Allows ${allowed.join(", ")}` : null,
     rules ? `${rules} tool ${rules === 1 ? "rule" : "rules"}` : null,
