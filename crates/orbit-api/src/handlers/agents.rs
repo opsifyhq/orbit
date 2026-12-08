@@ -12,7 +12,8 @@ use orbit_store::Agent;
 
 use crate::audit;
 use crate::dto::{
-    AgentDetail, AgentListQuery, AgentPage, AgentSummary, AgentVersionView, UpdateAgentRequest,
+    AgentCountsQuery, AgentDetail, AgentListQuery, AgentPage, AgentSummary, AgentVersionView,
+    UpdateAgentRequest,
 };
 use crate::error::ApiError;
 use crate::handlers::{limit, load_agent_detail, load_visible_agent};
@@ -49,32 +50,102 @@ pub async fn list_agents(
             )));
         }
     }
+    let team = parse_team_filter(query.team.as_deref())?;
+    let visibility = parse_visibility_filter(query.visibility.as_deref())?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
+    let filter = orbit_store::AgentListFilter {
+        status: query.status.as_deref(),
+        query: query.q.as_deref(),
+        team,
+        visibility,
+        attention: query.attention.unwrap_or(false),
+    };
     let (rows, next_cursor, total) = state
         .store
         .list_agents(
             auth.org_id,
             limit(query.limit)?,
             query.cursor.as_deref(),
-            query.status.as_deref(),
-            query.q.as_deref(),
+            &filter,
             Some(&access.store_access()),
         )
         .await?;
 
+    let ids: Vec<Uuid> = rows.iter().map(|row| row.agent.id).collect();
+    let activity: std::collections::HashMap<Uuid, orbit_store::AgentActivity> = state
+        .store
+        .agent_activity(auth.org_id, &ids)
+        .await?
+        .into_iter()
+        .map(|row| (row.agent_id, row))
+        .collect();
     let mut items = Vec::with_capacity(rows.len());
     for row in rows {
         let spec = row
             .spec
             .as_ref()
             .and_then(|value| serde_json::from_value::<AgentSpec>(value.clone()).ok());
-        items.push(AgentSummary::from_parts(&row.agent, spec.as_ref()));
+        let mut summary = AgentSummary::from_parts(&row.agent, spec.as_ref());
+        summary.activity = activity.get(&row.agent.id).map(Into::into);
+        items.push(summary);
     }
     Ok(Json(AgentPage {
         items,
         next_cursor,
         total,
     }))
+}
+
+/// `none` or an access team id.
+fn parse_team_filter(team: Option<&str>) -> Result<orbit_store::TeamFilter, ApiError> {
+    match team {
+        None | Some("") | Some("all") => Ok(orbit_store::TeamFilter::Any),
+        Some("none") => Ok(orbit_store::TeamFilter::None),
+        Some(raw) => raw
+            .parse::<Uuid>()
+            .map(orbit_store::TeamFilter::Team)
+            .map_err(|_| {
+                ApiError::bad_request(format!(
+                    "unknown team '{raw}'; expected an access team id or none"
+                ))
+            }),
+    }
+}
+
+fn parse_visibility_filter(visibility: Option<&str>) -> Result<Option<&str>, ApiError> {
+    match visibility {
+        None | Some("") | Some("all") => Ok(None),
+        Some(value @ ("private" | "team" | "org")) => Ok(Some(value)),
+        Some(raw) => Err(ApiError::bad_request(format!(
+            "unknown visibility '{raw}'; expected private, team or org"
+        ))),
+    }
+}
+
+/// How many agents each status filter of the Agents list shows, under its search, team
+/// and visibility filters, and how many need attention.
+#[utoipa::path(get, path = "/api/v1/agents/counts", tag = "agents", params(AgentCountsQuery), responses((status = 200, body = orbit_store::AgentCounts)))]
+pub async fn count_agents(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Query(query): Query<AgentCountsQuery>,
+) -> Result<Json<orbit_store::AgentCounts>, ApiError> {
+    auth.require(Permission::AgentsRead)?;
+    let team = parse_team_filter(query.team.as_deref())?;
+    let visibility = parse_visibility_filter(query.visibility.as_deref())?;
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    let filter = orbit_store::AgentListFilter {
+        query: query.q.as_deref(),
+        team,
+        visibility,
+        ..Default::default()
+    };
+    Ok(Json(
+        state
+            .store
+            .count_agents(auth.org_id, &filter, Some(&access.store_access()))
+            .await?,
+    ))
 }
 
 #[utoipa::path(post, path = "/api/v1/agents", tag = "agents", request_body = AgentDefinition, responses((status = 201, body = AgentDetail)))]

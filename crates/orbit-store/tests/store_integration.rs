@@ -121,7 +121,16 @@ async fn agent_lifecycle_and_versions() {
     assert_eq!(agent.name, "Lifecycle Agent v2");
 
     let (rows, _, total) = store
-        .list_agents(org, 10, None, None, Some("Lifecycle"), None)
+        .list_agents(
+            org,
+            10,
+            None,
+            &orbit_store::AgentListFilter {
+                query: Some("Lifecycle"),
+                ..Default::default()
+            },
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(total, 1);
@@ -2031,7 +2040,7 @@ async fn lists_honour_strict_team_isolation() {
         let store = &store;
         async move {
             let (agents, _, total) = store
-                .list_agents(org, 50, None, None, None, Some(&access))
+                .list_agents(org, 50, None, &Default::default(), Some(&access))
                 .await
                 .expect("list");
             let mut names: Vec<String> = agents.into_iter().map(|agent| agent.agent.name).collect();

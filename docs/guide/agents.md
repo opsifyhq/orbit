@@ -93,8 +93,26 @@ earlier one; an organization can require changes to be proposed and approved fir
 [Versions and change review](change-review.md)). Run an agent from its page,
 [Start work](start-work.md), or the API.
 
-`GET /api/v1/agents` accepts `status` as `draft`, `active`, `paused`, `archived` or
-`current` (everything that is not archived).
+## Agents list
+
+The Agents list filters on the server, and the filters are kept in the page URL so a
+filtered view can be shared or reloaded:
+
+- `status`: `draft`, `active`, `paused`, `archived` or `current` (everything that is not
+  archived).
+- `q`: words that must each appear in the name, description, slug or harness. `%` and `_`
+  match themselves.
+- `team`: an access team id, or `none` for agents without an owner team.
+- `visibility`: `private`, `team` or `org`.
+- `attention=true`: agents that are not archived and have a run waiting for approval, or
+  whose latest run failed or timed out. The list calls this **Needs attention**.
+
+`GET /api/v1/agents/counts` returns how many agents match `q`, `team` and `visibility` in
+each status, plus `attention`; the list shows them on its status filter. Each agent in
+`GET /api/v1/agents` carries `activity`: its latest run (`lastRun`, ignoring archived
+runs), how many runs are `running` (queued, dispatched or running), how many are
+`awaitingApproval`, `needsAttention`, and `nextTriggerAt`, the next enabled schedule. Only
+Active agents have a next trigger, because schedules skip other agents.
 
 ## Agent Studio
 

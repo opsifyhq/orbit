@@ -17070,3 +17070,161 @@ async fn audit_records_api_token_and_client() {
     assert_eq!(row.metadata["tokenId"], json!(token.id));
     assert_eq!(row.metadata["idempotencyKey"], "mcp-audit-1");
 }
+
+/// The Agents list filters on the server (search terms, team, visibility, attention),
+/// counts per status under the other filters, and reports what each agent is doing.
+#[tokio::test]
+async fn agent_list_filters_counts_and_activity() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = app
+        .store
+        .list_users(app.org_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|user| user.role == "owner")
+        .unwrap();
+    let failing = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    let waiting = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    let quiet = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    for (id, name, description) in [
+        (failing, "Failing nightly", "Ships 100% of builds"),
+        (waiting, "Waiting deployer", "Needs a person"),
+        (quiet, "Quiet reporter", "Writes the weekly report"),
+    ] {
+        app.store
+            .update_agent_metadata(app.org_id, id, Some(name), Some(description), None)
+            .await
+            .unwrap();
+    }
+    let set_status = |id: Uuid, status: &'static str| {
+        let pool = app.store.pool().clone();
+        async move {
+            sqlx::query(
+                "UPDATE executions SET status = $2, finished_at = CASE WHEN $2 IN ('failed', 'succeeded') THEN now() END WHERE id = $1",
+            )
+            .bind(id)
+            .bind(status)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    let run = new_execution(&app, failing).await;
+    set_status(run, "failed").await;
+    let run = new_execution(&app, waiting).await;
+    set_status(run, "awaiting_approval").await;
+    // The quiet agent's latest run failed, but it was archived: the run before it counts.
+    let run = new_execution(&app, quiet).await;
+    set_status(run, "succeeded").await;
+    let run = new_execution(&app, quiet).await;
+    set_status(run, "failed").await;
+    sqlx::query("UPDATE executions SET archived_at = now() WHERE id = $1")
+        .bind(run)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+
+    let ids = |body: &Value| -> Vec<Uuid> {
+        let mut ids: Vec<Uuid> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().parse().unwrap())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let sorted = |mut ids: Vec<Uuid>| {
+        ids.sort();
+        ids
+    };
+
+    let (status, body) = send(&app.router, get("/api/v1/agents?attention=true")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(ids(&body), sorted(vec![failing, waiting]));
+
+    let (status, body) = send(&app.router, get("/api/v1/agents?limit=100")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let item = |id: Uuid| {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == json!(id.to_string()))
+            .unwrap()
+            .clone()
+    };
+    let failing_item = item(failing);
+    assert_eq!(failing_item["activity"]["lastRun"]["status"], "failed");
+    assert_eq!(failing_item["activity"]["needsAttention"], true);
+    // Active with an enabled schedule.
+    assert!(failing_item["activity"]["nextTriggerAt"].is_string());
+    let waiting_item = item(waiting);
+    assert_eq!(waiting_item["activity"]["awaitingApproval"], 1);
+    assert_eq!(waiting_item["activity"]["needsAttention"], true);
+    let quiet_item = item(quiet);
+    assert_eq!(quiet_item["activity"]["lastRun"]["status"], "succeeded");
+    assert_eq!(quiet_item["activity"]["needsAttention"], false);
+
+    let (status, counts) = send(&app.router, get("/api/v1/agents/counts")).await;
+    assert_eq!(status, StatusCode::OK, "{counts}");
+    assert_eq!(counts["attention"], 2);
+    assert!(counts["active"].as_i64().unwrap() >= 3);
+    let (_, narrowed) = send(&app.router, get("/api/v1/agents/counts?q=nightly")).await;
+    assert_eq!(narrowed["active"], 1);
+    assert_eq!(narrowed["attention"], 1);
+
+    // Every word must match the name, description, slug or harness; `%` is literal.
+    let (_, body) = send(&app.router, get("/api/v1/agents?q=nightly%20mock")).await;
+    assert_eq!(ids(&body), vec![failing]);
+    let (_, body) = send(&app.router, get("/api/v1/agents?q=%25")).await;
+    assert_eq!(ids(&body), vec![failing]);
+    // New agents get the organization's default team; clear it on one.
+    let team: Uuid = sqlx::query_scalar("SELECT owner_team_id FROM agents WHERE id = $1")
+        .bind(failing)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE agents SET owner_team_id = NULL WHERE id = $1")
+        .bind(quiet)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let (status, body) = send(&app.router, get("/api/v1/agents?team=none")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(ids(&body), vec![quiet]);
+    let (_, body) = send(
+        &app.router,
+        get(&format!("/api/v1/agents?team={team}&q=nightly")),
+    )
+    .await;
+    assert_eq!(ids(&body), vec![failing]);
+    let (_, body) = send(
+        &app.router,
+        get("/api/v1/agents?visibility=private&q=nightly"),
+    )
+    .await;
+    assert!(ids(&body).is_empty());
+
+    // A paused agent's schedules are skipped, so it has no next trigger.
+    app.store
+        .set_agent_status(app.org_id, quiet, orbit_domain::AgentStatus::Paused)
+        .await
+        .unwrap();
+    let (_, body) = send(&app.router, get("/api/v1/agents?status=paused")).await;
+    assert_eq!(ids(&body), vec![quiet]);
+    assert!(body["items"][0]["activity"]["nextTriggerAt"].is_null());
+
+    for path in [
+        "/api/v1/agents?team=someone",
+        "/api/v1/agents?visibility=public",
+        "/api/v1/agents/counts?team=someone",
+    ] {
+        let (status, body) = send(&app.router, get(path)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+        assert_eq!(body["error"]["code"], "bad_request", "{body}");
+    }
+}

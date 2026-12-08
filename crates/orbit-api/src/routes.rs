@@ -44,6 +44,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/agents",
             get(handlers::agents::list_agents).post(handlers::agents::create_agent),
         )
+        .route("/api/v1/agents/counts", get(handlers::agents::count_agents))
         .route(
             "/api/v1/agents/bulk/activate",
             post(handlers::bulk_lifecycle::bulk_activate_agents),
