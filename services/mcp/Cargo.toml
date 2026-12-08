@@ -1,11 +1,15 @@
 [package]
 name = "orbit-mcp"
-description = "Optional read-only control-plane MCP server for ORBIT"
+description = "Optional control-plane MCP server for ORBIT (read-only by default, opt-in operator mode)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+
+[lib]
+name = "orbit_mcp"
+path = "src/lib.rs"
 
 [[bin]]
 name = "orbit-mcp"
@@ -13,7 +17,12 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+axum.workspace = true
 orbit-security.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tower.workspace = true

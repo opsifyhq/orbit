@@ -666,6 +666,18 @@
         "operationId": "create_run",
         "parameters": [
           {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Client-generated key for this run. Takes precedence over the `idempotencyKey` body field. A repeated key returns the run created by the first request (200); reusing it for a different team is a 409.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "team_id",
             "in": "path",
             "required": true,
@@ -686,7 +698,18 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "description": "A run with this idempotency key already exists and is returned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamRunDetail"
+                }
+              }
+            }
+          },
           "201": {
+            "description": "The run was started",
             "content": {
               "application/json": {
                 "schema": {
@@ -9815,6 +9838,13 @@
             ],
             "description": "Override the agent's stored harness for this run."
           },
+          "idempotencyKey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Client-generated key for this run. The `Idempotency-Key` header takes precedence."
+          },
           "payload": {},
           "task": {
             "type": "string",
@@ -15148,6 +15178,13 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "idempotencyKey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Client-supplied key that made starting this run safe to retry."
           },
           "input": {},
           "orgId": {

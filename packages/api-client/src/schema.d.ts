@@ -2329,6 +2329,8 @@ export interface components {
             autoApprove?: boolean;
             /** @description Override the agent's stored harness for this run. */
             harnessOverride?: string | null;
+            /** @description Client-generated key for this run. The `Idempotency-Key` header takes precedence. */
+            idempotencyKey?: string | null;
             payload?: unknown;
             /** @description Optional run-specific task. Falls back to the team instruction. */
             task?: string;
@@ -4170,6 +4172,8 @@ export interface components {
             finishedAt?: string | null;
             /** Format: uuid */
             id: string;
+            /** @description Client-supplied key that made starting this run safe to retry. */
+            idempotencyKey?: string | null;
             input: unknown;
             /** Format: uuid */
             orgId: string;
@@ -5014,7 +5018,10 @@ export interface operations {
     create_run: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Client-generated key for this run. Takes precedence over the `idempotencyKey` body field. A repeated key returns the run created by the first request (200); reusing it for a different team is a 409. */
+                "Idempotency-Key"?: string | null;
+            };
             path: {
                 team_id: string;
             };
@@ -5026,6 +5033,16 @@ export interface operations {
             };
         };
         responses: {
+            /** @description A run with this idempotency key already exists and is returned */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamRunDetail"];
+                };
+            };
+            /** @description The run was started */
             201: {
                 headers: {
                     [name: string]: unknown;

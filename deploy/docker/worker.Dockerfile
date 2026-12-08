@@ -30,7 +30,7 @@ RUN mkdir -p crates/orbit-domain/src crates/orbit-contracts/src crates/orbit-sto
     && echo "fn main() {}" > services/worker/src/main.rs \
     && echo "fn main() {}" > services/launcher/src/main.rs \
     && echo "fn main() {}" > services/license-cli/src/main.rs \
-    && echo "fn main() {}" > services/mcp/src/main.rs \
+    && echo "fn main() {}" > services/mcp/src/main.rs && echo "" > services/mcp/src/lib.rs \
     && cargo fetch --locked
 
 COPY crates ./crates
