@@ -5,6 +5,7 @@ pub mod approvals;
 pub mod auth_oidc;
 pub mod bulk_lifecycle;
 pub mod catalog;
+pub mod changes;
 pub mod dashboard;
 pub mod docs;
 pub mod env_mappings;

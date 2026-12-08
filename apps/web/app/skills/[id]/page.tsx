@@ -8,6 +8,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Bot, ChevronRight, Download, Ellipsis, FileText, Pencil, Server, Trash2, Workflow } from "lucide-react";
 import { toast } from "sonner";
 
+import { VersionHistory } from "@/components/changes/version-history";
 import { exportResource } from "@/components/export-resource-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,6 +28,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Segmented } from "@/components/ui/segmented";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cleanDescription } from "@/lib/presentation";
+import { useSkillVersions } from "@/lib/changes";
 import { queryKeys, useSkill } from "@/lib/queries";
 import { parseSkill } from "@/lib/skill-md";
 import { deleteSkill } from "@/lib/skills";
@@ -59,6 +61,7 @@ export default function SkillPage() {
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   const skill = useSkill(skillId);
+  const versions = useSkillVersions(skillId);
   const { usersOf, isLoading: usageLoading, isKnown: usageKnown } = useSkillUsage();
   const [view, setView] = useState<"rendered" | "source">("rendered");
   const [openFile, setOpenFile] = useState<string | null>(null);
@@ -251,6 +254,19 @@ export default function SkillPage() {
               )}
             </CardContent>
           </Card>
+
+          <section aria-labelledby="skill-versions" className="space-y-3">
+            <h2 id="skill-versions" className="font-display text-lg">
+              Versions
+            </h2>
+            <VersionHistory
+              resource="skill"
+              resourceId={data.id}
+              currentVersion={data.version}
+              versions={versions.data ?? []}
+              loading={versions.isLoading}
+            />
+          </section>
         </div>
 
         <div className="space-y-6">

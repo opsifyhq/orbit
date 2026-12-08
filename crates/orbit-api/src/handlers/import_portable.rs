@@ -1228,6 +1228,7 @@ async fn apply_item(
                     description: Some(request.description),
                     content: Some(request.content),
                     files: Some(request.files),
+                    expected_version: None,
                 }),
             )
             .await?;

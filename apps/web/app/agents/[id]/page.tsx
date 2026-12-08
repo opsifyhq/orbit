@@ -22,6 +22,7 @@ import {
 import { toast } from "sonner";
 
 import { RunAgentDialog } from "@/components/agents/run-agent-dialog";
+import { VersionHistory } from "@/components/changes/version-history";
 import { LinkedOutputs } from "@/components/outputs/linked-outputs";
 import { ExecutionListHeader, ExecutionRow } from "@/components/executions/execution-row";
 import { Badge } from "@/components/ui/badge";
@@ -617,36 +618,14 @@ export default function AgentDetailPage() {
         </TabsContent>
 
         <TabsContent value="versions">
-          <Card className="overflow-hidden">
-            {versions.isLoading ? (
-              <div className="p-5">
-                <Skeleton className="h-9" />
-              </div>
-            ) : (
-              <ul>
-                {(versions.data ?? []).map((version) => (
-                  <li
-                    key={version.id}
-                    className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b px-4 py-3 last:border-b-0 sm:px-5"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-medium">Version {version.version}</span>
-                      {version.version === data.currentVersion ? <Badge>Current</Badge> : null}
-                    </div>
-                    <div className="flex items-center gap-4 text-[13px] text-muted-foreground">
-                      <span className="font-mono text-xs" title={`Checksum ${version.checksum}`}>
-                        {version.checksum.slice(0, 12)}
-                      </span>
-                      <span className="tabular">{formatDateTime(version.createdAt)}</span>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Card>
-          <p className="mt-3 text-[13px] text-muted-foreground">
-            Every save creates a new immutable version. Past executions keep the version they ran with.
-          </p>
+          <VersionHistory
+            resource="agent"
+            resourceId={data.id}
+            currentVersion={data.currentVersion}
+            versions={versions.data ?? []}
+            loading={versions.isLoading}
+            canRestore={!archived}
+          />
         </TabsContent>
 
         <TabsContent value="configuration">

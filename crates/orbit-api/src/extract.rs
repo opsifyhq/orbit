@@ -43,6 +43,39 @@ where
     }
 }
 
+/// Like [`ApiJson`], but an empty body (no bytes or only whitespace) is the type's
+/// default, for actions whose body is optional (restore, approve, reject).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OptionalJson<T>(pub T);
+
+impl<T, S> FromRequest<S> for OptionalJson<T>
+where
+    T: DeserializeOwned + Default,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let (parts, body) = request.into_parts();
+        let bytes = Bytes::from_request(Request::from_parts(parts.clone(), body), state)
+            .await
+            .map_err(|rejection| {
+                ApiError::new(
+                    rejection.status(),
+                    crate::error::code_for_status(rejection.status()),
+                    rejection.body_text(),
+                )
+            })?;
+        if bytes.iter().all(u8::is_ascii_whitespace) {
+            return Ok(Self(T::default()));
+        }
+        let ApiJson(value) =
+            ApiJson::<T>::from_request(Request::from_parts(parts, Body::from(bytes)), state)
+                .await?;
+        Ok(Self(value))
+    }
+}
+
 /// Refuse a request whose path or query string contains an encoded NUL (`%00`).
 /// PostgreSQL text cannot store one, so `?q=%00` or a `%00` in a slug used to reach the
 /// store and fail with a 500 storage error (#438).

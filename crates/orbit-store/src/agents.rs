@@ -260,12 +260,37 @@ impl Store {
         expected_version: Option<i32>,
     ) -> StoreResult<(Agent, AgentVersion)> {
         let mut tx = self.begin().await?;
+        let written = add_agent_version_tx(
+            &mut tx,
+            org_id,
+            agent_id,
+            actor,
+            definition,
+            expected_version,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(written)
+    }
+}
+
+/// The version write of [`Store::add_agent_version_expecting`] inside a caller's
+/// transaction, so approving a change proposal and creating its version commit together.
+pub(crate) async fn add_agent_version_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org_id: Uuid,
+    agent_id: Uuid,
+    actor: Option<Uuid>,
+    definition: &AgentDefinition,
+    expected_version: Option<i32>,
+) -> StoreResult<(Agent, AgentVersion)> {
+    {
         let current = sqlx::query_as::<_, Agent>(
             "SELECT * FROM agents WHERE org_id = $1 AND id = $2 FOR UPDATE",
         )
         .bind(org_id)
         .bind(agent_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
         .ok_or_else(|| StoreError::NotFound("agent".into()))?;
         if current.status == "archived" {
@@ -289,7 +314,7 @@ impl Store {
         .bind(agent_id)
         .bind(current.current_version)
         .bind(&checksum)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         if unchanged.is_some() {
             return Err(StoreError::Conflict(
@@ -316,7 +341,7 @@ impl Store {
         .bind(definition.to_yaml().unwrap_or_default())
         .bind(&checksum)
         .bind(actor)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
 
         let agent = sqlx::query_as::<_, Agent>(
@@ -332,14 +357,15 @@ impl Store {
         .bind(next_version)
         .bind(&definition.metadata.name)
         .bind(&definition.metadata.description)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
 
-        sync_agent_triggers(&mut tx, org_id, agent_id, &definition.spec.triggers).await?;
-        tx.commit().await?;
+        sync_agent_triggers(tx, org_id, agent_id, &definition.spec.triggers).await?;
         Ok((agent, version))
     }
+}
 
+impl Store {
     pub async fn list_agent_versions(
         &self,
         org_id: Uuid,
@@ -444,6 +470,14 @@ impl Store {
         let used_by = crate::in_use::agent_used_by(tx, org_id, agent_id).await?;
         StoreError::refuse_in_use("agent", used_by)?;
         let removes = Self::agent_cascade_in(tx, org_id, agent_id).await?;
+        // Proposals have no foreign key (they cover agents and skills).
+        sqlx::query(
+            "DELETE FROM change_proposals WHERE org_id = $1 AND resource_type = 'agent' AND resource_id = $2",
+        )
+        .bind(org_id)
+        .bind(agent_id)
+        .execute(&mut **tx)
+        .await?;
         sqlx::query("DELETE FROM agents WHERE org_id = $1 AND id = $2")
             .bind(org_id)
             .bind(agent_id)

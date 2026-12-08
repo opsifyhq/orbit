@@ -148,6 +148,7 @@ function SignedInShell({ pathname, children }: { pathname: string; children: Rea
   const dashboard = useDashboard();
   const signals = {
     pendingApprovals: dashboard.data?.summary.pendingApprovals ?? 0,
+    pendingChanges: dashboard.data?.summary.pendingChanges ?? 0,
     runningExecutions: dashboard.data?.summary.runningExecutions ?? 0,
   };
 
