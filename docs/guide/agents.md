@@ -81,6 +81,9 @@ no longer sent for it), and the audit entry records the same list. An agent that
 team or a worker profile still lists, or that agent team runs used, cannot be deleted: the
 page names them so you can remove it there first (the API answers `409` with them in
 `details`, path `usedBy`; `GET /api/v1/agents/{id}/delete-impact` returns both lists).
+Bulk **Delete permanently** in the Agents list (`POST /api/v1/agents/bulk/delete`) also
+deletes only archived agents: any other agent is refused with `conflict` and stays
+selected, so archive it first.
 
 Editing creates a new immutable version; executions pin the version they started with.
 Undoing a change (returning to an earlier configuration) is saved as a new version too;

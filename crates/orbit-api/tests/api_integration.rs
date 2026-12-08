@@ -10840,6 +10840,10 @@ async fn bulk_agents_archive_delete_manage_access_and_partial_failures() {
         )
         .await
         .unwrap();
+    app.store
+        .set_agent_status(app.org_id, blocked, orbit_domain::AgentStatus::Archived)
+        .await
+        .unwrap();
 
     // Preview reports mixed states and changes nothing.
     let (status, body) = send(
@@ -10870,10 +10874,25 @@ async fn bulk_agents_archive_delete_manage_access_and_partial_failures() {
         ),
     )
     .await;
+    // Only archived agents are deleted in bulk: a1 is still active, and the archived
+    // `blocked` is refused by the same FK rule as single delete.
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["deleted"].as_array().unwrap().len(), 2);
-    assert_eq!(bulk_failed_ids(&body), vec![blocked]);
-    assert_eq!(body["failed"][0]["code"], "conflict");
+    assert_eq!(body["deleted"].as_array().unwrap().len(), 1);
+    let mut failed = bulk_failed_ids(&body);
+    failed.sort();
+    let mut expected = vec![blocked, a1];
+    expected.sort();
+    assert_eq!(failed, expected);
+    let failures = body["failed"].as_array().unwrap();
+    assert!(failures.iter().all(|f| f["code"] == "conflict"));
+    let active = failures
+        .iter()
+        .find(|f| f["id"] == json!(a1.to_string()))
+        .unwrap();
+    assert!(active["message"]
+        .as_str()
+        .unwrap()
+        .contains("archive it before deleting"));
     assert!(app.store.get_agent(app.org_id, a1).await.is_ok());
 
     // Actual archive: lead can manage, outsider's private agent cannot be seen.
@@ -10972,7 +10991,8 @@ async fn bulk_agents_archive_delete_manage_access_and_partial_failures() {
         .iter()
         .all(|f| f["code"] == "not_found"));
 
-    // Bulk delete uses the same FK rule as single delete.
+    // Bulk delete uses the same FK rule as single delete, and refuses a1, which was
+    // restored to active above.
     let (status, body) = send(
         &app.router,
         auth_post(
@@ -10983,10 +11003,18 @@ async fn bulk_agents_archive_delete_manage_access_and_partial_failures() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["deleted"].as_array().unwrap().len(), 2);
-    assert_eq!(bulk_failed_ids(&body), vec![blocked]);
-    assert_eq!(body["failed"][0]["code"], "conflict");
-    assert!(app.store.get_agent(app.org_id, a1).await.is_err());
+    assert_eq!(body["deleted"].as_array().unwrap().len(), 1);
+    let mut failed = bulk_failed_ids(&body);
+    failed.sort();
+    let mut expected = vec![a1, blocked];
+    expected.sort();
+    assert_eq!(failed, expected);
+    assert!(body["failed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|f| f["code"] == "conflict"));
+    assert!(app.store.get_agent(app.org_id, a1).await.is_ok());
     assert!(app.store.get_agent(app.org_id, archived).await.is_err());
     assert!(app.store.get_agent(app.org_id, blocked).await.is_ok());
     let (status, single) = send(
@@ -11001,8 +11029,8 @@ async fn bulk_agents_archive_delete_manage_access_and_partial_failures() {
         .await
         .unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].metadata["deleted"], 2);
-    assert_eq!(rows[0].metadata["failed"], 1);
+    assert_eq!(rows[0].metadata["deleted"], 1);
+    assert_eq!(rows[0].metadata["failed"], 2);
 }
 
 #[tokio::test]
