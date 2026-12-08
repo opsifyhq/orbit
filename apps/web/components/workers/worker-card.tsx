@@ -10,6 +10,8 @@ import {
   PowerOff,
   Rocket,
   RotateCw,
+  ScrollText,
+  Square,
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -33,7 +35,7 @@ import { relativeTime } from "@/lib/utils";
 import { pinnedTagState } from "@/lib/worker-launches";
 
 import type { SectionId } from "./editor-sections";
-import { ImageRef, targetLabel } from "./shared";
+import { ImageRef, launchStatusMeta, targetLabel } from "./shared";
 
 /** Whether the profile is running, idle or switched off. Always a glyph plus a word. */
 function runState(runningCount: number, connectedCount: number, enabled: boolean): StatusMeta {
@@ -44,12 +46,28 @@ function runState(runningCount: number, connectedCount: number, enabled: boolean
   return { label: "Not running", tone: "neutral", shape: "dashed" };
 }
 
+/** A worker this profile has running: a launch, the live worker behind it, or both. */
+export type ProfileActivity = {
+  key: string;
+  /** The launcher's record, absent for a worker started by hand. */
+  launch?: WorkerLaunch;
+  /** The worker's heartbeat, absent until it connects. */
+  worker?: { workerId: string; live: boolean; lastHeartbeatAt: string };
+};
+
+function activityState(item: ProfileActivity): StatusMeta {
+  if (item.worker && !item.worker.live) return { label: "Stale", tone: "warning", shape: "alert" };
+  if (item.worker) return { label: "Live", tone: "success", shape: "solid" };
+  return launchStatusMeta(item.launch?.status ?? "pending");
+}
+
 /** One worker profile in the Profiles list: state, what it runs, and the next action. */
 export function WorkerCard({
   profile,
   checkbox,
   runningCount,
   connectedCount,
+  activity,
   lastLaunch,
   platformVersion,
   launching,
@@ -59,6 +77,8 @@ export function WorkerCard({
   onRelaunch,
   onBootstrap,
   onLogs,
+  onStopLaunch,
+  stoppingLaunch,
   onEdit,
   onToggle,
   onDelete,
@@ -68,6 +88,10 @@ export function WorkerCard({
   runningCount: number;
   /** Live workers on this profile that no launch accounts for (started by hand). */
   connectedCount: number;
+  /** What is running from this profile right now, shown on the row itself. */
+  activity: ProfileActivity[];
+  onStopLaunch: (launch: WorkerLaunch) => void;
+  stoppingLaunch: (launch: WorkerLaunch) => boolean;
   /** The profile's newest launch, to say how the last attempt ended. */
   lastLaunch: WorkerLaunch | undefined;
   platformVersion: string | undefined;
@@ -158,7 +182,7 @@ export function WorkerCard({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 md:shrink-0">
+        <div className="flex items-center gap-2 md:shrink-0 md:order-none">
           {runningCount ? (
             <Button
               size="sm"
@@ -227,6 +251,51 @@ export function WorkerCard({
           </DropdownMenu>
         </div>
       </div>
+      {activity.length ? (
+        <ul className="mt-3 border-t" aria-label={`Workers running from ${profile.name}`}>
+          {activity.map((item) => {
+            const workerId = item.worker?.workerId ?? item.launch?.workerId;
+            return (
+              <li
+                key={item.key}
+                className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b py-2 last:border-b-0 last:pb-0"
+              >
+                <Status meta={activityState(item)} />
+                <p className="min-w-0 flex-1 basis-48 text-[13px] text-muted-foreground">
+                  {workerId ? (
+                    <span className="break-all font-mono text-foreground">{workerId}</span>
+                  ) : (
+                    "Waiting for the worker to connect"
+                  )}
+                  {item.worker ? ` · heartbeat ${relativeTime(item.worker.lastHeartbeatAt)}` : ""}
+                  {item.launch ? "" : " · started by hand"}
+                </p>
+                {item.launch ? (
+                  <div className="flex items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => onLogs(item.launch!)}
+                      aria-label={`Logs for ${workerId ?? `the launch of ${profile.name}`}`}
+                    >
+                      <ScrollText /> Logs
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      loading={stoppingLaunch(item.launch)}
+                      onClick={() => onStopLaunch(item.launch!)}
+                      aria-label={`Stop ${workerId ?? `the launch of ${profile.name}`}`}
+                    >
+                      <Square /> Stop
+                    </Button>
+                  </div>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
     </li>
   );
 }

@@ -288,7 +288,7 @@ export function WorkerEditor({
     onSuccess: ({ profile, accessFailed, relaunchError }, applyNow) => {
       if (relaunchError) {
         toast.error("Profile saved, but the worker was not relaunched", {
-          description: `${relaunchError} Check Launches, then launch the profile again.`,
+          description: `${relaunchError.replace(/[.\s]+$/, "")}. Launch the profile again once that is fixed.`,
           duration: 12_000,
         });
       } else if (accessFailed) {
@@ -495,9 +495,6 @@ export function WorkerEditor({
             <BasicsFields form={form} harnesses={harnesses.isSuccess ? harnesses.data : undefined} />
             <ImageFields form={form} />
             <VersionFields form={form} platformVersion={platformVersion} />
-          </SectionCard>
-
-          <SectionCard id="model" active={active} onGo={goToSection}>
             <AuthSecretField form={form} />
           </SectionCard>
 

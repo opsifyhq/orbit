@@ -25,7 +25,7 @@ export type ProfileField =
   | "agents"
   | "skills";
 
-export type ProfileSection = "runtime" | "model" | "scope" | "permissions" | "environment" | "resources";
+export type ProfileSection = "runtime" | "scope" | "permissions" | "environment" | "resources";
 
 export const FIELD_SECTION: Record<ProfileField, ProfileSection> = {
   name: "runtime",
@@ -34,7 +34,7 @@ export const FIELD_SECTION: Record<ProfileField, ProfileSection> = {
   driver: "runtime",
   image: "runtime",
   tag: "runtime",
-  authSecret: "model",
+  authSecret: "runtime",
   cpuRequest: "resources",
   cpuLimit: "resources",
   memoryRequest: "resources",

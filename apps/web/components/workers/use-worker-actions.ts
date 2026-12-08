@@ -7,6 +7,7 @@ import { api } from "@/lib/api";
 import {
   archiveWorkerLaunch,
   deleteWorkerLaunch,
+  unarchiveWorkerLaunch,
   launchWorkerProfile,
   stopWorkerLaunch,
   workerLaunchLogs,
@@ -78,6 +79,35 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
     onError: (error) => toast.error(errorMessage(error)),
   });
 
+  const restore = useMutation({
+    mutationFn: unarchiveWorkerLaunch,
+    onSuccess: () => {
+      toast.success("Launch restored to History");
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workerLaunches });
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+
+  // One request per launch: the API archives a launch at a time. Whatever was archived
+  // before a failure stays archived, and the toast says how far it got.
+  const archiveEnded = useMutation({
+    mutationFn: async (ids: string[]) => {
+      let done = 0;
+      try {
+        for (const id of ids) {
+          await archiveWorkerLaunch(id);
+          done += 1;
+        }
+      } catch (error) {
+        throw new Error(`${done} of ${ids.length} archived. ${errorMessage(error)}`);
+      }
+      return done;
+    },
+    onSuccess: (done) => toast.success(`${done} ${done === 1 ? "launch" : "launches"} archived`),
+    onError: (error) => toast.error(errorMessage(error)),
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: queryKeys.workerLaunches }),
+  });
+
   const removeLaunch = useMutation({
     mutationFn: deleteWorkerLaunch,
     onSuccess: () => {
@@ -143,6 +173,16 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
     await loadLogs(launchId);
   }
 
+  async function confirmArchiveEnded(items: WorkerLaunch[]) {
+    if (!items.length) return;
+    const confirmed = await confirm({
+      title: `Archive ${items.length} ended ${items.length === 1 ? "launch" : "launches"}?`,
+      description: "They move from History to Archived, where each one can be restored or deleted.",
+      confirmLabel: "Archive ended launches",
+    });
+    if (confirmed) archiveEnded.mutate(items.map((item) => item.id));
+  }
+
   async function confirmStopLaunch(item: WorkerLaunch) {
     const confirmed = await confirm({
       title: `Stop ${item.name}?`,
@@ -188,6 +228,9 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
   return {
     launch,
     archive,
+    restore,
+    archiveEnded,
+    confirmArchiveEnded,
     removeLaunch,
     confirmDeleteLaunch,
     relaunch,

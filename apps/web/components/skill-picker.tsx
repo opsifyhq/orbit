@@ -11,6 +11,9 @@ import { cn } from "@/lib/utils";
 
 type SkillOption = { slug: string; name: string; description?: string | null };
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-/i;
+const SKILL_NOUN = { one: "skill", many: "skills" };
+
 /**
  * Choose skills from a list that can be long. The list keeps a fixed height and scrolls,
  * descriptions are cleaned and clamped to two lines, and a search plus a "Selected"
@@ -21,12 +24,15 @@ export function SkillPicker({
   value,
   onChange,
   empty,
+  noun = SKILL_NOUN,
   className,
 }: {
   skills: SkillOption[];
   value: string[];
   onChange: (next: string[]) => void;
   empty?: ReactNode;
+  /** What the list holds, when it is not skills: `{ one: "agent", many: "agents" }`. */
+  noun?: { one: string; many: string };
   className?: string;
 }) {
   const searchId = useId();
@@ -54,7 +60,7 @@ export function SkillPicker({
   const missingNotice = missing.length ? (
     <div role="alert" className="rounded-lg border border-warning/35 bg-warning/[0.08] p-3 text-[13px]">
       <p className="font-medium">
-        {missing.length === 1 ? "A selected skill no longer exists" : `${missing.length} selected skills no longer exist`}
+        {missing.length === 1 ? `A selected ${noun.one} no longer exists` : `${missing.length} selected ${noun.many} no longer exist`}
       </p>
       <p className="mt-0.5 text-muted-foreground">
         Deleted, or not visible to you. Remove {missing.length === 1 ? "it" : "them"} to save.
@@ -80,7 +86,7 @@ export function SkillPicker({
     return (
       <div className="space-y-2.5">
         {missingNotice}
-        <div className="text-[13px] text-muted-foreground">{empty ?? "No skills yet."}</div>
+        <div className="text-[13px] text-muted-foreground">{empty ?? `No ${noun.many} yet.`}</div>
       </div>
     );
   }
@@ -100,19 +106,19 @@ export function SkillPicker({
               className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
             />
             <label htmlFor={searchId} className="sr-only">
-              Search skills
+              Search {noun.many}
             </label>
             <Input
               id={searchId}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search skills"
+              placeholder={`Search ${noun.many}`}
               className="pl-8"
             />
           </div>
         ) : null}
         <Segmented
-          label="Show skills"
+          label={`Show ${noun.many}`}
           value={show}
           size="sm"
           onChange={setShow}
@@ -148,7 +154,7 @@ export function SkillPicker({
       <ul className="max-h-[22rem] divide-y overflow-y-auto rounded-lg border bg-card">
         {visible.length === 0 ? (
           <li className="px-3 py-6 text-center text-[13px] text-muted-foreground">
-            {show === "selected" && !query ? "No skills selected yet." : "No skills match."}
+            {show === "selected" && !query ? `No ${noun.many} selected yet.` : `No ${noun.many} match.`}
             {query || show === "selected" ? (
               <>
                 {" "}
@@ -160,7 +166,7 @@ export function SkillPicker({
                   }}
                   className="rounded font-medium text-primary underline-offset-4 hover:underline"
                 >
-                  {query ? "Clear filters" : "Show all skills"}
+                  {query ? "Clear filters" : `Show all ${noun.many}`}
                 </button>
               </>
             ) : null}
@@ -185,7 +191,8 @@ export function SkillPicker({
                 <span className="min-w-0 flex-1">
                   <span className="flex flex-wrap items-baseline gap-x-2">
                     <span className="text-sm font-medium">{skill.name}</span>
-                    {skill.name !== skill.slug ? (
+                    {/* An id is not a name worth reading: only a real slug is shown. */}
+                    {skill.name !== skill.slug && !UUID.test(skill.slug) ? (
                       <span className="font-mono text-xs text-muted-foreground">{skill.slug}</span>
                     ) : null}
                   </span>

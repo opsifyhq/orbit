@@ -158,7 +158,7 @@ export type EditorIssue = {
   live: boolean;
 };
 
-const SECTION_ORDER: ProfileSection[] = ["runtime", "model", "scope", "permissions", "environment", "resources"];
+const SECTION_ORDER: ProfileSection[] = ["runtime", "scope", "permissions", "environment", "resources"];
 
 /** Problems that stop a save, in section order. Everything else is left to the API. */
 export function validateWorkerForm(values: WorkerFormValues): EditorIssue[] {

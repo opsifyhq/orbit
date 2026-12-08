@@ -3973,6 +3973,17 @@ async fn live_worker_launch_cannot_be_archived() {
         .unwrap();
     let archived = store.archive_worker_launch(org, launch.id).await.unwrap();
     assert!(archived.archived_at.is_some());
+
+    // Restoring puts it back in the history without reading as a new state change.
+    let restored = store.unarchive_worker_launch(org, launch.id).await.unwrap();
+    assert!(restored.archived_at.is_none());
+    assert_eq!(restored.status, "stopped");
+    assert_eq!(restored.updated_at, archived.updated_at);
+    let err = store
+        .unarchive_worker_launch(org, uuid::Uuid::now_v7())
+        .await
+        .expect_err("unknown launch");
+    assert!(matches!(err, orbit_store::StoreError::NotFound(_)));
 }
 
 #[tokio::test]

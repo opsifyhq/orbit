@@ -25,6 +25,14 @@ export function archiveWorkerLaunch(launchId: string): Promise<WorkerLaunch> {
   });
 }
 
+/** Put an archived launch back into the launch history. */
+export function unarchiveWorkerLaunch(launchId: string): Promise<WorkerLaunch> {
+  return request<WorkerLaunch>(`/api/v1/worker-launches/${launchId}/unarchive`, {
+    method: "POST",
+    body: "{}",
+  });
+}
+
 /** Remove an ended launch record for good. */
 export function deleteWorkerLaunch(launchId: string): Promise<void> {
   return request<void>(`/api/v1/worker-launches/${launchId}`, { method: "DELETE" });

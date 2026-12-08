@@ -1,4 +1,4 @@
-import { Archive, Boxes, ChevronRight, Rocket, ScrollText, Square, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, Boxes, ChevronRight, Rocket, ScrollText, Square, Trash2 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,10 +10,10 @@ import { Segmented } from "@/components/ui/segmented";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Status } from "@/components/ui/status";
 import type { useWorkerLaunches } from "@/lib/queries";
-import { launchEndActions, launchesForView, type LaunchView } from "@/lib/run-controls";
+import { launchEndActions, type LaunchView } from "@/lib/run-controls";
 import type { WorkerLaunch } from "@/lib/types";
 import { formatDateTime, relativeTime } from "@/lib/utils";
-import { launchErrorParts, launchViewCounts } from "@/lib/worker-launches";
+import { launchErrorParts } from "@/lib/worker-launches";
 import { errorMessage } from "@orbit/api-client";
 
 import { ImageRef, isActive, launchStatusMeta, targetLabel } from "./shared";
@@ -50,6 +50,7 @@ function LaunchRow({
   onRelaunch,
   onBootstrap,
   onArchive,
+  onRestore,
   onDelete,
 }: {
   item: WorkerLaunch;
@@ -62,9 +63,11 @@ function LaunchRow({
   onRelaunch: () => void;
   onBootstrap?: () => void;
   onArchive: () => void;
+  onRestore: () => void;
   onDelete: () => void;
 }) {
   const active = isActive(item);
+  const canRestore = Boolean(item.archivedAt) && Boolean(permissions?.includes("settings:write"));
   const end = launchEndActions(item, permissions);
   const relaunchRequired = item.relaunchRequired;
   // Launches of one profile share its name; the start time tells them apart.
@@ -125,6 +128,11 @@ function LaunchRow({
               <Archive /> Archive
             </Button>
           ) : null}
+          {canRestore ? (
+            <Button size="sm" variant="ghost" disabled={ending} onClick={onRestore} aria-label={`Restore ${which} to History`}>
+              <ArchiveRestore /> Restore
+            </Button>
+          ) : null}
           {end.remove ? (
             <Button
               size="sm"
@@ -143,58 +151,81 @@ function LaunchRow({
   );
 }
 
-/** Worker instances started from a profile by the launcher. */
+/**
+ * Launches that have ended, plus any still running whose profile is not on this page.
+ * A profile's running launches are shown on its own row.
+ */
 export function LaunchesSection({
   launches,
+  shownOnProfiles,
   view,
   onViewChange,
   permissions,
   isRelaunching,
   isStopping,
   isEnding,
+  archivingEnded,
   onLogs,
   onStop,
   onRelaunch,
   onBootstrap,
   onArchive,
+  onArchiveEnded,
+  onRestore,
   onDelete,
 }: {
   /** Every launch, ended and archived ones included; the view picks what is shown. */
   launches: ReturnType<typeof useWorkerLaunches>;
+  /** Running launches a profile row already shows, left out of History. */
+  shownOnProfiles: ReadonlySet<string>;
   view: LaunchView;
   onViewChange: (value: LaunchView) => void;
   permissions: readonly string[] | undefined;
   isRelaunching: (item: WorkerLaunch) => boolean;
   isStopping: (item: WorkerLaunch) => boolean;
   isEnding: (item: WorkerLaunch) => boolean;
+  archivingEnded: boolean;
   onLogs: (item: WorkerLaunch) => void;
   onStop: (item: WorkerLaunch) => void;
   onRelaunch: (item: WorkerLaunch) => void;
   /** Open the by-hand bootstrap for the launch's profile; absent when the profile is gone. */
   onBootstrap: (item: WorkerLaunch) => (() => void) | undefined;
   onArchive: (item: WorkerLaunch) => void;
+  onArchiveEnded: (items: WorkerLaunch[]) => void;
+  onRestore: (item: WorkerLaunch) => void;
   onDelete: (item: WorkerLaunch) => void;
 }) {
   const all = launches.data ?? [];
-  const launchList =
-    view === "active" ? all.filter((item) => !item.archivedAt && isActive(item)) : launchesForView(all, view);
-  const counts = launchViewCounts(all);
-  const showInactive = view !== "active";
+  const history = all.filter((item) => !item.archivedAt && !shownOnProfiles.has(item.id));
+  const archived = all.filter((item) => item.archivedAt);
+  const launchList = view === "archived" ? archived : history;
+  const archivable = history.filter((item) => launchEndActions(item, permissions).archive);
   return (
     <Section
-      title="Launches"
-      description="Worker instances started from a profile by the launcher."
+      title="Launch history"
+      description="Launches that have ended. A profile's running launches are on its row above."
       actions={
-        <Segmented
-          label="Launches to show"
-          value={view}
-          onChange={(value) => onViewChange(value as LaunchView)}
-          options={[
-            { value: "active", label: "Active", count: launches.data ? counts.active : undefined },
-            { value: "history", label: "History", count: launches.data ? counts.history : undefined },
-            { value: "archived", label: "Archived", count: launches.data ? counts.archived : undefined },
-          ]}
-        />
+        <>
+          {view !== "archived" && archivable.length > 1 ? (
+            <Button
+              size="sm"
+              variant="outline"
+              loading={archivingEnded}
+              onClick={() => onArchiveEnded(archivable)}
+            >
+              <Archive /> Archive all {archivable.length} ended
+            </Button>
+          ) : null}
+          <Segmented
+            label="Launches to show"
+            value={view === "archived" ? "archived" : "history"}
+            onChange={(value) => onViewChange(value as LaunchView)}
+            options={[
+              { value: "history", label: "History", count: launches.data ? history.length : undefined },
+              { value: "archived", label: "Archived", count: launches.data ? archived.length : undefined },
+            ]}
+          />
+        </>
       }
     >
       {launches.isLoading ? (
@@ -218,22 +249,11 @@ export function LaunchesSection({
       ) : !launchList.length ? (
         <EmptyState
           icon={<Rocket />}
-          title={view === "archived" ? "No archived launches" : showInactive ? "No launches yet" : "No active launches"}
+          title={view === "archived" ? "No archived launches" : "No ended launches"}
           description={
             view === "archived"
               ? "Archive an ended launch in History to move it here."
-              : showInactive
-                ? "Launch an enabled profile to start a worker."
-                : counts.history
-                  ? "Nothing is starting or running. Ended launches are in History."
-                  : "Launch an enabled profile to start a worker."
-          }
-          action={
-            !showInactive && counts.history ? (
-              <Button variant="outline" onClick={() => onViewChange("history")}>
-                Show history
-              </Button>
-            ) : undefined
+              : "A launch appears here once its worker stops or fails to start."
           }
         />
       ) : (
@@ -252,6 +272,7 @@ export function LaunchesSection({
                 onRelaunch={() => onRelaunch(item)}
                 onBootstrap={onBootstrap(item)}
                 onArchive={() => onArchive(item)}
+                onRestore={() => onRestore(item)}
                 onDelete={() => onDelete(item)}
               />
             ))}

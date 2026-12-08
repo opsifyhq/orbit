@@ -20,6 +20,7 @@ import { LaunchesSection } from "./launches-section";
 import { LogsDialog } from "./launch-dialogs";
 import { LiveWorkersSection } from "./live-workers-section";
 import { ProfilesSection } from "./profiles-section";
+import { isActive } from "./shared";
 import { useWorkerActions } from "./use-worker-actions";
 import { WorkerEditor, type EditorTarget } from "./worker-editor";
 import { workersSummary } from "./workers-summary";
@@ -27,7 +28,7 @@ import { workersSummary } from "./workers-summary";
 /** The Workers page: live workers, profiles and launches, plus the profile editor. */
 export function WorkersView() {
   const profiles = useWorkerProfiles();
-  const [launchView, setLaunchView] = useState<LaunchView>("active");
+  const [launchView, setLaunchView] = useState<LaunchView>("history");
   // Every launch, ended ones included: a failure has to be seen from the Active view too.
   const launches = useWorkerLaunches(true);
   const me = useMe();
@@ -142,7 +143,7 @@ export function WorkersView() {
           <div className="flex flex-wrap gap-2">
             <ImportPortableButton />
             <Button onClick={() => openEditor({ profile: null })}>
-              <Plus /> New profile
+              <Plus /> New worker profile
             </Button>
           </div>
         }
@@ -193,6 +194,8 @@ export function WorkersView() {
         onRelaunch={(profile) => void actions.confirmRelaunchProfile(profile)}
         onBootstrap={setBootstrapProfile}
         onLogs={(item) => void actions.openLogs(item.id, item.name)}
+        onStopLaunch={(item) => void actions.confirmStopLaunch(item)}
+        stoppingLaunch={(item) => actions.stop.isPending && actions.stop.variables === item.id}
         onEdit={(profile, section) => openEditor({ profile, section })}
         onToggle={(profile) => actions.toggle.mutate({ id: profile.id, enabled: !profile.enabled })}
         onDelete={(profile) => void actions.confirmDeleteProfile(profile)}
@@ -200,14 +203,25 @@ export function WorkersView() {
 
       <LaunchesSection
         launches={launches}
+        shownOnProfiles={
+          new Set(
+            launchList
+              .filter((item) => isActive(item) && profileNames.has(item.profileId))
+              .map((item) => item.id),
+          )
+        }
         view={launchView}
         onViewChange={setLaunchView}
         permissions={me.data?.permissions}
         isEnding={(item) =>
           (actions.archive.isPending && actions.archive.variables === item.id) ||
+          (actions.restore.isPending && actions.restore.variables === item.id) ||
           (actions.removeLaunch.isPending && actions.removeLaunch.variables === item.id)
         }
         onArchive={(item) => actions.archive.mutate(item.id)}
+        archivingEnded={actions.archiveEnded.isPending}
+        onArchiveEnded={(items) => void actions.confirmArchiveEnded(items)}
+        onRestore={(item) => actions.restore.mutate(item.id)}
         onDelete={(item) => void actions.confirmDeleteLaunch(item)}
         isRelaunching={(item) => actions.launch.isPending && actions.launch.variables === item.profileId}
         isStopping={(item) => actions.stop.isPending && actions.stop.variables === item.id}

@@ -570,6 +570,41 @@ pub async fn list_profiles(
     Ok(Json(Page::from_vec(profiles, &query, 100)?))
 }
 
+/// Which harness auth Secret names a profile may use, so an editor can offer them
+/// instead of asking the user to remember what the installer allowed.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerAuthSecrets {
+    /// The installer's allowlist (`ORBIT_WORKER_AUTH_SECRETS`): exact names, or `prefix*`.
+    pub patterns: Vec<String>,
+    /// Names already bound to worker profiles the caller can see, sorted.
+    pub in_use: Vec<String>,
+}
+
+#[utoipa::path(get, path = "/api/v1/worker-profiles/auth-secrets", tag = "workers", responses((status = 200, body = WorkerAuthSecrets)))]
+pub async fn auth_secrets(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<WorkerAuthSecrets>, ApiError> {
+    auth.require(Permission::HarnessesRead)?;
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    let in_use: std::collections::BTreeSet<String> = state
+        .store
+        .list_worker_profiles(auth.org_id, Some(&access.store_access()))
+        .await?
+        .into_iter()
+        .filter_map(|profile| profile.auth_secret_name)
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .collect();
+    Ok(Json(WorkerAuthSecrets {
+        patterns: orbit_domain::AuthSecretPolicy::from_env()
+            .patterns()
+            .to_vec(),
+        in_use: in_use.into_iter().collect(),
+    }))
+}
+
 #[utoipa::path(post, path = "/api/v1/worker-profiles", tag = "workers", request_body = CreateWorkerProfileRequest, responses((status = 201, body = WorkerProfile)))]
 pub async fn create_profile(
     State(state): State<AppState>,
