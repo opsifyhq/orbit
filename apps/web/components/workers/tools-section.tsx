@@ -2,14 +2,31 @@ import { Badge } from "@/components/ui/badge";
 import { Callout } from "@/components/ui/callout";
 import { CheckboxField } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useAllAgents, useSkills, useWorkerToolCatalog } from "@/lib/queries";
+import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+
+import { Button } from "@/components/ui/button";
+import { errorMessage } from "@orbit/api-client";
+import {
+  createSuggestedRules,
+  queryKeys,
+  useAllAgents,
+  useMe,
+  useSkills,
+  useToolPolicies,
+  useWorkerToolCatalog,
+} from "@/lib/queries";
 import {
   CORE_IMAGE_TOOLS,
+  SHELL_POLICY_TOOL,
   joinTools,
+  missingApprovalRules,
   profileToolGaps,
   selectedInfrastructure,
   toggleTool,
   toolLocked,
+  type CatalogTool,
 } from "@/lib/worker-tools";
 
 import { FormGroup } from "./shared";
@@ -115,25 +132,86 @@ export function ToolPaletteFields({ form }: { form: WorkerFormApi }) {
           title={credentials ? "These tools act with the worker's credentials" : "Infrastructure tools act with any credential the worker gets"}
         >
           <p>
-            {infrastructure.map((tool) => tool.name).join(", ")} can change clusters or cloud resources outside
-            ORBIT&apos;s connector approvals. For governed cluster actions, use the Kubernetes connector. To require
-            approval for destructive commands, add a tool policy rule with a command pattern:
+            {joinTools(infrastructure.map((tool) => tool.name))} can change clusters or cloud resources outside
+            ORBIT&apos;s connector approvals. For governed cluster actions, use the Kubernetes connector.
           </p>
-          <ul className="mt-2 space-y-1">
-            {infrastructure
-              .filter((tool) => tool.suggestedApprovalRegex)
-              .map((tool) => (
-                <li key={tool.slug} className="break-all font-mono text-xs">
-                  {tool.suggestedApprovalRegex}
-                </li>
-              ))}
-          </ul>
+          <ApprovalRules catalog={tools} selected={values.tools} />
         </Callout>
       ) : null}
       <p className="text-[13px] text-muted-foreground">
         Launched workers get these from the tools image, read-only at /opt/orbit/bin. The OpenCode and Pi images
         already include {CORE_TOOLS}. Workers you start yourself need the tools in their own image.
       </p>
+    </div>
+  );
+}
+
+/**
+ * Offers the catalog's suggested approval rules for the selected infrastructure tools
+ * (ADR 0018, section 5): org-wide `require_approval` rules on shell commands that change
+ * resources. Needs settings:write; others see the patterns to pass on.
+ */
+function ApprovalRules({ catalog, selected }: { catalog: CatalogTool[]; selected: string[] }) {
+  const queryClient = useQueryClient();
+  const me = useMe();
+  const canRead = me.data?.permissions?.includes("settings:read") ?? false;
+  const canWrite = me.data?.permissions?.includes("settings:write") ?? false;
+  const policies = useToolPolicies(canRead);
+  const [adding, setAdding] = useState(false);
+  const suggested = selectedInfrastructure(catalog, selected).filter((tool) => tool.suggestedApprovalRegex);
+  if (!suggested.length) return null;
+  if (!canRead || !canWrite || policies.isError) {
+    return (
+      <div className="mt-2 space-y-1">
+        <p>
+          To require approval for commands that change resources, ask someone with settings access to add a tool
+          policy rule (tool <code className="font-mono text-xs">{SHELL_POLICY_TOOL}</code>, action require approval)
+          for each pattern:
+        </p>
+        <ul className="space-y-1">
+          {suggested.map((tool) => (
+            <li key={tool.slug} className="break-all font-mono text-xs">
+              {tool.suggestedApprovalRegex}
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+  if (policies.isPending) return <Skeleton className="mt-2 h-8 w-48" />;
+  const missing = missingApprovalRules(catalog, selected, policies.data);
+  const inPlace = suggested.filter((tool) => !missing.some((rule) => rule.slug === tool.slug));
+  async function add() {
+    setAdding(true);
+    try {
+      const created = await createSuggestedRules(missing);
+      toast.success(`Approval ${created.length === 1 ? "rule" : "rules"} added for ${joinTools(created)}`);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.toolPolicies });
+      setAdding(false);
+    }
+  }
+  return (
+    <div className="mt-2 space-y-2">
+      {inPlace.length ? (
+        <p>
+          {joinTools(inPlace.map((tool) => tool.name))} commands that change resources already need approval.
+        </p>
+      ) : null}
+      {missing.length ? (
+        <>
+          <p>
+            Require approval for {joinTools(missing.map((rule) => rule.name))} commands that change resources? This
+            adds {missing.length === 1 ? "an approval rule" : `${missing.length} approval rules`} for every agent in the
+            organization; reading stays unattended.
+          </p>
+          <Button type="button" size="sm" variant="outline" loading={adding} onClick={() => void add()}>
+            Add approval {missing.length === 1 ? "rule" : "rules"}
+          </Button>
+        </>
+      ) : null}
     </div>
   );
 }

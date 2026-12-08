@@ -238,8 +238,10 @@ from the tools workers report: `git`, `curl`, `gh`, `glab`, `rg`, `jq`, `yq`, `n
 > **Warning:** infrastructure tools act with any credential the worker holds (an
 > environment mapping or a harness auth Secret), outside connector capabilities and
 > approvals. Use the [Kubernetes connector](kubernetes-connector.md) for governed cluster
-> actions. To require approval for destructive commands, add a tool policy rule with a
-> `commandRegex`; the editor shows a suggested pattern for each tool.
+> actions. To require approval for commands that change resources, use **Add approval
+> rules** in the editor's warning: it adds an org-wide [tool policy](tool-policies.md)
+> rule per tool (`require_approval`, tool `bash`, the tool's suggested `commandRegex`).
+> It needs `settings:write`; without it the editor lists the patterns to pass on.
 
 ## Native OpenCode tool permissions
 

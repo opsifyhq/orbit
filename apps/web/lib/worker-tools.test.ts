@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   isHarnessImage,
   joinTools,
+  missingApprovalRules,
   missingTools,
   profileToolGaps,
   selectedInfrastructure,
@@ -98,4 +99,28 @@ test("profile gaps name the tools skills and agents need that the profile lacks"
     { tool: "helm", neededBy: ["skill Deploy", "agent Infra"] },
     { tool: "tofu", neededBy: ["Infra's skill Plan"] },
   ]);
+});
+
+test("suggested approval rules are scoped to bash and skipped when present", () => {
+  const tool = (slug: string, risk: CatalogTool["risk"], regex: string | null): CatalogTool => ({
+    slug,
+    name: slug,
+    description: "",
+    version: "1",
+    license: "",
+    risk,
+    binaries: [slug],
+    suggestedApprovalRegex: regex,
+    allowed: true,
+  });
+  const catalog = [tool("yq", "utility", null), tool("kubectl", "infrastructure", "^kubectl apply"), tool("helm", "infrastructure", "^helm upgrade")];
+  const rules = missingApprovalRules(catalog, ["yq", "kubectl", "helm"], [
+    { action: "require_approval", matcher: { tool: "Bash", commandRegex: "^helm upgrade" } },
+    // An agent rule or one without the tool scope does not count.
+    { agentId: "a", action: "require_approval", matcher: { tool: "bash", commandRegex: "^kubectl apply" } },
+    { action: "require_approval", matcher: { commandRegex: "^kubectl apply" } },
+  ]);
+  assert.deepEqual(rules.map((rule) => rule.slug), ["kubectl"]);
+  assert.deepEqual(rules[0].body.matcher, { tool: "bash", commandRegex: "^kubectl apply" });
+  assert.equal(rules[0].body.action, "require_approval");
 });

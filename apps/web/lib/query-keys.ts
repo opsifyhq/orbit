@@ -22,6 +22,7 @@ export const queryKeys = {
   approvalLists: ["approvals"] as const,
   workers: ["workers"] as const,
   workerTools: ["worker-tools"] as const,
+  toolPolicies: ["tool-policies"] as const,
   skills: ["skills"] as const,
   skill: (id: string) => ["skills", id] as const,
   workerProfiles: ["worker-profiles"] as const,

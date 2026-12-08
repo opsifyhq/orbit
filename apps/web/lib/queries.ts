@@ -7,7 +7,7 @@ import { apiErrorFromBody, handleUnauthorized, isNoAccessError, isSessionError, 
 import { listEnvMappings, workerProfileEnvMappings } from "./env-mappings";
 import { listOutputs } from "./outputs";
 import { queryKeys } from "./query-keys";
-import type { CatalogTool } from "./worker-tools";
+import type { CatalogTool, PolicyLike, SuggestedRule } from "./worker-tools";
 import type {
   AgentDetail,
   AgentPage,
@@ -395,6 +395,39 @@ export function useWorkerToolCatalog() {
     queryFn: async () => (unwrap(await api.GET("/api/v1/worker-tools"))).items as CatalogTool[],
     staleTime: 5 * 60_000,
   });
+}
+
+/** Every tool policy the caller can see (needs settings:read). */
+export function useToolPolicies(enabled = true) {
+  return useQuery<PolicyLike[]>({
+    queryKey: queryKeys.toolPolicies,
+    enabled,
+    queryFn: async () => {
+      const items: PolicyLike[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < 20; page += 1) {
+        const query = new URLSearchParams({ limit: "100", ...(cursor ? { cursor } : {}) });
+        const body = await request<{ items: PolicyLike[]; nextCursor?: string | null }>(
+          `/api/v1/tool-policies?${query}`,
+        );
+        items.push(...body.items);
+        if (!body.nextCursor) break;
+        cursor = body.nextCursor;
+      }
+      return items;
+    },
+    staleTime: 30_000,
+  });
+}
+
+/** Create suggested approval rules one by one; returns the names of those created. */
+export async function createSuggestedRules(rules: readonly SuggestedRule[]): Promise<string[]> {
+  const created: string[] = [];
+  for (const rule of rules) {
+    unwrap(await api.POST("/api/v1/tool-policies", { body: rule.body as never }));
+    created.push(rule.name);
+  }
+  return created;
 }
 
 export function useHarnesses() {

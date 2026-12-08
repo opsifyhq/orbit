@@ -334,6 +334,98 @@ impl WorkerToolPolicy {
 mod tests {
     use super::*;
 
+    /// The rules the editor adds (ADR 0018, section 5): scoped to `bash`, they ask before
+    /// commands that change resources and leave reads and other tools alone.
+    #[test]
+    fn suggested_approval_rules_ask_only_for_changing_shell_commands() {
+        use orbit_domain::{
+            evaluate_tool_call, validate_tool_policy, PolicyDecision, ToolCall, ToolPolicyAction,
+            ToolPolicyMatcher, ToolPolicyRule,
+        };
+        let samples: &[(&str, &[&str], &[&str])] = &[
+            (
+                "kubectl",
+                &[
+                    "kubectl apply -f app.yaml",
+                    "kubectl -n prod delete pod web-1",
+                    "kubectl scale deploy/web --replicas=0",
+                ],
+                &[
+                    "kubectl get pods -A",
+                    "kubectl describe deploy web",
+                    "kubectl logs web-1",
+                ],
+            ),
+            (
+                "helm",
+                &["helm upgrade --install web ./chart", "helm uninstall web"],
+                &["helm list -A", "helm template web ./chart"],
+            ),
+            (
+                "tofu",
+                &["tofu apply -auto-approve", "tofu destroy"],
+                &["tofu plan", "tofu validate"],
+            ),
+        ];
+        let call = |tool: &str, arguments: serde_json::Value| ToolCall {
+            tool: tool.into(),
+            capability: None,
+            effect: None,
+            connection: None,
+            arguments,
+            cwd: None,
+        };
+        for (slug, changing, reading) in samples {
+            let tool = catalog_worker_tool(slug).expect("catalog tool");
+            let rule = ToolPolicyRule {
+                id: uuid::Uuid::nil(),
+                name: format!("Approve changes made with {}", tool.name),
+                priority: 100,
+                enabled: true,
+                action: ToolPolicyAction::RequireApproval,
+                matcher: ToolPolicyMatcher {
+                    tool: Some("bash".into()),
+                    command_regex: tool.suggested_approval_regex.map(str::to_string),
+                    ..Default::default()
+                },
+                reason: None,
+                impact: None,
+            };
+            assert!(validate_tool_policy(&rule).is_empty(), "{slug}");
+            let decide = |call: &ToolCall| {
+                evaluate_tool_call(
+                    PolicyDecision::Allow,
+                    PolicyDecision::Allow,
+                    std::slice::from_ref(&rule),
+                    call,
+                )
+                .decision
+            };
+            for command in *changing {
+                assert_eq!(
+                    decide(&call("Bash", serde_json::json!({ "command": command }))),
+                    PolicyDecision::RequireApproval,
+                    "{command}"
+                );
+            }
+            for command in *reading {
+                assert_eq!(
+                    decide(&call("bash", serde_json::json!({ "command": command }))),
+                    PolicyDecision::Allow,
+                    "{command}"
+                );
+            }
+            // Other tools carry no command; the `bash` scope keeps the rule off them.
+            assert_eq!(
+                decide(&call(
+                    "read",
+                    serde_json::json!({ "path": "chart/values.yaml" })
+                )),
+                PolicyDecision::Allow
+            );
+        }
+    }
+
     #[test]
     fn catalog_tools_are_reported_and_match_versions_json() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../versions.json");

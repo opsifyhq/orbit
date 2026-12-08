@@ -1,6 +1,7 @@
 # 0018 — Worker tool palette: a pinned catalog delivered at launch
 
-- Status: Proposed
+- Status: Accepted and implemented (rollout steps 1–3 and the section 5 approval rules).
+  Image volumes (section 3) remain a later option.
 - Date: 2026-12-08
 
 ## Context
@@ -149,6 +150,11 @@ editor:
 
 - shows the same warning `gh` and `glab` get;
 - offers to add the tool's suggested policy rules, so destructive commands need approval.
+  Implemented as org-wide `require_approval` rules with `tool: bash` and the tool's
+  `commandRegex`. The `tool` scope is required: a `commandRegex` rule fails closed, so
+  without it the rule would also stop every call that carries no command. Adding them
+  needs `settings:write`, like any tool policy; an editor without it sees the patterns to
+  pass on. A rule already in place (same shell scope and pattern) is not added twice.
 
 The [Kubernetes connector](../guide/kubernetes-connector.md) remains the governed path for cluster
 actions. `kubectl` in a worker is the escape hatch.
@@ -203,7 +209,7 @@ actions. `kubectl` in a worker is the escape hatch.
    `WorkerToolPolicy`, `versions.json` `workerTools` (amd64 and arm64 checksums),
    `deploy/docker/worker-tools.Dockerfile`, `worker_profiles.tools`,
    `GET /api/v1/worker-tools`, and the launcher's init container and Docker volume.
-   Section 5's suggested rules are shown in the editor, not yet added with one click.
+   Section 5's suggested rules are added with one click (see below).
 3. Tool requirements on skills and agents, the execution snapshot, claim filtering and the
    editor warnings. Implemented: `AgentSpec.requiredTools`, versioned
    `skills.required_tools` (a skill's checksum changes only when it has a requirement),

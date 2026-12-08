@@ -174,3 +174,59 @@ export function profileToolGaps(input: {
     .sort((a, b) => order.indexOf(a.tool) - order.indexOf(b.tool));
   return { gaps, imageKnown };
 }
+
+/** The native tool that runs shell commands, as tool policy rules name it (case-insensitive). */
+export const SHELL_POLICY_TOOL = "bash";
+
+export type PolicyLike = {
+  agentId?: string | null;
+  enabled?: boolean;
+  action: string;
+  matcher: { tool?: string | null; commandRegex?: string | null };
+};
+
+export type SuggestedRule = {
+  slug: string;
+  name: string;
+  body: {
+    name: string;
+    action: "require_approval";
+    matcher: { tool: string; commandRegex: string };
+    reason: string;
+    impact: string;
+  };
+};
+
+/**
+ * Org-wide approval rules for the infrastructure tools in `selected` that suggest one and
+ * do not have it yet (ADR 0018, section 5). Each rule is scoped to the shell tool: a
+ * `commandRegex` rule without `tool` would also stop every call that has no command.
+ */
+export function missingApprovalRules(
+  catalog: readonly CatalogTool[],
+  selected: readonly string[],
+  policies: readonly PolicyLike[],
+): SuggestedRule[] {
+  const present = (regex: string) =>
+    policies.some(
+      (policy) =>
+        !policy.agentId &&
+        policy.enabled !== false &&
+        policy.action === "require_approval" &&
+        policy.matcher.commandRegex === regex &&
+        (policy.matcher.tool ?? "").toLowerCase() === SHELL_POLICY_TOOL,
+    );
+  return selectedInfrastructure(catalog, selected)
+    .filter((tool) => tool.suggestedApprovalRegex && !present(tool.suggestedApprovalRegex))
+    .map((tool) => ({
+      slug: tool.slug,
+      name: tool.name,
+      body: {
+        name: `Approve changes made with ${tool.name}`,
+        action: "require_approval" as const,
+        matcher: { tool: SHELL_POLICY_TOOL, commandRegex: tool.suggestedApprovalRegex! },
+        reason: `${tool.name} can change clusters or cloud resources outside connector approvals.`,
+        impact: `Runs a ${tool.name} command that can create, change or delete resources.`,
+      },
+    }));
+}
