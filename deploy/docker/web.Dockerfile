@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # ORBIT web app: Next.js standalone output behind a harness API proxy.
-FROM node:26.13-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS builder
+FROM node:26.14-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS builder
 RUN npm install -g pnpm@12.18.0
 WORKDIR /app
 
@@ -15,7 +15,7 @@ COPY packages ./packages
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN pnpm --filter @orbit/web build
 
-FROM node:26.13-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS harness
+FROM node:26.14-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS harness
 # Pull fixed Alpine packages (OpenSSL, BusyBox) into the runtime layer.
 RUN apk upgrade --no-cache
 WORKDIR /app
