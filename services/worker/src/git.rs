@@ -958,6 +958,7 @@ mod tests {
                 scopes: vec![],
                 created_by: None,
                 last_checked_at: None,
+                last_check_message: None,
                 created_at: now,
                 updated_at: now,
             },

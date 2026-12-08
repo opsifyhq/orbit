@@ -621,6 +621,57 @@ pub async fn list_connections(
     Ok(Json(Page::from_vec(rows, &query, 100)?))
 }
 
+/// What uses each connection: agents, agent teams, environment mappings and worker
+/// profiles, matched as the delete check matches them. Lists only connections the caller
+/// can view, names only users the caller can view (and has the read permission for), and
+/// counts the rest in `hidden`.
+#[utoipa::path(get, path = "/api/v1/connections/usage", tag = "connectors", responses((status = 200, body = Vec<crate::dto::ConnectionUsage>)))]
+pub async fn connection_usage(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<Vec<crate::dto::ConnectionUsage>>, ApiError> {
+    auth.require(Permission::ConnectionsRead)?;
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    let visible: std::collections::BTreeSet<Uuid> = state
+        .store
+        .list_connections(auth.org_id, Some(&access.store_access()))
+        .await?
+        .into_iter()
+        .map(|row| row.connection.id)
+        .collect();
+    let mut usage: std::collections::BTreeMap<Uuid, crate::dto::ConnectionUsage> =
+        std::collections::BTreeMap::new();
+    for row in state.store.connection_usage(auth.org_id).await? {
+        if !visible.contains(&row.connection_id) {
+            continue;
+        }
+        let entry = usage
+            .entry(row.connection_id)
+            .or_insert_with(|| crate::dto::ConnectionUsage {
+                connection_id: row.connection_id,
+                used_by: Vec::new(),
+                hidden: 0,
+            });
+        let permission = match row.kind.as_str() {
+            "agent" => Permission::AgentsRead,
+            "environment" => Permission::SettingsRead,
+            _ => Permission::HarnessesRead,
+        };
+        if auth.can(permission)
+            && access.can_view(row.owner_user_id, row.owner_team_id, &row.visibility)
+        {
+            entry.used_by.push(crate::dto::ConnectionUser {
+                kind: row.kind,
+                id: row.id,
+                name: row.name,
+            });
+        } else {
+            entry.hidden += 1;
+        }
+    }
+    Ok(Json(usage.into_values().collect()))
+}
+
 #[utoipa::path(post, path = "/api/v1/connections", tag = "connectors", request_body = CreateConnectionRequest, responses((status = 201, body = ConnectionView)))]
 pub async fn create_connection(
     State(state): State<AppState>,
@@ -947,7 +998,7 @@ pub async fn test_connection(
     let latency_ms = started.elapsed().as_millis() as u64;
     if let Err(error) = state
         .store
-        .set_connection_check(auth.org_id, connection_id, ok)
+        .set_connection_check(auth.org_id, connection_id, ok, &message)
         .await
     {
         tracing::warn!(%connection_id, %error, "could not record connection test result");

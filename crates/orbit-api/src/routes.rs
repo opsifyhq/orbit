@@ -314,6 +314,10 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::catalog::list_connections).post(handlers::catalog::create_connection),
         )
         .route(
+            "/api/v1/connections/usage",
+            get(handlers::catalog::connection_usage),
+        )
+        .route(
             "/api/v1/connections/{connection_id}",
             patch(handlers::catalog::update_connection)
                 .delete(handlers::catalog::delete_connection),

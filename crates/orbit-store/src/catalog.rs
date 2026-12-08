@@ -5,7 +5,8 @@ use orbit_contracts::{ConnectorManifest, HarnessDescriptor};
 use orbit_domain::new_id;
 
 use crate::models::{
-    Connection, ConnectionWithConnector, ConnectorRecord, HarnessRecord, Provider,
+    Connection, ConnectionUsageRow, ConnectionWithConnector, ConnectorRecord, HarnessRecord,
+    Provider,
 };
 use crate::{Store, StoreError, StoreResult};
 
@@ -479,24 +480,69 @@ impl Store {
     /// Record the outcome of a connection test. A pass returns the connection to
     /// `active` (the only status workers accept), so a failed check is recoverable
     /// by testing again; `expired` and `revoked` are never overwritten by a probe.
+    ///
+    /// `message` says why a failed check failed and is kept (at most 500 characters) for the
+    /// Connectors list; a passing check clears it.
     pub async fn set_connection_check(
         &self,
         org_id: Uuid,
         connection_id: Uuid,
         ok: bool,
+        message: &str,
     ) -> StoreResult<()> {
+        let message: Option<String> = (!ok).then(|| message.chars().take(500).collect());
         sqlx::query(
             "UPDATE connections
              SET status = CASE WHEN status IN ('active', 'error') THEN $3 ELSE status END,
-                 last_checked_at = now(), updated_at = now()
+                 last_checked_at = now(), last_check_message = $4, updated_at = now()
              WHERE org_id = $1 AND id = $2",
         )
         .bind(org_id)
         .bind(connection_id)
         .bind(if ok { "active" } else { "error" })
+        .bind(message)
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Everything that refers to a connection in the organization, for every connection at
+    /// once. Uses the same sources and matching as the delete check (`connection_used_by`),
+    /// without its limit, so "not used" here means a delete will not be refused for it.
+    pub async fn connection_usage(&self, org_id: Uuid) -> StoreResult<Vec<ConnectionUsageRow>> {
+        let query = r#"
+            SELECT c.id AS connection_id, u.kind, u.id, u.name, u.owner_user_id, u.owner_team_id, u.visibility
+            FROM connections c
+            JOIN LATERAL (
+                SELECT 'agent' AS kind, a.id, a.name, a.owner_user_id, a.owner_team_id, a.visibility
+                FROM agents a
+                JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
+                WHERE a.org_id = $1
+                  AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.spec -> 'connectors') = 'array' THEN v.spec -> 'connectors' ELSE '[]'::jsonb END) b WHERE b ->> 'connectionId' = c.id::text)
+                UNION ALL
+                SELECT 'agent_team', tm.id, tm.name, tm.owner_user_id, tm.owner_team_id, tm.visibility
+                FROM agent_teams tm
+                WHERE tm.org_id = $1
+                  AND (tm.definition -> 'connectionIds' ? c.id::text
+                       OR tm.definition -> 'workSource' ->> 'connectionId' = c.id::text)
+                UNION ALL
+                SELECT 'environment', e.id, e.name, e.owner_user_id, e.owner_team_id, e.visibility
+                FROM env_mappings e
+                WHERE e.org_id = $1
+                  AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(e.mappings) = 'array' THEN e.mappings ELSE '[]'::jsonb END) m WHERE m ->> 'connectionId' = c.id::text)
+                UNION ALL
+                SELECT 'worker_profile', p.id, p.name, p.owner_user_id, p.owner_team_id, p.visibility
+                FROM worker_profiles p
+                WHERE p.org_id = $1
+                  AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.env_mappings) = 'array' THEN p.env_mappings ELSE '[]'::jsonb END) m WHERE m ->> 'connectionId' = c.id::text)
+            ) u ON true
+            WHERE c.org_id = $1
+            ORDER BY c.id, u.kind, u.name
+        "#;
+        Ok(sqlx::query_as::<_, ConnectionUsageRow>(query)
+            .bind(org_id)
+            .fetch_all(&self.pool)
+            .await?)
     }
 }
 

@@ -519,10 +519,16 @@ pub struct ConnectorView {
     pub webhooks: bool,
     pub builtin: bool,
     pub docs_url: Option<String>,
+    /// Agents can call this connector's capabilities as tools through the worker's tool
+    /// broker. When false a connection can still be created, tested and passed to a worker
+    /// through an environment mapping, but no agent tool uses it.
+    pub agent_tools: bool,
 }
 
 impl From<ConnectorRecord> for ConnectorView {
     fn from(record: ConnectorRecord) -> Self {
+        let agent_tools =
+            record.builtin && orbit_contracts::BROKER_CONNECTORS.contains(&record.slug.as_str());
         Self {
             id: record.id,
             slug: record.slug,
@@ -533,6 +539,7 @@ impl From<ConnectorRecord> for ConnectorView {
             capabilities: record.capabilities,
             config_schema: record.config_schema,
             webhooks: record.webhooks,
+            agent_tools,
             builtin: record.builtin,
             docs_url: record.docs_url,
         }
@@ -579,6 +586,9 @@ pub struct ConnectionView {
     pub scopes: Vec<String>,
     pub has_credential: bool,
     pub last_checked_at: Option<DateTime<Utc>>,
+    /// Why the last test failed, when it did. Cleared by a passing test.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_check_message: Option<String>,
     pub owner_team_id: Option<Uuid>,
     pub visibility: String,
     pub created_at: DateTime<Utc>,
@@ -597,12 +607,33 @@ impl From<ConnectionWithConnector> for ConnectionView {
             scopes: row.connection.scopes,
             has_credential: row.connection.credential_ref.is_some(),
             last_checked_at: row.connection.last_checked_at,
+            last_check_message: row.connection.last_check_message,
             owner_team_id: row.connection.owner_team_id,
             visibility: row.connection.visibility,
             created_at: row.connection.created_at,
             updated_at: row.connection.updated_at,
         }
     }
+}
+
+/// One record that uses a connection.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionUser {
+    /// `agent`, `agent_team`, `environment` or `worker_profile`.
+    pub kind: String,
+    pub id: Uuid,
+    pub name: String,
+}
+
+/// What uses one connection. Only connections the caller can view are listed, and only
+/// users the caller can view are named; `hidden` counts the rest, which still block a delete.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionUsage {
+    pub connection_id: Uuid,
+    pub used_by: Vec<ConnectionUser>,
+    pub hidden: usize,
 }
 
 // ----------------------------------------------------------------- triggers
