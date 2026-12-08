@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use orbit_contracts::{
     ExecutionOutcome, ExecutionRequest, HarnessAdapter, HarnessCapabilities, HarnessConfig,
     HarnessDescriptor, HarnessError, HarnessErrorKind, HarnessEvent, HarnessEventKind,
-    HarnessHealth,
+    HarnessHealth, HarnessInstance, InstanceRequest, InstanceState, InstanceStatus, TurnRequest,
 };
 use orbit_domain::{
     ExecutionMode, ExecutionStatus, HarnessKind, ImplementationStatus, LogLevel, Usage,
@@ -41,12 +41,12 @@ impl MockHarnessAdapter {
                 supports_resume: true,
                 supports_streaming: true,
                 supports_cancel: true,
-                supports_instances: false,
+                supports_instances: true,
                 supports_tool_events: true,
                 supports_usage_reporting: true,
                 harness_managed_providers: false,
                 supports_platform_providers: true,
-                execution_modes: vec![ExecutionMode::OnDemand],
+                execution_modes: vec![ExecutionMode::OnDemand, ExecutionMode::LongRunning],
                 max_timeout_seconds: 3600,
                 max_memory_mb: 2048,
             },
@@ -54,7 +54,8 @@ impl MockHarnessAdapter {
             config_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "stepDelayMs": { "type": "integer", "minimum": 0, "maximum": 10000 }
+                    "stepDelayMs": { "type": "integer", "minimum": 0, "maximum": 10000 },
+                    "slowMs": { "type": "integer", "minimum": 0, "maximum": 60000 }
                 }
             }),
             docs_url: None,
@@ -136,7 +137,12 @@ impl MockHarnessAdapter {
         }
 
         if task.contains("slow") {
-            tokio::time::sleep(Duration::from_secs(25)).await;
+            let slow_ms = request
+                .harness_config
+                .get("slowMs")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(25_000);
+            tokio::time::sleep(Duration::from_millis(slow_ms)).await;
         }
 
         for (index, step) in [
@@ -257,6 +263,147 @@ impl HarnessAdapter for MockHarnessAdapter {
             outcome.usage.wall_time_ms = Some(started.elapsed().as_millis() as i64);
         }
         Ok(outcome)
+    }
+
+    async fn start_instance(
+        &self,
+        request: InstanceRequest,
+    ) -> Result<Box<dyn HarnessInstance>, HarnessError> {
+        let session_ref = request
+            .session_ref
+            .clone()
+            .unwrap_or_else(|| format!("mock-{}", uuid::Uuid::now_v7()));
+        if let Some(events) = &request.events {
+            let _ = events.send(HarnessEvent::started(&session_ref)).await;
+        }
+        Ok(Box::new(MockInstance {
+            adapter: self.clone(),
+            started_at: chrono::Utc::now(),
+            session_ref,
+            shutdown: tokio_util::sync::CancellationToken::new(),
+            progress: std::sync::Arc::new(std::sync::Mutex::new(MockProgress {
+                state: InstanceState::Idle,
+                turns_completed: 0,
+            })),
+            fixed: request,
+        }))
+    }
+}
+
+/// The mock's long-running instance. There is no process to keep alive: it holds what an
+/// instance fixes at start and runs every turn through the same code as `execute`, in the
+/// one session it was started with.
+struct MockInstance {
+    adapter: MockHarnessAdapter,
+    fixed: InstanceRequest,
+    started_at: chrono::DateTime<chrono::Utc>,
+    session_ref: String,
+    /// Cancelled by `stop`; ends a turn in progress.
+    shutdown: tokio_util::sync::CancellationToken,
+    progress: std::sync::Arc<std::sync::Mutex<MockProgress>>,
+}
+
+struct MockProgress {
+    state: InstanceState,
+    turns_completed: u64,
+}
+
+/// Returns the instance to `Idle` when its turn ends, including when the caller gives up
+/// on the turn and drops it.
+struct TurnGuard(std::sync::Arc<std::sync::Mutex<MockProgress>>);
+
+impl Drop for TurnGuard {
+    fn drop(&mut self) {
+        let mut progress = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        progress.turns_completed += 1;
+        if progress.state == InstanceState::Busy {
+            progress.state = InstanceState::Idle;
+        }
+    }
+}
+
+#[async_trait]
+impl HarnessInstance for MockInstance {
+    fn instance_id(&self) -> uuid::Uuid {
+        self.fixed.instance_id
+    }
+
+    fn agent_version_id(&self) -> uuid::Uuid {
+        self.fixed.agent_version_id
+    }
+
+    async fn status(&self) -> InstanceStatus {
+        let progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+        InstanceStatus {
+            state: progress.state,
+            session_ref: Some(self.session_ref.clone()),
+            message: None,
+            turns_completed: progress.turns_completed,
+            started_at: self.started_at,
+            checked_at: chrono::Utc::now(),
+        }
+    }
+
+    async fn run_turn(&self, turn: TurnRequest) -> Result<ExecutionOutcome, HarnessError> {
+        turn.ensure_matches(self.fixed.agent_version_id)?;
+        {
+            let mut progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+            if !progress.state.accepts_turn() {
+                return Err(HarnessError::unavailable(format!(
+                    "instance is {}",
+                    progress.state.as_str()
+                )));
+            }
+            progress.state = InstanceState::Busy;
+        }
+        let _guard = TurnGuard(self.progress.clone());
+
+        // A turn ends on its own cancellation or when the instance is stopped.
+        let cancel = turn.cancel.child_token();
+        let request = ExecutionRequest {
+            execution_id: turn.execution_id,
+            agent_id: self.fixed.agent_id,
+            agent_version_id: self.fixed.agent_version_id,
+            agent_name: self.fixed.agent_name.clone(),
+            instructions: self.fixed.instructions.clone(),
+            input: turn.input,
+            model: self.fixed.model.clone(),
+            subagent_models: self.fixed.subagent_models.clone(),
+            grants: self.fixed.grants.clone(),
+            autonomy: self.fixed.autonomy,
+            resources: orbit_domain::ResourceLimits {
+                timeout_seconds: turn.timeout_seconds,
+                ..self.fixed.resources.clone()
+            },
+            harness_config: self.fixed.harness_config.clone(),
+            extra_env: self.fixed.extra_env.clone(),
+            session: orbit_contracts::SessionRequest {
+                session_ref: Some(self.session_ref.clone()),
+                mode: ExecutionMode::LongRunning,
+            },
+            workspace: self.fixed.workspace.clone(),
+            events: turn.events,
+            cancel: cancel.clone(),
+            pause: turn.pause,
+        };
+        let run = self.adapter.execute(request);
+        tokio::pin!(run);
+        tokio::select! {
+            outcome = &mut run => outcome,
+            _ = self.shutdown.cancelled() => {
+                cancel.cancel();
+                run.await
+            }
+        }
+    }
+
+    async fn stop(&self, _grace: Duration) -> InstanceStatus {
+        self.shutdown.cancel();
+        self.progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .state = InstanceState::Stopped;
+        self.status().await
     }
 }
 

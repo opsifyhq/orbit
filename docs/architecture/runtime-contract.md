@@ -25,21 +25,17 @@ pub trait HarnessAdapter: Send + Sync {
     async fn validate_config(&self, config: &HarnessConfig) -> ValidationReport;
     async fn health(&self, config: &HarnessConfig) -> Result<HarnessHealth, HarnessError>;
 
-    // Instance lifecycle. Part of the contract, but the platform does not call it today.
-    async fn create_instance(&self, request: CreateInstanceRequest) -> Result<HarnessInstance, HarnessError>;
-    async fn start_instance(&self, instance: &HarnessInstanceRef) -> Result<(), HarnessError>;
-    async fn stop_instance(&self, instance: &HarnessInstanceRef) -> Result<(), HarnessError>;
-    async fn delete_instance(&self, instance: &HarnessInstanceRef) -> Result<(), HarnessError>;
-    async fn instance_status(&self, instance: &HarnessInstanceRef) -> Result<HarnessInstanceStatus, HarnessError>;
-
     async fn execute(&self, request: ExecutionRequest) -> Result<ExecutionOutcome, HarnessError>;
-    // Default implementation returns `Unsupported`.
-    async fn resume(&self, request: ResumeRequest) -> Result<ExecutionOutcome, HarnessError>;
+
+    // Default implementation returns `Unsupported`. See "Long-running instances".
+    async fn start_instance(&self, request: InstanceRequest) -> Result<Box<dyn HarnessInstance>, HarnessError>;
 }
 ```
 
-The platform's continuous mode does not use instances; it starts one execution after
-another (see `AgentRuntime` in the domain model).
+The platform's continuous mode starts one execution after another (see `AgentRuntime` in
+the domain model). A worker can deliver those executions as turns to one long-running
+instance, but only when it is switched on and only for the mock harness today; see
+"Long-running instances".
 
 `execute` is a long-running future. Cancellation and timeouts are delivered through
 `ExecutionRequest::cancel: CancellationToken` and `ResourceLimits::timeout_seconds`;
@@ -65,14 +61,148 @@ Advertised per adapter and surfaced to the UI (`GET /api/v1/harnesses`):
 | `supports_resume` | a prior session can be continued |
 | `supports_streaming` | incremental log/tool events are emitted |
 | `supports_cancel` | an in-flight execution can be cancelled |
-| `supports_instances` | long-running instances are meaningful |
+| `supports_instances` | the adapter implements `start_instance` |
 | `supports_tool_events` | tool/connector invocations are reported |
 | `supports_usage_reporting` | token/CPU usage is reported |
-| `execution_modes` | `[on_demand]`, `[long_running]` or both |
+| `execution_modes` | `[on_demand]`, `[long_running]` or both. Long-running is offered only together with `supports_instances`; check with `HarnessCapabilities::supports_mode` / `require_mode`, never by reading one field. These read the descriptor: a planned harness can describe a mode it cannot run yet, so selection also checks `implementation_status` |
 | `max_timeout_seconds` | upper bound on requested timeouts |
 | `harness_managed_providers` | harness owns provider inventory/auth |
 | `supports_platform_providers` | harness can use a provider configured in ORBIT |
 | `max_memory_mb` | upper bound on requested memory |
+
+## Long-running instances
+
+Contract for a harness process or session that stays alive between executions (#88).
+Only the mock adapter implements it. OpenCode and Pi are tested to refuse
+`start_instance` and keep running one harness per execution. The worker hosts instances
+only when `ORBIT_WORKER_INSTANCES=true`; see "How the worker owns an instance" below.
+
+`start_instance(InstanceRequest)` returns an owned `HarnessInstance`:
+
+```rust
+#[async_trait]
+pub trait HarnessInstance: Send + Sync {
+    fn instance_id(&self) -> Uuid;
+    fn agent_version_id(&self) -> Uuid;
+    async fn status(&self) -> InstanceStatus;
+    async fn run_turn(&self, turn: TurnRequest) -> Result<ExecutionOutcome, HarnessError>;
+    async fn stop(&self, grace: Duration) -> InstanceStatus;
+}
+```
+
+What is fixed when the instance starts and what arrives with each turn:
+
+| Instance (`InstanceRequest`) | Turn (`TurnRequest`) |
+|---|---|
+| agent version, instructions | execution id |
+| model and its leased credential, subagent models | input: task, payload, provenance |
+| grants and autonomy | timeout for this turn |
+| `harness_config`, including the tool bridge (`orbitMcp`) | turn event channel |
+| environment (`extra_env`) | cancellation of this turn |
+| workspace, session to resume | `PauseClock` |
+| channel for instance lifecycle events | |
+
+A harness reads the left column once, at start. A new agent version, a rotated credential
+or changed grants therefore mean stopping the instance and starting another.
+
+The tool bridge is instance-scoped, while the broker's token, approvals and credential
+leases are execution-scoped. The owner of an instance must attribute every tool call
+to the turn in progress and refuse calls made while no turn is running.
+
+Rules. `orbit_harness::testing::assert_instance_contract` checks the ones marked ✓ for
+any adapter; the others are the adapter's own tests to prove (a dead harness is covered
+for the in-memory test instance only).
+
+- ✓ One turn at a time. An overlapping `run_turn` fails with a retryable `Unavailable` and
+  does not disturb the running turn.
+- ✓ A turn for another agent version is refused with `InvalidConfig`
+  (`TurnRequest::ensure_matches`).
+- ✓ A turn never ends the instance: success, failure, timeout and cancellation are
+  outcomes, after which the instance takes the next turn (checked for success and
+  cancellation).
+- A dead harness is visible: `status` reports `failed` and `run_turn` fails with a
+  retryable `Unavailable`. The instance does not restart itself. Restart, backoff, idle
+  timeout and maximum lifetime belong to the owner.
+- ✓ `stop(grace)` is bounded and idempotent; it ends a turn in progress and keeps the
+  session reference in the returned status.
+- Dropping the handle must not leave child processes or containers behind.
+- ✓ Resume is a new instance started with the previous `session_ref`.
+
+`InstanceState`: `starting`, `idle`, `busy`, `degraded`, `stopping`, `stopped`, `failed`.
+`idle` and `degraded` accept a turn; `stopped` and `failed` are terminal.
+
+### How the worker owns an instance
+
+Off by default. With `ORBIT_WORKER_INSTANCES=true`, a long-lived worker using the
+`process` driver keeps one instance per continuous runtime and runs each of that
+runtime's executions on it as a turn. Everything else runs on demand, as before:
+single-execution workers, the `docker` driver, a harness whose adapter is not `available`
+or does not offer `long_running`, an agent with `repo.checkout` (a checkout expects an
+empty workspace), and runs beyond `ORBIT_INSTANCE_MAX` instances.
+
+- **Which runs.** Only executions the runtime tick created: provenance `source: "runtime"`
+  with the runtime id as `subject`. The API sets provenance itself, so a caller cannot
+  steer a run onto an instance.
+- **Started inside a claimed execution.** The instance starts with the first turn, so its
+  model credential, events and broker belong to a real run. The control plane does not
+  know the instance exists; the execution is reported exactly as an on-demand one.
+- **Tool calls belong to a turn.** The harness is configured once with a loopback endpoint
+  and token that live as long as the instance. For each turn the worker starts the usual
+  execution-scoped broker and binds it to that endpoint; `GET /tools`, `POST /tools/call`
+  and `POST /policy` are forwarded to it, and between turns every call is refused (409).
+  Approvals, grants, policy and credential leases are therefore those of the turn's
+  execution.
+- **Replacement.** The worker stops the instance and starts another, resuming the session,
+  when anything fixed at start has changed (agent version, instructions, model, grants,
+  autonomy, harness settings, environment), when the instance is `stopped` or `failed`,
+  when a turn was abandoned on it, when the run expects another session, or when it is
+  older than `ORBIT_INSTANCE_MAX_LIFETIME_SECONDS`.
+- **Workspace.** `<workspace root>/instances/<runtime id>`, kept between turns and removed
+  with the instance.
+- **Stopping.** After `ORBIT_INSTANCE_IDLE_SECONDS` without a turn, and at worker
+  shutdown. Retry and backoff after a failed turn stay in the control plane's runtime
+  loop.
+
+Not done yet (#88):
+
+- No control-plane lease or fencing. Two workers that both enable instances can each hold
+  one for the same runtime, with separate workspaces. Enable it on one worker only.
+- A stopped or deleted runtime's instance stays until the idle timeout.
+- A rotated model credential reaches the instance only when it is replaced.
+- Instances are not visible in the API or UI, and there is no restart endpoint.
+- No real harness: OpenCode and Pi instance adapters are not implemented. The worker
+  starts a broker only for those two, so forwarding a turn's tool calls is tested on the
+  endpoint itself, not yet through a harness. What the runner writes into a workspace
+  before each run (skills, harness files) has not been reviewed for a workspace that
+  persists.
+
+### What the pinned harnesses offer
+
+Read from the pinned versions in the worker images, offline and without running a model.
+This shows the rules above are achievable; it is not adapter evidence. An adapter still
+needs a compliance test with a turn in progress before it may advertise the mode.
+
+| | OpenCode 2.3.0 | Pi 1.5.2 |
+|---|---|---|
+| Stays alive | `opencode serve` (HTTP server; CLI clients attach with `--server`) | `pi --mode rpc` (JSONL on stdin/stdout) |
+| Start a turn | `POST /api/session/{id}/prompt` admits the input and schedules the agent loop | `prompt` command; the response means accepted, not finished |
+| End of a turn | `POST /api/experimental/session/{id}/wait` | session events; `get_state` reports `isStreaming` |
+| Cancel one turn | `POST /api/session/{id}/interrupt`; returns `interrupted: false` when idle and the server keeps serving (exercised idle only) | `abort` waits until the session is idle (from the RPC command reference bundled with the Pi package; not exercised) |
+| Events | `GET /api/event`, volatile: a slow or disconnected consumer misses events | session events on stdout |
+
+Points an adapter must handle:
+
+- OpenCode's event stream may drop events, so a turn's result and usage have to be read
+  back from the session, not assembled from the stream alone.
+- OpenCode labels this HTTP surface experimental; pin and re-test on every version bump.
+- Pi's `abort` continues queued messages. Send `clear_queue` first so a cancelled turn
+  cannot run on.
+- OpenCode's server requires a password it generates at start; it is a credential and must
+  not reach logs or events.
+
+An instance lives in the worker process that started it. A single-execution worker (a
+Kubernetes Job, or a container of the `docker` execution driver) exits after one
+execution and cannot host one.
 
 ## Streaming events
 
