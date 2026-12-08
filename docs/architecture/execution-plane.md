@@ -22,9 +22,11 @@ requests from the API.
 
 ## Worker
 
-A worker registers with a heartbeat (`GET /api/v1/workers` lists them), claims
-executions it supports (harness and target match), resolves the harness adapter and runs
-it. Execution always selects one agent version; the worker fetches the agent spec,
+A worker registers with a heartbeat (`GET /api/v1/workers` lists them), advertising its
+build version and the connector kinds its broker can serve. It only claims executions
+whose harness, target and agent connectors it supports. An older worker that does not
+advertise Exchange therefore cannot take an Exchange run. It then resolves the harness
+adapter and runs the execution. Execution always selects one agent version; the worker fetches the agent spec,
 skills, connector grants and the effective tool policies through the token API for each
 execution (`GET /api/v1/worker/executions/{id}/context`).
 

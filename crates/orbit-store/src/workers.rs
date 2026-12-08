@@ -11,10 +11,18 @@ pub struct WorkerHeartbeat {
     pub harnesses: Vec<String>,
     pub target: String,
     pub hostname: Option<String>,
+    pub version: Option<String>,
+    pub connectors: Vec<String>,
     pub started_at: DateTime<Utc>,
     pub last_heartbeat_at: DateTime<Utc>,
     pub boot_id: Option<Uuid>,
     pub boot_started_at: Option<DateTime<Utc>>,
+    pub token_id: Option<Uuid>,
+    /// Filled from `worker_tokens` when the heartbeat has an owning token.
+    pub profile_id: Option<Uuid>,
+    pub token_name: Option<String>,
+    pub token_expires_at: Option<DateTime<Utc>>,
+    pub token_revoked_at: Option<DateTime<Utc>>,
 }
 
 /// Result of a heartbeat that also reports a worker boot identity.
@@ -70,6 +78,36 @@ impl Store {
         boot_id: Option<Uuid>,
         boot_started_at: Option<DateTime<Utc>>,
     ) -> StoreResult<HeartbeatOutcome> {
+        self.upsert_worker_heartbeat_with_metadata(
+            org_id,
+            token_id,
+            worker_id,
+            harnesses,
+            target,
+            hostname,
+            None,
+            &[],
+            boot_id,
+            boot_started_at,
+        )
+        .await
+    }
+
+    /// Heartbeat with worker version and advertised connector capabilities.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upsert_worker_heartbeat_with_metadata(
+        &self,
+        org_id: Uuid,
+        token_id: Uuid,
+        worker_id: &str,
+        harnesses: &[String],
+        target: &str,
+        hostname: Option<&str>,
+        version: Option<&str>,
+        connectors: &[String],
+        boot_id: Option<Uuid>,
+        boot_started_at: Option<DateTime<Utc>>,
+    ) -> StoreResult<HeartbeatOutcome> {
         let mut tx = self.pool.begin().await?;
         // Lock the row so two concurrent boots cannot both read the same predecessor.
         let previous: Option<(Option<Uuid>, Option<DateTime<Utc>>)> = sqlx::query_as(
@@ -92,13 +130,15 @@ impl Store {
         let result = sqlx::query(
             r#"
             INSERT INTO worker_heartbeats
-                (worker_id, harnesses, target, hostname, last_heartbeat_at, org_id, token_id,
-                 boot_id, boot_started_at)
-            VALUES ($1, $2, $3, $4, now(), $5, $6, $7, $8)
+                (worker_id, harnesses, target, hostname, version, connectors,
+                 last_heartbeat_at, org_id, token_id, boot_id, boot_started_at)
+            VALUES ($1, $2, $3, $4, $10, $11, now(), $5, $6, $7, $8)
             ON CONFLICT (worker_id) DO UPDATE SET
                 harnesses = EXCLUDED.harnesses,
                 target = EXCLUDED.target,
                 hostname = COALESCE(EXCLUDED.hostname, worker_heartbeats.hostname),
+                version = COALESCE(EXCLUDED.version, worker_heartbeats.version),
+                connectors = EXCLUDED.connectors,
                 last_heartbeat_at = now(),
                 org_id = EXCLUDED.org_id,
                 token_id = EXCLUDED.token_id,
@@ -119,6 +159,8 @@ impl Store {
         .bind(boot_id)
         .bind(boot_started_at)
         .bind(stale_boot)
+        .bind(version)
+        .bind(connectors)
         .execute(&mut *tx)
         .await?;
 
@@ -519,7 +561,14 @@ impl Store {
 
     pub async fn list_worker_heartbeats(&self, org_id: Uuid) -> StoreResult<Vec<WorkerHeartbeat>> {
         Ok(sqlx::query_as::<_, WorkerHeartbeat>(
-            "SELECT * FROM worker_heartbeats WHERE org_id = $1 ORDER BY last_heartbeat_at DESC",
+            r#"
+            SELECT h.*, t.profile_id, t.name AS token_name,
+                   t.expires_at AS token_expires_at, t.revoked_at AS token_revoked_at
+            FROM worker_heartbeats h
+            LEFT JOIN worker_tokens t ON t.id = h.token_id
+            WHERE h.org_id = $1
+            ORDER BY h.last_heartbeat_at DESC
+            "#,
         )
         .bind(org_id)
         .fetch_all(&self.pool)

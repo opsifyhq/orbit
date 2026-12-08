@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, KeyRound, LogOut, Plus } from "lucide-react";
 import { toast } from "sonner";
 
+import { ChangeReviewSettings } from "@/components/changes/change-review-settings";
 import { Badge } from "@/components/ui/badge";
 import { Disclosure } from "@/components/ui/disclosure";
 import { Button } from "@/components/ui/button";
@@ -1073,6 +1074,8 @@ function PlatformTab() {
       </Section>
 
       <DefaultHarnessSection />
+
+      <ChangeReviewSettings />
 
       <Section title="License">
         {license.isLoading ? (

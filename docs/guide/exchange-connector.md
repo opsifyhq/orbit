@@ -7,7 +7,8 @@ for environments without Microsoft Graph; Exchange Online is not the target.
 
 - Exchange Server reachable over **HTTPS**.
 - EWS enabled, usually at `https://<server>/EWS/Exchange.asmx`.
-- **Basic authentication** enabled for EWS and a dedicated service account.
+- **Basic authentication** enabled for EWS and a dedicated service account, or **NTLM**
+  when Basic is disabled.
 - The certificate chain and hostname must validate. An internal CA can be supplied through
   the same global CA bundle as the rest of ORBIT (`SSL_CERT_FILE`,
   `REQUESTS_CA_BUNDLE` or `NODE_EXTRA_CA_CERTS`).
@@ -32,6 +33,23 @@ for environments without Microsoft Graph; Exchange Online is not the target.
 `domain` is optional. When set and the username is not already `DOMAIN\user` or a UPN, ORBIT
 uses `DOMAIN\user` for EWS Basic auth.
 
+Set `config.authMode` to `"ntlm"` when the server rejects Basic auth. NTLM uses the same
+domain/username/password credential, HTTP/1.1 and curl inside the API/worker image; it is
+tested against the customer's Exchange environment before relying on it. The target
+mailbox is sent as `X-AnchorMailbox`, which Exchange uses for delegate-access routing.
+
+`config.accessType` controls mailbox semantics:
+
+- `delegate` (default): the credential is a delegate that can open `mailbox`; the target
+  mailbox is selected through `X-AnchorMailbox`, not a `<Mailbox>` element in the folder id.
+- `impersonation`: ORBIT sends the `ExchangeImpersonation` header; requires
+  `ApplicationImpersonation` for the service account.
+- `own`: `mailbox` is the authenticated account's own mailbox; no target mailbox element is
+  added.
+
+For the common on-prem Exchange setup tested with Python `access_type=Delegate`, use
+`accessType: "delegate"` and `authMode: "ntlm"`.
+
 5. Allow only the capabilities the agent needs:
    - `mail.search`
    - `mail.get`
@@ -39,7 +57,7 @@ uses `DOMAIN\user` for EWS Basic auth.
    - `mail.send` (only on a send binding; see below)
    - `mail.reply`
    - `mail.forward`
-   - `mail.markRead`
+   - `mail.mark_read`
    - `mail.move`
 
 Use **Test connection** to verify DNS/TLS, authentication and EWS access.
@@ -62,7 +80,7 @@ The recipient list accepts exact addresses (`ops@example.com`), domain wildcards
 (`*@example.com`) and the explicit global wildcard `*` (any recipient). `*` still requires
 the normal approval/autonomy rules and is shown as a warning in the connection form.
 
-`mail.markRead` and `mail.move` are bounded write capabilities for a 24/7 mailbox loop.
+`mail.mark_read` and `mail.move` are bounded write capabilities for a 24/7 mailbox loop.
 They are limited to the configured mailbox and allowed folders. A loop can search with
 `unreadOnly`, process a message, then mark it read or move it to a processed folder. That
 last step is what prevents the same message being handled repeatedly.

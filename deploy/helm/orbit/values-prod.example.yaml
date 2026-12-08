@@ -181,7 +181,9 @@ launcher:
 
 # Requires a CNI that enforces NetworkPolicy (Calico, Cilium, ...). Database and NATS
 # accept only orbit-api; workers reach only DNS, orbit-api and public addresses. Add
-# private model servers or Git hosts to networkPolicy.worker.extraEgress.
+# private model servers or Git hosts to networkPolicy.worker.extraEgress. Add services
+# the control plane must reach itself, such as an on-premises Exchange server for the
+# connection test, to networkPolicy.api.extraEgress.
 networkPolicy:
   enabled: true
 

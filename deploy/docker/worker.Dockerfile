@@ -30,7 +30,7 @@ RUN mkdir -p crates/orbit-domain/src crates/orbit-contracts/src crates/orbit-sto
     && echo "fn main() {}" > services/worker/src/main.rs \
     && echo "fn main() {}" > services/launcher/src/main.rs \
     && echo "fn main() {}" > services/license-cli/src/main.rs \
-    && echo "fn main() {}" > services/mcp/src/main.rs \
+    && echo "fn main() {}" > services/mcp/src/main.rs && echo "" > services/mcp/src/lib.rs \
     && cargo fetch --locked
 
 COPY crates ./crates
@@ -39,10 +39,10 @@ COPY docs ./docs
 COPY services ./services
 RUN cargo build --release --locked -p orbit-worker --bin orbit-worker
 
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS harness
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS harness
 RUN apt-get update \
     && apt-get upgrade -y \
-    && apt-get install -y --no-install-recommends ca-certificates procps git \
+    && apt-get install -y --no-install-recommends ca-certificates curl procps git \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 orbit \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin orbit \

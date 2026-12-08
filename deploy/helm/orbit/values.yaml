@@ -144,6 +144,31 @@ web:
       cpu: 500m
       memory: 384Mi
 
+# Control-plane MCP server over Streamable HTTP (docs/guide/control-plane-mcp.md).
+# Disabled by default. It runs `orbit-mcp http` from the orbit-api image, holds no token
+# of its own and forwards each client's bearer token to the API. Desktop clients usually
+# run the binary locally over stdio instead.
+mcp:
+  enabled: false
+  # read-only lists the inspection tools; operator adds starting and cancelling runs.
+  # The caller's API token scopes still decide what is allowed.
+  mode: read-only
+  replicas: 1
+  port: 8091
+  # Route /mcp on the chart's ingress host to this service.
+  ingress: false
+  # Browser origins allowed to call /mcp (comma-separated). Requests with any other
+  # Origin header are refused; native clients send none.
+  allowedOrigins: ""
+  maxOutputBytes: 65536
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
+
 # Worker launcher: the default way platform workers run. Enables Launch/Stop/Logs in
 # Workers; the API mints a scoped worker token per launch and revokes it on stop. The
 # launcher gets namespaced Pod RBAC; the API does not.
@@ -213,6 +238,13 @@ networkPolicy:
       - fe80::/10
     # Extra NetworkPolicy egress rules for workers, e.g. a self-hosted GitLab or model
     # server on a private address:
+    #   - to: [{ ipBlock: { cidr: 10.20.0.15/32 } }]
+    #     ports: [{ protocol: TCP, port: 443 }]
+    extraEgress: []
+  api:
+    # Extra NetworkPolicy egress rules for orbit-api. The chart always allows DNS and the
+    # bundled database, NATS and launcher. Add destinations the control plane must reach
+    # itself, for example an on-premises Exchange server used by the connection test:
     #   - to: [{ ipBlock: { cidr: 10.20.0.15/32 } }]
     #     ports: [{ protocol: TCP, port: 443 }]
     extraEgress: []

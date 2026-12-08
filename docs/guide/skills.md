@@ -8,7 +8,9 @@ worker workspace for an execution.
 - `slug` (unique per org), `name`, `description`, markdown `content`
 - `files`: path → text, including optional `scripts/*`. At most 50 files; each path is
   relative, has no `..` or backslash and is at most 200 characters
-- Monotonic `version`
+- Monotonic `version`; every change keeps the previous content as a version you can
+  compare and restore (see [Versions and change review](change-review.md)). Saving without
+  changes creates no version.
 
 ## Materialization
 
@@ -47,6 +49,9 @@ kept separate from instructions.
 
 `GET/POST /api/v1/skills`, `GET/PATCH/DELETE /api/v1/skills/{id}`,
 `POST /api/v1/skills/bulk/delete`. Creating and changing skills needs `agents:write`.
+`PATCH` accepts `expectedVersion`: when the skill has a newer version, the save is refused
+with 409. Version history, restore and proposals are described in
+[Versions and change review](change-review.md).
 
 A skill that an agent, an agent team or a worker profile still uses cannot be deleted
 (409, naming up to five users): agents refer to skills by slug, so a freed slug could be

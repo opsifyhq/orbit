@@ -37,6 +37,10 @@ pub struct UpdateSkillRequest {
     pub content: Option<String>,
     #[serde(default)]
     pub files: Option<serde_json::Value>,
+    /// The version the caller saw. When the skill has moved on, the save is refused
+    /// with 409 instead of overwriting the newer content.
+    #[serde(default)]
+    pub expected_version: Option<i32>,
 }
 
 #[utoipa::path(get, path = "/api/v1/skills", tag = "skills", params(PageQuery), responses((status = 200, body = Page<Skill>)))]
@@ -64,8 +68,9 @@ pub async fn create_skill(
     validate_skill(&body.slug, &body.name, &body.content, &body.files)?;
     let skill = state
         .store
-        .create_skill(
+        .create_skill_by(
             auth.org_id,
+            Some(auth.user_id),
             body.slug.trim(),
             body.name.trim(),
             body.description.trim(),
@@ -134,15 +139,40 @@ pub async fn update_skill(
     if let Some(files) = &body.files {
         validate_files(files).map_err(ApiError::validation)?;
     }
-    let skill = state
+    let current = crate::changes::SkillContent::from(&existing);
+    let name = body.name.as_deref().map(str::trim);
+    let changes_content = name.is_some_and(|name| name != current.name)
+        || body
+            .description
+            .as_deref()
+            .is_some_and(|text| text != current.description)
+        || body
+            .content
+            .as_deref()
+            .is_some_and(|text| text != current.content)
+        || body
+            .files
+            .as_ref()
+            .is_some_and(|files| *files != current.files);
+    if !changes_content {
+        return Ok(Json(existing));
+    }
+    // A new skill version changes what agents using it do; under a review policy it is
+    // proposed instead (#86).
+    crate::changes::require_direct_change(&state, &auth, "skills").await?;
+    let (skill, _) = state
         .store
-        .update_skill(
+        .update_skill_versioned(
             auth.org_id,
             skill_id,
-            body.name.as_deref().map(str::trim),
-            body.description.as_deref(),
-            body.content.as_deref(),
-            body.files.as_ref(),
+            Some(auth.user_id),
+            &orbit_store::SkillChange {
+                name,
+                description: body.description.as_deref(),
+                content: body.content.as_deref(),
+                files: body.files.as_ref(),
+            },
+            body.expected_version,
         )
         .await?;
     audit::record(

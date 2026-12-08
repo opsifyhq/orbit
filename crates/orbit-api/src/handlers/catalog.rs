@@ -866,11 +866,21 @@ pub async fn delete_connection(
 pub struct WorkerView {
     pub worker_id: String,
     pub harnesses: Vec<String>,
+    /// Worker build version; absent on legacy workers.
+    pub version: Option<String>,
+    /// Broker connector kinds the worker advertised.
+    pub connectors: Vec<String>,
     pub target: String,
     pub hostname: Option<String>,
     pub started_at: chrono::DateTime<chrono::Utc>,
     pub last_heartbeat_at: chrono::DateTime<chrono::Utc>,
     pub live: bool,
+    /// Present when the heartbeat belongs to a worker token.
+    pub token_id: Option<Uuid>,
+    pub token_name: Option<String>,
+    pub profile_id: Option<Uuid>,
+    pub token_expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub token_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
@@ -997,11 +1007,14 @@ async fn probe_connection(
                     Err(list_error) => {
                         // Many least-privilege credentials can list objects in one bucket
                         // but not enumerate every bucket.
-                        let bucket = client
-                            .config()
-                            .default_bucket
-                            .clone()
-                            .or_else(|| client.config().allowed_buckets.first().cloned());
+                        let bucket = client.config().default_bucket.clone().or_else(|| {
+                            client
+                                .config()
+                                .allowed_buckets
+                                .iter()
+                                .find(|bucket| bucket.as_str() != "*")
+                                .cloned()
+                        });
                         if let Some(bucket) = bucket {
                             client
                                 .list_objects(Some(&bucket), None, None)
@@ -1149,10 +1162,17 @@ pub async fn list_workers(
             live: (now - worker.last_heartbeat_at).num_seconds() < 60,
             worker_id: worker.worker_id,
             harnesses: worker.harnesses,
+            version: worker.version,
+            connectors: worker.connectors,
             target: worker.target,
             hostname: worker.hostname,
             started_at: worker.started_at,
             last_heartbeat_at: worker.last_heartbeat_at,
+            token_id: worker.token_id,
+            token_name: worker.token_name,
+            profile_id: worker.profile_id,
+            token_expires_at: worker.token_expires_at,
+            token_revoked_at: worker.token_revoked_at,
         })
         .collect();
     Ok(Json(Page::from_vec(items, &query, 100)?))

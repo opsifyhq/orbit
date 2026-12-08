@@ -265,6 +265,8 @@ pub struct ExecutionRecord {
     pub requested_by: Option<Uuid>,
     pub worker_id: Option<String>,
     #[sqlx(default)]
+    pub worker_version: Option<String>,
+    #[sqlx(default)]
     pub last_execution_heartbeat_at: Option<DateTime<Utc>>,
     #[sqlx(default)]
     pub execution_lease_until: Option<DateTime<Utc>>,
@@ -371,6 +373,9 @@ pub struct DashboardSummary {
     pub enabled_triggers: i64,
     pub recent_executions: Vec<ExecutionRecord>,
     pub pending_approvals: i64,
+    /// Pending change proposals on agents and skills the caller can see (#86).
+    #[serde(default)]
+    pub pending_changes: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
@@ -448,6 +453,10 @@ pub struct TeamRun {
     pub archived_at: Option<DateTime<Utc>>,
     #[sqlx(default)]
     pub advance_claimed_at: Option<DateTime<Utc>>,
+    /// Client-supplied key that made starting this run safe to retry.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
 }
 
 /// One incoming workflow edge that activated a team step. `step` is `null` for an

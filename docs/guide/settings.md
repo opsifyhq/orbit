@@ -70,6 +70,10 @@ This tab appears only with `settings:write`. It has three sections:
   runs, until a harness can be stored on a trigger. The menu offers "No default (require an
   explicit choice)" and the available harnesses, and saves as soon as you choose. It is
   shown only with `settings:write`. The setting is `GET/PUT /api/v1/settings/harness`.
+- **Change review**: whether changes to agent configurations and skills must be proposed
+  and approved ("Nothing (off)", "Changes made with API tokens", "All changes"), and
+  whether a different person must approve. Everyone can read it; owners change it. See
+  [Versions and change review](change-review.md).
 - **License**: tier, customer, expiry and grace period, licensed features, usage against
   limits and warnings. Without a valid license the tab shows "Community edition". See
   [Licensing](licensing.md).

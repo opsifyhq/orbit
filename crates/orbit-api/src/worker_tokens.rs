@@ -2,9 +2,22 @@
 
 use crate::error::ApiError;
 use crate::state::AppState;
+use chrono::{DateTime, Duration, Utc};
 use orbit_security::issue_worker_token;
 use orbit_store::WorkerProfile;
 use uuid::Uuid;
+
+/// Worker tokens expire even when nobody remembers to revoke them. The default is long
+/// enough for a fixed worker deployment; `ORBIT_WORKER_TOKEN_TTL_DAYS` narrows or widens
+/// it within a bounded range.
+pub(crate) fn worker_token_expiry() -> DateTime<Utc> {
+    let days = std::env::var("ORBIT_WORKER_TOKEN_TTL_DAYS")
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(90)
+        .clamp(1, 3650);
+    Utc::now() + Duration::days(days)
+}
 
 #[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -31,13 +44,14 @@ pub(crate) async fn issue_profile_token(
     let issued = issue_worker_token();
     let record = state
         .store
-        .create_worker_token(
+        .create_worker_token_with_expiry(
             org_id,
             Some(profile.id),
             &format!("profile:{}", profile.name),
             &issued.prefix,
             &issued.hash,
             std::slice::from_ref(&profile.harness_kind),
+            Some(worker_token_expiry()),
         )
         .await?;
     Ok(IssuedWorkerToken {

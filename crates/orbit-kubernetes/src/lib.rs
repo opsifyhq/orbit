@@ -1,5 +1,6 @@
-//! Kubernetes connector for the tool broker: reads namespaces, pods, logs, deployments and
-//! events, and (when granted) restarts a deployment or deletes a pod.
+//! Kubernetes connector for the tool broker: reads namespaces, pods, logs, deployments,
+//! statefulsets, configmaps, RBAC objects, secrets and events, and (when granted) restarts
+//! a deployment or deletes a pod.
 //!
 //! Supports a ServiceAccount token or a static kubeconfig (token/client cert only). Auth
 //! plugins (`exec`) and insecure TLS are rejected; credentials never leave the worker.
@@ -346,6 +347,11 @@ impl KubernetesClientConfig {
             "pods.list" | "pods.get" | "pods.delete" => "pods",
             "pods.logs" => "pods/log",
             "deployments.list" | "deployments.get" | "deployments.restart" => "deployments",
+            "statefulsets.list" | "statefulsets.get" => "statefulsets",
+            "configmaps.list" | "configmaps.get" => "configmaps",
+            "roles.list" | "roles.get" => "roles",
+            "rolebindings.list" | "rolebindings.get" => "rolebindings",
+            "secrets.list" | "secrets.get" => "secrets",
             "events.list" => "events",
             other => return Err(format!("unsupported Kubernetes capability '{other}'")),
         };
@@ -449,6 +455,91 @@ impl KubernetesClientConfig {
                 )
                 .await?
             }
+            "statefulsets.list" => {
+                let namespace = self.namespace(args)?;
+                self.get(
+                    &format!("/apis/apps/v1/namespaces/{namespace}/statefulsets"),
+                    &[],
+                )
+                .await?
+            }
+            "statefulsets.get" => {
+                let namespace = self.namespace(args)?;
+                let name = required_name(args)?;
+                self.get(
+                    &format!("/apis/apps/v1/namespaces/{namespace}/statefulsets/{name}"),
+                    &[],
+                )
+                .await?
+            }
+            "configmaps.list" => {
+                let namespace = self.namespace(args)?;
+                self.get(&format!("/api/v1/namespaces/{namespace}/configmaps"), &[])
+                    .await?
+            }
+            "configmaps.get" => {
+                let namespace = self.namespace(args)?;
+                let name = required_name(args)?;
+                self.get(
+                    &format!("/api/v1/namespaces/{namespace}/configmaps/{name}"),
+                    &[],
+                )
+                .await?
+            }
+            "roles.list" => {
+                let namespace = self.namespace(args)?;
+                self.get(
+                    &format!("/apis/rbac.authorization.k8s.io/v1/namespaces/{namespace}/roles"),
+                    &[],
+                )
+                .await?
+            }
+            "roles.get" => {
+                let namespace = self.namespace(args)?;
+                let name = required_name(args)?;
+                self.get(
+                    &format!(
+                        "/apis/rbac.authorization.k8s.io/v1/namespaces/{namespace}/roles/{name}"
+                    ),
+                    &[],
+                )
+                .await?
+            }
+            "rolebindings.list" => {
+                let namespace = self.namespace(args)?;
+                self.get(
+                    &format!(
+                        "/apis/rbac.authorization.k8s.io/v1/namespaces/{namespace}/rolebindings"
+                    ),
+                    &[],
+                )
+                .await?
+            }
+            "rolebindings.get" => {
+                let namespace = self.namespace(args)?;
+                let name = required_name(args)?;
+                self.get(
+                    &format!(
+                        "/apis/rbac.authorization.k8s.io/v1/namespaces/{namespace}/rolebindings/{name}"
+                    ),
+                    &[],
+                )
+                .await?
+            }
+            "secrets.list" => {
+                let namespace = self.namespace(args)?;
+                self.get(&format!("/api/v1/namespaces/{namespace}/secrets"), &[])
+                    .await?
+            }
+            "secrets.get" => {
+                let namespace = self.namespace(args)?;
+                let name = required_name(args)?;
+                self.get(
+                    &format!("/api/v1/namespaces/{namespace}/secrets/{name}"),
+                    &[],
+                )
+                .await?
+            }
             "pods.delete" => {
                 let namespace = self.namespace(args)?;
                 let name = required_name(args)?;
@@ -514,6 +605,10 @@ impl KubernetesClientConfig {
             "deployments.get" | "deployments.restart" | "deployments.list" => {
                 redact_response(&mut data, "/spec/template/spec")
             }
+            "statefulsets.get" | "statefulsets.list" => {
+                redact_response(&mut data, "/spec/template/spec")
+            }
+            "secrets.list" => redact_secret_list(&mut data),
             _ => {}
         }
         Ok(data)
@@ -536,6 +631,25 @@ fn redact_items(list: &mut Value, pod_spec: &str) {
         for item in items {
             redact_object(item, pod_spec);
         }
+    }
+}
+
+/// A Secret list may not carry the secret payload. `secrets.get` is the explicit,
+/// separately granted capability that reads one Secret.
+fn redact_secret_list(data: &mut Value) {
+    let redact = |secret: &mut Value| {
+        redact_object(secret, "/spec");
+        if let Some(object) = secret.as_object_mut() {
+            object.remove("data");
+            object.remove("stringData");
+        }
+    };
+    if let Some(items) = data.get_mut("items").and_then(Value::as_array_mut) {
+        for item in items {
+            redact(item);
+        }
+    } else {
+        redact(data);
     }
 }
 
@@ -906,7 +1020,18 @@ users:
             .namespace(&json!({ "namespace": "kube-system" }))
             .is_err());
         assert!(open.allowed_namespaces().is_empty());
-        for resource in ["namespaces", "pods", "pods/log", "deployments", "events"] {
+        for resource in [
+            "namespaces",
+            "pods",
+            "pods/log",
+            "deployments",
+            "statefulsets",
+            "configmaps",
+            "roles",
+            "rolebindings",
+            "secrets",
+            "events",
+        ] {
             assert!(!open.resource_allowed(resource), "{resource}");
         }
 
@@ -1193,6 +1318,124 @@ users:
             .await
             .unwrap();
         assert!(!result.to_string().contains("hunter2"), "{result}");
+    }
+
+    #[tokio::test]
+    async fn new_resources_use_their_api_paths_and_secret_lists_hide_data() {
+        let (server, client) = MockApiServer::start(
+            |line| {
+                if line.starts_with("GET /api/v1/namespaces/payments/secrets ") {
+                    (
+                        200,
+                        json!({
+                            "kind": "SecretList",
+                            "items": [{
+                                "metadata": {
+                                    "name": "app",
+                                    "annotations": {
+                                        "kubectl.kubernetes.io/last-applied-configuration": "{\"data\":\"aHVudGVyMg==\"}"
+                                    }
+                                },
+                                "data": { "password": "aHVudGVyMg==" }
+                            }]
+                        }),
+                    )
+                } else if line.starts_with("GET /api/v1/namespaces/payments/secrets/app ") {
+                    (
+                        200,
+                        json!({
+                            "kind": "Secret",
+                            "metadata": { "name": "app" },
+                            "data": { "password": "aHVudGVyMg==" }
+                        }),
+                    )
+                } else {
+                    (200, json!({ "kind": "List", "items": [] }))
+                }
+            },
+            json!({
+                "namespaces": ["payments"],
+                "allowedResources": [
+                    "statefulsets", "configmaps", "roles", "rolebindings", "secrets"
+                ]
+            }),
+        )
+        .await;
+
+        for (capability, expected) in [
+            (
+                "statefulsets.list",
+                "GET /apis/apps/v1/namespaces/payments/statefulsets HTTP/1.1",
+            ),
+            (
+                "statefulsets.get",
+                "GET /apis/apps/v1/namespaces/payments/statefulsets/web HTTP/1.1",
+            ),
+            (
+                "configmaps.list",
+                "GET /api/v1/namespaces/payments/configmaps HTTP/1.1",
+            ),
+            (
+                "configmaps.get",
+                "GET /api/v1/namespaces/payments/configmaps/web HTTP/1.1",
+            ),
+            (
+                "roles.list",
+                "GET /apis/rbac.authorization.k8s.io/v1/namespaces/payments/roles HTTP/1.1",
+            ),
+            (
+                "roles.get",
+                "GET /apis/rbac.authorization.k8s.io/v1/namespaces/payments/roles/web HTTP/1.1",
+            ),
+            (
+                "rolebindings.list",
+                "GET /apis/rbac.authorization.k8s.io/v1/namespaces/payments/rolebindings HTTP/1.1",
+            ),
+            (
+                "rolebindings.get",
+                "GET /apis/rbac.authorization.k8s.io/v1/namespaces/payments/rolebindings/web HTTP/1.1",
+            ),
+        ] {
+            let args = if capability.ends_with(".get") {
+                json!({ "namespace": "payments", "name": "web" })
+            } else {
+                json!({ "namespace": "payments" })
+            };
+            client.invoke(capability, &args).await.unwrap();
+            assert_eq!(
+                server.requests().last().unwrap().0,
+                expected,
+                "{capability}"
+            );
+        }
+
+        let listed = client
+            .invoke("secrets.list", &json!({ "namespace": "payments" }))
+            .await
+            .unwrap();
+        assert_eq!(
+            server.requests().last().unwrap().0,
+            "GET /api/v1/namespaces/payments/secrets HTTP/1.1"
+        );
+        assert!(!listed.to_string().contains("aHVudGVyMg=="), "{listed}");
+        assert_eq!(
+            listed["items"][0]["metadata"]["annotations"]
+                ["kubectl.kubernetes.io/last-applied-configuration"],
+            REDACTED
+        );
+
+        let one = client
+            .invoke(
+                "secrets.get",
+                &json!({ "namespace": "payments", "name": "app" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            server.requests().last().unwrap().0,
+            "GET /api/v1/namespaces/payments/secrets/app HTTP/1.1"
+        );
+        assert_eq!(one["data"]["password"], "aHVudGVyMg==");
     }
 
     #[tokio::test]

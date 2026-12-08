@@ -66,6 +66,19 @@ export function relativeTime(value?: string | null): string {
   return "just now";
 }
 
+/** A configured timeout as whole minutes where possible, otherwise minutes and seconds. */
+export function formatTimeout(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "—";
+  if (seconds % 60 === 0) return `${seconds / 60} min`;
+  if (seconds < 60) return `${seconds} s`;
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+/** Whole or two-decimal minutes for the Agent Studio number input. */
+export function timeoutMinutes(seconds: number): number {
+  return Math.round((seconds / 60) * 100) / 100;
+}
+
 export function formatDuration(start?: string | null, end?: string | null): string {
   if (!start) return "—";
   const startMs = new Date(start).getTime();

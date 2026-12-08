@@ -38,6 +38,7 @@ import { errorMessage } from "@orbit/api-client";
 import {
   formatDateTime,
   formatDuration,
+  formatTimeout,
   formatTokens,
   isTerminalStatus,
   relativeTime,
@@ -100,8 +101,13 @@ function ExecutionDetail() {
   // The stream continues where the fetched page ends instead of replaying all of it.
   // If that fetch fails the stream still starts, from the beginning.
   const fetchedThrough = eventsQuery.data?.items.at(-1)?.seq ?? 0;
+  const terminalFromRest = executionQuery.data
+    ? isTerminalStatus(executionQuery.data.status)
+    : false;
   const live = useExecutionStream(executionId, {
-    enabled: !eventsQuery.isLoading,
+    // A finished run needs no live connection. This also prevents a reconnect loop when
+    // the event history request fails and the stream has no cursor to resume from.
+    enabled: !eventsQuery.isLoading && !terminalFromRest,
     afterSeq: fetchedThrough,
   });
   const workers = useWorkers();
@@ -410,7 +416,7 @@ function ExecutionDetail() {
         >
           {execution.status === "timed_out" ? (
             <p>
-              It ran past the agent&apos;s {execution.timeoutSeconds} s limit
+              It ran past the agent&apos;s {formatTimeout(execution.timeoutSeconds)} limit
               {waitedForApproval
                 ? ". Time spent waiting for an approval is not counted. Raise the timeout in Agent Studio or give it a smaller task."
                 : ". Raise the timeout in Agent Studio or give it a smaller task."}
@@ -501,8 +507,13 @@ function ExecutionDetail() {
                   { label: "Created", value: formatDateTime(execution.createdAt) },
                   { label: "Started", value: formatDateTime(execution.startedAt) },
                   { label: "Finished", value: formatDateTime(execution.finishedAt) },
-                  { label: "Timeout", value: `${execution.timeoutSeconds} s` },
+                  { label: "Timeout", value: formatTimeout(execution.timeoutSeconds) },
                   execution.workerId && { label: "Worker", value: execution.workerId, mono: true },
+                  execution.workerVersion && {
+                    label: "Worker version",
+                    value: execution.workerVersion,
+                    mono: true,
+                  },
                   execution.workerBootId && {
                     label: "Worker boot",
                     value: execution.workerBootId,

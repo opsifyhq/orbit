@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use anyhow::{bail, Context};
 use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey};
-use rand_core::OsRng;
+use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -46,7 +46,9 @@ fn arg(args: &[String], name: &str) -> Option<String> {
 fn keygen(args: &[String]) -> anyhow::Result<()> {
     let out = arg(args, "--out").context("--out is required")?;
     let kid = arg(args, "--kid").unwrap_or_else(|| "orbit-2026-01".into());
-    let signing = SigningKey::generate(&mut OsRng);
+    let mut seed = [0u8; 32];
+    OsRng.fill_bytes(&mut seed);
+    let signing = SigningKey::from_bytes(&seed);
     let key = KeyFile {
         kid,
         private_key: encode(&signing.to_bytes()),

@@ -33,3 +33,16 @@ test("an explicit override survives an edit", () => {
   const override = ["pods", "pods/log", "configmaps"];
   assert.deepEqual(allowedKubernetesResources(override, ["pods.list", "events.list"], ["pods.list"]), override);
 });
+
+test("new Kubernetes resources derive their allowlist entries", () => {
+  assert.deepEqual(
+    kubernetesResources([
+      "statefulsets.list",
+      "configmaps.get",
+      "roles.list",
+      "rolebindings.get",
+      "secrets.get",
+    ]),
+    ["configmaps", "rolebindings", "roles", "secrets", "statefulsets"],
+  );
+});

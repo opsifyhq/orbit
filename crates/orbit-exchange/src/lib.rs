@@ -1,8 +1,8 @@
 //! On-prem Exchange EWS read client for ORBIT connectors.
 //!
 //! Supports the common on-prem credential shape: EWS URL plus domain, username and
-//! password over HTTPS. Basic authentication is implemented first; NTLM/Kerberos need a
-//! dedicated handshake and are reported as unsupported rather than attempted insecurely.
+//! password over HTTPS. Basic, NTLM and explicit ExchangeImpersonation are supported;
+//! Kerberos/SPNEGO is not implemented.
 
 use base64::Engine;
 use quick_xml::events::Event;
@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 const TYPES_NS: &str = "http://schemas.microsoft.com/exchange/services/2006/types";
+const MESSAGES_NS: &str = "http://schemas.microsoft.com/exchange/services/2006/messages";
 const SOAP_NS: &str = "http://schemas.xmlsoap.org/soap/envelope/";
 
 #[derive(Debug, Clone, Deserialize)]
@@ -27,6 +28,29 @@ pub struct Config {
     /// Exact addresses, `*@domain` and `*` (explicitly any recipient). Empty denies sends.
     #[serde(default)]
     pub allowed_recipients: Vec<String>,
+    /// `basic` (default) or `ntlm` for Exchange servers that reject Basic auth.
+    #[serde(default)]
+    pub auth_mode: AuthMode,
+    /// `delegate` (default), `impersonation` or `own`.
+    #[serde(default)]
+    pub access_type: AccessType,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthMode {
+    #[default]
+    Basic,
+    Ntlm,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AccessType {
+    #[default]
+    Delegate,
+    Impersonation,
+    Own,
 }
 
 fn default_max_results() -> usize {
@@ -61,6 +85,9 @@ pub enum ExchangeError {
 pub struct ExchangeClient {
     config: Config,
     base64_auth: String,
+    ntlm_user: String,
+    ntlm_domain: String,
+    ntlm_password: String,
     http: reqwest::Client,
 }
 
@@ -95,24 +122,35 @@ impl ExchangeClient {
         if credentials.username.trim().is_empty() || credentials.password.is_empty() {
             return Err("Exchange username and password must not be empty".into());
         }
-        let user = match credentials
+        let (ntlm_domain, ntlm_user) = match credentials
             .domain
             .as_deref()
             .map(str::trim)
-            .filter(|d| !d.is_empty())
+            .filter(|domain| !domain.is_empty())
         {
-            Some(domain)
-                if !credentials.username.contains('\\') && !credentials.username.contains('@') =>
-            {
-                format!("{domain}\\{}", credentials.username)
-            }
-            _ => credentials.username,
+            Some(domain) => (domain.to_string(), credentials.username.clone()),
+            None => credentials
+                .username
+                .split_once('\\')
+                .map(|(domain, user)| (domain.to_string(), user.to_string()))
+                .unwrap_or_else(|| (String::new(), credentials.username.clone())),
+        };
+        let basic_user = if ntlm_domain.is_empty()
+            || ntlm_user.contains('@')
+            || credentials.username.contains('\\')
+        {
+            credentials.username.clone()
+        } else {
+            format!("{ntlm_domain}\\{ntlm_user}")
         };
         let base64_auth = base64::engine::general_purpose::STANDARD
-            .encode(format!("{user}:{}", credentials.password));
+            .encode(format!("{basic_user}:{}", credentials.password));
         Ok(Self {
             config,
             base64_auth,
+            ntlm_user,
+            ntlm_domain,
+            ntlm_password: credentials.password,
             http: orbit_security::guarded_client_with_policy(
                 std::time::Duration::from_secs(30),
                 policy,
@@ -161,15 +199,8 @@ impl ExchangeClient {
     }
 
     pub async fn test(&self) -> Result<(), ExchangeError> {
-        self.call(&find_item_body(
-            "inbox",
-            None,
-            1,
-            &self.config.mailbox,
-            false,
-            None,
-        ))
-        .await?;
+        self.call(&find_item_body("inbox", None, 1, false, None))
+            .await?;
         Ok(())
     }
 
@@ -181,7 +212,9 @@ impl ExchangeClient {
             "mail.send" => self.send(args).await.map_err(|e| e.to_string()),
             "mail.reply" => self.reply(args).await.map_err(|e| e.to_string()),
             "mail.forward" => self.forward(args).await.map_err(|e| e.to_string()),
-            "mail.markRead" => self.mark_read(args).await.map_err(|e| e.to_string()),
+            "mail.mark_read" | "mail.markRead" => {
+                self.mark_read(args).await.map_err(|e| e.to_string())
+            }
             "mail.move" => self.move_item(args).await.map_err(|e| e.to_string()),
             other => Err(format!("unsupported Exchange capability '{other}'")),
         }
@@ -220,11 +253,7 @@ impl ExchangeClient {
                 &attachments,
             ))
             .await?;
-        let id = parse_sent_item_id(&xml).ok_or_else(|| {
-            let detail =
-                parse_ews_error(&xml).unwrap_or_else(|| "EWS did not confirm the send".into());
-            ExchangeError::Ews(detail)
-        })?;
+        let id = parse_create_item_result(&xml).map_err(ExchangeError::Ews)?;
         Ok(json!({
             "id": id,
             "to": to,
@@ -386,7 +415,6 @@ impl ExchangeClient {
                 &folder,
                 query,
                 limit,
-                &self.config.mailbox,
                 unread_only,
                 received_after,
             ))
@@ -426,22 +454,32 @@ impl ExchangeClient {
         )
         .await
         .map_err(|error| ExchangeError::Config(format!("EWS URL refused: {error}")))?;
-        let envelope = format!(
-            r#"<?xml version="1.0" encoding="utf-8"?>
-<s:Envelope xmlns:s="{SOAP_NS}"><s:Header><t:RequestServerVersion xmlns:t="{TYPES_NS}" Version="Exchange2013"/></s:Header><s:Body>{body}</s:Body></s:Envelope>"#
-        );
-        let response = self
+        let impersonation = match self.config.access_type {
+            AccessType::Impersonation => format!(
+                r#"<t:ExchangeImpersonation><t:ConnectingSID><t:PrimarySmtpAddress>{}</t:PrimarySmtpAddress></t:ConnectingSID></t:ExchangeImpersonation>"#,
+                xml_escape(&self.config.mailbox)
+            ),
+            AccessType::Delegate | AccessType::Own => String::new(),
+        };
+        let envelope = soap_envelope(body, &impersonation);
+        if self.config.auth_mode == AuthMode::Ntlm {
+            return self.call_ntlm(&envelope).await;
+        }
+        let mut request = self
             .http
             .post(&self.config.ews_url)
             .header("Authorization", format!("Basic {}", self.base64_auth))
+            // Delegate access is routed by the target mailbox; Exchange uses this header
+            // for affinity. It is harmless for an own mailbox.
+            .header("X-AnchorMailbox", &self.config.mailbox)
             .header("Content-Type", "text/xml; charset=utf-8")
-            .header("Accept", "text/xml")
-            .body(envelope)
-            .send()
-            .await
-            .map_err(|error| {
-                ExchangeError::Transport(orbit_security::describe_request_error(&error))
-            })?;
+            .header("Accept", "text/xml");
+        if let Some(action) = soap_action(&envelope) {
+            request = request.header("SOAPAction", format!("\"{action}\""));
+        }
+        let response = request.body(envelope).send().await.map_err(|error| {
+            ExchangeError::Transport(orbit_security::describe_request_error(&error))
+        })?;
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
@@ -457,6 +495,140 @@ impl ExchangeClient {
         }
         Ok(text)
     }
+    async fn call_ntlm(&self, envelope: &str) -> Result<String, ExchangeError> {
+        use std::io::Write;
+        let envelope = envelope.to_string();
+        let url = self.config.ews_url.clone();
+        let user = if self.ntlm_domain.is_empty() {
+            self.ntlm_user.clone()
+        } else {
+            format!("{}\\{}", self.ntlm_domain, self.ntlm_user)
+        };
+        let password = self.ntlm_password.clone();
+        let mailbox = self.config.mailbox.clone();
+        let ca = std::env::var("SSL_CERT_FILE")
+            .or_else(|_| std::env::var("REQUESTS_CA_BUNDLE"))
+            .or_else(|_| std::env::var("NODE_EXTRA_CA_CERTS"))
+            .ok()
+            .filter(|path| !path.trim().is_empty());
+        tokio::task::spawn_blocking(move || {
+            let mut file = tempfile::NamedTempFile::new().map_err(|error| {
+                ExchangeError::Transport(format!("could not create curl config: {error}"))
+            })?;
+            let mut config = String::new();
+            config.push_str(&format!("url = \"{}\"\n", curl_escape(&url)));
+            config.push_str("request = \"POST\"\nhttp1.1\nntlm\n");
+            config.push_str(&format!(
+                "user = \"{}\"\n",
+                curl_escape(&format!("{user}:{password}"))
+            ));
+            config.push_str("header = \"Content-Type: text/xml; charset=utf-8\"\n");
+            config.push_str("header = \"Accept: text/xml\"\n");
+            config.push_str(&format!(
+                "header = \"X-AnchorMailbox: {}\"\n",
+                curl_escape(&mailbox)
+            ));
+            if let Some(action) = soap_action(&envelope) {
+                config.push_str(&format!("header = \"SOAPAction: \\\"{action}\\\"\"\n"));
+            }
+            config.push_str("data-binary = \"@-\"\n");
+            if let Some(ca) = ca.as_deref() {
+                config.push_str(&format!("cacert = \"{}\"\n", curl_escape(ca)));
+            }
+            file.write_all(config.as_bytes()).map_err(|error| {
+                ExchangeError::Transport(format!("could not write curl config: {error}"))
+            })?;
+            let mut child = std::process::Command::new(
+                std::env::var("ORBIT_CURL_BIN").unwrap_or_else(|_| "curl".into()),
+            )
+            .arg("--config")
+            .arg(file.path())
+            .arg("--silent")
+            .arg("--show-error")
+            .arg("--connect-timeout")
+            .arg("10")
+            .arg("--max-time")
+            .arg("30")
+            .arg("--write-out")
+            .arg("\n%{http_code}")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|error| ExchangeError::Transport(format!("could not start curl: {error}")))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(envelope.as_bytes()).map_err(|error| {
+                    ExchangeError::Transport(format!("could not write EWS request: {error}"))
+                })?;
+            }
+            let output = child.wait_with_output().map_err(|error| {
+                ExchangeError::Transport(format!("could not run curl: {error}"))
+            })?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let (body, status) = stdout.rsplit_once('\n').unwrap_or((stdout.as_ref(), ""));
+            let status = status.trim().parse::<u16>().unwrap_or(0);
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(ExchangeError::Transport(format!(
+                    "curl failed ({}): {}",
+                    output.status.code().unwrap_or(-1),
+                    stderr.trim()
+                )));
+            }
+            match status {
+                200..=299 => Ok(body.to_string()),
+                401 | 403 => Err(ExchangeError::Auth(
+                    "EWS NTLM authentication failed; check the domain, username and password"
+                        .into(),
+                )),
+                _ => Err(ExchangeError::Transport(format!(
+                    "EWS returned HTTP {status}"
+                ))),
+            }
+        })
+        .await
+        .map_err(|error| ExchangeError::Transport(format!("NTLM task failed: {error}")))?
+    }
+}
+
+fn soap_envelope(body: &str, impersonation: &str) -> String {
+    // Both `t` and `m` must be in scope for the Body. Declaring `t` only on
+    // RequestServerVersion leaves every Body prefix unbound, which Exchange rejects
+    // with HTTP 400 before it processes the SOAP operation.
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="{SOAP_NS}" xmlns:t="{TYPES_NS}" xmlns:m="{MESSAGES_NS}"><s:Header>{impersonation}<t:RequestServerVersion Version="Exchange2013"/></s:Header><s:Body>{body}</s:Body></s:Envelope>"#
+    )
+}
+
+fn soap_action(xml: &str) -> Option<&'static str> {
+    let rest = xml.split_once("<m:")?.1;
+    let end = rest
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(rest.len());
+    match &rest[..end] {
+        "FindItem" => Some("http://schemas.microsoft.com/exchange/services/2006/messages/FindItem"),
+        "GetItem" => Some("http://schemas.microsoft.com/exchange/services/2006/messages/GetItem"),
+        "GetAttachment" => {
+            Some("http://schemas.microsoft.com/exchange/services/2006/messages/GetAttachment")
+        }
+        "CreateItem" => {
+            Some("http://schemas.microsoft.com/exchange/services/2006/messages/CreateItem")
+        }
+        "UpdateItem" => {
+            Some("http://schemas.microsoft.com/exchange/services/2006/messages/UpdateItem")
+        }
+        "MoveItem" => Some("http://schemas.microsoft.com/exchange/services/2006/messages/MoveItem"),
+        _ => None,
+    }
+}
+
+fn curl_escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
 }
 
 fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str, ExchangeError> {
@@ -620,37 +792,60 @@ fn move_item_body(item_id: &str, folder: &str) -> String {
     )
 }
 
-fn parse_sent_item_id(xml: &str) -> Option<String> {
+/// The ResponseClass on the `CreateItemResponseMessage`. Exchange does not always
+/// include an item id after `SendAndSaveCopy`; a successful ResponseClass is the
+/// authoritative confirmation.
+fn parse_response_class(xml: &str) -> Option<String> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
-    let mut in_message = false;
     loop {
         match reader.read_event() {
-            Ok(Event::Start(event)) => {
-                let name = local(&event);
-                if name == "Message" {
-                    in_message = true;
-                } else if in_message && name == "ItemId" {
-                    if let Some(id) = attribute(&event, "Id") {
-                        return Some(id);
-                    }
-                }
-            }
-            Ok(Event::Empty(event)) => {
-                if in_message && local(&event) == "ItemId" {
-                    if let Some(id) = attribute(&event, "Id") {
-                        return Some(id);
-                    }
-                }
-            }
-            Ok(Event::End(event)) => {
-                if local_end(&event) == "Message" {
-                    in_message = false;
+            Ok(Event::Start(event)) | Ok(Event::Empty(event)) => {
+                if local(&event) == "CreateItemResponseMessage" {
+                    return attribute(&event, "ResponseClass");
                 }
             }
             Ok(Event::Eof) => return None,
             _ => {}
         }
+    }
+}
+
+/// The first ItemId anywhere in the response. Some Exchange versions put it directly
+/// under `Items`; others wrap it in `Message`.
+fn parse_item_id(xml: &str) -> Option<String> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(event)) | Ok(Event::Empty(event)) => {
+                if local(&event) == "ItemId" {
+                    if let Some(id) = attribute(&event, "Id") {
+                        return Some(id);
+                    }
+                }
+            }
+            Ok(Event::Eof) => return None,
+            _ => {}
+        }
+    }
+}
+
+fn parse_create_item_result(xml: &str) -> Result<Option<String>, String> {
+    let id = parse_item_id(xml);
+    match parse_response_class(xml).as_deref() {
+        // Warning still means Exchange accepted the item; the message may name a
+        // recipient problem, but the send itself is not a failure.
+        Some("Success" | "Warning") => Ok(id),
+        Some("Error") => {
+            Err(parse_ews_error(xml).unwrap_or_else(|| "EWS rejected the send".into()))
+        }
+        Some(other) => Err(format!("EWS returned ResponseClass={other}")),
+        // Older/mediated responses may omit ResponseClass. An item id still proves
+        // acceptance; anything else is not confirmation.
+        None => id
+            .map(Some)
+            .ok_or_else(|| "EWS did not confirm the send".into()),
     }
 }
 
@@ -680,16 +875,12 @@ fn find_item_body(
     folder: &str,
     query: Option<&str>,
     limit: usize,
-    mailbox: &str,
     unread_only: bool,
     received_after: Option<&str>,
 ) -> String {
     let folder_id = match folder {
         "inbox" | "sentitems" | "drafts" | "deleteditems" | "archive" | "outbox" => {
-            format!(
-                r#"<t:DistinguishedFolderId Id="{folder}"><t:Mailbox><t:EmailAddress>{}</t:EmailAddress></t:Mailbox></t:DistinguishedFolderId>"#,
-                xml_escape(mailbox)
-            )
+            format!(r#"<t:DistinguishedFolderId Id="{folder}"/>"#)
         }
         _ => format!(r#"<t:FolderId Id="{folder}"/>"#),
     };
@@ -986,7 +1177,7 @@ pub fn capability_input_schema(capability: &str) -> Value {
             "properties": { "attachmentId": { "type": "string" } },
             "required": ["attachmentId"]
         }),
-        "mail.markRead" => json!({
+        "mail.mark_read" => json!({
             "type": "object",
             "properties": {
                 "itemId": { "type": "string" },
@@ -1095,15 +1286,28 @@ mod tests {
     }
 
     #[test]
-    fn unread_and_received_after_become_combined_restrictions() {
-        let xml = find_item_body(
-            "inbox",
-            None,
-            10,
-            "box@example.test",
-            true,
-            Some("2026-01-01T00:00:00Z"),
+    fn soap_envelope_declares_types_and_messages_namespaces() {
+        let envelope = soap_envelope("<m:FindItem/>", "");
+        assert!(envelope
+            .contains("xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\""));
+        assert!(envelope
+            .contains("xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\""));
+    }
+
+    #[test]
+    fn find_item_uses_anchor_not_a_mailbox_element() {
+        let xml = find_item_body("inbox", None, 10, true, None);
+        assert!(xml.contains(r#"<t:DistinguishedFolderId Id="inbox"/>"#));
+        assert!(!xml.contains("<t:Mailbox>"));
+        assert_eq!(
+            soap_action(&format!("<m:FindItem>{xml}</m:FindItem>")),
+            Some("http://schemas.microsoft.com/exchange/services/2006/messages/FindItem")
         );
+    }
+
+    #[test]
+    fn unread_and_received_after_become_combined_restrictions() {
+        let xml = find_item_body("inbox", None, 10, true, Some("2026-01-01T00:00:00Z"));
         assert!(xml.contains("<t:And>"));
         assert!(xml.contains("message:IsRead"));
         assert!(xml.contains("item:DateTimeReceived"));
@@ -1141,13 +1345,56 @@ mod tests {
     #[test]
     fn parses_sent_item_id_and_ews_error() {
         let sent = r#"<s:Envelope xmlns:s="x" xmlns:t="t" xmlns:m="m"><s:Body><m:CreateItemResponse><m:ResponseMessages><m:CreateItemResponseMessage ResponseClass="Success"><m:Items><t:Message><t:ItemId Id="SENT"/></t:Message></m:Items></m:CreateItemResponseMessage></m:ResponseMessages></m:CreateItemResponse></s:Body></s:Envelope>"#;
-        assert_eq!(parse_sent_item_id(sent).as_deref(), Some("SENT"));
+        assert_eq!(parse_create_item_result(sent), Ok(Some("SENT".into())));
+        let direct = r#"<s:Envelope xmlns:s="x" xmlns:t="t" xmlns:m="m"><s:Body><m:CreateItemResponse><m:ResponseMessages><m:CreateItemResponseMessage ResponseClass="Success"><m:Items><t:ItemId Id="SENT"/></m:Items></m:CreateItemResponseMessage></m:ResponseMessages></m:CreateItemResponse></s:Body></s:Envelope>"#;
+        assert_eq!(parse_create_item_result(direct), Ok(Some("SENT".into())));
+        let no_id = r#"<s:Envelope xmlns:s="x" xmlns:t="t" xmlns:m="m"><s:Body><m:CreateItemResponse><m:ResponseMessages><m:CreateItemResponseMessage ResponseClass="Success"/></m:ResponseMessages></m:CreateItemResponse></s:Body></s:Envelope>"#;
+        assert_eq!(parse_create_item_result(no_id), Ok(None));
         let error = r#"<s:Envelope xmlns:s="x" xmlns:t="t" xmlns:m="m"><s:Body><m:CreateItemResponse><m:ResponseMessages><m:CreateItemResponseMessage ResponseClass="Error"><m:MessageText>Recipient rejected</m:MessageText></m:CreateItemResponseMessage></m:ResponseMessages></m:CreateItemResponse></s:Body></s:Envelope>"#;
         assert_eq!(
             parse_ews_error(error).as_deref(),
             Some("Recipient rejected")
         );
-        assert!(parse_sent_item_id(error).is_none());
+        assert_eq!(
+            parse_create_item_result(error),
+            Err("Recipient rejected".into())
+        );
+    }
+
+    #[test]
+    fn parses_access_type_and_impersonation_header() {
+        let client = ExchangeClient::from_connection(
+            &json!({
+                "ewsUrl": "https://exchange/EWS/Exchange.asmx",
+                "mailbox": "target@example.test",
+                "authMode": "ntlm",
+                "accessType": "impersonation"
+            }),
+            Some(r#"{"domain":"EXAMPLE","username":"svc","password":"p"}"#.into()),
+        )
+        .unwrap();
+        assert_eq!(client.config.access_type, AccessType::Impersonation);
+        let header = format!(
+            r#"<t:ExchangeImpersonation><t:ConnectingSID><t:PrimarySmtpAddress>{}</t:PrimarySmtpAddress></t:ConnectingSID></t:ExchangeImpersonation>"#,
+            xml_escape(&client.config.mailbox)
+        );
+        assert!(header.contains("target@example.test"));
+    }
+
+    #[test]
+    fn parses_ntlm_auth_mode_and_domain_username() {
+        let client = ExchangeClient::from_connection(
+            &json!({
+                "ewsUrl": "https://exchange/EWS/Exchange.asmx",
+                "mailbox": "a@b",
+                "authMode": "ntlm"
+            }),
+            Some(r#"{"domain":"EXAMPLE","username":"svc","password":"p"}"#.into()),
+        )
+        .unwrap();
+        assert_eq!(client.config.auth_mode, AuthMode::Ntlm);
+        assert_eq!(client.ntlm_domain, "EXAMPLE");
+        assert_eq!(client.ntlm_user, "svc");
     }
 
     #[test]

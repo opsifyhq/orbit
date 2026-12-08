@@ -121,6 +121,8 @@ pub async fn claim_and_dispatch(
                 harnesses: &state.harnesses,
                 target: &state.target,
                 agent_ids: &state.profile_agent_ids,
+                version: Some(env!("CARGO_PKG_VERSION")),
+                connectors: orbit_contracts::BROKER_CONNECTORS,
             })
             .await
         {
@@ -699,10 +701,15 @@ async fn run_execution_inner(
             ExecutionEventKind::Status,
             LogLevel::Info,
             &format!(
-                "policy-enforcing tool broker ready ({} GitHub tools)",
+                "policy-enforcing tool broker ready ({} connector tools)",
                 handle.tool_count
             ),
-            serde_json::json!({ "broker": "github", "tools": handle.tool_count }),
+            serde_json::json!({
+                "broker": "orbit",
+                "tools": handle.tool_count,
+                "connectors": handle.connectors,
+                "toolNames": handle.tool_names,
+            }),
         )
         .await;
     }

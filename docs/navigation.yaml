@@ -46,6 +46,8 @@ sections:
         title: Tool policies
       - path: guide/portable-export-import.md
         title: Export and import
+      - path: guide/change-review.md
+        title: Versions and change review
 
   - id: connect
     title: Connect
