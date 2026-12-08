@@ -8,6 +8,15 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-08
+
+### Added
+
+- Agent teams support schedule triggers, like agents. The team editor has a Triggers
+  section; the scheduler starts a normal team run, skips while a run is active, and
+  re-checks the team owner's access before firing. Webhook and event team triggers remain
+  a later slice.
+
 ## [0.36.0] - 2026-12-08
 
 ### Added
