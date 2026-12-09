@@ -1,6 +1,6 @@
 {
   "rust": "1.100.0",
-  "node": "26.13",
+  "node": "26.14",
   "postgres": "17",
   "helm": "5.1.0",
   "opencode": {
