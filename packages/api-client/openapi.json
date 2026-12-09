@@ -8158,6 +8158,58 @@
         }
       }
     },
+    "/api/v1/worker-launches/{launch_id}/unarchive": {
+      "post": {
+        "tags": [
+          "workers"
+        ],
+        "summary": "Put an archived launch back into the launch history.",
+        "operationId": "unarchive_launch",
+        "parameters": [
+          {
+            "name": "launch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerLaunch"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/worker-profiles": {
       "get": {
         "tags": [
@@ -8239,6 +8291,46 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WorkerProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/worker-profiles/auth-secrets": {
+      "get": {
+        "tags": [
+          "workers"
+        ],
+        "operationId": "auth_secrets",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerAuthSecrets"
                 }
               }
             }
@@ -17894,6 +17986,30 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "WorkerAuthSecrets": {
+        "type": "object",
+        "description": "Which harness auth Secret names a profile may use, so an editor can offer them\ninstead of asking the user to remember what the installer allowed.",
+        "required": [
+          "patterns",
+          "inUse"
+        ],
+        "properties": {
+          "inUse": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names already bound to worker profiles the caller can see, sorted."
+          },
+          "patterns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The installer's allowlist (`ORBIT_WORKER_AUTH_SECRETS`): exact names, or `prefix*`."
           }
         }
       },

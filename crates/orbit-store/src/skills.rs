@@ -19,7 +19,7 @@ impl Store {
                         THEN owner_team_id = ANY($4)
                         ELSE visibility = 'org'
                              OR (visibility = 'team' AND owner_team_id = ANY($4)) END)
-            ORDER BY name ASC
+            ORDER BY lower(name), name, slug
             "#,
         )
         .bind(org_id)
@@ -55,7 +55,7 @@ impl Store {
             return Ok(Vec::new());
         }
         Ok(sqlx::query_as::<_, Skill>(
-            "SELECT * FROM skills WHERE org_id = $1 AND slug = ANY($2) ORDER BY name ASC",
+            "SELECT * FROM skills WHERE org_id = $1 AND slug = ANY($2) ORDER BY lower(name), name, slug",
         )
         .bind(org_id)
         .bind(slugs)
