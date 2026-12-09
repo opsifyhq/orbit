@@ -152,6 +152,7 @@ export async function proposeSkillChange(
     description?: string;
     content?: string;
     files?: unknown;
+    requiredTools?: string[];
   },
 ): Promise<ChangeProposal> {
   return unwrap(

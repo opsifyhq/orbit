@@ -24,6 +24,9 @@ pub struct CreateSkillRequest {
     pub content: String,
     #[serde(default)]
     pub files: serde_json::Value,
+    /// Command-line tool slugs the skill needs on the worker (ADR 0018).
+    #[serde(default)]
+    pub required_tools: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
@@ -37,6 +40,8 @@ pub struct UpdateSkillRequest {
     pub content: Option<String>,
     #[serde(default)]
     pub files: Option<serde_json::Value>,
+    #[serde(default)]
+    pub required_tools: Option<Vec<String>>,
     /// The version the caller saw. When the skill has moved on, the save is refused
     /// with 409 instead of overwriting the newer content.
     #[serde(default)]
@@ -65,7 +70,13 @@ pub async fn create_skill(
     crate::extract::ApiJson(body): crate::extract::ApiJson<CreateSkillRequest>,
 ) -> Result<(StatusCode, Json<Skill>), ApiError> {
     auth.require(Permission::AgentsWrite)?;
-    validate_skill(&body.slug, &body.name, &body.content, &body.files)?;
+    validate_skill(
+        &body.slug,
+        &body.name,
+        &body.content,
+        &body.files,
+        &body.required_tools,
+    )?;
     let skill = state
         .store
         .create_skill_by(
@@ -76,6 +87,7 @@ pub async fn create_skill(
             body.description.trim(),
             &body.content,
             &body.files,
+            &body.required_tools,
         )
         .await?;
     state
@@ -139,6 +151,9 @@ pub async fn update_skill(
     if let Some(files) = &body.files {
         validate_files(files).map_err(ApiError::validation)?;
     }
+    if let Some(tools) = &body.required_tools {
+        validate_required_tools(tools)?;
+    }
     let current = crate::changes::SkillContent::from(&existing);
     let name = body.name.as_deref().map(str::trim);
     let changes_content = name.is_some_and(|name| name != current.name)
@@ -153,7 +168,11 @@ pub async fn update_skill(
         || body
             .files
             .as_ref()
-            .is_some_and(|files| *files != current.files);
+            .is_some_and(|files| *files != current.files)
+        || body
+            .required_tools
+            .as_ref()
+            .is_some_and(|tools| *tools != current.required_tools);
     if !changes_content {
         return Ok(Json(existing));
     }
@@ -171,6 +190,7 @@ pub async fn update_skill(
                 description: body.description.as_deref(),
                 content: body.content.as_deref(),
                 files: body.files.as_ref(),
+                required_tools: body.required_tools.as_deref(),
             },
             body.expected_version,
         )
@@ -215,13 +235,32 @@ pub async fn delete_skill(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Tool slugs a skill may require: ones a worker can report (ADR 0018).
+pub(crate) fn validate_required_tools(tools: &[String]) -> Result<(), ApiError> {
+    let issues: Vec<ValidationIssue> = orbit_domain::required_tools_issues(tools)
+        .into_iter()
+        .map(|message| ValidationIssue::new("requiredTools", message))
+        .collect();
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError::validation(issues))
+    }
+}
+
 pub(crate) fn validate_skill(
     slug: &str,
     name: &str,
     content: &str,
     files: &serde_json::Value,
+    required_tools: &[String],
 ) -> Result<(), ApiError> {
     let mut issues = Vec::new();
+    issues.extend(
+        orbit_domain::required_tools_issues(required_tools)
+            .into_iter()
+            .map(|message| ValidationIssue::new("requiredTools", message)),
+    );
     if !is_valid_slug(slug) {
         issues.push(ValidationIssue::new(
             "slug",

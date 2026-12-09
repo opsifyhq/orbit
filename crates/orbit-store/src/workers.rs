@@ -13,6 +13,8 @@ pub struct WorkerHeartbeat {
     pub hostname: Option<String>,
     pub version: Option<String>,
     pub connectors: Vec<String>,
+    /// Command-line tools the worker found on its PATH (ADR 0018). Empty for older workers.
+    pub tools: sqlx::types::Json<Vec<orbit_contracts::WorkerToolReport>>,
     pub started_at: DateTime<Utc>,
     pub last_heartbeat_at: DateTime<Utc>,
     pub boot_id: Option<Uuid>,
@@ -87,13 +89,15 @@ impl Store {
             hostname,
             None,
             &[],
+            &[],
             boot_id,
             boot_started_at,
         )
         .await
     }
 
-    /// Heartbeat with worker version and advertised connector capabilities.
+    /// Heartbeat with worker version, advertised connector capabilities and the
+    /// command-line tools the worker found (stored as reported; sanitize before calling).
     #[allow(clippy::too_many_arguments)]
     pub async fn upsert_worker_heartbeat_with_metadata(
         &self,
@@ -105,6 +109,7 @@ impl Store {
         hostname: Option<&str>,
         version: Option<&str>,
         connectors: &[String],
+        tools: &[orbit_contracts::WorkerToolReport],
         boot_id: Option<Uuid>,
         boot_started_at: Option<DateTime<Utc>>,
     ) -> StoreResult<HeartbeatOutcome> {
@@ -130,15 +135,16 @@ impl Store {
         let result = sqlx::query(
             r#"
             INSERT INTO worker_heartbeats
-                (worker_id, harnesses, target, hostname, version, connectors,
+                (worker_id, harnesses, target, hostname, version, connectors, tools,
                  last_heartbeat_at, org_id, token_id, boot_id, boot_started_at)
-            VALUES ($1, $2, $3, $4, $10, $11, now(), $5, $6, $7, $8)
+            VALUES ($1, $2, $3, $4, $10, $11, $12, now(), $5, $6, $7, $8)
             ON CONFLICT (worker_id) DO UPDATE SET
                 harnesses = EXCLUDED.harnesses,
                 target = EXCLUDED.target,
                 hostname = COALESCE(EXCLUDED.hostname, worker_heartbeats.hostname),
                 version = COALESCE(EXCLUDED.version, worker_heartbeats.version),
                 connectors = EXCLUDED.connectors,
+                tools = EXCLUDED.tools,
                 last_heartbeat_at = now(),
                 org_id = EXCLUDED.org_id,
                 token_id = EXCLUDED.token_id,
@@ -161,6 +167,7 @@ impl Store {
         .bind(stale_boot)
         .bind(version)
         .bind(connectors)
+        .bind(sqlx::types::Json(tools))
         .execute(&mut *tx)
         .await?;
 

@@ -1,18 +1,41 @@
 "use client";
 
-import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "./api.ts";
 import { request } from "./http.ts";
-import { plural, probeBody, renderConfig, type ProviderDraft, type TestResult } from "./provider-meta.ts";
+import { isPermanentClientError } from "./http.ts";
+import { explainTestError, latencyLabel, plural, probeBody, renderConfig, type ProviderDraft, type TestResult } from "./provider-meta.ts";
 import { queryKeys, unwrap, useProviders } from "./queries.ts";
 import type { ProviderView } from "./types.ts";
 import { errorMessage } from "@orbit/api-client";
 
-/** One provider, found in the list (the API has no single GET). */
+/** One provider. Shares the list's cache key prefix, so saving or testing refreshes it. */
 export function useProvider(id: string) {
-  const providers = useProviders();
-  return { ...providers, data: providers.data?.find((provider) => provider.id === id) };
+  return useQuery<ProviderView>({
+    queryKey: [...queryKeys.providers, id],
+    queryFn: async () =>
+      unwrap(await api.GET("/api/v1/providers/{provider_id}", { params: { path: { provider_id: id } } })) as ProviderView,
+    enabled: Boolean(id),
+    retry: (count, error) => !isPermanentClientError(error) && count < 2,
+  });
+}
+
+/** What uses a provider. Only for people who may manage it; others get no list. */
+export function useProviderUsage(id: string, enabled = true) {
+  return useQuery<{ usedBy: string[]; truncated: boolean }>({
+    queryKey: [...queryKeys.providers, id, "usage"],
+    queryFn: async () =>
+      unwrap(await api.GET("/api/v1/providers/{provider_id}/usage", { params: { path: { provider_id: id } } })),
+    enabled: enabled && Boolean(id),
+    retry: false,
+  });
+}
+
+/** "3 records use it" as a sentence part: the names, and "and more" when the list is cut off. */
+export function usageSummary(usage: { usedBy: string[]; truncated: boolean }): string {
+  const names = usage.usedBy.join(", ");
+  return usage.truncated ? `${names} and more` : names;
 }
 
 export async function createProvider(draft: ProviderDraft): Promise<ProviderView> {
@@ -53,40 +76,27 @@ export async function deleteProvider(id: string): Promise<void> {
 
 // ---------------------------------------------------------------------------- tests
 
-/**
- * The API does not store test results, so this session's results live in the query
- * cache: the list and the provider page show the same one.
- */
-const TESTS_KEY = ["provider-tests"] as const;
-
-export function useProviderTests(): Record<string, TestResult> {
-  const query = useQuery<Record<string, TestResult>>({
-    queryKey: TESTS_KEY,
-    queryFn: () => ({}),
-    staleTime: Infinity,
-    gcTime: Infinity,
-  });
-  return query.data ?? {};
-}
-
-function remember(client: QueryClient, id: string, result: TestResult) {
-  client.setQueryData<Record<string, TestResult>>(TESTS_KEY, (current) => ({ ...current, [id]: result }));
-}
-
 export interface TestOutcome extends TestResult {
   models: string[];
   /** One line for a toast. */
   summary: string;
 }
 
-/** Test a saved provider (lists its models) and remember the result. */
+/**
+ * Test a saved provider with its stored credential. The API remembers the outcome on the
+ * provider (`lastTest`), so the list and the provider page show it after a reload.
+ * A test only reports: `importModels` also replaces the stored catalog with what the
+ * endpoint lists.
+ */
 export function useTestProvider() {
   const client = useQueryClient();
-  return async (id: string): Promise<TestOutcome> => {
+  return async (id: string, options: { importModels?: boolean } = {}): Promise<TestOutcome> => {
     let outcome: TestOutcome;
     try {
       const result = unwrap(
-        await api.POST("/api/v1/providers/{provider_id}/test", { params: { path: { provider_id: id } } }),
+        await api.POST("/api/v1/providers/{provider_id}/test", {
+          params: { path: { provider_id: id }, query: { saveModels: Boolean(options.importModels) } },
+        }),
       );
       outcome = {
         ok: result.ok,
@@ -96,14 +106,13 @@ export function useTestProvider() {
         error: result.error ?? undefined,
         at: Date.now(),
         summary: result.ok
-          ? `Reachable in ${result.latencyMs} ms. ${plural(result.models.length, "model", "models")} found.`
-          : `Test failed: ${result.error ?? "the endpoint did not answer"}`,
+          ? `Reachable in ${latencyLabel(result.latencyMs)}. ${plural(result.models.length, "model", "models")} found.`
+          : `Test failed: ${explainTestError(result.error).message}`,
       };
-      if (result.ok) void client.invalidateQueries({ queryKey: queryKeys.providers });
     } catch (error) {
       outcome = { ok: false, error: errorMessage(error), models: [], at: Date.now(), summary: errorMessage(error) };
     }
-    remember(client, id, outcome);
+    await client.invalidateQueries({ queryKey: queryKeys.providers });
     return outcome;
   };
 }
@@ -129,14 +138,14 @@ export async function testDraft(draft: ProviderDraft): Promise<TestOutcome> {
           modelCount: models.length,
           models,
           at: Date.now(),
-          summary: `Reachable in ${result.latencyMs ?? 0} ms. ${plural(models.length, "model", "models")} found.`,
+          summary: `Reachable in ${latencyLabel(result.latencyMs)}. ${plural(models.length, "model", "models")} found.`,
         }
       : {
           ok: false,
           error: failure ?? "The endpoint did not answer",
           models: [],
           at: Date.now(),
-          summary: `Test failed: ${failure ?? "the endpoint did not answer"}`,
+          summary: `Test failed: ${explainTestError(failure).message}`,
         };
   } catch (error) {
     return { ok: false, error: errorMessage(error), models: [], at: Date.now(), summary: errorMessage(error) };

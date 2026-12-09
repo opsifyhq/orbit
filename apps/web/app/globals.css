@@ -225,11 +225,27 @@
     position: absolute;
     inset: -8px;
   }
+  /* Row-selection checkboxes stand alone, with room around them: a 40px target. */
+  input[type="checkbox"][data-target="lg"]:not([data-unstyled])::before {
+    inset: -12px;
+  }
   input[type="checkbox"]:not([data-unstyled]):hover {
     border-color: hsl(var(--border-strong));
   }
-  input[type="checkbox"]:not([data-unstyled]):checked {
+  input[type="checkbox"]:not([data-unstyled]):checked,
+  input[type="checkbox"]:not([data-unstyled]):indeterminate {
     @apply border-primary bg-primary;
+  }
+  /* Some, not all: a dash instead of the tick. */
+  input[type="checkbox"]:not([data-unstyled]):indeterminate:not(:checked)::after {
+    content: "";
+    position: absolute;
+    left: 3px;
+    top: 6.5px;
+    width: 8px;
+    height: 2px;
+    border-radius: 1px;
+    background: hsl(var(--primary-foreground));
   }
   input[type="checkbox"]:not([data-unstyled]):checked::after {
     content: "";

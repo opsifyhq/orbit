@@ -13,7 +13,8 @@ use crate::audit;
 use crate::dto::{
     parse_provider_kind, ConnectionView, ConnectorView, CreateConnectionRequest,
     CreateProviderRequest, HarnessHealthView, HarnessView, ProbeProviderRequest,
-    ProviderProbeResponse, ProviderView, UpdateConnectionRequest, UpdateProviderRequest,
+    ProviderProbeResponse, ProviderTestQuery, ProviderUsage, ProviderView, UpdateConnectionRequest,
+    UpdateProviderRequest,
 };
 use crate::error::ApiError;
 use crate::paging::{Page, PageQuery};
@@ -100,6 +101,51 @@ pub async fn list_providers(
         .map(ProviderView::from_record)
         .collect();
     Ok(Json(Page::from_vec(providers, &query, 100)?))
+}
+
+/// One provider. Refused with 404 when the caller cannot see it, as the list would omit it.
+#[utoipa::path(get, path = "/api/v1/providers/{provider_id}", tag = "providers", responses((status = 200, body = ProviderView)))]
+pub async fn get_provider(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(provider_id): Path<Uuid>,
+) -> Result<Json<ProviderView>, ApiError> {
+    auth.require(Permission::ProvidersRead)?;
+    let provider = state.store.get_provider(auth.org_id, provider_id).await?;
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    access.require_view(
+        "provider",
+        provider.owner_user_id,
+        provider.owner_team_id,
+        &provider.visibility,
+    )?;
+    Ok(Json(ProviderView::from_record(provider)))
+}
+
+/// The agents, agent teams and worker profiles that use the provider: what disabling it
+/// stops and what refuses its delete. Needs the rights to manage the provider, because the
+/// labels name records the caller may not otherwise see.
+#[utoipa::path(get, path = "/api/v1/providers/{provider_id}/usage", tag = "providers", responses((status = 200, body = ProviderUsage)))]
+pub async fn provider_usage(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(provider_id): Path<Uuid>,
+) -> Result<Json<ProviderUsage>, ApiError> {
+    auth.require(Permission::ProvidersWrite)?;
+    let provider = state.store.get_provider(auth.org_id, provider_id).await?;
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    access.require_manage(
+        "provider",
+        provider.owner_user_id,
+        provider.owner_team_id,
+        &provider.visibility,
+    )?;
+    let used_by = state
+        .store
+        .provider_used_by(auth.org_id, provider_id)
+        .await?;
+    let truncated = used_by.len() as i64 >= orbit_store::IN_USE_LIMIT;
+    Ok(Json(ProviderUsage { used_by, truncated }))
 }
 
 #[utoipa::path(post, path = "/api/v1/providers", tag = "providers", request_body = CreateProviderRequest, responses((status = 201, body = ProviderView)))]
@@ -326,12 +372,14 @@ pub async fn delete_provider(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Probe an OpenAI-compatible endpoint by listing models.
-#[utoipa::path(post, path = "/api/v1/providers/{provider_id}/test", tag = "providers", responses((status = 200, body = ProviderProbeResponse)))]
+/// Test a stored provider by listing its models. The outcome is remembered on the provider
+/// (`lastTest`). Unless `saveModels=false`, the listed models also replace its catalog.
+#[utoipa::path(post, path = "/api/v1/providers/{provider_id}/test", tag = "providers", params(ProviderTestQuery), responses((status = 200, body = ProviderProbeResponse)))]
 pub async fn probe_provider(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(provider_id): Path<Uuid>,
+    Query(options): Query<ProviderTestQuery>,
 ) -> Result<Json<ProviderProbeResponse>, ApiError> {
     // Probing sends the stored credential to the provider endpoint and persists the
     // discovered models, so it needs the same rights as editing the provider.
@@ -367,10 +415,24 @@ pub async fn probe_provider(
     )
     .await;
     state.metrics.provider_probe(kind.as_str(), result.ok);
+    if let Err(error) = state
+        .store
+        .record_provider_test(
+            auth.org_id,
+            provider_id,
+            result.ok,
+            i64::try_from(result.latency_ms).unwrap_or(i64::MAX),
+            i32::try_from(result.models.len()).unwrap_or(i32::MAX),
+            result.error.as_deref(),
+        )
+        .await
+    {
+        tracing::warn!(%error, "failed to record the provider test result");
+    }
 
     // Persist discovered models so agent/worker selectors can use them without a manual
     // catalog edit. Keep any existing settings/catalog merge semantics.
-    if result.ok && !result.models.is_empty() {
+    if options.save_models.unwrap_or(true) && result.ok && !result.models.is_empty() {
         let mut config = provider.config.clone();
         if !config.is_object() {
             config = serde_json::json!({});
@@ -870,6 +932,9 @@ pub struct WorkerView {
     pub version: Option<String>,
     /// Broker connector kinds the worker advertised.
     pub connectors: Vec<String>,
+    /// Command-line tools the worker found on its PATH at startup. Empty for workers that
+    /// predate tool reporting.
+    pub tools: Vec<orbit_contracts::WorkerToolReport>,
     pub target: String,
     pub hostname: Option<String>,
     pub started_at: chrono::DateTime<chrono::Utc>,
@@ -1146,6 +1211,57 @@ async fn probe_supported_connection(
     }
 }
 
+/// One tool a worker profile can add, and whether this installation allows it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerToolView {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub version: String,
+    pub license: String,
+    pub risk: orbit_contracts::WorkerToolRisk,
+    pub binaries: Vec<String>,
+    /// A command pattern worth a "require approval" tool policy rule.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_approval_regex: Option<String>,
+    /// False when the installer's allowlist (`ORBIT_WORKER_TOOLS`) leaves it out.
+    pub allowed: bool,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerToolCatalog {
+    pub items: Vec<WorkerToolView>,
+}
+
+#[utoipa::path(get, path = "/api/v1/worker-tools", tag = "workers", responses((status = 200, body = WorkerToolCatalog)))]
+pub async fn list_worker_tools(
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<WorkerToolCatalog>, ApiError> {
+    auth.require(Permission::HarnessesRead)?;
+    let policy = orbit_contracts::WorkerToolPolicy::from_env();
+    let items = orbit_contracts::WORKER_TOOL_CATALOG
+        .iter()
+        .map(|tool| WorkerToolView {
+            slug: tool.slug.into(),
+            name: tool.name.into(),
+            description: tool.description.into(),
+            version: tool.version.into(),
+            license: tool.license.into(),
+            risk: tool.risk,
+            binaries: tool
+                .binaries
+                .iter()
+                .map(|binary| binary.to_string())
+                .collect(),
+            suggested_approval_regex: tool.suggested_approval_regex.map(str::to_string),
+            allowed: policy.allows(tool),
+        })
+        .collect();
+    Ok(Json(WorkerToolCatalog { items }))
+}
+
 #[utoipa::path(get, path = "/api/v1/workers", tag = "harnesses", params(PageQuery), responses((status = 200, body = Page<WorkerView>)))]
 pub async fn list_workers(
     State(state): State<AppState>,
@@ -1164,6 +1280,7 @@ pub async fn list_workers(
             harnesses: worker.harnesses,
             version: worker.version,
             connectors: worker.connectors,
+            tools: worker.tools.0,
             target: worker.target,
             hostname: worker.hostname,
             started_at: worker.started_at,

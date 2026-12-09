@@ -14,8 +14,10 @@ coverage
 !.env.example
 docs/planning
 deploy
+!deploy/docker/orbit-copy-tools.sh
 runtimes
 screenshots
 tmp
 .orbit-auth-export.json
 auth-export.json
+.orbit-local

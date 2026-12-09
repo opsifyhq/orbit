@@ -1,0 +1,31 @@
+# Fake external services for the local stack: one WireMock container that answers as
+# GitHub, GitLab, Telegram and X, and receives webhooks. No real credentials or accounts.
+# Layer it on the base file; `make fakes-up` starts it and points the API at it.
+#   docker compose --env-file .env -f deploy/compose/compose.yaml \
+#     -f deploy/compose/compose.fakes.yaml up -d --no-deps fakes api
+#
+# Base URLs to put in a connection's config (from any container on this Compose network):
+#   GitHub   http://fakes:8080/github
+#   GitLab   http://fakes:8080/gitlab/api/v4
+#   X        http://fakes:8080/x/2
+#   Webhook  http://fakes:8080/hook/<anything>   (http://fakes:8080/hook-fail/... answers 503)
+#   Telegram ORBIT_TELEGRAM_API_BASE_URL below; any bot token and chat id work
+# On the Mac, OrbStack serves it at http://fakes.orbit.orb.local:8080 without a published
+# port. Every request it received: http://fakes.orbit.orb.local:8080/__admin/requests
+
+services:
+  fakes:
+    image: wiremock/wiremock:3.13.2
+    command: ["--global-response-templating", "--disable-banner"]
+    volumes:
+      - ./fakes/mappings:/home/wiremock/mappings:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/__admin/health >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    environment:
+      ORBIT_TELEGRAM_API_BASE_URL: http://fakes:8080/telegram

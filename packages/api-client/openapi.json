@@ -779,9 +779,37 @@
           {
             "name": "q",
             "in": "query",
+            "description": "Words that must each appear in the name, description, slug or harness.",
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "team",
+            "in": "query",
+            "description": "An owning access team id, or `none` for agents without one.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "visibility",
+            "in": "query",
+            "description": "`private`, `team` or `org`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "attention",
+            "in": "query",
+            "description": "Only agents that are not archived and need attention: a run waits for an approval,\nor the latest run that is not archived failed or timed out.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -989,6 +1017,75 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BulkLifecycleResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/agents/counts": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "How many agents each status filter of the Agents list shows, under its search, team\nand visibility filters, and how many need attention.",
+        "operationId": "count_agents",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team",
+            "in": "query",
+            "description": "An owning access team id, or `none`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "visibility",
+            "in": "query",
+            "description": "`private`, `team` or `org`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentCounts"
                 }
               }
             }
@@ -4887,6 +4984,56 @@
       }
     },
     "/api/v1/providers/{provider_id}": {
+      "get": {
+        "tags": [
+          "providers"
+        ],
+        "summary": "One provider. Refused with 404 when the caller cannot see it, as the list would omit it.",
+        "operationId": "get_provider",
+        "parameters": [
+          {
+            "name": "provider_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      },
       "delete": {
         "tags": [
           "providers"
@@ -4993,9 +5140,18 @@
         "tags": [
           "providers"
         ],
-        "summary": "Probe an OpenAI-compatible endpoint by listing models.",
+        "summary": "Test a stored provider by listing its models. The outcome is remembered on the provider\n(`lastTest`). Unless `saveModels=false`, the listed models also replace its catalog.",
         "operationId": "probe_provider",
         "parameters": [
+          {
+            "name": "saveModels",
+            "in": "query",
+            "description": "`false` only reports what the endpoint lists. By default the listed models replace\nthe provider's stored catalog.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
           {
             "name": "provider_id",
             "in": "path",
@@ -5012,6 +5168,58 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProviderProbeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/providers/{provider_id}/usage": {
+      "get": {
+        "tags": [
+          "providers"
+        ],
+        "summary": "The agents, agent teams and worker profiles that use the provider: what disabling it\nstops and what refuses its delete. Needs the rights to manage the provider, because the\nlabels name records the caller may not otherwise see.",
+        "operationId": "provider_usage",
+        "parameters": [
+          {
+            "name": "provider_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderUsage"
                 }
               }
             }
@@ -8047,6 +8255,58 @@
         }
       }
     },
+    "/api/v1/worker-launches/{launch_id}/unarchive": {
+      "post": {
+        "tags": [
+          "workers"
+        ],
+        "summary": "Put an archived launch back into the launch history.",
+        "operationId": "unarchive_launch",
+        "parameters": [
+          {
+            "name": "launch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerLaunch"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/worker-profiles": {
       "get": {
         "tags": [
@@ -8128,6 +8388,46 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WorkerProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/worker-profiles/auth-secrets": {
+      "get": {
+        "tags": [
+          "workers"
+        ],
+        "operationId": "auth_secrets",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerAuthSecrets"
                 }
               }
             }
@@ -8802,6 +9102,46 @@
         }
       }
     },
+    "/api/v1/worker-tools": {
+      "get": {
+        "tags": [
+          "workers"
+        ],
+        "operationId": "list_worker_tools",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerToolCatalog"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/workers": {
       "get": {
         "tags": [
@@ -9111,6 +9451,84 @@
           }
         }
       },
+      "AgentActivityView": {
+        "type": "object",
+        "description": "An agent's latest run, runs in flight and next schedule.",
+        "required": [
+          "running",
+          "awaitingApproval",
+          "needsAttention"
+        ],
+        "properties": {
+          "awaitingApproval": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Executions waiting for an approval."
+          },
+          "lastRun": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AgentLastRun",
+                "description": "The latest execution that is not archived."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "needsAttention": {
+            "type": "boolean",
+            "description": "A run waits for an approval, or the latest run failed or timed out. The same rule\nas the `attention` filter."
+          },
+          "nextTriggerAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When an enabled schedule fires next; only for an active agent."
+          },
+          "running": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Executions queued, dispatched or running."
+          }
+        }
+      },
+      "AgentCounts": {
+        "type": "object",
+        "description": "Agents per status under the list's other filters (`Store::count_agents`).",
+        "required": [
+          "draft",
+          "active",
+          "paused",
+          "archived",
+          "attention"
+        ],
+        "properties": {
+          "active": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "archived": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "attention": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Agents that are not archived and need attention: a run waits for an approval, or\nthe latest run failed or timed out."
+          },
+          "draft": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "paused": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "AgentDefinition": {
         "type": "object",
         "description": "Portable, versioned agent definition (`orbit.io/v1`).\n\nThis is the import/export format. It is validated before persistence; the API\naccepts and returns it, and `agent_versions.spec` stores the inner `AgentSpec`.",
@@ -9234,6 +9652,28 @@
           "versionId": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "AgentLastRun": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it finished, or started, or was queued."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
           }
         }
       },
@@ -9429,6 +9869,13 @@
           "model": {
             "$ref": "#/components/schemas/ModelSpec"
           },
+          "requiredTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Command-line tools the agent needs on its worker (ADR 0018), beyond those its\nskills declare. Only workers that report every one claim its runs."
+          },
           "resources": {
             "$ref": "#/components/schemas/ResourceLimits"
           },
@@ -9475,10 +9922,22 @@
           "connectorCount",
           "visibility",
           "skills",
+          "requiredTools",
           "createdAt",
           "updatedAt"
         ],
         "properties": {
+          "activity": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AgentActivityView",
+                "description": "What the agent is doing. Set by `GET /api/v1/agents`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "autonomyLevel": {
             "type": [
               "integer",
@@ -9529,6 +9988,13 @@
             ],
             "format": "uuid",
             "description": "Owning access team, when the agent is team-owned."
+          },
+          "requiredTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Command-line tools the current version requires itself (ADR 0018); its skills'\nrequirements come on the skills."
           },
           "skills": {
             "type": "array",
@@ -10911,6 +11377,13 @@
           "name": {
             "type": "string"
           },
+          "requiredTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Command-line tool slugs the skill needs on the worker (ADR 0018)."
+          },
           "slug": {
             "type": "string"
           }
@@ -11233,6 +11706,13 @@
           },
           "target": {
             "type": "string"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Catalog tool slugs (`GET /api/v1/worker-tools`) the launcher adds to this profile's\nworkers. Adding an infrastructure tool takes an Owner or Admin."
           }
         }
       },
@@ -11964,6 +12444,13 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "requiredTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tools a worker must have reported to claim this run: the agent version's and its\nskills' requirements when the run was created (ADR 0018)."
           },
           "runningStartedAt": {
             "type": [
@@ -14494,6 +14981,17 @@
                 "kind": {
                   "type": "string"
                 },
+                "lastTest": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProviderLastTest",
+                      "description": "The last connection test, or `null` when the provider was never tested or its base\nURL or credential changed since."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "name": {
                   "type": "string"
                 },
@@ -14590,6 +15088,13 @@
                     "null"
                   ],
                   "format": "uuid"
+                },
+                "requiredTools": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Command-line tools the skill needs on the worker (ADR 0018). Versioned with it."
                 },
                 "slug": {
                   "type": "string"
@@ -15333,6 +15838,13 @@
                 "target": {
                   "type": "string"
                 },
+                "tools": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Catalog tool slugs the launcher delivers to this profile's workers (ADR 0018)."
+                },
                 "updatedAt": {
                   "type": "string",
                   "format": "date-time"
@@ -15460,6 +15972,7 @@
                 "workerId",
                 "harnesses",
                 "connectors",
+                "tools",
                 "target",
                 "startedAt",
                 "lastHeartbeatAt",
@@ -15533,6 +16046,13 @@
                     "null"
                   ],
                   "format": "date-time"
+                },
+                "tools": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WorkerToolReport"
+                  },
+                  "description": "Command-line tools the worker found on its PATH at startup. Empty for workers that\npredate tool reporting."
                 },
                 "version": {
                   "type": [
@@ -15719,6 +16239,15 @@
               "null"
             ]
           },
+          "requiredTools": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
           "restoreFrom": {
             "type": [
               "integer",
@@ -15757,6 +16286,40 @@
           },
           "kind": {
             "type": "string"
+          },
+          "lastTestAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the provider was last tested; `None` when never, or since its base URL or\ncredential changed."
+          },
+          "lastTestError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastTestLatencyMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "lastTestModelCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "lastTestOk": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "name": {
             "type": "string"
@@ -15827,6 +16390,42 @@
           "harness_managed"
         ]
       },
+      "ProviderLastTest": {
+        "type": "object",
+        "description": "The outcome of a provider's last connection test.",
+        "required": [
+          "at",
+          "ok",
+          "latencyMs",
+          "modelCount"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latencyMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "modelCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Models the endpoint listed.",
+            "minimum": 0
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
       "ProviderProbeResponse": {
         "type": "object",
         "required": [
@@ -15854,6 +16453,27 @@
           },
           "ok": {
             "type": "boolean"
+          }
+        }
+      },
+      "ProviderUsage": {
+        "type": "object",
+        "description": "What still uses a provider.",
+        "required": [
+          "usedBy",
+          "truncated"
+        ],
+        "properties": {
+          "truncated": {
+            "type": "boolean",
+            "description": "The list is cut off: more records use the provider than are named."
+          },
+          "usedBy": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Labels such as \"agent Triage\" or \"worker profile ci\", sorted."
           }
         }
       },
@@ -15890,6 +16510,17 @@
           },
           "kind": {
             "type": "string"
+          },
+          "lastTest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProviderLastTest",
+                "description": "The last connection test, or `null` when the provider was never tested or its base\nURL or credential changed since."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "name": {
             "type": "string"
@@ -16143,6 +16774,13 @@
             ],
             "format": "uuid"
           },
+          "requiredTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Command-line tools the skill needs on the worker (ADR 0018). Versioned with it."
+          },
           "slug": {
             "type": "string"
           },
@@ -16206,6 +16844,12 @@
           "orgId": {
             "type": "string",
             "format": "uuid"
+          },
+          "requiredTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "skillId": {
             "type": "string",
@@ -17502,6 +18146,15 @@
               "string",
               "null"
             ]
+          },
+          "requiredTools": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -17670,6 +18323,30 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "WorkerAuthSecrets": {
+        "type": "object",
+        "description": "Which harness auth Secret names a profile may use, so an editor can offer them\ninstead of asking the user to remember what the installer allowed.",
+        "required": [
+          "patterns",
+          "inUse"
+        ],
+        "properties": {
+          "inUse": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names already bound to worker profiles the caller can see, sorted."
+          },
+          "patterns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The installer's allowlist (`ORBIT_WORKER_AUTH_SECRETS`): exact names, or `prefix*`."
           }
         }
       },
@@ -17935,6 +18612,13 @@
           "target": {
             "type": "string"
           },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Catalog tool slugs the launcher delivers to this profile's workers (ADR 0018)."
+          },
           "updatedAt": {
             "type": "string",
             "format": "date-time"
@@ -18004,12 +18688,104 @@
           }
         }
       },
+      "WorkerToolCatalog": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkerToolView"
+            }
+          }
+        }
+      },
+      "WorkerToolReport": {
+        "type": "object",
+        "description": "One tool a worker found. `version` is absent when the tool did not print one.",
+        "required": [
+          "slug"
+        ],
+        "properties": {
+          "slug": {
+            "type": "string"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "WorkerToolRisk": {
+        "type": "string",
+        "description": "How much a catalog tool can do on its own (ADR 0018). Installers allow `utility` tools\nby default; `infrastructure` tools only when they opt in.",
+        "enum": [
+          "utility",
+          "infrastructure"
+        ]
+      },
+      "WorkerToolView": {
+        "type": "object",
+        "description": "One tool a worker profile can add, and whether this installation allows it.",
+        "required": [
+          "slug",
+          "name",
+          "description",
+          "version",
+          "license",
+          "risk",
+          "binaries",
+          "allowed"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean",
+            "description": "False when the installer's allowlist (`ORBIT_WORKER_TOOLS`) leaves it out."
+          },
+          "binaries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "description": {
+            "type": "string"
+          },
+          "license": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "risk": {
+            "$ref": "#/components/schemas/WorkerToolRisk"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "suggestedApprovalRegex": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A command pattern worth a \"require approval\" tool policy rule."
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
       "WorkerView": {
         "type": "object",
         "required": [
           "workerId",
           "harnesses",
           "connectors",
+          "tools",
           "target",
           "startedAt",
           "lastHeartbeatAt",
@@ -18083,6 +18859,13 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkerToolReport"
+            },
+            "description": "Command-line tools the worker found on its PATH at startup. Empty for workers that\npredate tool reporting."
           },
           "version": {
             "type": [

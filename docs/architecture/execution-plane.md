@@ -23,9 +23,12 @@ requests from the API.
 ## Worker
 
 A worker registers with a heartbeat (`GET /api/v1/workers` lists them), advertising its
-build version and the connector kinds its broker can serve. It only claims executions
-whose harness, target and agent connectors it supports. An older worker that does not
-advertise Exchange therefore cannot take an Exchange run. It then resolves the harness
+build version, the connector kinds its broker can serve and the command-line tools it
+found. Its claim request (`POST /api/v1/worker/claim`) carries `connectors` and `tools`.
+It only claims executions whose harness, target and agent connectors it supports, and
+whose `requiredTools` are all among its tools. An older worker that does not advertise
+Exchange therefore cannot take an Exchange run, and one that sends no `tools` takes only
+runs that need none ([ADR 0018](../decisions/0018-worker-tool-palette.md)). It then resolves the harness
 adapter and runs the execution. Execution always selects one agent version; the worker fetches the agent spec,
 skills, connector grants and the effective tool policies through the token API for each
 execution (`GET /api/v1/worker/executions/{id}/context`).

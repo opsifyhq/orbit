@@ -96,12 +96,13 @@ function EditSkillEditor({ skillId }: { skillId: string }) {
     if (!proposal) return;
     setSubmitting(true);
     try {
-      const { name, description, content, files } = proposal.input;
+      const { name, description, content, files, requiredTools } = proposal.input;
       const created = await proposeSkillChange(skillId, {
         name,
         description,
         content,
         files,
+        requiredTools,
         reason,
         baseVersion: startedFrom.current ?? skill.data!.version,
       });

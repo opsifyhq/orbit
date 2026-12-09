@@ -57,6 +57,7 @@ services:
       ORBIT_TRUSTED_PROXIES: ${ORBIT_TRUSTED_PROXIES:-172.16.0.0/12}
       ORBIT_WORKER_API_URL: http://host.docker.internal:8080
       ORBIT_LAUNCHER_URL: http://launcher:8090
+      ORBIT_WORKER_TOOLS: ${ORBIT_WORKER_TOOLS:-}
       ORBIT_LAUNCHER_TOKEN: ${ORBIT_LAUNCHER_TOKEN:-orbit-dev-launcher-token}
       ORBIT_LOG_FORMAT: ${ORBIT_LOG_FORMAT:-text}
     ports:
@@ -103,6 +104,9 @@ services:
     environment:
       ORBIT_LAUNCHER_TOKEN: ${ORBIT_LAUNCHER_TOKEN:-orbit-dev-launcher-token}
       ORBIT_LAUNCHER_NAMESPACE: ${ORBIT_LAUNCHER_NAMESPACE:-orbit}
+      ORBIT_WORKER_TOOLS: ${ORBIT_WORKER_TOOLS:-}
+      # Build with: docker build -f deploy/docker/worker-tools.Dockerfile -t orbit-worker-tools:dev .
+      ORBIT_LAUNCHER_TOOLS_IMAGE: ${ORBIT_LAUNCHER_TOOLS_IMAGE:-orbit-worker-tools:dev}
       ORBIT_OPENCODE_AUTH_EXPORT: /auth/auth-export.json
       ORBIT_OPENCODE_AUTH_HOST_PATH: ${ORBIT_OPENCODE_AUTH_HOST_PATH:-}
       ORBIT_PI_AGENT_DIR: /auth/pi-agent

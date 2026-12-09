@@ -116,6 +116,13 @@ launcher container cannot translate its own mount paths into sibling mounts.
 The Next.js dev server proxies `/api/*` to `ORBIT_API_INTERNAL_URL` (default
 `http://localhost:8080`).
 
+## Real harnesses, fake services and Kubernetes on OrbStack
+
+On a Mac with OrbStack, `make harnesses-up` runs OpenCode and Pi workers in containers next
+to this stack, `make fakes-up` adds a fake GitHub, GitLab, Telegram, X and webhook service,
+and `make k8s-up` installs ORBIT on OrbStack's built-in Kubernetes. See
+[OrbStack test environment](orbstack.md).
+
 ## Docker container per execution (OpenCode)
 
 For a stronger local isolation story, run the host dispatcher. Each OpenCode execution

@@ -210,6 +210,9 @@ pub struct SkillContent {
     pub content: String,
     #[serde(default)]
     pub files: serde_json::Value,
+    /// Command-line tools the skill needs (ADR 0018).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_tools: Vec<String>,
 }
 
 impl From<&Skill> for SkillContent {
@@ -219,6 +222,7 @@ impl From<&Skill> for SkillContent {
             description: skill.description.clone(),
             content: skill.content.clone(),
             files: skill.files.clone(),
+            required_tools: skill.required_tools.clone(),
         }
     }
 }
@@ -230,6 +234,7 @@ impl From<&SkillVersion> for SkillContent {
             description: version.description.clone(),
             content: version.content.clone(),
             files: version.files.clone(),
+            required_tools: version.required_tools.clone(),
         }
     }
 }
@@ -241,20 +246,27 @@ impl SkillContent {
             description: Some(self.description.as_str()),
             content: Some(self.content.as_str()),
             files: Some(&self.files),
+            required_tools: Some(&self.required_tools),
         }
     }
 }
 
 pub fn skill_snapshot(skill: &SkillContent) -> Snapshot {
     let mut snapshot = vec![
-        (
-            "skill.yaml".to_string(),
-            format!(
+        ("skill.yaml".to_string(), {
+            let mut yaml = format!(
                 "name: {}\ndescription: {}\n",
                 yaml_scalar(&skill.name),
                 yaml_scalar(&skill.description)
-            ),
-        ),
+            );
+            if !skill.required_tools.is_empty() {
+                yaml.push_str(&format!(
+                    "requiredTools: {}\n",
+                    yaml_scalar(&skill.required_tools.join(" "))
+                ));
+            }
+            yaml
+        }),
         ("SKILL.md".to_string(), skill.content.clone()),
     ];
     if let Some(files) = skill.files.as_object() {
@@ -349,11 +361,13 @@ mod tests {
             description: "Ship it: carefully".into(),
             content: "---\nname: deploy\n---\nbody\n".into(),
             files: serde_json::json!({ "scripts/run.sh": "echo hi\n" }),
+            required_tools: vec!["kubectl".into()],
         };
         let snapshot = skill_snapshot(&skill);
         let paths: Vec<&str> = snapshot.iter().map(|(path, _)| path.as_str()).collect();
         assert_eq!(paths, ["skill.yaml", "SKILL.md", "scripts/run.sh"]);
         assert!(snapshot[0].1.contains("\"Ship it: carefully\""));
+        assert!(snapshot[0].1.contains("requiredTools: \"kubectl\""));
     }
 
     #[test]

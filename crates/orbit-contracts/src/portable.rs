@@ -210,6 +210,27 @@ pub struct SkillSpec {
     /// Relative path -> file content (scripts, references).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub files: BTreeMap<String, String>,
+    /// Command-line tool slugs the skill needs on the worker (ADR 0018).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_tools: Vec<String>,
+}
+
+/// `SKILL.md` frontmatter key, under `metadata`, that lists the command-line tools a skill
+/// needs, separated by spaces (ADR 0018). Agent Skills `metadata` values are strings.
+pub const SKILL_REQUIRES_TOOLS_KEY: &str = "orbit-requires-tools";
+
+/// The tool slugs in an `orbit-requires-tools` value, in order, once each.
+pub fn parse_required_tools(value: &str) -> Vec<String> {
+    let mut tools: Vec<String> = Vec::new();
+    for tool in value
+        .split([' ', ',', '\t', '\n'])
+        .filter(|tool| !tool.is_empty())
+    {
+        if !tools.iter().any(|seen| seen == tool) {
+            tools.push(tool.to_string());
+        }
+    }
+    tools
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -275,6 +296,9 @@ pub struct WorkerProfileSpec {
     pub allow_gh: bool,
     #[serde(default)]
     pub native_tool_permissions: Value,
+    /// Catalog tool slugs; the importing installation checks them against its own policy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -578,12 +602,26 @@ pub fn split_frontmatter(content: &str) -> Option<(serde_yaml::Value, String)> {
     Some((frontmatter, body.to_string()))
 }
 
-/// Render a skill as `SKILL.md`.
-pub fn skill_to_markdown(slug: &str, name: &str, description: &str, content: &str) -> String {
+/// Render a skill as `SKILL.md`. Tool requirements go under `metadata`.
+pub fn skill_to_markdown(
+    slug: &str,
+    name: &str,
+    description: &str,
+    content: &str,
+    required_tools: &[String],
+) -> String {
     let mut front = serde_yaml::Mapping::new();
     front.insert("name".into(), name.into());
     front.insert("slug".into(), slug.into());
     front.insert("description".into(), description.into());
+    if !required_tools.is_empty() {
+        let mut metadata = serde_yaml::Mapping::new();
+        metadata.insert(
+            SKILL_REQUIRES_TOOLS_KEY.into(),
+            required_tools.join(" ").into(),
+        );
+        front.insert("metadata".into(), metadata.into());
+    }
     let yaml = serde_yaml::to_string(&front).unwrap_or_default();
     format!("---\n{yaml}---\n{content}")
 }
@@ -595,11 +633,18 @@ fn markdown_to_document(frontmatter: &serde_yaml::Value, body: String) -> Portab
             .and_then(|value| value.as_str())
             .map(str::to_string)
     };
-    let mut doc = PortableDocument::new(
-        PortableKind::Skill,
-        text("name").unwrap_or_default(),
-        serde_json::json!({ "slug": text("slug").unwrap_or_default(), "content": body }),
-    );
+    let mut spec = serde_json::json!({ "slug": text("slug").unwrap_or_default(), "content": body });
+    let required_tools = frontmatter
+        .get("metadata")
+        .and_then(|metadata| metadata.get(SKILL_REQUIRES_TOOLS_KEY))
+        .and_then(|value| value.as_str())
+        .map(parse_required_tools)
+        .unwrap_or_default();
+    if !required_tools.is_empty() {
+        spec["requiredTools"] = serde_json::json!(required_tools);
+    }
+    let mut doc =
+        PortableDocument::new(PortableKind::Skill, text("name").unwrap_or_default(), spec);
     doc.metadata.description = text("description").unwrap_or_default();
     doc
 }
@@ -789,7 +834,13 @@ mod tests {
 
     #[test]
     fn skill_markdown_round_trips() {
-        let md = skill_to_markdown("docs", "Docs: writer", "Writes docs", "# Steps\n\nDo it.\n");
+        let md = skill_to_markdown(
+            "docs",
+            "Docs: writer",
+            "Writes docs",
+            "# Steps\n\nDo it.\n",
+            &[],
+        );
         let parsed = parse_upload(&md, "SKILL.md").unwrap();
         let doc = &parsed.documents[0];
         assert_eq!(doc.kind, "Skill");
@@ -797,6 +848,31 @@ mod tests {
         assert_eq!(doc.metadata.description, "Writes docs");
         assert_eq!(doc.spec["slug"], "docs");
         assert_eq!(doc.spec["content"], "# Steps\n\nDo it.\n");
+        assert!(doc.spec.get("requiredTools").is_none());
+        assert!(!md.contains("metadata"));
+    }
+
+    #[test]
+    fn skill_markdown_carries_tool_requirements_in_metadata() {
+        let md = skill_to_markdown(
+            "deploy",
+            "Deploy",
+            "",
+            "Run helm.\n",
+            &["kubectl".into(), "helm".into()],
+        );
+        assert!(md.contains("orbit-requires-tools: kubectl helm"), "{md}");
+        let parsed = parse_upload(&md, "SKILL.md").unwrap();
+        assert_eq!(
+            parsed.documents[0].spec["requiredTools"],
+            serde_json::json!(["kubectl", "helm"])
+        );
+        let foreign = "---\nname: Other\nmetadata:\n  author: someone\n  orbit-requires-tools: \"tofu,  tofu yq\"\n---\nbody\n";
+        let parsed = parse_upload(foreign, "SKILL.md").unwrap();
+        assert_eq!(
+            parsed.documents[0].spec["requiredTools"],
+            serde_json::json!(["tofu", "yq"])
+        );
     }
 
     #[test]

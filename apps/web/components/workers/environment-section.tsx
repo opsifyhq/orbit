@@ -4,14 +4,16 @@ import { Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { suggestName } from "@/lib/env-mapping-meta";
 import { brandName } from "@/lib/presentation";
 
 import { PickList } from "./shared";
 import type { InlineMapping, WorkerFormApi } from "./worker-form";
 
-type Connection = { id: string; name: string; connectorSlug: string };
+type Connection = { id: string; name: string; connectorSlug: string; hasCredential?: boolean };
 type ReusableMapping = { id: string; name: string; description?: string | null };
 
 /** Credentials the worker injects as environment variables: inline and reusable mappings. */
@@ -26,7 +28,7 @@ export function EnvironmentFields({
   library: ReusableMapping[] | undefined;
   libraryLoading: boolean;
 }) {
-  const { values, set } = form;
+  const { values, set, envRowErrors } = form;
   const { envMappings } = values;
   const setMappings = (update: (current: InlineMapping[]) => InlineMapping[]) =>
     set({ envMappings: update(envMappings) });
@@ -42,66 +44,126 @@ export function EnvironmentFields({
             type="button"
             size="sm"
             variant="outline"
-            onClick={() => setMappings((current) => [...current, { envVar: "", connectionId: "", secretKey: "" }])}
+            onClick={() => {
+              const index = envMappings.length;
+              setMappings((current) => [...current, { envVar: "", source: "connection", connectionId: "", secretKey: "" }]);
+              // The new row's name is the next thing to type.
+              window.requestAnimationFrame(() => document.getElementById(`wp-env-${index}-var`)?.focus());
+            }}
           >
             <Plus /> Add mapping
           </Button>
         </div>
         {envMappings.length === 0 ? (
           <p className="rounded-lg border border-dashed p-3 text-[13px] text-muted-foreground">
-            No inline mappings. Add one to inject a connection secret as an environment variable.
+            No inline mappings. Add one to inject a connection&apos;s credential or a stored secret as an environment
+            variable.
           </p>
         ) : (
           <ul className="space-y-2">
-            {envMappings.map((mapping, index) => (
-              <li key={index} className="rounded-lg border bg-card p-3">
-                <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
-                  <Field label="Variable" htmlFor={`wp-env-${index}-var`}>
-                    <Input
-                      id={`wp-env-${index}-var`}
-                      value={mapping.envVar}
-                      onChange={(e) => patchMapping(index, { envVar: e.target.value })}
-                      placeholder="ENV_VAR_NAME"
-                      className="font-mono text-base md:text-[13px]"
-                    />
-                  </Field>
-                  <Field label="Connection" htmlFor={`wp-env-${index}-conn`}>
-                    <Select
-                      id={`wp-env-${index}-conn`}
-                      value={mapping.connectionId}
-                      onChange={(e) => patchMapping(index, { connectionId: e.target.value })}
+            {envMappings.map((mapping, index) => {
+              const rowErrors = envRowErrors[index] ?? {};
+              const chosen = connections.find((c) => c.id === mapping.connectionId);
+              const label = mapping.envVar.trim() || `variable ${index + 1}`;
+              return (
+                <li key={index} className="rounded-lg border bg-card p-3">
+                  <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto]">
+                    <Field label="Variable name" htmlFor={`wp-env-${index}-var`} error={rowErrors.envVar}>
+                      <Input
+                        id={`wp-env-${index}-var`}
+                        value={mapping.envVar}
+                        onChange={(e) => patchMapping(index, { envVar: e.target.value })}
+                        placeholder="GITLAB_TOKEN"
+                        autoCapitalize="characters"
+                        spellCheck={false}
+                        className="font-mono text-base md:text-[13px]"
+                      />
+                    </Field>
+                    <div className="order-3 col-span-2 space-y-1.5 sm:order-2 sm:col-span-1">
+                      <span className="block text-[13px] font-medium leading-none" id={`wp-env-${index}-source`}>
+                        Value comes from
+                      </span>
+                      <div className="flex flex-col gap-2">
+                        <Segmented
+                          label={`Source for ${label}`}
+                          value={mapping.source}
+                          onChange={(source) => patchMapping(index, { source })}
+                          options={[
+                            { value: "connection", label: "Connection" },
+                            { value: "secret", label: "Secret" },
+                          ]}
+                          className="self-start"
+                        />
+                        {mapping.source === "connection" ? (
+                          <Select
+                            aria-labelledby={`wp-env-${index}-source`}
+                            aria-invalid={rowErrors.source ? true : undefined}
+                            aria-describedby={rowErrors.source ? `wp-env-${index}-source-error` : undefined}
+                            value={mapping.connectionId}
+                            onChange={(e) => {
+                              const connectionId = e.target.value;
+                              const connection = connections.find((c) => c.id === connectionId);
+                              // Suggest a name from the connector until the user types one.
+                              const envVar =
+                                !mapping.envVar.trim() && connection ? suggestName(connection.connectorSlug) : mapping.envVar;
+                              patchMapping(index, { connectionId, envVar });
+                            }}
+                          >
+                            <option value="">Choose a connection</option>
+                            {mapping.connectionId && !chosen ? (
+                              <option value={mapping.connectionId}>A connection that no longer exists</option>
+                            ) : null}
+                            {connections.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name} ({brandName(c.connectorSlug)})
+                              </option>
+                            ))}
+                          </Select>
+                        ) : (
+                          <Input
+                            aria-labelledby={`wp-env-${index}-source`}
+                            aria-invalid={rowErrors.source ? true : undefined}
+                            aria-describedby={rowErrors.source ? `wp-env-${index}-source-error` : undefined}
+                            className="font-mono text-base md:text-[13px]"
+                            value={mapping.secretKey}
+                            placeholder={mapping.secretRef ? "Stored secret (kept)" : "Key of the stored secret"}
+                            spellCheck={false}
+                            autoCapitalize="none"
+                            onChange={(e) => patchMapping(index, { secretKey: e.target.value })}
+                          />
+                        )}
+                        {rowErrors.source ? (
+                          <p id={`wp-env-${index}-source-error`} className="text-[13px] text-destructive" role="alert">
+                            {rowErrors.source}
+                          </p>
+                        ) : mapping.source === "connection" && chosen && chosen.hasCredential === false ? (
+                          <p className="text-[13px] text-warning">
+                            This connection has no credential, so the variable would be empty.
+                          </p>
+                        ) : null}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      className="order-2 sm:order-3 sm:mt-6"
+                      aria-label={`Remove ${label}`}
+                      onClick={() => setMappings((current) => current.filter((_, i) => i !== index))}
                     >
-                      <option value="">Select a connection</option>
-                      {connections.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name} ({brandName(c.connectorSlug)})
-                        </option>
-                      ))}
-                    </Select>
-                  </Field>
-                  <Field label="Secret key" htmlFor={`wp-env-${index}-key`}>
-                    <Input
-                      id={`wp-env-${index}-key`}
-                      value={mapping.secretKey}
-                      onChange={(e) => patchMapping(index, { secretKey: e.target.value })}
-                      placeholder="password"
-                    />
-                  </Field>
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    className="justify-self-start sm:justify-self-auto"
-                    aria-label={`Remove mapping ${mapping.envVar || index + 1}`}
-                    onClick={() => setMappings((current) => current.filter((_, i) => i !== index))}
-                  >
-                    <X />
-                  </Button>
-                </div>
-              </li>
-            ))}
+                      <X />
+                    </Button>
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         )}
+        {form.errors.envMappings && !envRowErrors.some((row) => row.envVar || row.source) ? (
+          <p className="text-[13px] text-destructive" role="alert">
+            {form.errors.envMappings}
+          </p>
+        ) : null}
       </div>
 
       <div className="space-y-2">
@@ -109,7 +171,7 @@ export function EnvironmentFields({
           <p id="wp-reusable-mappings" className="text-sm font-medium">
             Reusable mappings
           </p>
-          <Link href="/environments" className="text-[13px] text-primary hover:underline">
+          <Link href="/environments" className="inline-flex min-h-8 items-center text-[13px] text-primary hover:underline">
             Manage mappings
           </Link>
         </div>

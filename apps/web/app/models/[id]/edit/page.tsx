@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -9,8 +8,7 @@ import { toast } from "sonner";
 import { type CommitAccess } from "@/components/resource-access-fields";
 import { resourceSaveOutcome } from "@/lib/resource-save";
 import { ProviderForm } from "@/components/providers/provider-form";
-import { Button } from "@/components/ui/button";
-import { EmptyState } from "@/components/ui/empty-state";
+import { LoadFailure } from "@/components/load-failure";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { validationDetails } from "@/lib/http";
@@ -30,22 +28,26 @@ export default function EditProviderPage() {
 
   if (provider.isLoading) {
     return (
-      <div className="space-y-4">
-        <Skeleton className="h-10 w-64" />
-        <Skeleton className="h-96 rounded-xl" />
+      <div className="space-y-6" aria-busy>
+        <div className="space-y-2">
+          <Skeleton className="h-5 w-32" />
+          <Skeleton className="h-9 w-72 max-w-full" />
+        </div>
+        <div className="grid gap-6 lg:grid-cols-[15rem_minmax(0,1fr)]">
+          <Skeleton className="hidden h-72 rounded-xl lg:block" />
+          <Skeleton className="h-96 max-w-3xl rounded-xl" />
+        </div>
       </div>
     );
   }
   if (!provider.data) {
     return (
-      <EmptyState
-        title="Provider not found"
-        description={provider.error ? errorMessage(provider.error) : "It may have been deleted, or you cannot see it."}
-        action={
-          <Button asChild>
-            <Link href="/models">Back to model providers</Link>
-          </Button>
-        }
+      <LoadFailure
+        noun="provider"
+        error={provider.error}
+        back={{ href: "/models", label: "Back to model providers" }}
+        onRetry={() => void provider.refetch()}
+        retrying={provider.isFetching}
       />
     );
   }

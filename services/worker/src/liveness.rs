@@ -47,6 +47,7 @@ pub async fn beat(state: &WorkerState) {
             hostname: hostname.as_deref(),
             version: Some(env!("CARGO_PKG_VERSION")),
             connectors: orbit_contracts::BROKER_CONNECTORS,
+            tools: crate::tools::reported(),
             boot_id: state.boot_id,
             boot_started_at: state.boot_started_at,
             active_execution_ids: &active_execution_ids,

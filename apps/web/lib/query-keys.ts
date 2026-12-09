@@ -21,9 +21,12 @@ export const queryKeys = {
   /** Prefix of every approvals list (pending, decided, per execution). */
   approvalLists: ["approvals"] as const,
   workers: ["workers"] as const,
+  workerTools: ["worker-tools"] as const,
+  toolPolicies: ["tool-policies"] as const,
   skills: ["skills"] as const,
   skill: (id: string) => ["skills", id] as const,
   workerProfiles: ["worker-profiles"] as const,
+  workerAuthSecrets: ["worker-profiles", "auth-secrets"] as const,
   workerLaunches: ["worker-launches"] as const,
   agentTeams: ["agent-teams"] as const,
   agentTeam: (id: string) => ["agent-teams", id] as const,

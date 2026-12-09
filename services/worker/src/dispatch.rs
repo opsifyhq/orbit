@@ -92,6 +92,14 @@ pub async fn run(
         }
     }
 
+    // Tools the launcher delivered to this worker (ADR 0018) reach its execution
+    // containers through the same read-only volume.
+    let tools_volume = tools_volume(std::env::var("ORBIT_TOOLS_VOLUME").ok().as_deref());
+    if let Some(volume) = &tools_volume {
+        args.push("-v".into());
+        args.push(format!("{volume}:{}:ro", orbit_contracts::WORKER_TOOLS_DIR));
+    }
+
     let envs: Vec<(&str, String)> = vec![
         (
             "ORBIT_ENV",
@@ -126,14 +134,22 @@ pub async fn run(
     args.push("/bin/sh".into());
     args.push(image.clone());
     args.push("-c".into());
+    let path_prefix = if tools_volume.is_some() {
+        format!(
+            "export PATH=\"{}:$PATH\"; ",
+            orbit_contracts::WORKER_TOOLS_DIR
+        )
+    } else {
+        String::new()
+    };
     args.push(
-        "mkdir -p \"$HOME/.local/share/opencode\"; \
+        path_prefix
+            + "mkdir -p \"$HOME/.local/share/opencode\"; \
          if [ -n \"$XDG_CACHE_HOME\" ]; then mkdir -p \"$XDG_CACHE_HOME\"; fi; \
          if command -v opencode >/dev/null 2>&1 && [ -f /seed/auth-export.json ]; then \
            opencode auth import --standalone /seed/auth-export.json || true; \
          fi; \
-         exec /usr/local/bin/orbit-worker"
-            .into(),
+         exec /usr/local/bin/orbit-worker",
     );
 
     tracing::info!(
@@ -220,6 +236,14 @@ pub async fn run(
         tracing::info!(execution_id = %execution.id, "per-execution container finished");
     }
     Ok(())
+}
+
+/// A tools volume name the launcher set, or `None` for anything else: the value ends up
+/// in a `docker run -v` argument, so only the launcher's own naming passes.
+fn tools_volume(value: Option<&str>) -> Option<String> {
+    let value = value?.trim();
+    let hash = value.strip_prefix("orbit-tools-")?;
+    (hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then(|| value.to_string())
 }
 
 /// CPU and memory limits for per-execution containers (`ORBIT_DISPATCH_CPUS`,
@@ -332,6 +356,24 @@ fn docker_env_args(envs: &[(&str, String)]) -> (Vec<String>, Vec<(String, String
 #[cfg(test)]
 mod docker_env_tests {
     use super::*;
+
+    #[test]
+    fn only_launcher_tools_volumes_are_mounted() {
+        assert_eq!(
+            tools_volume(Some("orbit-tools-0123456789abcdef")).as_deref(),
+            Some("orbit-tools-0123456789abcdef")
+        );
+        for bad in [
+            "",
+            "orbit-tools-",
+            "/etc:/x",
+            "orbit-tools-0123456789abcdef:/etc",
+            "other",
+        ] {
+            assert_eq!(tools_volume(Some(bad)), None, "{bad}");
+        }
+        assert_eq!(tools_volume(None), None);
+    }
 
     #[test]
     fn worker_token_is_not_in_docker_argv() {
