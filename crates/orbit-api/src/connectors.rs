@@ -69,7 +69,7 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
             slug: "telegram".into(),
             name: "Telegram".into(),
             version: "0.1.0".into(),
-            description: "Telegram bot messaging (Phase 2 invocation).".into(),
+            description: "Telegram bot messaging.".into(),
             auth: vec![AuthMethod::ApiToken],
             webhooks: true,
             capabilities: vec![

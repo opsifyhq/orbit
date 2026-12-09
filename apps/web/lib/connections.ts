@@ -2,6 +2,7 @@ import type { StatusMeta } from "@/components/ui/status";
 import { api } from "@/lib/api";
 import { unwrap, useConnections } from "@/lib/queries";
 import type { ConnectionView } from "@/lib/types";
+import { connectionHealth } from "@/lib/connection-list";
 
 export type Capability = { id: string; name: string; effect: string };
 
@@ -23,21 +24,16 @@ export const URL_CONNECTORS = ["gitlab", "webhook"];
 /** Config keys the URL field writes, hidden from the generic schema fields. */
 export const URL_KEYS = ["baseUrl", "cloneBaseUrl", "url"];
 
-/** How a connection's last check went. The API keeps a usable connection `active`. */
-export type ConnectionHealth = "connected" | "error" | "unchecked";
-
-export function connectionHealth(
-  connection: Pick<ConnectionView, "status" | "lastCheckedAt">,
-): ConnectionHealth {
-  if (connection.status === "error") return "error";
-  // "active" only means usable; a recorded check is what earns "Connected".
-  return connection.status === "active" && connection.lastCheckedAt ? "connected" : "unchecked";
-}
+export { connectionHealth, type ConnectionHealth } from "@/lib/connection-list";
 
 export function connectionStatus(
   connection: Pick<ConnectionView, "status" | "lastCheckedAt">,
 ): StatusMeta {
   const health = connectionHealth(connection);
+  // Expired and revoked are the only statuses that stop an agent using the connection.
+  if (health === "blocked") {
+    return { label: connection.status === "revoked" ? "Revoked" : "Expired", tone: "danger", shape: "slash" };
+  }
   if (health === "connected") return { label: "Connected", tone: "success", shape: "solid" };
   // Degraded, not broken: agents can still use a connection whose last check failed.
   if (health === "error") return { label: "Check failed", tone: "warning", shape: "cross" };
