@@ -6225,3 +6225,81 @@ async fn team_schedule_triggers_are_synced_with_the_team() {
         .unwrap()
         .is_empty());
 }
+
+/// The stored test result describes one endpoint and one credential: it survives edits
+/// that leave both alone and is forgotten when either changes.
+#[tokio::test]
+async fn provider_test_result_is_kept_until_the_tested_target_changes() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, _user) = seed_org(&store).await;
+    let config = serde_json::json!({ "baseUrl": "http://gateway.test/v1", "model": "m1" });
+    let provider = store
+        .create_provider(
+            org,
+            "Tested Gateway",
+            "openai_compatible",
+            &config,
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    assert!(provider.last_test_at.is_none());
+
+    // Recording does not count as an edit of the provider.
+    store
+        .record_provider_test(org, provider.id, true, 12, 3, None)
+        .await
+        .unwrap();
+    let tested = store.get_provider(org, provider.id).await.unwrap();
+    assert_eq!(tested.last_test_ok, Some(true));
+    assert_eq!(tested.last_test_latency_ms, Some(12));
+    assert_eq!(tested.last_test_model_count, Some(3));
+    assert_eq!(tested.updated_at, provider.updated_at);
+
+    // A rename, a disable and a config edit that keeps the base URL all keep the result.
+    let same_target = serde_json::json!({ "baseUrl": "http://gateway.test/v1/", "model": "m2" });
+    let kept = store
+        .update_provider(
+            org,
+            provider.id,
+            Some("Tested Gateway 2"),
+            Some(&same_target),
+            None,
+            Some(false),
+        )
+        .await
+        .unwrap();
+    assert_eq!(kept.last_test_ok, Some(true));
+
+    // A new credential forgets it.
+    let reference = format!("provider/{}", uuid::Uuid::now_v7());
+    store
+        .put_secret(Some(org), &reference, &SecretValue::new("sk-new"), "test")
+        .await
+        .unwrap();
+    let rekeyed = store
+        .update_provider(org, provider.id, None, None, Some(&reference), None)
+        .await
+        .unwrap();
+    assert!(rekeyed.last_test_at.is_none());
+    assert!(rekeyed.last_test_ok.is_none());
+
+    // A long failure is stored bounded, and a new base URL forgets it.
+    store
+        .record_provider_test(org, provider.id, false, 0, 0, Some(&"x".repeat(1000)))
+        .await
+        .unwrap();
+    let failed = store.get_provider(org, provider.id).await.unwrap();
+    assert_eq!(failed.last_test_ok, Some(false));
+    assert_eq!(failed.last_test_error.as_deref().map(str::len), Some(300));
+    let moved = serde_json::json!({ "baseUrl": "http://other.test/v1", "model": "m2" });
+    let cleared = store
+        .update_provider(org, provider.id, None, Some(&moved), None, None)
+        .await
+        .unwrap();
+    assert!(cleared.last_test_at.is_none());
+    assert!(cleared.last_test_error.is_none());
+}

@@ -41,8 +41,14 @@ export const LIST_GRID_PLAIN =
 export const ROW_LINK =
   "truncate text-sm font-semibold after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring";
 
-export function ListToolbar({ children }: { children: ReactNode }) {
-  return <div className="flex flex-col gap-3 md:flex-row md:items-center">{children}</div>;
+/**
+ * `wrap` lets the controls flow onto a second line when the row is too narrow for them,
+ * instead of clipping a filter. Use it when a toolbar has more than a search and a filter.
+ */
+export function ListToolbar({ children, wrap = false }: { children: ReactNode; wrap?: boolean }) {
+  return (
+    <div className={cn("flex flex-col gap-3 md:flex-row md:items-center", wrap && "md:flex-wrap")}>{children}</div>
+  );
 }
 
 export function SearchField({
@@ -88,8 +94,14 @@ export function SelectionBar({
   onSelectAllShown,
   onClear,
   noun,
+  floating = false,
   children,
 }: {
+  /**
+   * Floats the bar over the bottom of the page instead of placing it above the list, so
+   * ticking the first row does not move the list under the pointer.
+   */
+  floating?: boolean;
   count: number;
   allShownSelected: boolean;
   onSelectAllShown: (checked: boolean) => void;
@@ -100,7 +112,18 @@ export function SelectionBar({
 }) {
   if (!count) return null;
   return (
-    <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-subtle px-3 py-2.5">
+    <div
+      role="region"
+      aria-label={`${count} selected ${noun}`}
+      className={cn(
+        "flex flex-wrap items-center gap-3 rounded-lg border px-3 py-2.5",
+        floating
+          ? // Under the header on phones and tablets, where toasts and the tab bar own the
+            // bottom edge; bottom left of the content on desktop, clear of the toasts.
+            "fixed inset-x-3 top-[4rem] z-30 bg-card shadow-lg lg:inset-x-auto lg:bottom-6 lg:left-[18rem] lg:top-auto lg:w-max lg:max-w-[calc(100vw-20rem)]"
+          : "bg-subtle",
+      )}
+    >
       <Checkbox
         aria-label={`Select all shown ${noun}`}
         checked={allShownSelected}
@@ -174,7 +197,10 @@ export function ListRow({
   details,
   updated,
   footer,
+  selected = false,
 }: {
+  /** Tints the row while it is ticked. */
+  selected?: boolean;
   checkbox?: ReactNode;
   name: ReactNode;
   status: ReactNode;
@@ -197,7 +223,8 @@ export function ListRow({
             : withAccess
               ? LIST_GRID_PLAIN_ACCESS
               : LIST_GRID_PLAIN,
-          "py-3.5 transition-colors group-hover:bg-muted/50",
+          "py-3.5 transition-colors",
+          selected ? "bg-accent/40" : "group-hover:bg-muted/50",
         )}
       >
         {checkbox ? <div className="relative z-10 flex">{checkbox}</div> : null}

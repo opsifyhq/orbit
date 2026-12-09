@@ -163,8 +163,9 @@ query string (path `path` or `query`) is a 422.
 | `GET /api/v1/export/{resource}/{id}` | portable export of one resource |
 | **Connect** | |
 | `GET /api/v1/harnesses` | harness registry, capabilities and health |
-| `GET/POST /api/v1/providers`, `PATCH/DELETE /api/v1/providers/{id}` | model providers (secrets are never returned) |
-| `POST /api/v1/providers/{id}/test`, `POST /api/v1/providers/probe` | connectivity check of a saved provider / of a configuration before saving |
+| `GET/POST /api/v1/providers`, `GET/PATCH/DELETE /api/v1/providers/{id}` | model providers (secrets are never returned; `lastTest` is the stored result of the last connection test) |
+| `GET /api/v1/providers/{id}/usage` | agents, agent teams and worker profiles that name the provider |
+| `POST /api/v1/providers/{id}/test`, `POST /api/v1/providers/probe` | connectivity check of a saved provider (records the result; `?saveModels=false` leaves the model list alone) / of a configuration before saving |
 | `GET /api/v1/connectors` | connector registry and manifests |
 | `GET/POST /api/v1/connections`, `PATCH/DELETE /api/v1/connections/{id}` | connections |
 | `POST /api/v1/connections/{id}/test` | check a connection; `supported: false` when the connector has no probe |

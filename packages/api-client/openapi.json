@@ -4887,6 +4887,56 @@
       }
     },
     "/api/v1/providers/{provider_id}": {
+      "get": {
+        "tags": [
+          "providers"
+        ],
+        "summary": "One provider. Refused with 404 when the caller cannot see it, as the list would omit it.",
+        "operationId": "get_provider",
+        "parameters": [
+          {
+            "name": "provider_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      },
       "delete": {
         "tags": [
           "providers"
@@ -4993,9 +5043,18 @@
         "tags": [
           "providers"
         ],
-        "summary": "Probe an OpenAI-compatible endpoint by listing models.",
+        "summary": "Test a stored provider by listing its models. The outcome is remembered on the provider\n(`lastTest`). Unless `saveModels=false`, the listed models also replace its catalog.",
         "operationId": "probe_provider",
         "parameters": [
+          {
+            "name": "saveModels",
+            "in": "query",
+            "description": "`false` only reports what the endpoint lists. By default the listed models replace\nthe provider's stored catalog.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
           {
             "name": "provider_id",
             "in": "path",
@@ -5012,6 +5071,58 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProviderProbeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/providers/{provider_id}/usage": {
+      "get": {
+        "tags": [
+          "providers"
+        ],
+        "summary": "The agents, agent teams and worker profiles that use the provider: what disabling it\nstops and what refuses its delete. Needs the rights to manage the provider, because the\nlabels name records the caller may not otherwise see.",
+        "operationId": "provider_usage",
+        "parameters": [
+          {
+            "name": "provider_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderUsage"
                 }
               }
             }
@@ -14662,6 +14773,17 @@
                 "kind": {
                   "type": "string"
                 },
+                "lastTest": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProviderLastTest",
+                      "description": "The last connection test, or `null` when the provider was never tested or its base\nURL or credential changed since."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "name": {
                   "type": "string"
                 },
@@ -15957,6 +16079,40 @@
           "kind": {
             "type": "string"
           },
+          "lastTestAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the provider was last tested; `None` when never, or since its base URL or\ncredential changed."
+          },
+          "lastTestError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastTestLatencyMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "lastTestModelCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "lastTestOk": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "name": {
             "type": "string"
           },
@@ -16026,6 +16182,42 @@
           "harness_managed"
         ]
       },
+      "ProviderLastTest": {
+        "type": "object",
+        "description": "The outcome of a provider's last connection test.",
+        "required": [
+          "at",
+          "ok",
+          "latencyMs",
+          "modelCount"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latencyMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "modelCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Models the endpoint listed.",
+            "minimum": 0
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
       "ProviderProbeResponse": {
         "type": "object",
         "required": [
@@ -16053,6 +16245,27 @@
           },
           "ok": {
             "type": "boolean"
+          }
+        }
+      },
+      "ProviderUsage": {
+        "type": "object",
+        "description": "What still uses a provider.",
+        "required": [
+          "usedBy",
+          "truncated"
+        ],
+        "properties": {
+          "truncated": {
+            "type": "boolean",
+            "description": "The list is cut off: more records use the provider than are named."
+          },
+          "usedBy": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Labels such as \"agent Triage\" or \"worker profile ci\", sorted."
           }
         }
       },
@@ -16089,6 +16302,17 @@
           },
           "kind": {
             "type": "string"
+          },
+          "lastTest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProviderLastTest",
+                "description": "The last connection test, or `null` when the provider was never tested or its base\nURL or credential changed since."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "name": {
             "type": "string"

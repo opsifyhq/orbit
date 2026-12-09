@@ -15,7 +15,8 @@ Enforced by `crates/orbit-api/src/access.rs` (`AccessScope`). Invisible resource
 | Connections | yes | yes | yes | **use** required on every run path (see preflight) |
 | Connection test (`POST /api/v1/connections/{connection_id}/test`) | — | — | `connections:write` + `require_use` on the connection (404 if invisible); the stored credential is sent upstream and the result is recorded | — |
 | Providers | yes | yes | yes | **use** required when an agent binds it, in both platform- and harness-managed models (incl. team subagents); the worker context re-checks the run principal before returning the credential |
-| Provider test (`POST /api/v1/providers/{provider_id}/test`) | — | — | `providers:write` + `require_manage` on the provider; the stored credential is sent upstream and probed models are persisted | — |
+| Provider test (`POST /api/v1/providers/{provider_id}/test`) | — | — | `providers:write` + `require_manage` on the provider; the stored credential is sent upstream, the result is recorded and probed models are persisted unless `saveModels=false` | — |
+| Provider usage (`GET /api/v1/providers/{provider_id}/usage`) | — | — | `providers:write` + `require_manage` on the provider; names of the agents, agent teams and worker profiles that use it | — |
 | Provider probe (`POST /api/v1/providers/probe`) | — | — | `providers:write`; no object (unsaved config), no credential or models persisted | — |
 | Worker profiles | yes | yes | yes | claims scoped by owning team |
 | Worker launches (`/worker-launches`) | visibility of the launch's worker profile | same (404 when invisible; owner/admin only if the profile was deleted) | launch, stop and archive need manage on the profile | — |
