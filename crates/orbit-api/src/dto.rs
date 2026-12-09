@@ -21,7 +21,27 @@ pub struct AgentListQuery {
     /// `draft`, `active`, `paused`, `archived`, or `current` for every agent that is
     /// not archived.
     pub status: Option<String>,
+    /// Words that must each appear in the name, description, slug or harness.
     pub q: Option<String>,
+    /// An owning access team id, or `none` for agents without one.
+    pub team: Option<String>,
+    /// `private`, `team` or `org`.
+    pub visibility: Option<String>,
+    /// Only agents that are not archived and need attention: a run waits for an approval,
+    /// or the latest run that is not archived failed or timed out.
+    pub attention: Option<bool>,
+}
+
+/// The filters of `GET /api/v1/agents/counts`: the list's search, team and visibility.
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct AgentCountsQuery {
+    pub q: Option<String>,
+    /// An owning access team id, or `none`.
+    pub team: Option<String>,
+    /// `private`, `team` or `org`.
+    pub visibility: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, IntoParams)]
@@ -186,8 +206,60 @@ pub struct AgentSummary {
     /// Command-line tools the current version requires itself (ADR 0018); its skills'
     /// requirements come on the skills.
     pub required_tools: Vec<String>,
+    /// What the agent is doing. Set by `GET /api/v1/agents`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<AgentActivityView>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// An agent's latest run, runs in flight and next schedule.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentActivityView {
+    /// The latest execution that is not archived.
+    pub last_run: Option<AgentLastRun>,
+    /// Executions queued, dispatched or running.
+    pub running: i64,
+    /// Executions waiting for an approval.
+    pub awaiting_approval: i64,
+    /// When an enabled schedule fires next; only for an active agent.
+    pub next_trigger_at: Option<DateTime<Utc>>,
+    /// A run waits for an approval, or the latest run failed or timed out. The same rule
+    /// as the `attention` filter.
+    pub needs_attention: bool,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentLastRun {
+    pub id: Uuid,
+    pub status: String,
+    /// When it finished, or started, or was queued.
+    pub at: DateTime<Utc>,
+}
+
+impl From<&orbit_store::AgentActivity> for AgentActivityView {
+    fn from(activity: &orbit_store::AgentActivity) -> Self {
+        Self {
+            last_run: match (
+                activity.last_execution_id,
+                &activity.last_status,
+                activity.last_at,
+            ) {
+                (Some(id), Some(status), Some(at)) => Some(AgentLastRun {
+                    id,
+                    status: status.clone(),
+                    at,
+                }),
+                _ => None,
+            },
+            running: activity.running,
+            awaiting_approval: activity.awaiting_approval,
+            next_trigger_at: activity.next_trigger_at,
+            needs_attention: activity.needs_attention(),
+        }
+    }
 }
 
 impl AgentSummary {
@@ -208,6 +280,7 @@ impl AgentSummary {
             visibility: agent.visibility.clone(),
             skills: spec.map(|s| s.skills.clone()).unwrap_or_default(),
             required_tools: spec.map(|s| s.required_tools.clone()).unwrap_or_default(),
+            activity: None,
             created_at: agent.created_at,
             updated_at: agent.updated_at,
         }

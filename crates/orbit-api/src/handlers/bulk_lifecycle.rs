@@ -2,7 +2,8 @@
 //!
 //! These endpoints deliberately mirror the single-resource handlers: the same
 //! `AccessScope::require_manage` check, the same `set_agent_status` transition rules and
-//! the same FK-enforced `DELETE` statements. One failure never rolls back the other ids;
+//! the same FK-enforced `DELETE` statements. A bulk agent delete also requires the agent to
+//! be archived, as the web app's row action does. One failure never rolls back the other ids;
 //! the response lists exactly what changed and what did not.
 
 use axum::extract::State;
@@ -168,10 +169,21 @@ async fn run_bulk(
                                 .set_agent_status(auth.org_id, id, AgentStatus::Archived)
                                 .await?;
                         }
-                    } else if body.dry_run {
-                        state.store.check_delete_agent(auth.org_id, id).await?;
                     } else {
-                        state.store.delete_agent(auth.org_id, id).await?;
+                        // A bulk delete removes only archived agents, like the row action
+                        // in the web app: an agent is archived first, so a mis-selected
+                        // active agent is never deleted with its history.
+                        if agent.status != AgentStatus::Archived.as_str() {
+                            return Err(ApiError::conflict(format!(
+                                "{} is {}; archive it before deleting it permanently",
+                                agent.name, agent.status
+                            )));
+                        }
+                        if body.dry_run {
+                            state.store.check_delete_agent(auth.org_id, id).await?;
+                        } else {
+                            state.store.delete_agent(auth.org_id, id).await?;
+                        }
                     }
                 }
                 Operation::DeleteSkill => {

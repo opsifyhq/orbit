@@ -201,6 +201,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agents/counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * How many agents each status filter of the Agents list shows, under its search, team
+         *     and visibility filters, and how many need attention.
+         */
+        get: operations["count_agents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agents/{agent_id}": {
         parameters: {
             query?: never;
@@ -2073,6 +2093,47 @@ export interface components {
             updatedAt: string;
             visibility: string;
         };
+        /** @description An agent's latest run, runs in flight and next schedule. */
+        AgentActivityView: {
+            /**
+             * Format: int64
+             * @description Executions waiting for an approval.
+             */
+            awaitingApproval: number;
+            lastRun?: components["schemas"]["AgentLastRun"] | null;
+            /**
+             * @description A run waits for an approval, or the latest run failed or timed out. The same rule
+             *     as the `attention` filter.
+             */
+            needsAttention: boolean;
+            /**
+             * Format: date-time
+             * @description When an enabled schedule fires next; only for an active agent.
+             */
+            nextTriggerAt?: string | null;
+            /**
+             * Format: int64
+             * @description Executions queued, dispatched or running.
+             */
+            running: number;
+        };
+        /** @description Agents per status under the list's other filters (`Store::count_agents`). */
+        AgentCounts: {
+            /** Format: int64 */
+            active: number;
+            /** Format: int64 */
+            archived: number;
+            /**
+             * Format: int64
+             * @description Agents that are not archived and need attention: a run waits for an approval, or
+             *     the latest run failed or timed out.
+             */
+            attention: number;
+            /** Format: int64 */
+            draft: number;
+            /** Format: int64 */
+            paused: number;
+        };
         /**
          * @description Portable, versioned agent definition (`orbit.io/v1`).
          *
@@ -2117,6 +2178,16 @@ export interface components {
             versionCreatedAt: string;
             /** Format: uuid */
             versionId: string;
+        };
+        AgentLastRun: {
+            /**
+             * Format: date-time
+             * @description When it finished, or started, or was queued.
+             */
+            at: string;
+            /** Format: uuid */
+            id: string;
+            status: string;
         };
         AgentMetadata: {
             description?: string;
@@ -2198,6 +2269,7 @@ export interface components {
          */
         AgentStatus: "draft" | "active" | "paused" | "archived";
         AgentSummary: {
+            activity?: components["schemas"]["AgentActivityView"] | null;
             /** Format: int32 */
             autonomyLevel?: number | null;
             connectorCount: number;
@@ -5725,7 +5797,17 @@ export interface operations {
                  *     not archived.
                  */
                 status?: string;
+                /** @description Words that must each appear in the name, description, slug or harness. */
                 q?: string;
+                /** @description An owning access team id, or `none` for agents without one. */
+                team?: string;
+                /** @description `private`, `team` or `org`. */
+                visibility?: string;
+                /**
+                 * @description Only agents that are not archived and need attention: a run waits for an approval,
+                 *     or the latest run that is not archived failed or timed out.
+                 */
+                attention?: boolean;
             };
             header?: never;
             path?: never;
@@ -5859,6 +5941,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BulkLifecycleResponse"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    count_agents: {
+        parameters: {
+            query?: {
+                q?: string;
+                /** @description An owning access team id, or `none`. */
+                team?: string;
+                /** @description `private`, `team` or `org`. */
+                visibility?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentCounts"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

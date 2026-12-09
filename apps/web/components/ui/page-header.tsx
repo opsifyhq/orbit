@@ -4,6 +4,13 @@ import { ChevronLeft } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /**
+ * For a page's main create button in `actions`. On a phone it stays solid; beside the
+ * sidebar (lg), whose Start work is the one solid button on screen, it is drawn as outline.
+ */
+export const HEADER_PRIMARY =
+  "lg:border lg:border-border-strong lg:bg-card lg:text-foreground lg:hover:bg-muted/70 lg:active:bg-muted";
+
+/**
  * Page title block. `back` renders the parent as a real link (not a decorative
  * eyebrow), and `meta` holds facts about the thing itself, such as status.
  */

@@ -779,9 +779,37 @@
           {
             "name": "q",
             "in": "query",
+            "description": "Words that must each appear in the name, description, slug or harness.",
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "team",
+            "in": "query",
+            "description": "An owning access team id, or `none` for agents without one.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "visibility",
+            "in": "query",
+            "description": "`private`, `team` or `org`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "attention",
+            "in": "query",
+            "description": "Only agents that are not archived and need attention: a run waits for an approval,\nor the latest run that is not archived failed or timed out.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -989,6 +1017,75 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BulkLifecycleResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/agents/counts": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "How many agents each status filter of the Agents list shows, under its search, team\nand visibility filters, and how many need attention.",
+        "operationId": "count_agents",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team",
+            "in": "query",
+            "description": "An owning access team id, or `none`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "visibility",
+            "in": "query",
+            "description": "`private`, `team` or `org`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentCounts"
                 }
               }
             }
@@ -9354,6 +9451,84 @@
           }
         }
       },
+      "AgentActivityView": {
+        "type": "object",
+        "description": "An agent's latest run, runs in flight and next schedule.",
+        "required": [
+          "running",
+          "awaitingApproval",
+          "needsAttention"
+        ],
+        "properties": {
+          "awaitingApproval": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Executions waiting for an approval."
+          },
+          "lastRun": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AgentLastRun",
+                "description": "The latest execution that is not archived."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "needsAttention": {
+            "type": "boolean",
+            "description": "A run waits for an approval, or the latest run failed or timed out. The same rule\nas the `attention` filter."
+          },
+          "nextTriggerAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When an enabled schedule fires next; only for an active agent."
+          },
+          "running": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Executions queued, dispatched or running."
+          }
+        }
+      },
+      "AgentCounts": {
+        "type": "object",
+        "description": "Agents per status under the list's other filters (`Store::count_agents`).",
+        "required": [
+          "draft",
+          "active",
+          "paused",
+          "archived",
+          "attention"
+        ],
+        "properties": {
+          "active": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "archived": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "attention": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Agents that are not archived and need attention: a run waits for an approval, or\nthe latest run failed or timed out."
+          },
+          "draft": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "paused": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "AgentDefinition": {
         "type": "object",
         "description": "Portable, versioned agent definition (`orbit.io/v1`).\n\nThis is the import/export format. It is validated before persistence; the API\naccepts and returns it, and `agent_versions.spec` stores the inner `AgentSpec`.",
@@ -9477,6 +9652,28 @@
           "versionId": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "AgentLastRun": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it finished, or started, or was queued."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
           }
         }
       },
@@ -9730,6 +9927,17 @@
           "updatedAt"
         ],
         "properties": {
+          "activity": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AgentActivityView",
+                "description": "What the agent is doing. Set by `GET /api/v1/agents`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "autonomyLevel": {
             "type": [
               "integer",

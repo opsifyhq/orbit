@@ -1,13 +1,35 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
 
+type CheckboxProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "type"> & {
+  /**
+   * Some but not all of a group is selected: drawn as a dash and announced as "mixed".
+   * HTML has no attribute for it, so it is set on the element.
+   */
+  indeterminate?: boolean;
+};
+
 /** Native checkbox; the look comes from globals.css so raw inputs match too. */
-const Checkbox = React.forwardRef<
-  HTMLInputElement,
-  Omit<React.InputHTMLAttributes<HTMLInputElement>, "type">
->(({ className, ...props }, ref) => (
-  <input ref={ref} type="checkbox" className={cn(className)} {...props} />
-));
+const Checkbox = React.forwardRef<HTMLInputElement, CheckboxProps>(
+  ({ className, indeterminate = false, ...props }, forwardedRef) => {
+    const inner = React.useRef<HTMLInputElement | null>(null);
+    React.useEffect(() => {
+      if (inner.current) inner.current.indeterminate = indeterminate;
+    }, [indeterminate]);
+    return (
+      <input
+        ref={(node) => {
+          inner.current = node;
+          if (typeof forwardedRef === "function") forwardedRef(node);
+          else if (forwardedRef) forwardedRef.current = node;
+        }}
+        type="checkbox"
+        className={cn(className)}
+        {...props}
+      />
+    );
+  },
+);
 Checkbox.displayName = "Checkbox";
 
 /** A checkbox with a title and optional explanation, the whole row clickable. */

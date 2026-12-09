@@ -217,6 +217,53 @@ export function useAllAgents(options: { status?: string; enabled?: boolean } = {
   });
 }
 
+type AgentListFilters = {
+  q?: string;
+  status?: string;
+  team?: string;
+  visibility?: string;
+  attention?: boolean;
+};
+
+/**
+ * The Agents list: every agent the API returns for these filters, each with its run
+ * activity. Paged like `useAllAgents` and bounded the same way.
+ */
+export function useAgentList(filters: AgentListFilters) {
+  return useQuery<AgentPage>({
+    queryKey: queryKeys.agents({ list: true, ...filters }),
+    queryFn: async () => {
+      const items: AgentPage["items"] = [];
+      let cursor: string | undefined;
+      let total = 0;
+      for (let page = 0; page < ALL_AGENTS_MAX_PAGES; page += 1) {
+        const result = unwrap(
+          await api.GET("/api/v1/agents", { params: { query: { ...filters, limit: 100, cursor } } }),
+        );
+        items.push(...result.items);
+        total = result.total;
+        cursor = result.nextCursor ?? undefined;
+        if (!cursor || result.items.length === 0 || items.length >= total) break;
+      }
+      return { items, total, nextCursor: cursor ?? null } as AgentPage;
+    },
+    // Keep the rows while a new search loads, so typing does not flash a skeleton.
+    placeholderData: (previous) => previous,
+    // Run activity changes on its own; keep "running now" roughly current.
+    refetchInterval: 30_000,
+  });
+}
+
+/** How many agents match search, team and access in each status, plus "Needs attention". */
+export function useAgentCounts(filters: Pick<AgentListFilters, "q" | "team" | "visibility">) {
+  return useQuery({
+    queryKey: queryKeys.agents({ counts: true, ...filters }),
+    queryFn: async () => unwrap(await api.GET("/api/v1/agents/counts", { params: { query: filters } })),
+    placeholderData: (previous) => previous,
+    refetchInterval: 30_000,
+  });
+}
+
 export function useAgent(id: string | undefined) {
   return useQuery<AgentDetail>({
     queryKey: queryKeys.agent(id ?? ""),
