@@ -8,6 +8,17 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-09
+
+### Added
+
+- Agents and Agent Teams can be published as inbound A2A servers (#424): Agent Cards at
+  canonical and `/invoke` URLs, JSON-RPC `message/send`, `tasks/get`, `tasks/cancel`,
+  idempotent `messageId`, task status/output mapping and caller-principal access control.
+  `A2A-Version` negotiates 0.3.0/1.0.0, `message/stream` and `tasks/resubscribe` provide SSE
+  task snapshots, and agent `contextId` resumes the latest recorded harness session. Push
+  notifications and an outbound A2A client remain out of scope.
+
 ## [0.38.0] - 2026-12-09
 
 ### Added
