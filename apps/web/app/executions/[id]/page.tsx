@@ -49,6 +49,7 @@ import { dispatchedModel, lastAgentMessage } from "@/lib/execution-events";
 import { Markdown } from "@/components/ui/markdown";
 import { ApprovalDetails } from "@/components/approvals/approval-details";
 import type { ExecutionEventRecord, ExecutionRecord } from "@/lib/types";
+import { joinTools, unmetRequirement, type ToolReport } from "@/lib/worker-tools";
 
 /** Reasons the runtime stopped a worker container; the run's outcome is unknown. */
 const WORKER_TERMINATION_CODES = ["worker_oom", "worker_evicted", "worker_exited", "worker_lost"];
@@ -435,8 +436,8 @@ function ExecutionDetail() {
 
       {execution.status === "queued" ? (
         <Callout
-          tone="info"
-          title="Waiting for a worker"
+          tone={missingToolsFor(execution, workers.data ?? []) ? "warning" : "info"}
+          title={missingToolsFor(execution, workers.data ?? []) ? "No worker has the tools this run needs" : "Waiting for a worker"}
           action={
             <Button asChild size="sm" variant="outline">
               <Link href="/workers">Workers</Link>
@@ -668,14 +669,30 @@ function silentSince(execution: ExecutionRecord, events: ExecutionEventRecord[])
   return Date.now() - Date.parse(last) > 120_000 ? last : null;
 }
 
+/** The tools a queued run is waiting for, when no matching live worker has them all. */
+function missingToolsFor(
+  execution: ExecutionRecord,
+  workers: Array<{ live: boolean; harnesses: string[]; target: string; tools?: ToolReport[] | null }>,
+): string[] | null {
+  const matching = workers.filter(
+    (worker) =>
+      worker.live &&
+      worker.harnesses.includes(execution.harnessKind) &&
+      (!execution.placement || execution.placement === "auto" || worker.target === execution.placement),
+  );
+  if (!matching.length) return null;
+  return unmetRequirement(execution.requiredTools ?? [], matching)?.missing ?? null;
+}
+
 function queuedHint(
   execution: ExecutionRecord,
-  workers: Array<{ live: boolean; harnesses: string[]; target: string }>,
+  workers: Array<{ live: boolean; harnesses: string[]; target: string; tools?: ToolReport[] | null }>,
   loading: boolean,
 ): string {
+  const required = execution.requiredTools ?? [];
   const need = `It needs a ${brandName(execution.harnessKind)} worker${
     execution.placement && execution.placement !== "auto" ? ` on ${execution.placement}` : ""
-  }.`;
+  }${required.length ? ` with ${joinTools(required)}` : ""}.`;
   if (loading) return `${need} Checking which workers are online.`;
   const liveWorkers = workers.filter((worker) => worker.live);
   const matching = liveWorkers.filter(
@@ -683,8 +700,19 @@ function queuedHint(
       worker.harnesses.includes(execution.harnessKind) &&
       (!execution.placement || execution.placement === "auto" || worker.target === execution.placement),
   );
-  if (matching.length > 0) {
-    return `${need} ${matching.length} matching worker${matching.length === 1 ? " is" : "s are"} online and busy; it starts when a slot frees up.`;
+  const missing = missingToolsFor(execution, workers);
+  if (missing) {
+    const count = matching.length;
+    const who =
+      count === 1
+        ? `The online ${brandName(execution.harnessKind)} worker lacks ${joinTools(missing)}.`
+        : `None of the ${count} online ${brandName(execution.harnessKind)} workers has them all; the closest lacks ${joinTools(missing)}.`;
+    return `${need} ${who} Add ${missing.length === 1 ? "it" : "them"} to a worker profile under Extra command-line tools, or to the worker image.`;
+  }
+  // With requirements, only workers that have every tool count as able to run it.
+  const capable = matching.filter((worker) => !unmetRequirement(required, [worker]));
+  if (capable.length > 0) {
+    return `${need} ${capable.length} matching worker${capable.length === 1 ? " is" : "s are"} online and busy; it starts when a slot frees up.`;
   }
   if (liveWorkers.length === 0) return `${need} No workers are online. Launch one from Workers.`;
   return `${need} None of the ${liveWorkers.length} online worker${liveWorkers.length === 1 ? "" : "s"} can run it (${liveWorkers

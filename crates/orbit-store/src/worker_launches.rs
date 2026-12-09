@@ -314,6 +314,29 @@ impl Store {
             Err(StoreError::NotFound("worker launch".into()))
         }
     }
+
+    /// Put an archived launch back into the launch history. `updated_at` is left alone:
+    /// it says when the launch last changed state, and restoring a record is not that
+    /// (an old failure must not read as a fresh one).
+    pub async fn unarchive_worker_launch(
+        &self,
+        org_id: Uuid,
+        launch_id: Uuid,
+    ) -> StoreResult<WorkerLaunch> {
+        sqlx::query_as::<_, WorkerLaunch>(
+            r#"
+            UPDATE worker_launches
+            SET archived_at = NULL
+            WHERE org_id = $1 AND id = $2
+            RETURNING *
+            "#,
+        )
+        .bind(org_id)
+        .bind(launch_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| StoreError::NotFound("worker launch".into()))
+    }
 }
 
 impl Store {

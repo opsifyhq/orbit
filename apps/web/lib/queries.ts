@@ -7,6 +7,7 @@ import { apiErrorFromBody, handleUnauthorized, isNoAccessError, isSessionError, 
 import { listEnvMappings, workerProfileEnvMappings } from "./env-mappings";
 import { listOutputs } from "./outputs";
 import { queryKeys } from "./query-keys";
+import type { CatalogTool, PolicyLike, SuggestedRule } from "./worker-tools";
 import type {
   AgentDetail,
   AgentPage,
@@ -216,6 +217,53 @@ export function useAllAgents(options: { status?: string; enabled?: boolean } = {
   });
 }
 
+type AgentListFilters = {
+  q?: string;
+  status?: string;
+  team?: string;
+  visibility?: string;
+  attention?: boolean;
+};
+
+/**
+ * The Agents list: every agent the API returns for these filters, each with its run
+ * activity. Paged like `useAllAgents` and bounded the same way.
+ */
+export function useAgentList(filters: AgentListFilters) {
+  return useQuery<AgentPage>({
+    queryKey: queryKeys.agents({ list: true, ...filters }),
+    queryFn: async () => {
+      const items: AgentPage["items"] = [];
+      let cursor: string | undefined;
+      let total = 0;
+      for (let page = 0; page < ALL_AGENTS_MAX_PAGES; page += 1) {
+        const result = unwrap(
+          await api.GET("/api/v1/agents", { params: { query: { ...filters, limit: 100, cursor } } }),
+        );
+        items.push(...result.items);
+        total = result.total;
+        cursor = result.nextCursor ?? undefined;
+        if (!cursor || result.items.length === 0 || items.length >= total) break;
+      }
+      return { items, total, nextCursor: cursor ?? null } as AgentPage;
+    },
+    // Keep the rows while a new search loads, so typing does not flash a skeleton.
+    placeholderData: (previous) => previous,
+    // Run activity changes on its own; keep "running now" roughly current.
+    refetchInterval: 30_000,
+  });
+}
+
+/** How many agents match search, team and access in each status, plus "Needs attention". */
+export function useAgentCounts(filters: Pick<AgentListFilters, "q" | "team" | "visibility">) {
+  return useQuery({
+    queryKey: queryKeys.agents({ counts: true, ...filters }),
+    queryFn: async () => unwrap(await api.GET("/api/v1/agents/counts", { params: { query: filters } })),
+    placeholderData: (previous) => previous,
+    refetchInterval: 30_000,
+  });
+}
+
 export function useAgent(id: string | undefined) {
   return useQuery<AgentDetail>({
     queryKey: queryKeys.agent(id ?? ""),
@@ -385,6 +433,48 @@ export function useDefaultHarness() {
     retry: false,
   });
   return { defaultHarness: query.data?.defaultHarness ?? null, known: query.isSuccess };
+}
+
+/** The tools a worker profile can add, with what this installation allows. */
+export function useWorkerToolCatalog() {
+  return useQuery<CatalogTool[]>({
+    queryKey: queryKeys.workerTools,
+    queryFn: async () => (unwrap(await api.GET("/api/v1/worker-tools"))).items as CatalogTool[],
+    staleTime: 5 * 60_000,
+  });
+}
+
+/** Every tool policy the caller can see (needs settings:read). */
+export function useToolPolicies(enabled = true) {
+  return useQuery<PolicyLike[]>({
+    queryKey: queryKeys.toolPolicies,
+    enabled,
+    queryFn: async () => {
+      const items: PolicyLike[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < 20; page += 1) {
+        const query = new URLSearchParams({ limit: "100", ...(cursor ? { cursor } : {}) });
+        const body = await request<{ items: PolicyLike[]; nextCursor?: string | null }>(
+          `/api/v1/tool-policies?${query}`,
+        );
+        items.push(...body.items);
+        if (!body.nextCursor) break;
+        cursor = body.nextCursor;
+      }
+      return items;
+    },
+    staleTime: 30_000,
+  });
+}
+
+/** Create suggested approval rules one by one; returns the names of those created. */
+export async function createSuggestedRules(rules: readonly SuggestedRule[]): Promise<string[]> {
+  const created: string[] = [];
+  for (const rule of rules) {
+    unwrap(await api.POST("/api/v1/tool-policies", { body: rule.body as never }));
+    created.push(rule.name);
+  }
+  return created;
 }
 
 export function useHarnesses() {
@@ -579,6 +669,15 @@ export function usePagedTeamRuns(
     isFetchingNextPage: pages.isFetchingNextPage,
     fetchNextPage: pages.fetchNextPage,
   };
+}
+
+/** The harness auth secret names the installer allows, and the ones already bound to a profile. */
+export function useWorkerAuthSecrets() {
+  return useQuery({
+    queryKey: queryKeys.workerAuthSecrets,
+    queryFn: async () => unwrap(await api.GET("/api/v1/worker-profiles/auth-secrets")),
+    staleTime: 60_000,
+  });
 }
 
 export function useWorkerLaunches(includeInactive = false) {

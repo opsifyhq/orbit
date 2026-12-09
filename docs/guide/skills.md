@@ -23,6 +23,29 @@ A file counts as a script when its path starts with `scripts/` or contains `/scr
 Scripts must end in `.sh`, `.bash`, `.py`, `.js`, `.ts`, `.rb`, `.pl` or `.go`, be at most
 100 KB each, and total at most 1 MB per skill.
 
+## Required tools
+
+A skill can name the command-line tools its instructions or scripts run (Skill Studio,
+**Required tools**; `requiredTools` in the API). A run that uses the skill waits for a
+worker that has all of them; see [Required tools](worker-profiles.md#required-tools).
+The list is versioned with the skill: changing it saves a new version.
+
+In a SKILL.md file the list goes in the Agent Skills `metadata` map, space-separated:
+
+```yaml
+---
+name: deploy
+description: Deploy a chart to the staging cluster
+metadata:
+  orbit-requires-tools: kubectl helm
+---
+```
+
+Import reads it, and the Markdown export writes it. Unknown tool names are refused.
+Only the skill's required tools field is enforced: the same key typed into a stored
+SKILL.md's frontmatter (Skill Studio's extra frontmatter, or `content` in the API) is
+kept as text but does not gate runs. Use the Required tools section instead.
+
 ## Assignment
 
 Attach skills to an agent (Agent Studio, "Connectors and skills"), an agent team, an

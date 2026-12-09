@@ -59,6 +59,7 @@ fn definition(name: &str) -> AgentDefinition {
             },
             connectors: vec![],
             skills: vec![],
+            required_tools: vec![],
             triggers: vec![TriggerSpec::Schedule {
                 cron: "*/15 * * * *".into(),
                 timezone: None,
@@ -121,7 +122,16 @@ async fn agent_lifecycle_and_versions() {
     assert_eq!(agent.name, "Lifecycle Agent v2");
 
     let (rows, _, total) = store
-        .list_agents(org, 10, None, None, Some("Lifecycle"), None)
+        .list_agents(
+            org,
+            10,
+            None,
+            &orbit_store::AgentListFilter {
+                query: Some("Lifecycle"),
+                ..Default::default()
+            },
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(total, 1);
@@ -2031,7 +2041,7 @@ async fn lists_honour_strict_team_isolation() {
         let store = &store;
         async move {
             let (agents, _, total) = store
-                .list_agents(org, 50, None, None, None, Some(&access))
+                .list_agents(org, 50, None, &Default::default(), Some(&access))
                 .await
                 .expect("list");
             let mut names: Vec<String> = agents.into_iter().map(|agent| agent.agent.name).collect();
@@ -3973,6 +3983,17 @@ async fn live_worker_launch_cannot_be_archived() {
         .unwrap();
     let archived = store.archive_worker_launch(org, launch.id).await.unwrap();
     assert!(archived.archived_at.is_some());
+
+    // Restoring puts it back in the history without reading as a new state change.
+    let restored = store.unarchive_worker_launch(org, launch.id).await.unwrap();
+    assert!(restored.archived_at.is_none());
+    assert_eq!(restored.status, "stopped");
+    assert_eq!(restored.updated_at, archived.updated_at);
+    let err = store
+        .unarchive_worker_launch(org, uuid::Uuid::now_v7())
+        .await
+        .expect_err("unknown launch");
+    assert!(matches!(err, orbit_store::StoreError::NotFound(_)));
 }
 
 #[tokio::test]
@@ -5781,6 +5802,7 @@ async fn claims_require_the_workers_advertised_connectors() {
                 None,
                 &legacy,
                 Some("0.30.2"),
+                &[],
             )
             .await
             .unwrap()
@@ -5800,12 +5822,206 @@ async fn claims_require_the_workers_advertised_connectors() {
             None,
             &capable,
             Some("0.34.0"),
+            &[],
         )
         .await
         .unwrap()
         .expect("exchange-capable worker should claim");
     assert_eq!(claimed.id, execution.id);
     assert_eq!(claimed.worker_version.as_deref(), Some("0.34.0"));
+}
+
+#[tokio::test]
+async fn claims_require_every_tool_the_execution_needs() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let mut definition = definition("Cluster Agent");
+    definition.spec.required_tools = vec!["kubectl".into(), "helm".into()];
+    definition.spec.triggers.clear();
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition)
+        .await
+        .unwrap();
+    let execution = store
+        .create_execution(NewExecution {
+            org_id: org,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: HarnessKind::Mock,
+            trigger_source: TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: serde_json::json!({
+                "task": "x", "payload": {},
+                "provenance": { "source": "test", "trusted": true, "receivedAt": chrono::Utc::now() }
+            }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 30,
+            requested_by: Some(user),
+            idempotency_key: Some("tools-claim"),
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(execution.required_tools, vec!["helm", "kubectl"]);
+
+    let connectors: Vec<String> = orbit_contracts::BROKER_CONNECTORS
+        .iter()
+        .map(|connector| (*connector).to_string())
+        .collect();
+    for (worker, tools) in [
+        ("no-tools", vec![]),
+        (
+            "kubectl-only",
+            vec!["kubectl".to_string(), "jq".to_string()],
+        ),
+    ] {
+        assert!(
+            store
+                .claim_next_queued_with_capabilities(
+                    org,
+                    worker,
+                    &["mock".into()],
+                    "local",
+                    &[],
+                    None,
+                    None,
+                    &connectors,
+                    Some("0.38.0"),
+                    &tools,
+                )
+                .await
+                .unwrap()
+                .is_none(),
+            "{worker} must not claim a run that needs helm and kubectl"
+        );
+    }
+    // The legacy claim (no capability report) never takes a run that needs tools.
+    assert!(store
+        .claim_next_queued(org, "legacy", &["mock".into()], "local", &[], None, None)
+        .await
+        .unwrap()
+        .is_none());
+
+    let claimed = store
+        .claim_next_queued_with_capabilities(
+            org,
+            "cluster-worker",
+            &["mock".into()],
+            "local",
+            &[],
+            None,
+            None,
+            &connectors,
+            Some("0.38.0"),
+            &["helm".into(), "kubectl".into(), "yq".into()],
+        )
+        .await
+        .unwrap()
+        .expect("a worker with both tools should claim");
+    assert_eq!(claimed.id, execution.id);
+    assert_eq!(claimed.required_tools, vec!["helm", "kubectl"]);
+}
+
+#[tokio::test]
+async fn executions_snapshot_the_tools_their_skills_require() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let suffix = &uuid::Uuid::now_v7().simple().to_string()[20..];
+    let agent_skill = format!("deploy-{suffix}");
+    let run_skill = format!("plan-{suffix}");
+    store
+        .create_skill_by(
+            org,
+            Some(user),
+            &agent_skill,
+            "Deploy",
+            "",
+            "x\n",
+            &serde_json::json!({}),
+            &["helm".into(), "kubectl".into()],
+        )
+        .await
+        .unwrap();
+    let plan = store
+        .create_skill_by(
+            org,
+            Some(user),
+            &run_skill,
+            "Plan",
+            "",
+            "x\n",
+            &serde_json::json!({}),
+            &[],
+        )
+        .await
+        .unwrap();
+    // A requirement change is a new version with its own checksum.
+    let (plan, changed) = store
+        .update_skill_versioned(
+            org,
+            plan.id,
+            Some(user),
+            &orbit_store::SkillChange {
+                required_tools: Some(&["tofu".to_string()]),
+                ..Default::default()
+            },
+            Some(1),
+        )
+        .await
+        .unwrap();
+    assert!(changed);
+    assert_eq!(plan.version, 2);
+    let v1 = store.get_skill_version(org, plan.id, 1).await.unwrap();
+    let v2 = store.get_skill_version(org, plan.id, 2).await.unwrap();
+    assert!(v1.required_tools.is_empty());
+    assert_eq!(v2.required_tools, vec!["tofu"]);
+    assert_ne!(v1.checksum, v2.checksum);
+
+    let mut definition = definition("Skilled Agent");
+    definition.spec.skills = vec![agent_skill.clone()];
+    definition.spec.required_tools = vec!["kubectl".into(), "jq".into()];
+    definition.spec.triggers.clear();
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition)
+        .await
+        .unwrap();
+    let run_skills = [run_skill.clone()];
+    let execution = store
+        .create_execution(NewExecution {
+            org_id: org,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: HarnessKind::Mock,
+            trigger_source: TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: serde_json::json!({
+                "task": "x", "payload": {},
+                "provenance": { "source": "test", "trusted": true, "receivedAt": chrono::Utc::now() }
+            }),
+            session_ref: None,
+            skills: &run_skills,
+            timeout_seconds: 30,
+            requested_by: Some(user),
+            idempotency_key: Some("skill-tools"),
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        execution.required_tools,
+        vec!["helm", "jq", "kubectl", "tofu"]
+    );
 }
 
 #[tokio::test]
@@ -5830,6 +6046,10 @@ async fn worker_heartbeats_keep_version_and_connector_capabilities() {
             Some("worker-caps-pod"),
             Some("0.34.0"),
             &["github".into(), "exchange".into()],
+            &[orbit_contracts::WorkerToolReport {
+                slug: "kubectl".into(),
+                version: Some("1.31.0".into()),
+            }],
             None,
             None,
         )
@@ -5843,6 +6063,9 @@ async fn worker_heartbeats_keep_version_and_connector_capabilities() {
         .expect("heartbeat");
     assert_eq!(worker.version.as_deref(), Some("0.34.0"));
     assert_eq!(worker.connectors, ["github", "exchange"]);
+    assert_eq!(worker.tools.0.len(), 1);
+    assert_eq!(worker.tools.0[0].slug, "kubectl");
+    assert_eq!(worker.tools.0[0].version.as_deref(), Some("1.31.0"));
     assert_eq!(worker.token_id, Some(token.id));
     assert_eq!(worker.token_name.as_deref(), Some("capabilities"));
     let _ = user;
@@ -6010,4 +6233,82 @@ async fn team_schedule_triggers_are_synced_with_the_team() {
         .await
         .unwrap()
         .is_empty());
+}
+
+/// The stored test result describes one endpoint and one credential: it survives edits
+/// that leave both alone and is forgotten when either changes.
+#[tokio::test]
+async fn provider_test_result_is_kept_until_the_tested_target_changes() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, _user) = seed_org(&store).await;
+    let config = serde_json::json!({ "baseUrl": "http://gateway.test/v1", "model": "m1" });
+    let provider = store
+        .create_provider(
+            org,
+            "Tested Gateway",
+            "openai_compatible",
+            &config,
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    assert!(provider.last_test_at.is_none());
+
+    // Recording does not count as an edit of the provider.
+    store
+        .record_provider_test(org, provider.id, true, 12, 3, None)
+        .await
+        .unwrap();
+    let tested = store.get_provider(org, provider.id).await.unwrap();
+    assert_eq!(tested.last_test_ok, Some(true));
+    assert_eq!(tested.last_test_latency_ms, Some(12));
+    assert_eq!(tested.last_test_model_count, Some(3));
+    assert_eq!(tested.updated_at, provider.updated_at);
+
+    // A rename, a disable and a config edit that keeps the base URL all keep the result.
+    let same_target = serde_json::json!({ "baseUrl": "http://gateway.test/v1/", "model": "m2" });
+    let kept = store
+        .update_provider(
+            org,
+            provider.id,
+            Some("Tested Gateway 2"),
+            Some(&same_target),
+            None,
+            Some(false),
+        )
+        .await
+        .unwrap();
+    assert_eq!(kept.last_test_ok, Some(true));
+
+    // A new credential forgets it.
+    let reference = format!("provider/{}", uuid::Uuid::now_v7());
+    store
+        .put_secret(Some(org), &reference, &SecretValue::new("sk-new"), "test")
+        .await
+        .unwrap();
+    let rekeyed = store
+        .update_provider(org, provider.id, None, None, Some(&reference), None)
+        .await
+        .unwrap();
+    assert!(rekeyed.last_test_at.is_none());
+    assert!(rekeyed.last_test_ok.is_none());
+
+    // A long failure is stored bounded, and a new base URL forgets it.
+    store
+        .record_provider_test(org, provider.id, false, 0, 0, Some(&"x".repeat(1000)))
+        .await
+        .unwrap();
+    let failed = store.get_provider(org, provider.id).await.unwrap();
+    assert_eq!(failed.last_test_ok, Some(false));
+    assert_eq!(failed.last_test_error.as_deref().map(str::len), Some(300));
+    let moved = serde_json::json!({ "baseUrl": "http://other.test/v1", "model": "m2" });
+    let cleared = store
+        .update_provider(org, provider.id, None, Some(&moved), None, None)
+        .await
+        .unwrap();
+    assert!(cleared.last_test_at.is_none());
+    assert!(cleared.last_test_error.is_none());
 }

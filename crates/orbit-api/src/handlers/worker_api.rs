@@ -126,6 +126,9 @@ pub struct HeartbeatRequest {
     /// Broker connector kinds this worker can serve. Empty means unknown/legacy.
     #[serde(default)]
     pub connectors: Vec<String>,
+    /// Command-line tools found on the worker's PATH (ADR 0018). Informational only.
+    #[serde(default)]
+    pub tools: Vec<orbit_contracts::WorkerToolReport>,
     /// Changes when the worker process restarts. Lets the platform fail work left over
     /// from the previous boot instead of waiting for the heartbeat to go stale.
     #[serde(default)]
@@ -150,6 +153,22 @@ pub struct ClaimRequest {
     pub version: Option<String>,
     #[serde(default)]
     pub connectors: Vec<String>,
+    /// Command-line tools the worker detected (slugs). A worker that sends none claims only
+    /// executions that require no tools (ADR 0018).
+    #[serde(default)]
+    pub tools: Vec<String>,
+}
+
+/// Keep only slugs a requirement can name, once each.
+fn claim_tools(reported: &[String]) -> Vec<String> {
+    let mut tools: Vec<String> = reported
+        .iter()
+        .filter(|tool| orbit_domain::WORKER_TOOL_SLUGS.contains(&tool.as_str()))
+        .cloned()
+        .collect();
+    tools.sort();
+    tools.dedup();
+    tools
 }
 
 #[derive(Debug, Serialize)]
@@ -380,6 +399,8 @@ pub async fn heartbeat(
             body.hostname.as_deref(),
             body.version.as_deref(),
             &body.connectors,
+            // The report comes from the worker: keep only well-formed, bounded entries.
+            &orbit_contracts::sanitize_tool_reports(&body.tools),
             body.boot_id,
             boot_started_at,
         )
@@ -433,6 +454,7 @@ pub async fn claim(
         .as_ref()
         .map(profile_agent_ids)
         .unwrap_or(body.agent_ids);
+    let tools = claim_tools(&body.tools);
     let claimed = match &profile {
         Some(profile) => {
             state
@@ -447,6 +469,7 @@ pub async fn claim(
                     Some(auth.token_id),
                     &body.connectors,
                     body.version.as_deref(),
+                    &tools,
                 )
                 .await?
         }
@@ -463,6 +486,7 @@ pub async fn claim(
                     Some(auth.token_id),
                     &body.connectors,
                     body.version.as_deref(),
+                    &tools,
                 )
                 .await?
         }

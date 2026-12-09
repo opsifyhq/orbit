@@ -17,7 +17,8 @@ the end of this page would pass.
 | Web unit tests | `pnpm --filter @orbit/web test` (or `pnpm test`) | Pure helpers in `apps/web/lib/*.test.ts`, run with `node --test` |
 | Web types and build | `pnpm --filter @orbit/web typecheck`, `pnpm --filter @orbit/web build` | Type-safe API use on every page and build-time correctness |
 | Helm | `helm lint deploy/helm/orbit`, `helm template …`, `make helm-lint` | Chart validity, required values, probes, external PostgreSQL and NATS |
-| Smoke test | `API_URL=http://localhost:8080 ./scripts/smoke-k8s.sh` (or `make smoke-k8s`) | A running stack: health, create an agent, run it, stream events, terminal status. Works against Compose, a port-forward or the ingress |
+| Smoke test | `API_URL=http://localhost:8080 ./scripts/smoke-k8s.sh` (or `make smoke-k8s`) | A running stack: health, create an agent, run it, stream events, terminal status. Works against Compose, a port-forward or the ingress; `make k8s-smoke` runs it on OrbStack's Kubernetes ([OrbStack test environment](orbstack.md)) |
+| Integrations without accounts | `make fakes-up`, then `make fakes-requests` | Connection probes, broker tool calls and output deliveries against a fake GitHub, GitLab, Telegram, X and webhook service ([OrbStack test environment](orbstack.md)) |
 | UI acceptance | [ui-test-plan.md](ui-test-plan.md) | Manual flows for every screen |
 
 ## Database-backed tests

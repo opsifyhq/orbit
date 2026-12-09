@@ -94,6 +94,8 @@ The launcher adds `imagePullSecrets` to every pod it creates.
 | `ORBIT_LAUNCHER_DOCKER_RETENTION` | `1h` | How long exited single-execution Docker containers are kept. |
 | `ORBIT_MAX_APPROVAL_WAIT_SECONDS` | `3600` | Approval budget added to the Job deadline; set it identically on workers. |
 | `ORBIT_WORKER_AUTH_SECRETS` | `orbit-opencode-auth*,orbit-pi-auth*` | Allowlist for `authSecretName`: comma-separated exact names or `prefix*` patterns (empty allows none). Read by both the API (rejects on save) and the launcher (refuses at launch). Helm: `launcher.authSecrets`. |
+| `ORBIT_WORKER_TOOLS` | `utility` | Catalog tools a profile may add: comma-separated slugs and classes (`utility`, `infrastructure`), `all` or `none`. Read by the API (rejects on save) and the launcher (refuses at launch). Helm: `launcher.tools.allowed`. |
+| `ORBIT_LAUNCHER_TOOLS_IMAGE` | unset | The `orbit-worker-tools` image the tools are copied from. A launch that asks for tools fails without it. Helm sets it from `launcher.tools.image` and `launcher.tools.tag`. |
 | `ORBIT_OPENCODE_AUTH_EXPORT` | unset | Path of the OpenCode auth export inside the launcher container (Docker launches). |
 | `ORBIT_OPENCODE_AUTH_HOST_PATH` | unset | The same file as the Docker daemon sees it on the **host**; the daemon mounts this path into worker containers. |
 | `ORBIT_PI_AGENT_DIR` | unset | Pi agent directory inside the launcher container (Docker launches). |

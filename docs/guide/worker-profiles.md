@@ -10,7 +10,7 @@ in-cluster launcher; the API mints a scoped token per launch and revokes it on s
 |---|---|
 | `harnessKind` | Harness the worker claims (`mock`, `opencode`, `pi`, …) |
 | `image` / `imageTag` | Execution-plane image. Empty tag defaults to `ORBIT_IMAGE_TAG`, which the chart sets to the release version (never `latest` in a release install) |
-| `target` / `executionDriver` | `local`, `docker`, `kubernetes` (default `docker`); `process` or `docker` (default `process`) |
+| `target` / `executionDriver` | `local`, `docker`, `kubernetes` (default `docker`); `process` or `docker` (default `process`). Kubernetes worker pods have no Docker socket, so the editor offers only `process` there |
 | `agentScope` | `all` (dynamic: new agents included) or `selected` |
 | `agentIds` | Allowlist when scope is `selected` |
 | `skillSlugs`, `agentIds` | What the worker may run |
@@ -22,6 +22,7 @@ in-cluster launcher; the API mints a scoped token per launch and revokes it on s
 | `allowWebSearch` / `allowWebFetch` | Allow OpenCode's built-in web search and web fetch tools. Both are off by default for headless runs |
 | `allowGlab` / `allowGh` | Inject GitLab or GitHub CLI tokens; see [CLI tools](cli-tools.md) |
 | `nativeToolPermissions` | OpenCode per-tool `allow`/`ask`/`deny` map; see [below](#native-opencode-tool-permissions) |
+| `tools` | Extra command-line tools from the catalog (`GET /api/v1/worker-tools`); see [below](#extra-command-line-tools) |
 | `enabled` | Only enabled profiles launch |
 
 Provider and model are chosen on the **agent or team**, not on the worker profile. Older
@@ -95,20 +96,21 @@ may be interrupted). API: `GET/POST /api/v1/env-mappings`,
 
 - **Profiles**: one card per profile, with **Launch** (or **Relaunch**), a menu with
   "Bootstrap by hand", Export as YAML, enable or disable, and delete (a profile must be
-  disabled first). **New profile** opens the worker editor; **Import** loads a profile from
-  YAML. The editor has the sections Runtime, Model and auth, Agents and skills,
-  Permissions, Environment, Resources and Access control, and asks before you leave with
-  unsaved changes.
-- **Launches**: worker instances started from a profile by the launcher, with an
-  "Active" / "History" / "Archived" switch. Each launch shows its status and, when it
-  failed, the error. **Stop** ends a running launch, **Launch again** starts a fresh one,
-  and **Logs** shows its container log. A launch marked "Relaunch required" runs an older
-  version of its profile. An ended (stopped or failed) launch also has **Archive**, which
-  moves it from History to Archived, and **Delete**, which removes the launch record after
-  you confirm.
+  disabled first). The card lists the workers running from the profile, each with **Logs**
+  and **Stop**, and says when its last launch failed. **New worker profile** opens the
+  worker editor; **Import** loads a profile from YAML. The editor has the sections Runtime
+  (which includes the harness auth secret), Agents and skills, Permissions, Environment,
+  Resources and Access control, and asks before you leave with unsaved changes.
+- **Launch history**: launches that have ended, with a "History" / "Archived" switch.
+  Each launch shows its status and, when it failed, the error. **Launch again** starts a
+  fresh one and **Logs** shows its container log. An ended (stopped or failed) launch
+  has **Archive**, which moves it from History to Archived, and **Delete**, which removes
+  the launch record after you confirm. **Archive all ended** archives every launch in
+  History at once, and **Restore** on an archived launch moves it back. Running launches
+  are on their profile's card, not here.
 - **Live workers**: workers that have reported a heartbeat, marked Live or Stale. A
-  worker is stale when its heartbeat stops. Each row shows the worker build version and
-  the connector kinds it advertised. A worker older than the platform is marked
+  worker is stale when its heartbeat stops. Each row shows the worker build version, the
+  connector kinds it advertised and the command-line tools it found. A worker older than the platform is marked
   **Outdated**; one that predates capability reporting is **Legacy**; one without a
   worker token is **Unmanaged**. **Revoke token** stops that worker from claiming new
   work after its next request.
@@ -117,6 +119,17 @@ Workers advertise their version and broker connectors on every heartbeat and cla
 API only gives an execution to a worker that supports every connector bound by the
 agent's current version, so an old worker without Exchange tools cannot claim an Exchange
 run. A profile-bound token still narrows this further to its harness, target and agents.
+
+At startup a worker also looks on its `PATH` for the command-line tools ORBIT knows
+(`git`, `curl`, `gh`, `glab`, `rg`, `jq`, `yq`, `nc`, `kubectl`, `helm`, `tofu`, `python3`,
+`node`) and reports each one it finds, with its version, on every heartbeat. A tool counts
+wherever it came from: the image, a custom image or a mounted volume. Each version check
+runs with a three-second timeout and an empty environment apart from `PATH`, so it never
+sees the worker's credentials. The worker sends the same list with each claim, and a run
+that requires a tool goes only to a worker that reported it (see
+[Required tools](#required-tools) and [ADR 0018](../decisions/0018-worker-tool-palette.md)). The OpenCode and Pi images
+include `jq`, `nc` (OpenBSD netcat) and `rg` (ripgrep) besides `curl`, `git`, `gh` and
+`glab`.
 
 Worker tokens issued through the API expire after 90 days by default. Set
 `ORBIT_WORKER_TOKEN_TTL_DAYS` (1–3650) on the API to change that. Tokens created before
@@ -127,7 +140,17 @@ Launches that are old enough are archived automatically (see
 [Executions](executions.md#statuses-and-retention)). Creating, changing, launching and
 stopping profiles, and archiving or deleting launches, needs `settings:write`. The API is
 `POST /api/v1/worker-launches/{id}/archive` and `DELETE /api/v1/worker-launches/{id}`;
-both refuse a launch that has not ended (409).
+both refuse a launch that has not ended (409). An archived launch goes back to the
+history with `POST /api/v1/worker-launches/{id}/unarchive`, or **Restore** under Archived
+on the Workers page; **Archive all ended** there archives every ended launch in one go.
+
+On the Workers page a profile's row shows what is running from it: each active launch with
+its worker and heartbeat, and any worker started by hand with that profile. **Launch
+history** below lists the launches that have ended.
+
+`GET /api/v1/worker-profiles/auth-secrets` returns the installer's allowlist (`patterns`)
+and the Secret names already bound to profiles you can see (`inUse`). The editor uses it
+to suggest a harness auth secret and to say which names are allowed.
 
 ## Launch lifecycle
 
@@ -169,6 +192,68 @@ If a run stays queued while its worker is online, check the agent's `visibility`
 `ownerTeamId` against the profile's owning team. Move the agent, change its visibility, add
 it to a `selected` profile, or remove the profile's owning team (if that is safe).
 
+## Extra command-line tools
+
+The OpenCode and Pi images include `git`, `curl`, `gh`, `glab`, `jq`, `rg` and `nc`. A
+profile can add more from a small catalog of pinned, checksum-verified tools
+(`GET /api/v1/worker-tools`):
+
+| Tool | Class | Version |
+|---|---|---|
+| `yq` | utility | 4.54.3 |
+| `kubectl` | infrastructure | 1.37.3 |
+| `helm` | infrastructure | 4.3.3 |
+| `tofu` (OpenTofu) | infrastructure | 1.13.11 |
+
+- **What an installation allows.** `ORBIT_WORKER_TOOLS` (Helm `launcher.tools.allowed`)
+  lists slugs and classes; the default is `utility`. Set `utility,infrastructure` or `all`
+  to offer the rest. The API rejects other tools on save, and the launcher refuses them
+  again at launch.
+- **Who can add infrastructure tools.** Only an Owner or Admin can add one to a profile.
+  Other editors can keep or remove it.
+- **How they arrive.** The launcher copies the selected tools from the
+  `orbit-worker-tools` image into a volume mounted read-only at `/opt/orbit/bin`, first
+  on `PATH`. On Kubernetes an init container does the copy; on Docker a one-shot
+  container fills a shared volume per tool set (label `orbit.worker-tools`, safe to remove
+  with `docker volume prune` when no worker uses it). The per-execution Docker driver
+  mounts the same volume. Nothing is installed at runtime and the worker stays non-root.
+- **Workers you start yourself** do not get them: the bootstrap notes give the copy step,
+  or build the tools into your own image.
+- **Changing tools** marks running launches for relaunch.
+
+Live workers list the tools each worker found, so you can check that a launch has them.
+
+### Required tools
+
+Agents (`spec.requiredTools`) and skills (`requiredTools`) can name the tools they need,
+from the tools workers report: `git`, `curl`, `gh`, `glab`, `rg`, `jq`, `yq`, `nc`,
+`kubectl`, `helm`, `tofu`, `python3` and `node`.
+
+- **The run keeps a copy.** When a run is created it stores the agent version's tools and
+  those of every skill on the agent version or the run (`requiredTools` on the
+  execution). Later edits to the agent or skill do not change a queued run.
+- **Only a worker with all of them claims it.** A worker sends the tools it found with
+  each claim. One that sends none (an older worker) claims only runs that need none.
+- **A run handed straight to a worker is checked too.** A launched single-run worker
+  fails the run before the harness starts, naming the tools it lacks.
+- **The screens say what is missing.**
+  - A queued run whose matching live workers all lack a tool shows "No worker has the
+    tools this run needs" and names them.
+  - The worker editor's Extra command-line tools group warns when a skill on the
+    profile, or an agent it is limited to, needs a tool the profile does not add. For a
+    profile with its own image it only asks you to check, since ORBIT cannot see what the
+    image holds until a worker reports it.
+- **Skills on a worker profile are not part of the copy.** Which profile takes a run is
+  not known when the run is created, so the editor warning covers them.
+
+> **Warning:** infrastructure tools act with any credential the worker holds (an
+> environment mapping or a harness auth Secret), outside connector capabilities and
+> approvals. Use the [Kubernetes connector](kubernetes-connector.md) for governed cluster
+> actions. To require approval for commands that change resources, use **Add approval
+> rules** in the editor's warning: it adds an org-wide [tool policy](tool-policies.md)
+> rule per tool (`require_approval`, tool `bash`, the tool's suggested `commandRegex`).
+> It needs `settings:write`; without it the editor lists the patterns to pass on.
+
 ## Native OpenCode tool permissions
 
 OpenCode can enforce per-tool `allow | ask | deny` permissions. Set a JSON map on the
@@ -182,6 +267,12 @@ worker profile (`nativeToolPermissions`):
   "read": "allow"
 }
 ```
+
+In the web app, **Permissions** shows this map as a table for OpenCode profiles: each known
+tool is Default (left out of the map), Allow, Ask or Deny, and **Another tool** adds a rule
+for any other tool name. A rule can only tighten what the agent's autonomy level allows (the
+stricter decision wins), and `webfetch` and `websearch` always follow `allowWebFetch` and
+`allowWebSearch`.
 
 ORBIT writes this into `opencode.json` under `permission`. Tool names are OpenCode's
 native tool names (`bash`, `edit`, `read`, `webfetch`, `websearch`, …); `shell` only

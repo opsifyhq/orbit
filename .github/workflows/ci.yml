@@ -445,6 +445,17 @@ jobs:
           cache-from: type=gha,scope=check-worker-pi
           cache-to: type=gha,mode=min,scope=check-worker-pi
 
+      # Verifies every pinned tool checksum in versions.json (`workerTools`).
+      - name: Build worker tools image (no push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/docker/worker-tools.Dockerfile
+          push: false
+          platforms: linux/amd64
+          cache-from: type=gha,scope=check-worker-tools
+          cache-to: type=gha,mode=min,scope=check-worker-tools
+
   # ---------------------------------------------------------------- images
   images:
     name: Build container images
@@ -466,6 +477,9 @@ jobs:
           - name: launcher
             dockerfile: deploy/docker/launcher.Dockerfile
             image: orbit-launcher
+          - name: worker-tools
+            dockerfile: deploy/docker/worker-tools.Dockerfile
+            image: orbit-worker-tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -632,6 +646,7 @@ jobs:
           - orbit-launcher
           - orbit-worker-opencode
           - orbit-worker-pi
+          - orbit-worker-tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

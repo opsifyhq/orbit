@@ -1,6 +1,12 @@
 "use client";
 
+import { Copy, RefreshCw } from "lucide-react";
+import { toast } from "sonner";
+
 import { Button } from "@/components/ui/button";
+import { Callout } from "@/components/ui/callout";
+import { Skeleton } from "@/components/ui/skeleton";
+import { copyText } from "@/lib/browser";
 import {
   Dialog,
   DialogContent,
@@ -16,14 +22,22 @@ export function LogsDialog({
   onOpenChange,
   name,
   logs,
+  error,
   loading,
+  onRefresh,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   name: string | undefined;
   logs: string;
+  error: string | null;
   loading: boolean;
+  onRefresh: () => void;
 }) {
+  async function copy() {
+    if (await copyText(logs)) toast.success("Logs copied");
+    else toast.error("Copying is not available in this browser");
+  }
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-3xl">
@@ -31,9 +45,33 @@ export function LogsDialog({
           <DialogTitle>Logs for {name}</DialogTitle>
           <DialogDescription>The last 200 lines from the launcher runtime.</DialogDescription>
         </DialogHeader>
-        <pre className="code-block max-h-[60vh] whitespace-pre-wrap break-all" aria-busy={loading}>
-          {loading ? "Loading…" : logs}
-        </pre>
+        {loading ? (
+          <Skeleton className="h-40" />
+        ) : error ? (
+          <Callout tone="danger" title="The logs could not be read">
+            {error}
+          </Callout>
+        ) : logs ? (
+          <pre
+            className="code-block max-h-[60vh] whitespace-pre-wrap [overflow-wrap:anywhere]"
+            tabIndex={0}
+            aria-label={`Logs for ${name ?? "this launch"}`}
+          >
+            {logs}
+          </pre>
+        ) : (
+          <p className="rounded-lg border border-dashed p-4 text-[13px] text-muted-foreground">
+            No log output yet. A launch that never started a container has nothing to show.
+          </p>
+        )}
+        <DialogFooter>
+          <Button variant="outline" onClick={onRefresh} loading={loading}>
+            <RefreshCw /> Refresh
+          </Button>
+          <Button variant="outline" onClick={() => void copy()} disabled={loading || !logs}>
+            <Copy /> Copy logs
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

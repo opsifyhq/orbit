@@ -103,6 +103,44 @@ pub struct AgentWithSpec {
     pub spec: Option<serde_json::Value>,
 }
 
+/// What an agent is doing, for the Agents list (`Store::agent_activity`).
+#[derive(Debug, Clone, FromRow)]
+pub struct AgentActivity {
+    pub agent_id: Uuid,
+    /// The latest execution that is not archived.
+    pub last_execution_id: Option<Uuid>,
+    pub last_status: Option<String>,
+    /// When it finished, or started, or was queued.
+    pub last_at: Option<DateTime<Utc>>,
+    /// Executions queued, dispatched or running.
+    pub running: i64,
+    pub awaiting_approval: i64,
+    /// The next enabled schedule, for an active agent.
+    pub next_trigger_at: Option<DateTime<Utc>>,
+}
+
+impl AgentActivity {
+    /// The same rule as the `attention` list filter: a run waits for an approval, or the
+    /// latest run failed or timed out.
+    pub fn needs_attention(&self) -> bool {
+        self.awaiting_approval > 0
+            || matches!(self.last_status.as_deref(), Some("failed" | "timed_out"))
+    }
+}
+
+/// Agents per status under the list's other filters (`Store::count_agents`).
+#[derive(Debug, Clone, Default, Serialize, FromRow, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCounts {
+    pub draft: i64,
+    pub active: i64,
+    pub paused: i64,
+    pub archived: i64,
+    /// Agents that are not archived and need attention: a run waits for an approval, or
+    /// the latest run failed or timed out.
+    pub attention: i64,
+}
+
 #[derive(Debug, Clone, FromRow)]
 pub struct ConnectionWithConnector {
     #[sqlx(flatten)]
@@ -158,6 +196,23 @@ pub struct Provider {
     #[serde(skip_serializing)]
     pub secret_ref: Option<String>,
     pub enabled: bool,
+    /// When the provider was last tested; `None` when never, or since its base URL or
+    /// credential changed.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub last_test_at: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub last_test_ok: Option<bool>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub last_test_latency_ms: Option<i64>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub last_test_model_count: Option<i32>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub last_test_error: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -259,6 +314,11 @@ pub struct ExecutionRecord {
     pub input: serde_json::Value,
     #[sqlx(default)]
     pub skills: Vec<String>,
+    /// Tools a worker must have reported to claim this run: the agent version's and its
+    /// skills' requirements when the run was created (ADR 0018).
+    #[sqlx(default)]
+    #[serde(default)]
+    pub required_tools: Vec<String>,
     pub output: Option<serde_json::Value>,
     pub error: Option<serde_json::Value>,
     pub usage: serde_json::Value,
@@ -396,6 +456,10 @@ pub struct Skill {
     pub description: String,
     pub content: String,
     pub files: serde_json::Value,
+    /// Command-line tools the skill needs on the worker (ADR 0018). Versioned with it.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub required_tools: Vec<String>,
     pub version: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -648,6 +712,10 @@ pub struct WorkerProfile {
     pub allow_gh: bool,
     #[sqlx(default)]
     pub native_tool_permissions: serde_json::Value,
+    /// Catalog tool slugs the launcher delivers to this profile's workers (ADR 0018).
+    #[sqlx(default)]
+    #[serde(default)]
+    pub tools: Vec<String>,
     pub enabled: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -814,6 +882,7 @@ mod redaction_tests {
             allow_glab: false,
             allow_gh: false,
             native_tool_permissions: serde_json::json!({}),
+            tools: vec![],
             enabled: true,
             created_at: Utc::now(),
             updated_at: Utc::now(),

@@ -83,7 +83,7 @@ numbers that sit in columns or update in place.
 | `Checkbox`, `CheckboxField` | `ui/checkbox.tsx` | Native checkbox; `CheckboxField` is the titled, fully clickable row |
 | `Switch` | `ui/switch.tsx` | For settings that apply immediately |
 | `Field` | `ui/field.tsx` | Label + control + hint/error; pass `optional` instead of writing "(optional)". A single control child is wired for assistive tech automatically: the label names it, the hint or error describes it (`aria-describedby`) and an error marks it invalid. Pass `htmlFor` (with the control's `id`) only when the control sits inside a wrapper |
-| `ChoiceCard` | `ui/choice-card.tsx` | Radio option with title and explanation; wrap a set in `role="radiogroup"` |
+| `ChoiceCard` | `ui/choice-card.tsx` | Radio option with title and explanation; wrap a set in `role="radiogroup"`; `roving` makes the set one tab stop (the checked card) |
 | `Disclosure` | `ui/disclosure.tsx` | Collapsed group of settings most people skip ("Advanced"); `summary` says what is inside or currently set |
 | `Callout` | `ui/callout.tsx` | Inline page message: `info`, `warning`, `danger`, `neutral`, with optional `action` |
 | `EmptyState` | `ui/empty-state.tsx` | What belongs here plus the action that fills it |
@@ -111,8 +111,11 @@ header row (`bg-subtle text-xs font-medium text-muted-foreground`) appears once 
 Use cards in a grid only for a catalogue of unlike things (connectors, harnesses).
 
 **Registry lists** (Agents, Agent teams, Skills, Team runs, Connectors, Outputs, Model providers, Environments) share `components/ui/resource-list.tsx`:
-`ListToolbar` with `SearchField` (always shown, left) and a `Segmented` filter with counts;
-`SelectionBar` once a row is ticked (select all shown, bulk actions, clear) — Agents and Skills
+`ListToolbar` with `SearchField` (always shown, left) and a `Segmented` filter with counts
+(pass `wrap` when the toolbar also holds selects, so they move to a second line instead of
+clipping; pass `selected` to `ListRow` to tint a ticked row);
+`SelectionBar` once a row is ticked (select all shown, bulk actions, clear; `floating` keeps
+it out of the flow so ticking a row does not move the list — used by Model providers) — Agents and Skills
 use `BulkActionsBar` there so archive/delete stay available; `ListCard` whose
 header uses the same `LIST_GRID` as `ListRow`, so labels sit over their cells including the
 checkbox column; rows are name · status · details · updated, with the name cell holding the

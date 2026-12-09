@@ -4,8 +4,8 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import type { StatusMeta } from "@/components/ui/status";
 import { titleCase } from "@/lib/utils";
+import { isActiveLaunch } from "@/lib/worker-launches";
 
-export const ACTIVE_STATUSES = ["pending", "starting", "running"];
 
 const TARGET_LABEL: Record<string, string> = {
   docker: "Docker",
@@ -21,14 +21,6 @@ const LAUNCH_STATUS: Record<string, StatusMeta> = {
   stopped: { label: "Stopped", tone: "neutral", shape: "slash" },
 };
 
-/** The launcher is optional; when it is missing, say that instead of a transport error. */
-export function launchErrorText(error: string): string {
-  if (/worker launcher request failed|launcher.*error sending request|no worker launcher/i.test(error)) {
-    return "ORBIT could not reach a worker launcher, so nothing was started. Start this worker with Bootstrap, or configure the launcher.";
-  }
-  return error;
-}
-
 export function launchStatusMeta(status: string): StatusMeta {
   return LAUNCH_STATUS[status] ?? { label: titleCase(status), tone: "neutral", shape: "ring" };
 }
@@ -37,9 +29,7 @@ export function targetLabel(target: string) {
   return TARGET_LABEL[target] ?? titleCase(target);
 }
 
-export function isActive(launch: { status: string }) {
-  return ACTIVE_STATUSES.includes(launch.status);
-}
+export const isActive = isActiveLaunch;
 
 /** A group heading inside a long form. */
 export function FormGroup({
@@ -147,5 +137,22 @@ export function PickList({
         <p className="rounded-lg border border-dashed p-3 text-[13px] text-muted-foreground">{empty}</p>
       )}
     </div>
+  );
+}
+
+/**
+ * An image reference that keeps its tag readable: the repository truncates, the tag does
+ * not, so a narrow row never hides which version runs.
+ */
+export function ImageRef({ image, tag }: { image: string; tag?: string }) {
+  // A launch carries the tag inside the image string; a profile carries it apart.
+  const split = tag === undefined ? /^(.*?)(?::([^:/]+))?$/.exec(image) : null;
+  const repository = split ? split[1] : image;
+  const shownTag = split ? split[2] : tag;
+  return (
+    <p className="flex min-w-0 max-w-full font-mono text-xs text-muted-foreground" title={shownTag ? `${repository}:${shownTag}` : repository}>
+      <span className="min-w-0 truncate">{repository}</span>
+      {shownTag ? <span className="shrink-0">:{shownTag}</span> : null}
+    </p>
   );
 }

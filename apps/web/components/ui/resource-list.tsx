@@ -41,8 +41,14 @@ export const LIST_GRID_PLAIN =
 export const ROW_LINK =
   "truncate text-sm font-semibold after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring";
 
-export function ListToolbar({ children }: { children: ReactNode }) {
-  return <div className="flex flex-col gap-3 md:flex-row md:items-center">{children}</div>;
+/**
+ * `wrap` lets the controls flow onto a second line when the row is too narrow for them,
+ * instead of clipping a filter. Use it when a toolbar has more than a search and a filter.
+ */
+export function ListToolbar({ children, wrap = false }: { children: ReactNode; wrap?: boolean }) {
+  return (
+    <div className={cn("flex flex-col gap-3 md:flex-row md:items-center", wrap && "md:flex-wrap")}>{children}</div>
+  );
 }
 
 export function SearchField({
@@ -72,7 +78,7 @@ export function SearchField({
           type="button"
           aria-label="Clear filter"
           onClick={() => onChange("")}
-          className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+          className="absolute right-0.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -88,8 +94,14 @@ export function SelectionBar({
   onSelectAllShown,
   onClear,
   noun,
+  floating = false,
   children,
 }: {
+  /**
+   * Floats the bar over the bottom of the page instead of placing it above the list, so
+   * ticking the first row does not move the list under the pointer.
+   */
+  floating?: boolean;
   count: number;
   allShownSelected: boolean;
   onSelectAllShown: (checked: boolean) => void;
@@ -100,10 +112,22 @@ export function SelectionBar({
 }) {
   if (!count) return null;
   return (
-    <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-subtle px-3 py-2.5">
+    <div
+      role="region"
+      aria-label={`${count} selected ${noun}`}
+      className={cn(
+        "flex flex-wrap items-center gap-3 rounded-lg border px-3 py-2.5",
+        floating
+          ? // Under the header on phones and tablets, where toasts and the tab bar own the
+            // bottom edge; bottom left of the content on desktop, clear of the toasts.
+            "fixed inset-x-3 top-[4rem] z-30 bg-card shadow-lg lg:inset-x-auto lg:bottom-6 lg:left-[18rem] lg:top-auto lg:w-max lg:max-w-[calc(100vw-20rem)]"
+          : "bg-subtle",
+      )}
+    >
       <Checkbox
         aria-label={`Select all shown ${noun}`}
         checked={allShownSelected}
+        indeterminate={!allShownSelected}
         onChange={(event) => onSelectAllShown(event.target.checked)}
       />
       <span className="text-[13px] font-medium">{count} selected</span>
@@ -118,18 +142,24 @@ export function SelectionBar({
 /**
  * The list card with its column header. `columns` are the name, status, details and
  * updated labels. Set `selectable={false}` (and leave out each row's checkbox) for a list
- * without bulk actions, so rows do not keep an empty checkbox column.
+ * without bulk actions, so rows do not keep an empty checkbox column. `selectAll` puts a
+ * select-all checkbox above the row checkboxes; it shows a dash when only some are selected.
+ *
+ * The column labels are visual only: rows are list items, not table cells, so a row that
+ * needs context for a screen reader says it in the cell (see `CellLabel`).
  */
 export function ListCard({
   columns,
   accessColumn,
   selectable = true,
+  selectAll,
   children,
 }: {
   columns: [string, string, string, string];
   /** Optional Team & access column between status and details. */
   accessColumn?: string;
   selectable?: boolean;
+  selectAll?: { checked: boolean; indeterminate: boolean; onChange: (checked: boolean) => void; label: string };
   children: ReactNode;
 }) {
   const [name, status, details, updated] = columns;
@@ -137,7 +167,6 @@ export function ListCard({
   return (
     <Card className="overflow-hidden [container-type:inline-size]">
       <div
-        aria-hidden
         className={cn(
           selectable
             ? withAccess
@@ -149,12 +178,30 @@ export function ListCard({
           "hidden border-b bg-subtle py-2 text-xs font-medium text-muted-foreground [@container(min-width:40rem)]:grid",
         )}
       >
-        {selectable ? <span /> : null}
-        <span>{name}</span>
-        <span>{status}</span>
-        {withAccess ? <span>{accessColumn}</span> : null}
-        <span className="hidden [@container(min-width:60rem)]:block">{details}</span>
-        <span className="text-right">{updated}</span>
+        {selectable ? (
+          selectAll ? (
+            <span className="flex">
+              <Checkbox
+                data-target="lg"
+                aria-label={selectAll.label}
+                checked={selectAll.checked}
+                indeterminate={selectAll.indeterminate}
+                onChange={(event) => selectAll.onChange(event.target.checked)}
+              />
+            </span>
+          ) : (
+            <span />
+          )
+        ) : null}
+        <span aria-hidden>{name}</span>
+        <span aria-hidden>{status}</span>
+        {withAccess ? <span aria-hidden>{accessColumn}</span> : null}
+        <span aria-hidden className="hidden [@container(min-width:60rem)]:block">
+          {details}
+        </span>
+        <span aria-hidden className="text-right">
+          {updated}
+        </span>
       </div>
       <ul>{children}</ul>
     </Card>
@@ -174,7 +221,10 @@ export function ListRow({
   details,
   updated,
   footer,
+  selected = false,
 }: {
+  /** Tints the row while it is ticked. */
+  selected?: boolean;
   checkbox?: ReactNode;
   name: ReactNode;
   status: ReactNode;
@@ -187,7 +237,7 @@ export function ListRow({
 }) {
   const withAccess = access !== undefined;
   return (
-    <li className="group relative border-b last:border-b-0">
+    <li className="group relative border-b last:border-b-0 has-[input[type=checkbox]:checked]:bg-primary/[0.06]">
       <div
         className={cn(
           checkbox
@@ -197,13 +247,19 @@ export function ListRow({
             : withAccess
               ? LIST_GRID_PLAIN_ACCESS
               : LIST_GRID_PLAIN,
-          "py-3.5 transition-colors group-hover:bg-muted/50",
+          "py-3.5 transition-colors",
+          selected ? "bg-accent/40" : "group-hover:bg-muted/50",
         )}
       >
         {checkbox ? <div className="relative z-10 flex">{checkbox}</div> : null}
         <div className="min-w-0">
           {name}
-          {withAccess ? <div className="mt-1.5 [@container(min-width:40rem)]:hidden">{access}</div> : null}
+          {withAccess ? (
+            // On a phone the team and its visibility badge share one line.
+            <div className="mt-1.5 [@container(min-width:40rem)]:hidden [&>span]:flex [&>span]:min-w-0 [&>span]:items-center [&>span]:gap-2 [&>span>*]:mt-0 [&>span>*:first-child]:min-w-0">
+              {access}
+            </div>
+          ) : null}
         </div>
         <div className="justify-self-end [@container(min-width:40rem)]:justify-self-start">{status}</div>
         {withAccess ? (
@@ -215,6 +271,11 @@ export function ListRow({
       {footer ? <div className="relative flex flex-wrap gap-2 px-4 pb-3.5 sm:px-5">{footer}</div> : null}
     </li>
   );
+}
+
+/** A column name for screen readers, read before a cell's value: "Last run: Failed". */
+export function CellLabel({ children }: { children: ReactNode }) {
+  return <span className="sr-only">{children}: </span>;
 }
 
 /** Select every row in the current filter/search result. */

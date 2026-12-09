@@ -3,22 +3,13 @@ import type { ReactNode } from "react";
 import { Status } from "@/components/ui/status";
 import type { WorkerLaunch, WorkerProfile } from "@/lib/types";
 
-/** Only fresh failures raise the alarm. Old ones stay in History, where they are a record. */
-const FRESH_MS = 15 * 60 * 1000;
-
-export function freshFailedLaunches(launches: WorkerLaunch[]): WorkerLaunch[] {
-  return launches.filter(
-    (item) => item.status === "failed" && Date.now() - new Date(item.updatedAt).getTime() < FRESH_MS,
-  );
-}
-
 /** The at-a-glance facts shown under the page title. */
 export function workersSummary({
   workers,
   profiles,
   failedLaunches,
 }: {
-  workers: Array<{ live: boolean }> | undefined;
+  workers: Array<{ live: boolean; profileId?: string | null }> | undefined;
   profiles: WorkerProfile[] | undefined;
   failedLaunches: WorkerLaunch[];
 }): ReactNode[] {
