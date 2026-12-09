@@ -191,6 +191,13 @@ export function WorkerEditor({
     const sync = () => {
       const fromHash = window.location.hash.replace(/^#/, "");
       if (isSectionId(fromHash)) {
+        if (leaving.current) {
+          // A hash typed into the address bar left a second editor entry behind this one.
+          // Going back again could leave the page, so drop the hash and close here.
+          window.history.replaceState(null, "", window.location.pathname + window.location.search);
+          onClose();
+          return;
+        }
         setActive(fromHash);
         return;
       }
