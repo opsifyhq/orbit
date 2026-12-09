@@ -8,6 +8,141 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-09
+
+### Added
+
+- `GET /api/v1/agents` filters by `team` (an id or `none`), `visibility` and
+  `attention=true` (a run awaits approval, or the latest run failed or timed out), and `q`
+  now matches every word against the name, description, slug and harness. Each agent
+  carries `activity`: last run, running and awaiting-approval counts, and the next
+  scheduled trigger. `GET /api/v1/agents/counts` returns per-status and attention counts
+  for the same filters.
+- Claude Code headless adapter (scaffolded): `claude -p` stream-json execution, session
+  resume, usage/error mapping, and a `PreToolUse` hook that sends every native tool through
+  the worker broker `/policy`. `bypassPermissions` is rejected and hook failures deny the
+  tool. A pinned real-harness test and worker image remain before it is marked available
+  (#41).
+- `GET /api/v1/connections/usage` lists the agents, agent teams, environment mappings and
+  worker profiles that use each connection (the same ones that block removal), naming only
+  those the caller may see and counting the rest. A failed connection test now keeps its
+  reason as `lastCheckMessage` until a test passes, and each connector reports `agentTools`.
+- API: `GET /api/v1/providers/{id}`, `GET /api/v1/providers/{id}/usage`, `lastTest` on
+  providers, and `?saveModels=false` on `POST /api/v1/providers/{id}/test` to test without
+  replacing the stored model list.
+- An opt-in OrbStack test environment for macOS, each piece with one `make` command:
+  OpenCode and Pi workers in containers (`make harnesses-up`), a fake GitHub, GitLab,
+  Telegram, X and webhook service (`make fakes-up`), and ORBIT on OrbStack's built-in
+  Kubernetes using local images (`make k8s-up`). See
+  [the OrbStack guide](docs/development/orbstack.md).
+- The OpenCode and Pi worker images build natively on arm64. The OpenCode, `gh` and
+  `glab` binaries are now checksum-pinned for both amd64 and arm64.
+- Terminal agent team runs can be repeated from the run page. **Run again** creates a
+  fresh run from the original task, payload and definition snapshot, re-checks team access,
+  and records `rerunOf`. Active runs return 409, and `autoApprove` survives only for
+  callers with `approvals:decide`.
+- The worker editor can add approval rules for infrastructure tools in one click: an
+  org-wide `require_approval` tool policy per tool, scoped to `bash`, that asks before
+  `kubectl`, `helm` or `tofu` commands that change resources. ADR 0018 is now accepted.
+- Worker profiles can add pinned command-line tools from a catalog: `yq`, and, where the
+  installer allows infrastructure tools, `kubectl`, `helm` and `tofu`
+  (`GET /api/v1/worker-tools`, profile field `tools`, a picker under Permissions). The
+  launcher copies them from the new `orbit-worker-tools` image into a read-only
+  `/opt/orbit/bin` (an init container on Kubernetes, a shared volume on Docker); the
+  worker stays non-root. Allow them with `launcher.tools.allowed` (`ORBIT_WORKER_TOOLS`,
+  default `utility`); adding an infrastructure tool to a profile takes an Owner or Admin.
+  Design: [ADR 0018](docs/decisions/0018-worker-tool-palette.md).
+- Workers report the command-line tools they find on their `PATH` (`git`, `curl`, `gh`,
+  `glab`, `rg`, `jq`, `yq`, `nc`, `kubectl`, `helm`, `tofu`, `python3`, `node`) and their
+  versions on every heartbeat, and **Live workers** lists them. The report is
+  informational; claims do not depend on it yet. The OpenCode and Pi worker images now
+  include `jq`, `nc` (OpenBSD netcat) and `rg` (ripgrep). Design:
+  [ADR 0018](docs/decisions/0018-worker-tool-palette.md).
+- Agents and skills can name the command-line tools they need (`spec.requiredTools`, skill
+  `requiredTools`, SKILL.md `metadata.orbit-requires-tools`), with pickers in Agent and
+  Skill Studio. A run stores the tools it needs when it is created, and only a worker that
+  reported all of them claims it; a worker that reports none (an older version) claims only
+  runs that need none. A queued run says which tools its workers lack, and the worker
+  editor warns when the profile's skills or agents need a tool it does not add.
+  Design: [ADR 0018](docs/decisions/0018-worker-tool-palette.md).
+- An archived worker launch can be restored: `POST /api/v1/worker-launches/{id}/unarchive`,
+  and **Restore** on the Archived view of the Workers page. "Archive all ended" archives
+  every ended launch in one step.
+- `GET /api/v1/worker-profiles/auth-secrets` returns the auth secret name patterns this
+  installation allows and the names already in use. The profile editor shows them under
+  the auth secret field and suggests them while you type.
+
+### Changed
+
+- Bulk agent delete (`POST /api/v1/agents/bulk/delete`) now deletes only archived agents;
+  any other agent is refused with `conflict` ("archive it before deleting it permanently"),
+  matching the single-agent action in the web app. **Upgrade:** scripts that bulk-delete
+  active, draft or paused agents must archive them first (`POST /api/v1/agents/bulk/archive`).
+- The Agents list shows what each agent is doing: its last run (linked), runs in progress or
+  waiting for approval, and the next scheduled run, with a **Needs attention** filter. Filters
+  and a new sort (name, recently updated, last run) are kept in the URL and applied by the
+  API, so counts cover every agent, not just the loaded ones. Import is one menu (ORBIT file
+  or OpenCode agent), the Organization access badge is no longer green, and the bulk bar sits
+  at the bottom of the list instead of pushing rows down.
+- Connectors list: expired and revoked connections show as Blocked and sort first by
+  default (Needs attention), followed by failed checks with their reason and connections
+  without a credential. Rows show **Used by**, capabilities counted riskiest first with
+  undescribed ones as "unknown effect" instead of read only, and one wording for effects.
+  Search, status, team, access and sort are kept in the URL, team and access sit behind a
+  Filters button, and bulk access changes only touch rows in view. The catalogue folds into
+  **Connect another service** once you have a connection and marks Telegram and webhook as
+  having no agent tools yet. A connection page shows **Used by** and why the last check
+  failed. Stacked list rows on phones now align to the top.
+- Model providers: the status column now reports the last connection test (**Reachable**,
+  **Test failed** with the reason, **Not tested**), stored with the provider instead of in the
+  browser session; **Test connection** only reports, and taking over the endpoint's model list
+  is a separate, confirmed step (**Use these models**, **Import model list**). Filters live in
+  the page address, form problems are shown on their fields, the provider page lists what uses
+  it, and disabling a provider that is in use asks first. Team and access controls appear only
+  with a license for them. See [Providers and models](docs/guide/providers.md).
+- Skills list: Status now shows a skill's health (Needs description, Ready, Not used) instead
+  of repeating its usage, and In use / Not used are only shown once usage has loaded, so a
+  skill in use is never listed as unused. Search, filters and a new sort (Name, Recently
+  updated, Most used) are kept in the URL, so they survive the back button. Team and access
+  filters moved behind a Filters button, the filter counts follow the other active filters,
+  one Reset filters clears them all, and Used by links to each agent, team or worker profile.
+  Skills are listed by name regardless of case, the bulk delete confirmation says why a skill
+  cannot be deleted, and selected rows are highlighted.
+- The worker profile editor checks values as you type, using the API's own rules: resource
+  quantities (with presets and unit pickers, and requests not above limits), image names
+  without a tag, tags, harness auth Secret names, and environment variable names. When the
+  API still rejects a save, its message appears on the field instead of in a toast. The
+  harness list comes from the harness registry, Kubernetes profiles can no longer pick the
+  per-execution Docker driver, and OpenCode tool permissions are a table of allow, ask or
+  deny per tool instead of raw JSON. See [Worker profiles](docs/guide/worker-profiles.md).
+- The Workers page says more about what went wrong and where. A profile row shows when its
+  last launch failed, with a link to the logs, and counts workers you started by hand. A
+  launch error reads as one sentence with the launcher's own output behind a disclosure, the
+  Launches switch shows how many launches each view holds, and Stop asks before stopping a
+  worker. The logs dialog can refresh and copy. In the profile editor, Cancel and the
+  browser's Back button ask before discarding changes, the error summary names each field
+  and focus moves to it, Cmd/Ctrl+S saves, and a profile pinned to a tag such as `latest`
+  is no longer flagged as "Update available".
+- The Workers page ties running workers to their profile. Each profile card lists its
+  running launches with status, heartbeat, **Logs** and **Stop**; the separate launches
+  list is now "Launch history" and holds only ended launches. The button that opens the
+  editor reads "New worker profile".
+- The profile editor has six sections instead of seven: the harness auth secret moved into
+  Runtime. Agents and skills use the same searchable picker.
+- A field's hint stays visible under its error message, and small segmented controls are
+  32px high.
+
+### Fixed
+
+- Saving a worker profile now sends one source per inline environment variable (a
+  connection or a stored secret), and no longer drops a stored secret reference the editor
+  does not show.
+- A failed worker launch now raises the alarm on the Workers page from the Active view; it
+  was only read from a list that never contained failures. Switching a profile's harness no
+  longer carries the previous harness's auth secret along, a new profile no longer reports
+  an issue before anything was typed, and a relaunch that fails after a save is reported as
+  a failed relaunch, not a failed save.
+
 ## [0.37.0] - 2026-12-08
 
 ### Added
