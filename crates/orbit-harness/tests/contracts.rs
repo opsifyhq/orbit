@@ -62,6 +62,7 @@ printf '%s
 "#;
     let mut file = std::fs::File::create(&binary).unwrap();
     file.write_all(script.as_bytes()).unwrap();
+    drop(file);
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let registry = HarnessRegistry::builtin();
