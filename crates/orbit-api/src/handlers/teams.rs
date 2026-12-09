@@ -1031,6 +1031,109 @@ pub async fn cancel_run(
     Ok(Json(TeamRunDetail { run, steps }))
 }
 
+/// Start a fresh team run from a terminal run's input and definition snapshot.
+#[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/rerun", tag = "agent-teams", responses((status = 201, body = TeamRunDetail), (status = 409, description = "the run is still active")))]
+pub async fn rerun_run(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(run_id): Path<Uuid>,
+) -> Result<(StatusCode, Json<TeamRunDetail>), ApiError> {
+    auth.require(Permission::ExecutionsCreate)?;
+    let original = state.store.get_team_run(auth.org_id, run_id).await?;
+    if !matches!(
+        original.status.as_str(),
+        "succeeded" | "failed" | "cancelled"
+    ) {
+        return Err(ApiError::conflict("only terminal team runs can be rerun"));
+    }
+    let team = state
+        .store
+        .get_agent_team(auth.org_id, original.team_id)
+        .await?;
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    access.require_use(
+        "agent team",
+        team.owner_user_id,
+        team.owner_team_id,
+        &team.visibility,
+    )?;
+    let definition = crate::team_runs::run_definition(&original)
+        .ok_or_else(|| ApiError::conflict("the original run has no definition snapshot"))?;
+    let step_agent_ids: Vec<Uuid> = definition.steps.iter().map(|step| step.agent_id).collect();
+    crate::preflight::authorize_team_run(
+        &state,
+        auth.org_id,
+        &access,
+        &team,
+        &step_agent_ids,
+        &crate::team_runs::team_connection_ids(&definition),
+    )
+    .await?;
+
+    let mut input = original.input.clone();
+    // Auto-approval is a privilege, not a property of the old run.
+    if !auth.can(Permission::ApprovalsDecide) {
+        if let Some(object) = input.as_object_mut() {
+            object.insert("autoApprove".into(), serde_json::json!(false));
+        }
+    }
+    if let Some(object) = input.as_object_mut() {
+        object.insert("rerunOf".into(), serde_json::json!(original.id));
+    }
+    let idempotency_key = format!("rerun:{}:{}", original.id, Uuid::now_v7());
+    let run = state
+        .store
+        .create_team_run_with_key(
+            auth.org_id,
+            original.team_id,
+            &input,
+            Some(auth.user_id),
+            Some(&idempotency_key),
+        )
+        .await?;
+    let started = async {
+        let first = start_first_steps(&state, &run, &definition).await?;
+        for step in &first.started {
+            auto_launch_step(&state, &run, &definition, step, Some(&auth)).await?;
+        }
+        Ok::<_, ApiError>(first)
+    }
+    .await;
+    let first = match started {
+        Ok(first) => first,
+        Err(error) => {
+            if let Ok(cancelled) = state
+                .store
+                .request_team_run_cancel(run.org_id, run.id)
+                .await
+            {
+                announce_cancel(&state, run.org_id, &cancelled).await;
+            }
+            let _ = state
+                .store
+                .update_team_run(run.id, "failed", None, Some(&error.message))
+                .await;
+            return Err(error);
+        }
+    };
+    crate::audit::record(
+        &state,
+        &auth,
+        "team_run.rerun",
+        Some("team_run"),
+        Some(run.id),
+        serde_json::json!({ "rerunOf": original.id, "teamId": original.team_id }),
+    )
+    .await;
+    Ok((
+        StatusCode::CREATED,
+        Json(TeamRunDetail {
+            run,
+            steps: first.steps,
+        }),
+    ))
+}
+
 #[utoipa::path(
     post,
     path = "/api/v1/agent-teams/{team_id}/runs",

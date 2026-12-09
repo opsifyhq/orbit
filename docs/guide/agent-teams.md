@@ -228,7 +228,10 @@ team autonomy is applied after this override and therefore wins. The legacy nume
 
 Rerunning a single step of a team run (pipeline or workflow) is refused with 409 ("this execution is a team step
 and cannot be rerun on its own"). The execution page shows "Open team run" instead of
-"Run again". Start a new team run to repeat the work.
+"Run again". Use **Run again** on the team run page to repeat the whole run: ORBIT creates
+a fresh run from the original task, payload and definition snapshot. The original run must
+be terminal; an active run returns 409. `autoApprove` is only carried over when the caller
+may decide approvals.
 
 ## Screens
 

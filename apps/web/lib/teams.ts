@@ -130,6 +130,11 @@ export function getTeamRun(runId: string): Promise<TeamRunDetail> {
   return request<TeamRunDetail>(`/api/v1/team-runs/${runId}`);
 }
 
+/** Start a fresh run from a terminal team run's input and definition snapshot. */
+export function rerunTeamRun(runId: string): Promise<TeamRunDetail> {
+  return request<TeamRunDetail>(`/api/v1/team-runs/${runId}/rerun`, { method: "POST" });
+}
+
 /** Stop a running team run and the step executions still live in it. */
 export function cancelTeamRun(runId: string): Promise<TeamRunDetail> {
   return request<TeamRunDetail>(`/api/v1/team-runs/${runId}/cancel`, { method: "POST", body: "{}" });
