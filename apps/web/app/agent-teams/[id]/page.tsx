@@ -8,6 +8,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Download, Ellipsis, Pencil, Play, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
+import { A2aPublish } from "@/components/a2a-publish";
 import { exportResource } from "@/components/export-resource-button";
 import { LinkedOutputs } from "@/components/outputs/linked-outputs";
 import { RunTeamDialog } from "@/components/teams/run-team-dialog";
@@ -327,6 +328,8 @@ export default function AgentTeamPage() {
                   />
                 </CardContent>
               </Card>
+
+              <A2aPublish kind="team" id={team.data.id} enabled={team.data.a2aEnabled} />
 
               <Card>
                 <CardHeader>

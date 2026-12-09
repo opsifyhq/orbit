@@ -43,6 +43,13 @@ spec:
                 port:
                   number: {{ .Values.mcp.port }}
           {{- end }}
+          - path: /a2a
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "orbit.apiHost" . }}
+                port:
+                  number: {{ .Values.api.port }}
           - path: /docs
             pathType: Prefix
             backend:

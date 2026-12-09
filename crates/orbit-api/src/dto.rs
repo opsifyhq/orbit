@@ -302,6 +302,7 @@ pub struct AgentDetail {
     pub version_id: Uuid,
     pub version_created_at: DateTime<Utc>,
     pub triggers: Vec<Trigger>,
+    pub a2a_enabled: bool,
     pub recent_executions: Vec<ExecutionRecord>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

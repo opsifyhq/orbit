@@ -3613,6 +3613,144 @@ async fn trigger_creation_requires_use_on_the_target_agent() {
 }
 
 #[tokio::test]
+async fn a2a_publishes_cards_and_maps_tasks_to_executions() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let agent_id = app.agent_id;
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agents/{agent_id}/a2a"),
+            json!({ "enabled": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], true);
+    assert!(body["cardUrl"]
+        .as_str()
+        .unwrap()
+        .ends_with("/.well-known/agent-card.json"));
+
+    let (status, card) = send(
+        &app.router,
+        get(&format!(
+            "/a2a/agents/{agent_id}/.well-known/agent-card.json"
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    assert_eq!(card["protocolVersion"], "0.3.0");
+    assert!(card["url"]
+        .as_str()
+        .unwrap()
+        .ends_with(&format!("/a2a/agents/{agent_id}/invoke")));
+
+    let message_id = Uuid::now_v7().to_string();
+    let send_body = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "message/send",
+        "params": { "message": {
+            "kind": "message", "messageId": message_id, "role": "user",
+            "contextId": "ctx-1", "parts": [{ "kind": "text", "text": "hello there" }]
+        }}
+    });
+    let (status, sent) = send(
+        &app.router,
+        post(&format!("/a2a/agents/{agent_id}"), send_body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    let task_id = sent["result"]["id"].as_str().unwrap().to_string();
+    assert!(task_id.starts_with("agent:"), "{sent}");
+    assert_eq!(sent["result"]["contextId"], "ctx-1");
+    assert_eq!(sent["result"]["status"]["state"], "submitted");
+
+    // The same A2A message id returns the same task (idempotent retry).
+    let (status, retried) = send(
+        &app.router,
+        post(&format!("/a2a/agents/{agent_id}"), send_body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{retried}");
+    assert_eq!(retried["result"]["id"], sent["result"]["id"]);
+
+    let (status, polled) = send(
+        &app.router,
+        post(
+            &format!("/a2a/agents/{agent_id}"),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tasks/get", "params": { "id": task_id } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{polled}");
+    assert_eq!(polled["result"]["id"], sent["result"]["id"]);
+
+    let (status, cancelled) = send(
+        &app.router,
+        post(
+            &format!("/a2a/agents/{agent_id}"),
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "tasks/cancel", "params": { "id": task_id } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cancelled}");
+    assert_eq!(cancelled["result"]["status"]["state"], "canceled");
+
+    // Unpublishing makes the card disappear.
+    let (status, _) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agents/{agent_id}/a2a"),
+            json!({ "enabled": false }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(
+        &app.router,
+        get(&format!(
+            "/a2a/agents/{agent_id}/.well-known/agent-card.json"
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a2a_publishes_and_runs_team_tasks() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team_id}/a2a"),
+            json!({ "enabled": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, sent) = send(
+        &app.router,
+        post(
+            &format!("/a2a/teams/{team_id}/invoke"),
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "message/send",
+                "params": { "message": {
+                    "kind": "message", "messageId": Uuid::now_v7().to_string(), "role": "user",
+                    "parts": [{ "kind": "text", "text": "do the work" }]
+                }}
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    assert!(sent["result"]["id"].as_str().unwrap().starts_with("team:"));
+}
+
+#[tokio::test]
 async fn team_schedule_trigger_is_created_and_listed_by_team() {
     let Some(app) = test_app(true).await else {
         return;

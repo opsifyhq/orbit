@@ -1,3 +1,4 @@
+pub mod a2a;
 pub mod access_teams;
 pub mod account;
 pub mod agents;
@@ -118,6 +119,7 @@ pub(crate) async fn load_agent_detail(
         version_id: version.id,
         version_created_at: version.created_at,
         triggers,
+        a2a_enabled: agent.a2a_enabled,
         recent_executions: executions,
         created_at: agent.created_at,
         updated_at: agent.updated_at,
