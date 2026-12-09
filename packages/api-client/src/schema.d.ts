@@ -1717,6 +1717,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/worker-launches/{launch_id}/unarchive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Put an archived launch back into the launch history. */
+        post: operations["unarchive_launch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/worker-profiles": {
         parameters: {
             query?: never;
@@ -1727,6 +1744,22 @@ export interface paths {
         get: operations["list_profiles"];
         put?: never;
         post: operations["create_profile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/worker-profiles/auth-secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["auth_secrets"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4934,6 +4967,16 @@ export interface components {
             project?: string | null;
             provider: string;
             repository?: string | null;
+        };
+        /**
+         * @description Which harness auth Secret names a profile may use, so an editor can offer them
+         *     instead of asking the user to remember what the installer allowed.
+         */
+        WorkerAuthSecrets: {
+            /** @description Names already bound to worker profiles the caller can see, sorted. */
+            inUse: string[];
+            /** @description The installer's allowlist (`ORBIT_WORKER_AUTH_SECRETS`): exact names, or `prefix*`. */
+            patterns: string[];
         };
         WorkerBootstrap: {
             compose: string;
@@ -9471,6 +9514,34 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    unarchive_launch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                launch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerLaunch"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     list_profiles: {
         parameters: {
             query?: {
@@ -9524,6 +9595,32 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkerProfile"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    auth_secrets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerAuthSecrets"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

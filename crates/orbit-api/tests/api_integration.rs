@@ -11655,6 +11655,30 @@ async fn archiving_a_live_worker_launch_is_a_conflict() {
     let (status, body) = send(&app.router, auth_post(&path, "test-token", json!({}))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body["archivedAt"].is_string());
+
+    // An archived launch can be put back into the history.
+    let path = format!("/api/v1/worker-launches/{}/unarchive", launch.id);
+    let (status, body) = send(&app.router, auth_post(&path, "test-token", json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["archivedAt"].is_null(), "{body}");
+    let missing = format!("/api/v1/worker-launches/{}/unarchive", Uuid::now_v7());
+    let (status, body) = send(&app.router, auth_post(&missing, "test-token", json!({}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    // The editor can ask which harness auth Secret names are allowed and already bound.
+    let (status, body) = send(
+        &app.router,
+        auth_get("/api/v1/worker-profiles/auth-secrets", "test-token"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["patterns"]
+            .as_array()
+            .is_some_and(|list| !list.is_empty()),
+        "{body}"
+    );
+    assert!(body["inUse"].is_array(), "{body}");
 }
 
 /// Lists are filtered where the data lives: the web app used to fetch a capped page and

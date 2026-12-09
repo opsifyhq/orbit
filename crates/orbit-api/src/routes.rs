@@ -233,6 +233,10 @@ pub fn build_router(state: AppState) -> Router {
                 .post(handlers::worker_profiles::create_profile),
         )
         .route(
+            "/api/v1/worker-profiles/auth-secrets",
+            get(handlers::worker_profiles::auth_secrets),
+        )
+        .route(
             "/api/v1/worker-profiles/{profile_id}",
             get(handlers::worker_profiles::get_profile)
                 .patch(handlers::worker_profiles::update_profile)
@@ -270,6 +274,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/worker-launches/{launch_id}/archive",
             post(handlers::worker_launches::archive_launch),
+        )
+        .route(
+            "/api/v1/worker-launches/{launch_id}/unarchive",
+            post(handlers::worker_launches::unarchive_launch),
         )
         .route(
             "/api/v1/worker-launches/{launch_id}/stop",
