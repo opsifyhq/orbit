@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useConfirm } from "@/components/ui/confirm";
 import { request } from "@/lib/http";
+import { cn } from "@/lib/utils";
 
 type Resource = "agents" | "skills";
 type Action = "activate" | "archive" | "delete";
@@ -27,7 +28,7 @@ function noun(count: number, word: string) {
   return `${count} ${word}${count === 1 ? "" : "s"}`;
 }
 
-function summary(result: BulkResult, action: Action) {
+function summary(result: BulkResult, action: Action, item: string) {
   const changed = (action === "delete" ? result.deleted : result.updated)?.length ?? 0;
   const unchanged = result.unchanged?.length ?? 0;
   const failed = result.failed.length;
@@ -41,8 +42,8 @@ function summary(result: BulkResult, action: Action) {
     if (unchanged) parts.push(`${noun(unchanged, "agent")} already archived`);
     if (failed) parts.push(`${noun(failed, "agent")} could not be archived`);
   } else {
-    parts.push(`${noun(changed, "resource")} deleted`);
-    if (failed) parts.push(`${noun(failed, "resource")} could not be deleted`);
+    parts.push(`${noun(changed, item)} deleted`);
+    if (failed) parts.push(`${noun(failed, item)} could not be deleted`);
   }
   return parts.join(", ");
 }
@@ -56,6 +57,7 @@ export function BulkActionsBar({
   onSucceeded,
   onClear,
   archivedIds = [],
+  className,
 }: {
   resource: Resource;
   selectedIds: string[];
@@ -67,10 +69,12 @@ export function BulkActionsBar({
   onClear: () => void;
   /** Agent ids already archived; used to disable a no-op archive. */
   archivedIds?: string[];
+  className?: string;
 }) {
   const confirm = useConfirm();
   const [busy, setBusy] = useState<Action | null>(null);
   const alreadyArchived = archivedIds.length;
+  const item = resource === "skills" ? "skill" : "agent";
 
   function call(action: Action, dryRun: boolean) {
     return request<BulkResult>(endpoint(resource, action), {
@@ -80,7 +84,7 @@ export function BulkActionsBar({
   }
 
   function describe(preview: BulkResult, action: Action): ReactNode {
-    const changed = (action === "archive" ? preview.updated : preview.deleted)?.length ?? 0;
+    const changed = (action === "delete" ? preview.deleted : preview.updated)?.length ?? 0;
     const unchanged = preview.unchanged?.length ?? 0;
     const failed = preview.failed.length;
     return (
@@ -88,7 +92,7 @@ export function BulkActionsBar({
         <ul className="list-disc space-y-1 pl-5">
           {changed ? (
             <li>
-              {noun(changed, action === "delete" ? "resource" : "agent")} will be{" "}
+              {noun(changed, item)} will be{" "}
               {action === "activate" ? "activated" : action === "archive" ? "archived" : "deleted"}.
             </li>
           ) : null}
@@ -100,8 +104,15 @@ export function BulkActionsBar({
           ) : null}
           {failed ? (
             <li>
-              {noun(failed, action === "delete" ? "resource" : "agent")} cannot be{" "}
+              {noun(failed, item)} cannot be{" "}
               {action === "activate" ? "activated" : action === "archive" ? "archived" : "deleted"} and will stay selected.
+              {/* The server says why, e.g. which agents or worker profiles still use a skill. */}
+              <ul className="mt-1 list-[circle] space-y-0.5 pl-5 text-muted-foreground">
+                {preview.failed.slice(0, 5).map((failure) => (
+                  <li key={failure.id}>{failure.message}</li>
+                ))}
+                {failed > 5 ? <li>and {failed - 5} more</li> : null}
+              </ul>
             </li>
           ) : null}
         </ul>
@@ -149,7 +160,7 @@ export function BulkActionsBar({
             ? `Activate ${noun(changed, "agent")}?`
             : action === "archive"
               ? `Archive ${noun(changed, "agent")}?`
-              : `Permanently delete ${noun(changed, "resource")}?`,
+              : `Permanently delete ${noun(changed, item)}?`,
         description: describe(preview, action),
         confirmLabel:
           action === "activate"
@@ -168,14 +179,16 @@ export function BulkActionsBar({
         ...(result.unchanged ?? []),
       ];
       if (result.failed.length) {
-        toast.warning(summary(result, action), { description: result.failed[0]?.message });
+        toast.warning(summary(result, action, item), { description: result.failed[0]?.message });
       } else {
         toast.success(
           action === "activate"
             ? "Agents activated"
             : action === "archive"
               ? "Agents archived"
-              : "Resources deleted",
+              : resource === "skills"
+                ? "Skills deleted"
+                : "Agents deleted",
         );
       }
       onSucceeded(done);
@@ -187,10 +200,11 @@ export function BulkActionsBar({
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-subtle px-3 py-2.5">
+    <div className={cn("flex flex-wrap items-center gap-2 rounded-lg border bg-subtle px-3 py-2.5", className)}>
       <Checkbox
         aria-label={resource === "agents" ? "Select all shown agents" : "Select all shown skills"}
         checked={allShownSelected}
+        indeterminate={!allShownSelected}
         onChange={(event) => onToggleAllShown(event.target.checked)}
       />
       <span className="tabular text-[13px] font-medium">{selectedIds.length} selected</span>
@@ -228,7 +242,7 @@ export function BulkActionsBar({
         loading={busy === "delete"}
         disabled={busy !== null}
       >
-        <Trash2 /> Delete
+        <Trash2 /> {resource === "agents" ? "Delete permanently" : "Delete"}
       </Button>
       <Button size="sm" variant="ghost" onClick={onClear} disabled={busy !== null}>
         Clear selection

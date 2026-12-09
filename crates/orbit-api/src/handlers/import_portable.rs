@@ -399,12 +399,14 @@ async fn translate(
                 description: doc.metadata.description.trim().to_string(),
                 content: spec.content,
                 files,
+                required_tools: spec.required_tools,
             };
             if let Err(error) = crate::handlers::skills::validate_skill(
                 &request.slug,
                 &request.name,
                 &request.content,
                 &request.files,
+                &request.required_tools,
             ) {
                 found.issues.extend(error.details);
             }
@@ -582,6 +584,7 @@ async fn translate(
                     allow_glab: spec.allow_glab,
                     allow_gh: spec.allow_gh,
                     native_tool_permissions: spec.native_tool_permissions,
+                    tools: spec.tools,
                 },
             )))
         }
@@ -1227,6 +1230,7 @@ async fn apply_item(
                     description: Some(request.description),
                     content: Some(request.content),
                     files: Some(request.files),
+                    required_tools: Some(request.required_tools),
                     expected_version: None,
                 }),
             )

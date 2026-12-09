@@ -19,7 +19,9 @@ use crate::{Store, StoreError, StoreResult};
 /// Composed only from these constants, never from input (hence `AssertSqlSafe`).
 /// SQL that computes a skill version's checksum from a `skills` row aliased `s`. Used by
 /// the backfill migration and every insert, so the value is comparable across versions.
-const SKILL_CHECKSUM_SQL: &str = "encode(sha256(convert_to(s.name || E'\\n' || s.description || E'\\n' || s.content || E'\\n' || COALESCE(s.files, '{}'::jsonb)::text, 'UTF8')), 'hex')";
+/// A tool requirement is appended only when there is one, so every version saved before
+/// requirements existed keeps its checksum.
+const SKILL_CHECKSUM_SQL: &str = "encode(sha256(convert_to(s.name || E'\\n' || s.description || E'\\n' || s.content || E'\\n' || COALESCE(s.files, '{}'::jsonb)::text || CASE WHEN cardinality(s.required_tools) > 0 THEN E'\\ntools:' || array_to_string(s.required_tools, ' ') ELSE '' END, 'UTF8')), 'hex')";
 
 /// One immutable skill version.
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
@@ -33,6 +35,9 @@ pub struct SkillVersion {
     pub description: String,
     pub content: String,
     pub files: serde_json::Value,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub required_tools: Vec<String>,
     pub checksum: String,
     pub created_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
@@ -61,6 +66,7 @@ pub struct SkillChange<'a> {
     pub description: Option<&'a str>,
     pub content: Option<&'a str>,
     pub files: Option<&'a serde_json::Value>,
+    pub required_tools: Option<&'a [String]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
@@ -165,12 +171,13 @@ impl Store {
         description: &str,
         content: &str,
         files: &serde_json::Value,
+        required_tools: &[String],
     ) -> StoreResult<Skill> {
         let mut tx = self.begin().await?;
         let skill = sqlx::query_as::<_, Skill>(
             r#"
-            INSERT INTO skills (id, org_id, slug, name, description, content, files)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            INSERT INTO skills (id, org_id, slug, name, description, content, files, required_tools)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             RETURNING *
             "#,
         )
@@ -181,6 +188,7 @@ impl Store {
         .bind(description)
         .bind(content)
         .bind(files)
+        .bind(required_tools)
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| {
@@ -591,9 +599,9 @@ async fn insert_skill_version(
 ) -> StoreResult<()> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"
-        INSERT INTO skill_versions (id, org_id, skill_id, version, name, description, content, files, checksum, created_by)
+        INSERT INTO skill_versions (id, org_id, skill_id, version, name, description, content, files, required_tools, checksum, created_by)
         SELECT $1, s.org_id, s.id, s.version, s.name, s.description, s.content,
-               COALESCE(s.files, '{{}}'::jsonb), {SKILL_CHECKSUM_SQL}, $2
+               COALESCE(s.files, '{{}}'::jsonb), s.required_tools, {SKILL_CHECKSUM_SQL}, $2
         FROM skills s WHERE s.id = $3
         "#
     )))
@@ -635,7 +643,10 @@ pub(crate) async fn update_skill_tx(
         && change
             .content
             .is_none_or(|content| content == current.content)
-        && change.files.is_none_or(|files| *files == current.files);
+        && change.files.is_none_or(|files| *files == current.files)
+        && change
+            .required_tools
+            .is_none_or(|tools| tools == current.required_tools.as_slice());
     if unchanged {
         return Ok((current, false));
     }
@@ -646,6 +657,7 @@ pub(crate) async fn update_skill_tx(
             description = COALESCE($4, description),
             content = COALESCE($5, content),
             files = COALESCE($6, files),
+            required_tools = COALESCE($7, required_tools),
             version = version + 1,
             updated_at = now()
         WHERE org_id = $1 AND id = $2
@@ -658,6 +670,7 @@ pub(crate) async fn update_skill_tx(
     .bind(change.description)
     .bind(change.content)
     .bind(change.files)
+    .bind(change.required_tools)
     .fetch_one(&mut **tx)
     .await?;
     insert_skill_version(tx, skill.id, actor).await?;

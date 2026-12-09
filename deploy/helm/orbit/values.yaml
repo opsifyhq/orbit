@@ -191,6 +191,17 @@ launcher:
   # documented `orbit-opencode-auth` / `orbit-pi-auth`; add your own names here. Empty
   # allows none.
   authSecrets: "orbit-opencode-auth*,orbit-pi-auth*"
+  # Command-line tools worker profiles may add (ADR 0018). The launcher copies them from
+  # the tools image into each worker with an init container.
+  tools:
+    # Comma-separated tool slugs and risk classes: `utility` (yq), `infrastructure`
+    # (kubectl, helm, tofu), `all` or `none`. Enforced by the API on save and by the
+    # launcher on launch. Infrastructure tools act with whatever credential the worker
+    # holds; allow them only where that is intended.
+    allowed: "utility"
+    image: orbit-worker-tools
+    # Empty tag = Chart.AppVersion.
+    tag: ""
   # ValidatingAdmissionPolicies limiting what the launcher ServiceAccount may create:
   # only orbit-worker-<launch> workloads and Opaque orbit-worker-<launch>-env Secrets,
   # pods that mount only the auth Secrets above and the CA bundle (never the platform

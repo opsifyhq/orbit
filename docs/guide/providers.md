@@ -34,32 +34,59 @@ you know your provider endpoint expects it.
 ## In the app
 
 **Model providers** lists every provider like the other registries: search by name, URL or
-model, a filter by type with counts, status (**Enabled**, **Disabled**, or **Test failed**
-after a failed test in this session), the default model and catalog size, and row checkboxes
-for **Change access**. Each provider has a page with **Test**, **Edit**, and **Disable**,
-**Export as YAML** and **Delete** under ⋯. A provider that an agent, agent team or worker
-profile still names cannot be deleted: the page lists them (the API answers `409` with them in
-`details`, path `usedBy`).
+model and a filter by type with counts (both kept in the page address, so a filtered list can
+be shared and survives Back), the default model and catalog size, a **Test connection**
+button on each endpoint row, and row checkboxes for
+**Test connection** and, with a license for teams and resource permissions, **Change access**.
+The team and access column and its filters appear only with that license.
+
+The status column says what ORBIT knows:
+
+| Status | Meaning |
+|---|---|
+| **Reachable** | the last connection test passed |
+| **Test failed** | the last connection test failed; the reason is shown on the row |
+| **Not tested** | no test since the base URL or credential last changed |
+| **Enabled** | a harness-managed provider: the harness signs in, ORBIT cannot test it |
+| **Disabled** | agents cannot use it |
+
+The result of the last test is stored with the provider, so it is the same for everyone and
+after a reload. Changing the base URL or the credential clears it.
+
+Each provider has a page with **Test connection**, **Edit**, and **Disable**, **Export as
+YAML** and **Delete** under ⋯. **Used by** lists the agents, agent teams and worker profiles
+that name the provider. Disabling one that is in use asks first and names them, because their
+runs fail until it is enabled again. A provider that is still in use cannot be deleted (the
+API answers `409` with the users in `details`, path `usedBy`).
 
 **Add provider** and **Edit** open Provider Studio, one section at a time:
 
-- **Type**: OpenAI-compatible, Anthropic or Harness-managed (fixed after creation), and for
-  OpenAI-compatible a preset to start from.
-- **Connection**: name, base URL (or the harness and its provider name), the write-only
-  credential, **Test connection**, and **Enabled**.
+- **Type**: OpenAI-compatible, Anthropic or Harness-managed (fixed after creation).
+- **Connection**: for a new OpenAI-compatible provider a known service to fill in from, then
+  name, base URL (or the harness and its provider name), the write-only credential, **Test
+  connection**, and **Enabled**. A harness that is still planned cannot be chosen.
 - **Models**: the catalog (one per line) and the default model. OpenAI-compatible and
   Anthropic providers need a default model.
 - **Limits**: context window (at least 128), max output tokens and, for OpenAI-compatible,
   what the endpoint supports. Not shown for harness-managed providers.
-- **Access control**.
+- **Team & access**: only with a license for teams and resource permissions.
+
+Problems are shown on the field they belong to, and the section list counts them.
 
 ## Models
 
 `config.settings.models` is the model catalog used by agent and worker selectors; every
-provider kind accepts it. **Test connection** in the form probes `/models` (when
-`compat.modelsEndpoint` is enabled) and fills an empty catalog and default model; **Test**
-on a saved provider also stores the discovered list. Endpoints without `/models` can use a
-free-text model.
+provider kind accepts it. **Test connection** only reports: it probes `/models` (when
+`compat.modelsEndpoint` is enabled), says whether the endpoint answered and how its list
+differs from the stored one, and changes nothing. Taking the list over is a separate step:
+**Use these models** in the form (saved with the form) or **Import model list** on the
+provider's page, which asks before replacing a list that differs. Endpoints without `/models`
+can use a free-text model.
+
+Over the API, `POST /api/v1/providers/{id}/test` stores the discovered models unless it is
+called with `?saveModels=false`; either way it records the test result, returned as
+`lastTest` on the provider. `GET /api/v1/providers/{id}` reads one provider and
+`GET /api/v1/providers/{id}/usage` lists what uses it.
 
 ## Credentials and the base URL
 
@@ -68,8 +95,9 @@ The stored API key is only ever sent to the provider's `baseUrl`. To keep it tha
 new `credential` in the same update**; otherwise the API answers `422` ("re-enter the API
 key when changing the base URL"). The old key is never sent to the new host.
 
-Testing a saved provider sends the stored key to the endpoint and saves the discovered models,
-so it requires the right to manage the provider, not just to view it.
+Testing a saved provider sends the stored key to the endpoint and records the result (and,
+unless `saveModels=false`, the discovered models), so it requires the right to manage the
+provider, not just to view it.
 
 ## Outbound network policy
 

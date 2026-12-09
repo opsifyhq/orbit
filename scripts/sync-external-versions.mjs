@@ -23,18 +23,41 @@ for (const file of ["deploy/docker/worker-opencode.Dockerfile", "deploy/docker/w
   update(file, (text) => {
     let next = replaceArg(text, "GH_VERSION", versions.gh.version);
     next = replaceArg(next, "GH_SHA256", versions.gh.sha256);
+    next = replaceArg(next, "GH_SHA256_ARM64", versions.gh.sha256Arm64);
     next = replaceArg(next, "GLAB_VERSION", versions.glab.version);
     next = replaceArg(next, "GLAB_SHA256", versions.glab.sha256);
+    next = replaceArg(next, "GLAB_SHA256_ARM64", versions.glab.sha256Arm64);
     return next;
   });
 }
 update("deploy/docker/worker-opencode.Dockerfile", (text) => {
   let next = replaceArg(text, "OPENCODE_VERSION", versions.opencode.version);
-  return replaceArg(next, "OPENCODE_SHA256", versions.opencode.sha256);
+  next = replaceArg(next, "OPENCODE_SHA256", versions.opencode.sha256);
+  return replaceArg(next, "OPENCODE_SHA256_ARM64", versions.opencode.sha256Arm64);
 });
 update("deploy/docker/worker-pi.Dockerfile", (text) =>
   text.replace(/@earendil-works\/pi-coding-agent@[0-9.]+/, `@earendil-works/pi-coding-agent@${versions.pi}`),
 );
+update("deploy/docker/worker-tools.Dockerfile", (text) => {
+  let next = text;
+  for (const [slug, pin] of Object.entries(versions.workerTools)) {
+    const name = slug.toUpperCase();
+    next = replaceArg(next, `${name}_VERSION`, pin.version);
+    next = replaceArg(next, `${name}_SHA256_AMD64`, pin.sha256.amd64);
+    next = replaceArg(next, `${name}_SHA256_ARM64`, pin.sha256.arm64);
+  }
+  return next;
+});
+update("crates/orbit-contracts/src/tools.rs", (text) => {
+  let next = text;
+  for (const [slug, pin] of Object.entries(versions.workerTools)) {
+    next = next.replace(
+      new RegExp(`(CatalogWorkerTool \\{\\s*slug: "${slug}",[^}]*?version: ")[^"]+(")`),
+      `$1${pin.version}$2`,
+    );
+  }
+  return next;
+});
 update("rust-toolchain.toml", (text) =>
   text.replace(/channel = "[^"]+"/, `channel = "${versions.rust}"`),
 );

@@ -158,7 +158,9 @@ async fn seed_worker_profile(
 }
 
 async fn seed_demo(store: &Store, org_id: Uuid, config: &ApiConfig) -> anyhow::Result<()> {
-    let (agents, _, _) = store.list_agents(org_id, 1, None, None, None, None).await?;
+    let (agents, _, _) = store
+        .list_agents(org_id, 1, None, &Default::default(), None)
+        .await?;
     if !agents.is_empty() {
         return Ok(());
     }
@@ -228,7 +230,16 @@ async fn seed_demo(store: &Store, org_id: Uuid, config: &ApiConfig) -> anyhow::R
 
     // One successful and one failed execution so the dashboard shows activity.
     let (agents, _, _) = store
-        .list_agents(org_id, 10, None, Some("active"), None, None)
+        .list_agents(
+            org_id,
+            10,
+            None,
+            &orbit_store::AgentListFilter {
+                status: Some("active"),
+                ..Default::default()
+            },
+            None,
+        )
         .await?;
     if let Some(row) = agents.first() {
         let agent = &row.agent;
@@ -338,6 +349,7 @@ fn demo_definition(
             },
             connectors,
             skills: vec![],
+            required_tools: vec![],
             triggers,
             autonomy: AutonomySpec {
                 level: autonomy_level,

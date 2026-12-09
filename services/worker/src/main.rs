@@ -15,6 +15,7 @@ mod runner;
 mod s3;
 mod skills;
 mod subagents;
+mod tools;
 mod x;
 
 use std::sync::Arc;
@@ -178,6 +179,9 @@ async fn main() -> anyhow::Result<()> {
         }
         None => None,
     };
+
+    // The tools on PATH do not change while the process runs; every heartbeat reports them.
+    tools::detect_and_remember().await;
 
     let state = runner::WorkerState {
         worker_id: config.worker_id.clone(),

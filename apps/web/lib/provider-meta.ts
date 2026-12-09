@@ -15,6 +15,17 @@ export interface ProviderLike {
   enabled: boolean;
   hasCredential: boolean;
   config: unknown;
+  /** The stored result of the last connection test, when there is one. */
+  lastTest?: StoredTest | null;
+}
+
+/** `lastTest` as the API returns it. */
+export interface StoredTest {
+  at: string;
+  ok: boolean;
+  latencyMs: number;
+  modelCount: number;
+  error?: string | null;
 }
 
 export const KIND_LABEL: Record<ProviderKind, string> = {
@@ -118,6 +129,9 @@ export const EMPTY_DRAFT: ProviderDraft = {
   enabled: true,
 };
 
+/** The provider name a harness uses when ORBIT knows a usual one. */
+export const HARNESS_PROVIDER_DEFAULT: Record<string, string> = { opencode: "opencode-go" };
+
 const asRecord = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
@@ -150,7 +164,7 @@ export function draftFrom(provider: ProviderLike): ProviderDraft {
     jsonMode: Boolean(compat.jsonMode),
     vision: Boolean(compat.vision),
     modelsEndpoint: compat.modelsEndpoint !== false,
-    harnessProvider: String(config.provider ?? "opencode-go"),
+    harnessProvider: String(config.provider ?? ""),
     harnessKind: String(config.harness ?? "opencode"),
     enabled: provider.enabled,
   };
@@ -229,24 +243,46 @@ export function probeBody(draft: ProviderDraft) {
   };
 }
 
-/** Problems that stop a draft from saving, by form section. */
-export function draftIssues(draft: ProviderDraft): Array<{ section: "type" | "connection" | "models" | "limits"; message: string }> {
-  const issues: Array<{ section: "type" | "connection" | "models" | "limits"; message: string }> = [];
-  if (!draft.name.trim()) issues.push({ section: "connection", message: "Enter a name." });
+export type DraftSection = "type" | "connection" | "models" | "limits";
+
+/** The form field a problem belongs to, so the message can sit next to it. */
+export type DraftField =
+  | "name"
+  | "baseUrl"
+  | "credential"
+  | "harnessKind"
+  | "model"
+  | "contextWindow"
+  | "maxOutputTokens";
+
+export interface DraftIssue {
+  section: DraftSection;
+  field?: DraftField;
+  message: string;
+}
+
+/** Problems that stop a draft from saving, by form section and field. */
+export function draftIssues(draft: ProviderDraft): DraftIssue[] {
+  const issues: DraftIssue[] = [];
+  if (!draft.name.trim()) issues.push({ section: "connection", field: "name", message: "Enter a name." });
   if (draft.kind === "openai_compatible") {
     const url = draft.baseUrl.trim();
-    if (!url) issues.push({ section: "connection", message: "Enter the base URL." });
+    if (!url) issues.push({ section: "connection", field: "baseUrl", message: "Enter the base URL." });
     else if (!/^https?:\/\/\S+$/i.test(url)) {
-      issues.push({ section: "connection", message: "The base URL must start with https:// or http://." });
+      issues.push({ section: "connection", field: "baseUrl", message: "The base URL must start with https:// or http://." });
     } else if (url.includes("YOUR-RESOURCE")) {
-      issues.push({ section: "connection", message: "Replace YOUR-RESOURCE in the base URL with your Azure resource name." });
+      issues.push({
+        section: "connection",
+        field: "baseUrl",
+        message: "Replace YOUR-RESOURCE in the base URL with your Azure resource name.",
+      });
     }
   }
   if (draft.kind !== "harness_managed" && !draft.model.trim()) {
-    issues.push({ section: "models", message: "Choose a default model. Test connection can list them." });
+    issues.push({ section: "models", field: "model", message: "Choose a default model. Import model list can fill the choices." });
   }
   if (draft.kind === "harness_managed" && !draft.harnessKind) {
-    issues.push({ section: "connection", message: "Choose the harness." });
+    issues.push({ section: "connection", field: "harnessKind", message: "Choose the harness." });
   }
   for (const [key, label] of [
     ["contextWindow", "Context window"],
@@ -254,15 +290,27 @@ export function draftIssues(draft: ProviderDraft): Array<{ section: "type" | "co
   ] as const) {
     const value = draft[key].trim();
     if (value && !(Number.isInteger(Number(value)) && Number(value) > 0)) {
-      issues.push({ section: "limits", message: `${label} must be a whole number of tokens.` });
+      issues.push({ section: "limits", field: key, message: `${label} must be a whole number of tokens.` });
     } else if (key === "contextWindow" && value && Number(value) < 128) {
-      issues.push({ section: "limits", message: "Context window must be at least 128 tokens." });
+      issues.push({ section: "limits", field: key, message: "Context window must be at least 128 tokens." });
     }
   }
   return issues;
 }
 
-/** Result of the last connection test in this browser session. */
+/** The form field a server validation path points at, when it is one the form shows. */
+export function fieldOfPath(path: string): DraftField | undefined {
+  if (/^name\b/.test(path)) return "name";
+  if (/^credential\b/.test(path)) return "credential";
+  if (/^config\.baseUrl\b/.test(path)) return "baseUrl";
+  if (/^config\.harness\b/.test(path)) return "harnessKind";
+  if (/^config\.model\b/.test(path)) return "model";
+  if (/^config\.contextWindow\b/.test(path)) return "contextWindow";
+  if (/^config\.maxOutputTokens\b/.test(path)) return "maxOutputTokens";
+  return undefined;
+}
+
+/** The outcome of a connection test: stored on the provider, or just run in a form. */
 export interface TestResult {
   ok: boolean;
   latencyMs?: number;
@@ -271,22 +319,103 @@ export interface TestResult {
   at: number;
 }
 
-export type ProviderState = "ready" | "failing" | "disabled";
-
-/** Disabled wins; otherwise a failed test this session marks it failing. */
-export function providerState(provider: Pick<ProviderLike, "enabled">, test?: TestResult | null): ProviderState {
-  if (!provider.enabled) return "disabled";
-  return test && !test.ok ? "failing" : "ready";
+/** The stored test of a provider in the shape the pages use. */
+export function storedTest(provider: Pick<ProviderLike, "lastTest">): TestResult | null {
+  const test = provider.lastTest;
+  if (!test) return null;
+  const at = new Date(test.at).getTime();
+  return {
+    ok: test.ok,
+    latencyMs: test.latencyMs,
+    modelCount: test.modelCount,
+    error: test.error ?? undefined,
+    at: Number.isNaN(at) ? 0 : at,
+  };
 }
 
+/**
+ * - `reachable`: the last test listed models.
+ * - `failing`: the last test failed.
+ * - `untested`: an endpoint nobody tested since its base URL or credential last changed.
+ * - `harness`: the harness signs in itself, so ORBIT cannot test it.
+ * - `disabled`: turned off; wins over everything else.
+ */
+export type ProviderState = "reachable" | "failing" | "untested" | "harness" | "disabled";
+
+export function providerState(
+  provider: Pick<ProviderLike, "enabled" | "kind" | "lastTest">,
+): ProviderState {
+  if (!provider.enabled) return "disabled";
+  if (provider.kind === "harness_managed") return "harness";
+  const test = provider.lastTest;
+  if (!test) return "untested";
+  return test.ok ? "reachable" : "failing";
+}
+
+/**
+ * Green means a test reached the endpoint, never just "switched on": an enabled provider
+ * that nobody tested says so.
+ */
 export const PROVIDER_STATUS: Record<
   ProviderState,
-  { label: string; tone: "success" | "danger" | "neutral"; shape: "solid" | "cross" | "slash" }
+  { label: string; tone: "success" | "danger" | "neutral"; shape: "solid" | "cross" | "slash" | "dashed" | "ring" }
 > = {
-  ready: { label: "Enabled", tone: "success", shape: "solid" },
+  reachable: { label: "Reachable", tone: "success", shape: "solid" },
   failing: { label: "Test failed", tone: "danger", shape: "cross" },
+  untested: { label: "Not tested", tone: "neutral", shape: "dashed" },
+  harness: { label: "Enabled", tone: "neutral", shape: "ring" },
   disabled: { label: "Disabled", tone: "neutral", shape: "slash" },
 };
+
+/**
+ * A test failure in plain words with what to check. The API reports a short category
+ * ("endpoint refused (dns)", "endpoint returned status 401"); anything unrecognised is
+ * shown as the API wrote it.
+ */
+export function explainTestError(error?: string | null): { message: string; check?: string } {
+  const raw = (error ?? "").trim();
+  if (!raw) return { message: "The endpoint did not answer." };
+  const status = /status (\d{3})/.exec(raw)?.[1];
+  if (status === "401" || status === "403") {
+    return { message: `The endpoint rejected the credential (HTTP ${status}).`, check: "Check the credential." };
+  }
+  if (status === "404") {
+    return {
+      message: "The endpoint has no model list at this address (HTTP 404).",
+      check: "Check the base URL, or turn off Models endpoint under Limits if it has none.",
+    };
+  }
+  if (status) return { message: `The endpoint answered with HTTP ${status}.`, check: "Check the base URL and the endpoint itself." };
+  if (/\(dns\)/.test(raw)) return { message: "The host name does not resolve.", check: "Check the base URL." };
+  if (/\(blocked\)/.test(raw)) {
+    return {
+      message: "ORBIT's outbound policy does not allow this address.",
+      check: "Ask an administrator to allow the host, or use another base URL.",
+    };
+  }
+  if (/\(invalid\)/.test(raw)) return { message: "The base URL is not a valid address.", check: "Check the base URL." };
+  if (/\(timeout\)/.test(raw)) {
+    return { message: "The endpoint did not answer within 10 seconds.", check: "Check that it is running and reachable from ORBIT." };
+  }
+  if (/\(tls\)/.test(raw)) return { message: "The TLS certificate was not accepted.", check: "Check the certificate, or the https:// in the base URL." };
+  if (/\(connect\)/.test(raw)) {
+    return { message: "Nothing accepted the connection.", check: "Check the host and port in the base URL." };
+  }
+  if (/no \/models endpoint/.test(raw)) {
+    return { message: "This provider is marked as having no model list, so it cannot be tested.", check: "Turn on Models endpoint under Limits." };
+  }
+  return { message: raw };
+}
+
+/** What importing a fetched model list would change in the catalog. */
+export function catalogDiff(current: string[], fetched: string[], defaultModel: string) {
+  const before = new Set(current);
+  const after = new Set(fetched);
+  const added = fetched.filter((model) => !before.has(model)).length;
+  const removed = current.filter((model) => !after.has(model)).length;
+  const keepsDefault = !defaultModel || after.has(defaultModel);
+  return { added, removed, unchanged: added === 0 && removed === 0, keepsDefault, nextDefault: keepsDefault ? defaultModel : (fetched[0] ?? "") };
+}
 
 /** Where the provider is reached: the base URL, or the harness that owns it. */
 export function endpointLabel(provider: Pick<ProviderLike, "kind" | "config">): string {
@@ -297,5 +426,8 @@ export function endpointLabel(provider: Pick<ProviderLike, "kind" | "config">): 
   }
   return String(config.baseUrl ?? "") || (provider.kind === "anthropic" ? ANTHROPIC_BASE_URL : "No base URL");
 }
+
+/** A test's round trip, never the nonsensical "0 ms" a local endpoint rounds down to. */
+export const latencyLabel = (ms: number | undefined) => (ms && ms > 0 ? `${ms} ms` : "under 1 ms");
 
 export const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;

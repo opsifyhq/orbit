@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use orbit_domain::{new_id, slugify, AgentDefinition, AgentStatus, ValidationReport};
 
-use crate::models::{Agent, AgentVersion, AgentWithSpec};
+use crate::models::{Agent, AgentActivity, AgentCounts, AgentVersion, AgentWithSpec};
 use crate::triggers::sync_agent_triggers;
 use crate::{decode_cursor, page_of, Store, StoreError, StoreResult};
 
@@ -125,15 +125,14 @@ impl Store {
 
     /// List agents with their current spec in one query.
     #[allow(clippy::type_complexity)]
-    /// `status` is an agent status, or `current` for every agent that is not archived
-    /// (what a person means by "my agents").
+    /// Agents matching `filter`, newest first. `filter.status` is an agent status, or
+    /// `current` for every agent that is not archived (what a person means by "my agents").
     pub async fn list_agents(
         &self,
         org_id: Uuid,
         limit: i64,
         cursor: Option<&str>,
-        status: Option<&str>,
-        query: Option<&str>,
+        filter: &AgentListFilter<'_>,
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<(Vec<AgentWithSpec>, Option<String>, i64)> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
@@ -144,64 +143,145 @@ impl Store {
             },
             None => (None, None),
         };
-        let rows = sqlx::query_as::<_, AgentWithSpec>(
+        let terms = filter.terms();
+        let filter_sql = agent_filter_sql();
+        let sql = format!(
             r#"
             SELECT a.*, av.spec
             FROM agents a
             LEFT JOIN agent_versions av ON av.agent_id = a.id AND av.version = a.current_version
-            WHERE a.org_id = $1
-              AND ($2::text IS NULL
-                   OR CASE WHEN $2 = 'current' THEN a.status <> 'archived' ELSE a.status = $2 END)
-              AND ($3::text IS NULL OR a.name ILIKE '%' || $3 || '%' OR a.description ILIKE '%' || $3 || '%')
-              AND ($4::timestamptz IS NULL OR (a.created_at, a.id) < ($4::timestamptz, $5::uuid))
-              AND ($7::bool OR a.owner_user_id = $8
-                   OR CASE WHEN $10::bool AND a.owner_team_id IS NOT NULL
-                        THEN a.owner_team_id = ANY($9)
-                        ELSE a.visibility = 'org'
-                             OR (a.visibility = 'team' AND a.owner_team_id = ANY($9)) END)
+            WHERE {filter_sql}
+              AND ($12::timestamptz IS NULL OR (a.created_at, a.id) < ($12::timestamptz, $13::uuid))
             ORDER BY a.created_at DESC, a.id DESC
-            LIMIT $6
-            "#,
-        )
-        .bind(org_id)
-        .bind(status)
-        .bind(query)
-        .bind(cursor_ts)
-        .bind(cursor_id)
-        .bind(limit + 1)
-        .bind(privileged)
-        .bind(user_id)
-        .bind(&team_ids)
-        .bind(isolation)
-        .fetch_all(&self.pool)
-        .await?;
+            LIMIT $14
+            "#
+        );
+        let rows = sqlx::query_as::<_, AgentWithSpec>(sqlx::AssertSqlSafe(sql))
+            .bind(org_id)
+            .bind(filter.status)
+            .bind(&terms)
+            .bind(filter.team.is_no_team())
+            .bind(filter.team.team_id())
+            .bind(filter.visibility)
+            .bind(filter.attention)
+            .bind(privileged)
+            .bind(user_id)
+            .bind(&team_ids)
+            .bind(isolation)
+            .bind(cursor_ts)
+            .bind(cursor_id)
+            .bind(limit + 1)
+            .fetch_all(&self.pool)
+            .await?;
 
-        let total: i64 = sqlx::query_scalar(
+        let count_sql = format!(
             r#"
             SELECT COUNT(*) FROM agents a
-            WHERE a.org_id = $1
-              AND ($2::text IS NULL
-                   OR CASE WHEN $2 = 'current' THEN a.status <> 'archived' ELSE a.status = $2 END)
-              AND ($3::text IS NULL OR a.name ILIKE '%' || $3 || '%' OR a.description ILIKE '%' || $3 || '%')
-              AND ($4::bool OR a.owner_user_id = $5
-                   OR CASE WHEN $7::bool AND a.owner_team_id IS NOT NULL
-                        THEN a.owner_team_id = ANY($6)
-                        ELSE a.visibility = 'org'
-                             OR (a.visibility = 'team' AND a.owner_team_id = ANY($6)) END)
-            "#,
-        )
-        .bind(org_id)
-        .bind(status)
-        .bind(query)
-        .bind(privileged)
-        .bind(user_id)
-        .bind(&team_ids)
-        .bind(isolation)
-        .fetch_one(&self.pool)
-        .await?;
+            LEFT JOIN agent_versions av ON av.agent_id = a.id AND av.version = a.current_version
+            WHERE {filter_sql}
+            "#
+        );
+        let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql))
+            .bind(org_id)
+            .bind(filter.status)
+            .bind(&terms)
+            .bind(filter.team.is_no_team())
+            .bind(filter.team.team_id())
+            .bind(filter.visibility)
+            .bind(filter.attention)
+            .bind(privileged)
+            .bind(user_id)
+            .bind(&team_ids)
+            .bind(isolation)
+            .fetch_one(&self.pool)
+            .await?;
 
         let (rows, next) = page_of(rows, limit, |row| (row.agent.created_at, row.agent.id));
         Ok((rows, next, total))
+    }
+
+    /// How many agents each status filter would show under the other filters (search,
+    /// team, visibility), and how many of the agents that are not archived need attention.
+    /// `filter.status` and `filter.attention` are ignored.
+    pub async fn count_agents(
+        &self,
+        org_id: Uuid,
+        filter: &AgentListFilter<'_>,
+        access: Option<&crate::access::ResourceAccess>,
+    ) -> StoreResult<AgentCounts> {
+        let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
+        let terms = filter.terms();
+        let filter_sql = agent_filter_sql();
+        let sql = format!(
+            r#"
+            SELECT
+              COUNT(*) FILTER (WHERE a.status = 'draft') AS draft,
+              COUNT(*) FILTER (WHERE a.status = 'active') AS active,
+              COUNT(*) FILTER (WHERE a.status = 'paused') AS paused,
+              COUNT(*) FILTER (WHERE a.status = 'archived') AS archived,
+              COUNT(*) FILTER (WHERE a.status <> 'archived' AND {NEEDS_ATTENTION}) AS attention
+            FROM agents a
+            LEFT JOIN agent_versions av ON av.agent_id = a.id AND av.version = a.current_version
+            WHERE {filter_sql}
+            "#
+        );
+        let counts = sqlx::query_as::<_, AgentCounts>(sqlx::AssertSqlSafe(sql))
+            .bind(org_id)
+            .bind(None::<&str>)
+            .bind(&terms)
+            .bind(filter.team.is_no_team())
+            .bind(filter.team.team_id())
+            .bind(filter.visibility)
+            .bind(false)
+            .bind(privileged)
+            .bind(user_id)
+            .bind(&team_ids)
+            .bind(isolation)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(counts)
+    }
+
+    /// What each agent is doing: its latest run that is not archived, how many runs are
+    /// in flight or waiting for an approval, and when an enabled schedule fires next
+    /// (only for active agents: schedules on other agents are skipped).
+    pub async fn agent_activity(
+        &self,
+        org_id: Uuid,
+        agent_ids: &[Uuid],
+    ) -> StoreResult<Vec<AgentActivity>> {
+        if agent_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(sqlx::query_as::<_, AgentActivity>(
+            r#"
+            SELECT a.id AS agent_id,
+                   last.id AS last_execution_id,
+                   last.status AS last_status,
+                   COALESCE(last.finished_at, last.started_at, last.created_at) AS last_at,
+                   (SELECT COUNT(*) FROM executions e
+                     WHERE e.agent_id = a.id AND e.status IN ('queued', 'dispatched', 'running')) AS running,
+                   (SELECT COUNT(*) FROM executions e
+                     WHERE e.agent_id = a.id AND e.status = 'awaiting_approval') AS awaiting_approval,
+                   CASE WHEN a.status = 'active' THEN
+                     (SELECT MIN(t.next_run_at) FROM triggers t
+                       WHERE t.agent_id = a.id AND t.enabled AND t.kind = 'schedule')
+                   END AS next_trigger_at
+            FROM agents a
+            LEFT JOIN LATERAL (
+              SELECT e.id, e.status, e.created_at, e.started_at, e.finished_at
+              FROM executions e
+              WHERE e.agent_id = a.id AND e.archived_at IS NULL
+              ORDER BY e.created_at DESC, e.id DESC
+              LIMIT 1
+            ) last ON true
+            WHERE a.org_id = $1 AND a.id = ANY($2)
+            "#,
+        )
+        .bind(org_id)
+        .bind(agent_ids)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     pub async fn update_agent_metadata(
@@ -624,4 +704,93 @@ pub fn stale_version_message(expected: i32, current: i32) -> String {
         "this agent changed while you were editing: you started from version {expected} and it is \
          now version {current}. Reload to see the latest configuration, then make your changes again"
     )
+}
+
+/// An agent that needs a person: a run is waiting for an approval, or its latest run that
+/// is not archived failed or timed out. Kept next to `AgentActivity::needs_attention`,
+/// which applies the same rule to one agent's activity.
+const NEEDS_ATTENTION: &str = r#"(
+    EXISTS (SELECT 1 FROM executions e
+            WHERE e.agent_id = a.id AND e.status = 'awaiting_approval')
+    OR (SELECT e.status FROM executions e
+        WHERE e.agent_id = a.id AND e.archived_at IS NULL
+        ORDER BY e.created_at DESC, e.id DESC LIMIT 1) IN ('failed', 'timed_out')
+)"#;
+
+/// The list filter and access check shared by `list_agents` and `count_agents`. Binds:
+/// $1 org, $2 status, $3 search terms, $4 no team, $5 team, $6 visibility, $7 attention,
+/// $8-$11 access. Expects `agents a` joined with its current version as `av`.
+fn agent_filter_sql() -> String {
+    format!(
+        r#"a.org_id = $1
+  AND ($2::text IS NULL
+       OR CASE WHEN $2 = 'current' THEN a.status <> 'archived' ELSE a.status = $2 END)
+  AND NOT EXISTS (
+    SELECT 1 FROM unnest($3::text[]) AS term
+    WHERE NOT (a.name ILIKE '%' || term || '%' ESCAPE '\'
+               OR a.description ILIKE '%' || term || '%' ESCAPE '\'
+               OR a.slug ILIKE '%' || term || '%' ESCAPE '\'
+               OR COALESCE(av.spec -> 'harness' ->> 'type', '') ILIKE '%' || term || '%' ESCAPE '\'))
+  AND (NOT $4::bool OR a.owner_team_id IS NULL)
+  AND ($5::uuid IS NULL OR a.owner_team_id = $5)
+  AND ($6::text IS NULL OR a.visibility = $6)
+  AND (NOT $7::bool OR (a.status <> 'archived' AND {NEEDS_ATTENTION}))
+  AND ($8::bool OR a.owner_user_id = $9
+       OR CASE WHEN $11::bool AND a.owner_team_id IS NOT NULL
+            THEN a.owner_team_id = ANY($10)
+            ELSE a.visibility = 'org'
+                 OR (a.visibility = 'team' AND a.owner_team_id = ANY($10)) END)"#
+    )
+}
+
+/// Which owning team to list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TeamFilter {
+    #[default]
+    Any,
+    /// Agents without an owning team.
+    None,
+    Team(Uuid),
+}
+
+impl TeamFilter {
+    fn is_no_team(self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    fn team_id(self) -> Option<Uuid> {
+        match self {
+            Self::Team(id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
+/// Filters for `list_agents` and `count_agents`.
+#[derive(Debug, Clone, Default)]
+pub struct AgentListFilter<'a> {
+    /// An agent status, or `current` for every agent that is not archived.
+    pub status: Option<&'a str>,
+    /// Words that must each appear in the name, description, slug or harness.
+    pub query: Option<&'a str>,
+    pub team: TeamFilter,
+    /// `private`, `team` or `org`.
+    pub visibility: Option<&'a str>,
+    /// Only agents that need attention (see `NEEDS_ATTENTION`).
+    pub attention: bool,
+}
+
+impl AgentListFilter<'_> {
+    /// The search words, with `LIKE` wildcards escaped so they match literally.
+    fn terms(&self) -> Vec<String> {
+        self.query
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(|term| {
+                term.replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_")
+            })
+            .collect()
+    }
 }

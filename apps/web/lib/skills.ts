@@ -8,11 +8,11 @@ export async function createSkill(input: SkillInput) {
 
 /** `expectedVersion` refuses the save (409) when someone saved a newer version meanwhile. */
 export async function updateSkill(id: string, input: SkillInput, expectedVersion?: number) {
-  const { name, description, content, files } = input;
+  const { name, description, content, files, requiredTools } = input;
   return unwrap(
     await api.PATCH("/api/v1/skills/{skill_id}", {
       params: { path: { skill_id: id } },
-      body: { name, description, content, files, expectedVersion },
+      body: { name, description, content, files, requiredTools, expectedVersion },
     }),
   );
 }

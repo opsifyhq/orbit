@@ -201,6 +201,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agents/counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * How many agents each status filter of the Agents list shows, under its search, team
+         *     and visibility filters, and how many need attention.
+         */
+        get: operations["count_agents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agents/{agent_id}": {
         parameters: {
             query?: never;
@@ -1089,7 +1109,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** One provider. Refused with 404 when the caller cannot see it, as the list would omit it. */
+        get: operations["get_provider"];
         put?: never;
         post?: never;
         delete: operations["delete_provider"];
@@ -1107,8 +1128,32 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Probe an OpenAI-compatible endpoint by listing models. */
+        /**
+         * Test a stored provider by listing its models. The outcome is remembered on the provider
+         *     (`lastTest`). Unless `saveModels=false`, the listed models also replace its catalog.
+         */
         post: operations["probe_provider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/providers/{provider_id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The agents, agent teams and worker profiles that use the provider: what disabling it
+         *     stops and what refuses its delete. Needs the rights to manage the provider, because the
+         *     labels name records the caller may not otherwise see.
+         */
+        get: operations["provider_usage"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1717,6 +1762,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/worker-launches/{launch_id}/unarchive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Put an archived launch back into the launch history. */
+        post: operations["unarchive_launch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/worker-profiles": {
         parameters: {
             query?: never;
@@ -1727,6 +1789,22 @@ export interface paths {
         get: operations["list_profiles"];
         put?: never;
         post: operations["create_profile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/worker-profiles/auth-secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["auth_secrets"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1883,6 +1961,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/worker-tools": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_worker_tools"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workers": {
         parameters: {
             query?: never;
@@ -1999,6 +2093,47 @@ export interface components {
             updatedAt: string;
             visibility: string;
         };
+        /** @description An agent's latest run, runs in flight and next schedule. */
+        AgentActivityView: {
+            /**
+             * Format: int64
+             * @description Executions waiting for an approval.
+             */
+            awaitingApproval: number;
+            lastRun?: components["schemas"]["AgentLastRun"] | null;
+            /**
+             * @description A run waits for an approval, or the latest run failed or timed out. The same rule
+             *     as the `attention` filter.
+             */
+            needsAttention: boolean;
+            /**
+             * Format: date-time
+             * @description When an enabled schedule fires next; only for an active agent.
+             */
+            nextTriggerAt?: string | null;
+            /**
+             * Format: int64
+             * @description Executions queued, dispatched or running.
+             */
+            running: number;
+        };
+        /** @description Agents per status under the list's other filters (`Store::count_agents`). */
+        AgentCounts: {
+            /** Format: int64 */
+            active: number;
+            /** Format: int64 */
+            archived: number;
+            /**
+             * Format: int64
+             * @description Agents that are not archived and need attention: a run waits for an approval, or
+             *     the latest run failed or timed out.
+             */
+            attention: number;
+            /** Format: int64 */
+            draft: number;
+            /** Format: int64 */
+            paused: number;
+        };
         /**
          * @description Portable, versioned agent definition (`orbit.io/v1`).
          *
@@ -2043,6 +2178,16 @@ export interface components {
             versionCreatedAt: string;
             /** Format: uuid */
             versionId: string;
+        };
+        AgentLastRun: {
+            /**
+             * Format: date-time
+             * @description When it finished, or started, or was queued.
+             */
+            at: string;
+            /** Format: uuid */
+            id: string;
+            status: string;
         };
         AgentMetadata: {
             description?: string;
@@ -2106,6 +2251,11 @@ export interface components {
             instructions: components["schemas"]["Instructions"];
             memory?: components["schemas"]["MemorySpec"];
             model?: components["schemas"]["ModelSpec"];
+            /**
+             * @description Command-line tools the agent needs on its worker (ADR 0018), beyond those its
+             *     skills declare. Only workers that report every one claim its runs.
+             */
+            requiredTools?: string[];
             resources?: components["schemas"]["ResourceLimits"];
             /** @description Defaults used when a manual run is created without an explicit task. */
             runDefaults?: components["schemas"]["RunDefaults"];
@@ -2119,6 +2269,7 @@ export interface components {
          */
         AgentStatus: "draft" | "active" | "paused" | "archived";
         AgentSummary: {
+            activity?: components["schemas"]["AgentActivityView"] | null;
             /** Format: int32 */
             autonomyLevel?: number | null;
             connectorCount: number;
@@ -2138,6 +2289,11 @@ export interface components {
              * @description Owning access team, when the agent is team-owned.
              */
             ownerTeamId?: string | null;
+            /**
+             * @description Command-line tools the current version requires itself (ADR 0018); its skills'
+             *     requirements come on the skills.
+             */
+            requiredTools: string[];
             /** @description Slugs of the skills in the current version, so a skill can show which agents use it. */
             skills: string[];
             slug: string;
@@ -2588,6 +2744,8 @@ export interface components {
             description?: string;
             files?: unknown;
             name: string;
+            /** @description Command-line tool slugs the skill needs on the worker (ADR 0018). */
+            requiredTools?: string[];
             slug: string;
         };
         CreateTeamRequest: {
@@ -2707,6 +2865,11 @@ export interface components {
             resources?: unknown;
             skillSlugs?: string[];
             target?: string;
+            /**
+             * @description Catalog tool slugs (`GET /api/v1/worker-tools`) the launcher adds to this profile's
+             *     workers. Adding an infrastructure tool takes an Owner or Admin.
+             */
+            tools?: string[];
         };
         CreateWorkerTokenRequest: {
             harnesses?: string[];
@@ -2942,6 +3105,11 @@ export interface components {
             placement: string;
             /** Format: uuid */
             requestedBy?: string | null;
+            /**
+             * @description Tools a worker must have reported to claim this run: the agent version's and its
+             *     skills' requirements when the run was created (ADR 0018).
+             */
+            requiredTools?: string[];
             /** Format: date-time */
             runningStartedAt?: string | null;
             sessionRef?: string | null;
@@ -3832,6 +4000,7 @@ export interface components {
                 /** Format: uuid */
                 id: string;
                 kind: string;
+                lastTest?: components["schemas"]["ProviderLastTest"] | null;
                 name: string;
                 /** Format: uuid */
                 ownerTeamId?: string | null;
@@ -3868,6 +4037,8 @@ export interface components {
                 ownerTeamId?: string | null;
                 /** Format: uuid */
                 ownerUserId?: string | null;
+                /** @description Command-line tools the skill needs on the worker (ADR 0018). Versioned with it. */
+                requiredTools?: string[];
                 slug: string;
                 /** Format: date-time */
                 updatedAt: string;
@@ -4136,6 +4307,8 @@ export interface components {
                 resources: unknown;
                 skillSlugs: string[];
                 target: string;
+                /** @description Catalog tool slugs the launcher delivers to this profile's workers (ADR 0018). */
+                tools?: string[];
                 /** Format: date-time */
                 updatedAt: string;
                 visibility: string;
@@ -4208,6 +4381,11 @@ export interface components {
                 tokenName?: string | null;
                 /** Format: date-time */
                 tokenRevokedAt?: string | null;
+                /**
+                 * @description Command-line tools the worker found on its PATH at startup. Empty for workers that
+                 *     predate tool reporting.
+                 */
+                tools: components["schemas"]["WorkerToolReport"][];
                 /** @description Worker build version; absent on legacy workers. */
                 version?: string | null;
                 workerId: string;
@@ -4272,6 +4450,7 @@ export interface components {
             /** @description Fields left out keep their current value. */
             name?: string | null;
             reason?: string | null;
+            requiredTools?: string[] | null;
             /**
              * Format: int32
              * @description Propose bringing back this earlier version instead.
@@ -4286,6 +4465,18 @@ export interface components {
             /** Format: uuid */
             id: string;
             kind: string;
+            /**
+             * Format: date-time
+             * @description When the provider was last tested; `None` when never, or since its base URL or
+             *     credential changed.
+             */
+            lastTestAt?: string | null;
+            lastTestError?: string | null;
+            /** Format: int64 */
+            lastTestLatencyMs?: number | null;
+            /** Format: int32 */
+            lastTestModelCount?: number | null;
+            lastTestOk?: boolean | null;
             name: string;
             /** Format: uuid */
             orgId: string;
@@ -4314,12 +4505,33 @@ export interface components {
          * @enum {string}
          */
         ProviderKind: "openai_compatible" | "anthropic" | "harness_managed";
+        /** @description The outcome of a provider's last connection test. */
+        ProviderLastTest: {
+            /** Format: date-time */
+            at: string;
+            error?: string | null;
+            /** Format: int64 */
+            latencyMs: number;
+            /**
+             * Format: int32
+             * @description Models the endpoint listed.
+             */
+            modelCount: number;
+            ok: boolean;
+        };
         ProviderProbeResponse: {
             error?: string | null;
             /** Format: int64 */
             latencyMs: number;
             models: string[];
             ok: boolean;
+        };
+        /** @description What still uses a provider. */
+        ProviderUsage: {
+            /** @description The list is cut off: more records use the provider than are named. */
+            truncated: boolean;
+            /** @description Labels such as "agent Triage" or "worker profile ci", sorted. */
+            usedBy: string[];
         };
         ProviderView: {
             capabilities: unknown;
@@ -4331,6 +4543,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             kind: string;
+            lastTest?: components["schemas"]["ProviderLastTest"] | null;
             name: string;
             /** Format: uuid */
             ownerTeamId?: string | null;
@@ -4411,6 +4624,8 @@ export interface components {
             ownerTeamId?: string | null;
             /** Format: uuid */
             ownerUserId?: string | null;
+            /** @description Command-line tools the skill needs on the worker (ADR 0018). Versioned with it. */
+            requiredTools?: string[];
             slug: string;
             /** Format: date-time */
             updatedAt: string;
@@ -4433,6 +4648,7 @@ export interface components {
             name: string;
             /** Format: uuid */
             orgId: string;
+            requiredTools?: string[];
             /** Format: uuid */
             skillId: string;
             /** Format: int32 */
@@ -4886,6 +5102,7 @@ export interface components {
             expectedVersion?: number | null;
             files?: unknown;
             name?: string | null;
+            requiredTools?: string[] | null;
         };
         UpdateTriggerRequest: {
             enabled?: boolean | null;
@@ -4934,6 +5151,16 @@ export interface components {
             project?: string | null;
             provider: string;
             repository?: string | null;
+        };
+        /**
+         * @description Which harness auth Secret names a profile may use, so an editor can offer them
+         *     instead of asking the user to remember what the installer allowed.
+         */
+        WorkerAuthSecrets: {
+            /** @description Names already bound to worker profiles the caller can see, sorted. */
+            inUse: string[];
+            /** @description The installer's allowlist (`ORBIT_WORKER_AUTH_SECRETS`): exact names, or `prefix*`. */
+            patterns: string[];
         };
         WorkerBootstrap: {
             compose: string;
@@ -5009,6 +5236,8 @@ export interface components {
             resources: unknown;
             skillSlugs: string[];
             target: string;
+            /** @description Catalog tool slugs the launcher delivers to this profile's workers (ADR 0018). */
+            tools?: string[];
             /** Format: date-time */
             updatedAt: string;
             visibility: string;
@@ -5029,6 +5258,34 @@ export interface components {
             /** Format: date-time */
             revokedAt?: string | null;
             tokenPrefix: string;
+        };
+        WorkerToolCatalog: {
+            items: components["schemas"]["WorkerToolView"][];
+        };
+        /** @description One tool a worker found. `version` is absent when the tool did not print one. */
+        WorkerToolReport: {
+            slug: string;
+            version?: string | null;
+        };
+        /**
+         * @description How much a catalog tool can do on its own (ADR 0018). Installers allow `utility` tools
+         *     by default; `infrastructure` tools only when they opt in.
+         * @enum {string}
+         */
+        WorkerToolRisk: "utility" | "infrastructure";
+        /** @description One tool a worker profile can add, and whether this installation allows it. */
+        WorkerToolView: {
+            /** @description False when the installer's allowlist (`ORBIT_WORKER_TOOLS`) leaves it out. */
+            allowed: boolean;
+            binaries: string[];
+            description: string;
+            license: string;
+            name: string;
+            risk: components["schemas"]["WorkerToolRisk"];
+            slug: string;
+            /** @description A command pattern worth a "require approval" tool policy rule. */
+            suggestedApprovalRegex?: string | null;
+            version: string;
         };
         WorkerView: {
             /** @description Broker connector kinds the worker advertised. */
@@ -5053,6 +5310,11 @@ export interface components {
             tokenName?: string | null;
             /** Format: date-time */
             tokenRevokedAt?: string | null;
+            /**
+             * @description Command-line tools the worker found on its PATH at startup. Empty for workers that
+             *     predate tool reporting.
+             */
+            tools: components["schemas"]["WorkerToolReport"][];
             /** @description Worker build version; absent on legacy workers. */
             version?: string | null;
             workerId: string;
@@ -5535,7 +5797,17 @@ export interface operations {
                  *     not archived.
                  */
                 status?: string;
+                /** @description Words that must each appear in the name, description, slug or harness. */
                 q?: string;
+                /** @description An owning access team id, or `none` for agents without one. */
+                team?: string;
+                /** @description `private`, `team` or `org`. */
+                visibility?: string;
+                /**
+                 * @description Only agents that are not archived and need attention: a run waits for an approval,
+                 *     or the latest run that is not archived failed or timed out.
+                 */
+                attention?: boolean;
             };
             header?: never;
             path?: never;
@@ -5669,6 +5941,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BulkLifecycleResponse"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    count_agents: {
+        parameters: {
+            query?: {
+                q?: string;
+                /** @description An owning access team id, or `none`. */
+                team?: string;
+                /** @description `private`, `team` or `org`. */
+                visibility?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentCounts"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -7744,6 +8048,34 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    get_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderView"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     delete_provider: {
         parameters: {
             query?: never;
@@ -7804,7 +8136,13 @@ export interface operations {
     };
     probe_provider: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description `false` only reports what the endpoint lists. By default the listed models replace
+                 *     the provider's stored catalog.
+                 */
+                saveModels?: boolean;
+            };
             header?: never;
             path: {
                 provider_id: string;
@@ -7819,6 +8157,34 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProviderProbeResponse"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    provider_usage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderUsage"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -9471,6 +9837,34 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    unarchive_launch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                launch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerLaunch"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     list_profiles: {
         parameters: {
             query?: {
@@ -9524,6 +9918,32 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkerProfile"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    auth_secrets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerAuthSecrets"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -9874,6 +10294,32 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    list_worker_tools: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerToolCatalog"];
+                };
             };
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];

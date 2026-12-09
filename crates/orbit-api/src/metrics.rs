@@ -1039,6 +1039,7 @@ mod tests {
             session_ref: None,
             input: serde_json::json!({}),
             skills: Vec::new(),
+            required_tools: Vec::new(),
             output: None,
             error: None,
             usage: serde_json::json!({}),

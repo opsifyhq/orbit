@@ -90,6 +90,8 @@ export const agentSpecSchema = z.object({
   }),
   connectors: z.array(connectorBindingSchema).default([]),
   skills: z.array(z.string()).default([]),
+  /** Command-line tools a worker must have to run this agent (ADR 0018). */
+  requiredTools: z.array(z.string()).max(16).default([]),
   triggers: z.array(triggerSchema).default([]),
   autonomy: autonomySchema.default({ level: 2, approvalMode: "auto" }),
   resources: resourceLimitsSchema.default({
@@ -137,6 +139,7 @@ export function emptyAgentDefinition(): AgentDefinition {
       instructions: { system: "", constraints: [] },
       connectors: [],
       skills: [],
+      requiredTools: [],
       triggers: [],
       autonomy: { level: 2, approvalMode: "auto" },
       resources: { timeoutSeconds: 300, maxConcurrentExecutions: 1 },

@@ -14,6 +14,8 @@ import {
   type ResourceSubmit,
 } from "@/components/resource-access-fields";
 import { SkillPicker } from "@/components/skill-picker";
+import { RequiredToolsPicker } from "@/components/required-tools-picker";
+import { joinTools } from "@/lib/worker-tools";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import {
@@ -88,7 +90,8 @@ function sectionForPath(path: string): SectionId {
   if (path.startsWith("metadata")) return "identity";
   if (path.startsWith("spec.instructions") || path.startsWith("spec.runDefaults")) return "instructions";
   if (path.startsWith("spec.model") || path.startsWith("spec.harness")) return "model";
-  if (path.startsWith("spec.connectors") || path.startsWith("spec.skills")) return "access";
+  if (path.startsWith("spec.connectors") || path.startsWith("spec.skills") || path.startsWith("spec.requiredTools"))
+    return "access";
   if (path.startsWith("spec.triggers")) return "triggers";
   return "autonomy";
 }
@@ -425,11 +428,20 @@ export function AgentForm({
     return `${spec.triggers.length} triggers`;
   })();
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  // Tools the chosen skills require that the agent does not list itself.
+  const skillTools = [
+    ...new Set(
+      (skills.data ?? [])
+        .filter((skill) => spec.skills.includes(skill.slug))
+        .flatMap((skill) => skill.requiredTools ?? []),
+    ),
+  ].filter((tool) => !spec.requiredTools.includes(tool));
   const toolsSummary =
-    spec.connectors.length || spec.skills.length
+    spec.connectors.length || spec.skills.length || spec.requiredTools.length
       ? [
           spec.connectors.length ? plural(spec.connectors.length, "connector") : null,
           spec.skills.length ? plural(spec.skills.length, "skill") : null,
+          spec.requiredTools.length ? plural(spec.requiredTools.length, "tool") : null,
         ]
           .filter(Boolean)
           .join(" · ")
@@ -1133,6 +1145,26 @@ export function AgentForm({
                   </>
                 }
               />
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <h3 className="text-sm font-medium">Command-line tools</h3>
+                <p className="text-[13px] text-muted-foreground">
+                  Tools the agent runs itself. Only a worker that has every one of them, plus those its skills
+                  need, takes its runs.
+                </p>
+              </div>
+              <RequiredToolsPicker
+                idPrefix="agent-tool"
+                value={spec.requiredTools}
+                onChange={(next) => updateSpec({ requiredTools: next })}
+              />
+              {skillTools.length ? (
+                <p className="text-[13px] text-muted-foreground">
+                  Its skills already need {joinTools(skillTools)}.
+                </p>
+              ) : null}
             </div>
           </FormSection>
 

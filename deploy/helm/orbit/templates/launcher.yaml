@@ -106,6 +106,10 @@ spec:
               value: {{ .Release.Namespace | quote }}
             - name: ORBIT_WORKER_AUTH_SECRETS
               value: {{ .Values.launcher.authSecrets | quote }}
+            - name: ORBIT_WORKER_TOOLS
+              value: {{ .Values.launcher.tools.allowed | quote }}
+            - name: ORBIT_LAUNCHER_TOOLS_IMAGE
+              value: {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.launcher.tools.image "tag" .Values.launcher.tools.tag) | quote }}
             - name: ORBIT_MAX_APPROVAL_WAIT_SECONDS
               value: {{ .Values.maxApprovalWaitSeconds | quote }}
             - name: ORBIT_LAUNCHER_TOKEN

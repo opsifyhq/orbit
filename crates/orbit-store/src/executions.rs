@@ -101,8 +101,27 @@ impl Store {
             INSERT INTO executions (id, org_id, agent_id, agent_version_id, agent_name, harness_kind,
                                     trigger_id, trigger_source, placement, status, input, skills,
                                     timeout_seconds, idempotency_key, requested_by,
-                                    team_run_id, team_step_index, session_ref)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'queued', $10, $11, $12, $13, $14, $15, $16, $17)
+                                    team_run_id, team_step_index, session_ref, required_tools)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'queued', $10, $11, $12, $13, $14, $15, $16, $17,
+                    -- The agent version's own requirement plus those of every skill the run
+                    -- uses (the version's skills and the run's extra ones), sorted once.
+                    ARRAY(
+                        SELECT DISTINCT tool FROM (
+                            SELECT jsonb_array_elements_text(
+                                       COALESCE(v.spec->'requiredTools', '[]'::jsonb)) AS tool
+                            FROM agent_versions v WHERE v.id = $4
+                            UNION
+                            SELECT unnest(s.required_tools)
+                            FROM skills s
+                            WHERE s.org_id = $2
+                              AND (s.slug = ANY($11)
+                                   OR s.slug IN (
+                                       SELECT jsonb_array_elements_text(
+                                                  COALESCE(v.spec->'skills', '[]'::jsonb))
+                                       FROM agent_versions v WHERE v.id = $4))
+                        ) needed
+                        ORDER BY tool
+                    ))
             ON CONFLICT (org_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
             RETURNING *
             "#,
@@ -680,6 +699,7 @@ impl Store {
             worker_token_id,
             None,
             None,
+            None,
         )
         .await
     }
@@ -710,13 +730,15 @@ impl Store {
             worker_token_id,
             None,
             None,
+            None,
         )
         .await
     }
 
     /// Claim only when the worker advertises every broker connector the execution's
     /// agent version binds. Used by the worker API so an old worker cannot take a run
-    /// whose tools it does not implement (#566).
+    /// whose tools it does not implement (#566), and only when it reported every command-line
+    /// tool the execution requires (ADR 0018).
     #[allow(clippy::too_many_arguments)]
     pub async fn claim_next_queued_with_capabilities(
         &self,
@@ -729,6 +751,7 @@ impl Store {
         worker_token_id: Option<Uuid>,
         worker_connectors: &[String],
         worker_version: Option<&str>,
+        worker_tools: &[String],
     ) -> StoreResult<Option<ExecutionRecord>> {
         self.claim_next_queued_inner(
             org_id,
@@ -741,6 +764,7 @@ impl Store {
             worker_token_id,
             Some(worker_connectors),
             worker_version,
+            Some(worker_tools),
         )
         .await
     }
@@ -758,6 +782,7 @@ impl Store {
         worker_token_id: Option<Uuid>,
         worker_connectors: &[String],
         worker_version: Option<&str>,
+        worker_tools: &[String],
     ) -> StoreResult<Option<ExecutionRecord>> {
         self.claim_next_queued_inner(
             org_id,
@@ -770,6 +795,7 @@ impl Store {
             worker_token_id,
             Some(worker_connectors),
             worker_version,
+            Some(worker_tools),
         )
         .await
     }
@@ -787,6 +813,7 @@ impl Store {
         worker_token_id: Option<Uuid>,
         worker_connectors: Option<&[String]>,
         worker_version: Option<&str>,
+        worker_tools: Option<&[String]>,
     ) -> StoreResult<Option<ExecutionRecord>> {
         let broker_connectors: Vec<String> = orbit_contracts::BROKER_CONNECTORS
             .iter()
@@ -798,7 +825,7 @@ impl Store {
                   AND EXISTS (
                       SELECT 1 FROM agents a
                       WHERE a.id = executions.agent_id
-                        AND (a.visibility = 'org' OR a.owner_team_id = $10)
+                        AND (a.visibility = 'org' OR a.owner_team_id = $11)
                   )
             "#
             }
@@ -837,6 +864,9 @@ impl Store {
                             AND NOT (binding->>'connector' = ANY($7::text[]))
                       )
                   )
+                  -- A worker that reported no tools (older versions) claims only runs
+                  -- that need none.
+                  AND executions.required_tools <@ COALESCE($10::text[], '{{}}'::text[])
                   {team_filter}
                 ORDER BY executions.created_at ASC
                 LIMIT 1
@@ -855,7 +885,8 @@ impl Store {
             .bind(worker_token_id)
             .bind(worker_connectors)
             .bind(worker_version)
-            .bind(broker_connectors);
+            .bind(broker_connectors)
+            .bind(worker_tools);
         if visibility_scoped {
             if let Some(team_id) = team_id {
                 query = query.bind(team_id);

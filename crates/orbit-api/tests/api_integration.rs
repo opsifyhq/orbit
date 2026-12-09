@@ -923,12 +923,17 @@ async fn provider_credentials_are_write_only() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["error"]["code"], "validation_error");
 
-    let (status, _) = send(
+    // Reading one provider returns the same view as the list: no credential, no reference.
+    let (status, body) = send(
         &app.router,
         get(&format!("/api/v1/providers/{provider_id}")),
     )
     .await;
-    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["hasCredential"], true);
+    assert!(body.get("secretRef").is_none());
+    assert!(body.get("credential").is_none());
+    assert!(!body.to_string().contains("sk-"), "{body}");
 }
 
 #[tokio::test]
@@ -7358,6 +7363,67 @@ async fn worker_memory_requires_a_bound_execution_and_uses_its_agent() {
 }
 
 #[tokio::test]
+async fn worker_heartbeat_reports_tools_and_the_list_shows_them_sanitized() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let token = worker_token(&app.store, app.org_id, "hb-tools").await;
+    let worker_id = format!("tools-worker-{}", Uuid::now_v7());
+    let beat = json!({
+        "workerId": worker_id,
+        "harnesses": ["mock"],
+        "target": "docker",
+        "tools": [
+            { "slug": "kubectl", "version": "1.31.0" },
+            { "slug": "jq" },
+            { "slug": "kubectl", "version": "9.9.9" },
+            { "slug": "Not A Slug", "version": "1.0" },
+            { "slug": "rg", "version": "$(id)" }
+        ]
+    });
+    let (status, _) = send(
+        &app.router,
+        worker_request("POST", "/api/v1/worker/heartbeat", &token, Some(beat)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, body) = send(&app.router, get("/api/v1/workers")).await;
+    assert_eq!(status, StatusCode::OK);
+    let worker = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|worker| worker["workerId"] == worker_id)
+        .expect("listed");
+    assert_eq!(
+        worker["tools"],
+        json!([
+            { "slug": "kubectl", "version": "1.31.0" },
+            { "slug": "jq" },
+            { "slug": "rg" }
+        ])
+    );
+
+    // A worker that predates tool reporting sends no `tools`: the list is empty, not missing.
+    let legacy = json!({ "workerId": worker_id, "harnesses": ["mock"], "target": "docker" });
+    let (status, _) = send(
+        &app.router,
+        worker_request("POST", "/api/v1/worker/heartbeat", &token, Some(legacy)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = send(&app.router, get("/api/v1/workers")).await;
+    let worker = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|worker| worker["workerId"] == worker_id)
+        .expect("listed");
+    assert_eq!(worker["tools"], json!([]));
+}
+
+#[tokio::test]
 async fn worker_offline_and_heartbeat_are_owner_scoped() {
     let Some(app) = test_app(true).await else {
         return;
@@ -10960,6 +11026,10 @@ async fn bulk_agents_archive_delete_manage_access_and_partial_failures() {
         )
         .await
         .unwrap();
+    app.store
+        .set_agent_status(app.org_id, blocked, orbit_domain::AgentStatus::Archived)
+        .await
+        .unwrap();
 
     // Preview reports mixed states and changes nothing.
     let (status, body) = send(
@@ -10990,10 +11060,25 @@ async fn bulk_agents_archive_delete_manage_access_and_partial_failures() {
         ),
     )
     .await;
+    // Only archived agents are deleted in bulk: a1 is still active, and the archived
+    // `blocked` is refused by the same FK rule as single delete.
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["deleted"].as_array().unwrap().len(), 2);
-    assert_eq!(bulk_failed_ids(&body), vec![blocked]);
-    assert_eq!(body["failed"][0]["code"], "conflict");
+    assert_eq!(body["deleted"].as_array().unwrap().len(), 1);
+    let mut failed = bulk_failed_ids(&body);
+    failed.sort();
+    let mut expected = vec![blocked, a1];
+    expected.sort();
+    assert_eq!(failed, expected);
+    let failures = body["failed"].as_array().unwrap();
+    assert!(failures.iter().all(|f| f["code"] == "conflict"));
+    let active = failures
+        .iter()
+        .find(|f| f["id"] == json!(a1.to_string()))
+        .unwrap();
+    assert!(active["message"]
+        .as_str()
+        .unwrap()
+        .contains("archive it before deleting"));
     assert!(app.store.get_agent(app.org_id, a1).await.is_ok());
 
     // Actual archive: lead can manage, outsider's private agent cannot be seen.
@@ -11092,7 +11177,8 @@ async fn bulk_agents_archive_delete_manage_access_and_partial_failures() {
         .iter()
         .all(|f| f["code"] == "not_found"));
 
-    // Bulk delete uses the same FK rule as single delete.
+    // Bulk delete uses the same FK rule as single delete, and refuses a1, which was
+    // restored to active above.
     let (status, body) = send(
         &app.router,
         auth_post(
@@ -11103,10 +11189,18 @@ async fn bulk_agents_archive_delete_manage_access_and_partial_failures() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["deleted"].as_array().unwrap().len(), 2);
-    assert_eq!(bulk_failed_ids(&body), vec![blocked]);
-    assert_eq!(body["failed"][0]["code"], "conflict");
-    assert!(app.store.get_agent(app.org_id, a1).await.is_err());
+    assert_eq!(body["deleted"].as_array().unwrap().len(), 1);
+    let mut failed = bulk_failed_ids(&body);
+    failed.sort();
+    let mut expected = vec![a1, blocked];
+    expected.sort();
+    assert_eq!(failed, expected);
+    assert!(body["failed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|f| f["code"] == "conflict"));
+    assert!(app.store.get_agent(app.org_id, a1).await.is_ok());
     assert!(app.store.get_agent(app.org_id, archived).await.is_err());
     assert!(app.store.get_agent(app.org_id, blocked).await.is_ok());
     let (status, single) = send(
@@ -11121,8 +11215,8 @@ async fn bulk_agents_archive_delete_manage_access_and_partial_failures() {
         .await
         .unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].metadata["deleted"], 2);
-    assert_eq!(rows[0].metadata["failed"], 1);
+    assert_eq!(rows[0].metadata["deleted"], 1);
+    assert_eq!(rows[0].metadata["failed"], 2);
 }
 
 #[tokio::test]
@@ -11655,6 +11749,30 @@ async fn archiving_a_live_worker_launch_is_a_conflict() {
     let (status, body) = send(&app.router, auth_post(&path, "test-token", json!({}))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body["archivedAt"].is_string());
+
+    // An archived launch can be put back into the history.
+    let path = format!("/api/v1/worker-launches/{}/unarchive", launch.id);
+    let (status, body) = send(&app.router, auth_post(&path, "test-token", json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["archivedAt"].is_null(), "{body}");
+    let missing = format!("/api/v1/worker-launches/{}/unarchive", Uuid::now_v7());
+    let (status, body) = send(&app.router, auth_post(&missing, "test-token", json!({}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    // The editor can ask which harness auth Secret names are allowed and already bound.
+    let (status, body) = send(
+        &app.router,
+        auth_get("/api/v1/worker-profiles/auth-secrets", "test-token"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["patterns"]
+            .as_array()
+            .is_some_and(|list| !list.is_empty()),
+        "{body}"
+    );
+    assert!(body["inUse"].is_array(), "{body}");
 }
 
 /// Lists are filtered where the data lives: the web app used to fetch a capped page and
@@ -12372,6 +12490,7 @@ async fn worker_facing_paths_still_receive_env_values_and_resolved_secrets() {
                 "authSecretName": "orbit-pi-auth",
                 "env": { "PROFILE_VAR": "plain-profile-value" },
                 "envMappings": [{ "envVar": "MAPPED", "secretKey": secret_ref }],
+                "tools": ["yq"],
             }),
         ),
     )
@@ -12422,6 +12541,9 @@ async fn worker_facing_paths_still_receive_env_values_and_resolved_secrets() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0]["env"]["PROFILE_VAR"], "plain-profile-value");
     assert_eq!(sent[0]["authSecretName"], "orbit-pi-auth");
+    // The launcher gets the slugs only; it picks the tools image itself.
+    assert_eq!(sent[0]["tools"], json!(["yq"]));
+    assert!(sent[0].get("toolsImage").is_none());
 }
 
 #[tokio::test]
@@ -12553,6 +12675,101 @@ async fn env_mappings_hold_references_only() {
         serde_json::to_value(&legacy).unwrap()["mappings"],
         json!([{ "envVar": "X", "secretKey": "k" }])
     );
+}
+
+#[tokio::test]
+async fn worker_profile_tools_come_from_the_catalog_and_the_installer_policy() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    // The catalog says which tools the default policy (`utility`) allows.
+    let (status, catalog) = send(&app.router, get("/api/v1/worker-tools")).await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    let allowed = |slug: &str| {
+        catalog["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["slug"] == slug)
+            .map(|tool| tool["allowed"].clone())
+    };
+    assert_eq!(allowed("yq"), Some(json!(true)));
+    assert_eq!(allowed("kubectl"), Some(json!(false)));
+    let kubectl = catalog["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["slug"] == "kubectl")
+        .unwrap();
+    assert_eq!(kubectl["risk"], "infrastructure");
+    assert!(kubectl["suggestedApprovalRegex"].is_string());
+
+    for (tools, message) in [
+        (json!(["kubectl"]), "infrastructure"),
+        (json!(["wget"]), "not in the worker tool catalog"),
+        (json!(["yq", "yq"]), "listed twice"),
+    ] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                "/api/v1/worker-profiles",
+                json!({
+                    "name": format!("tools-bad-{}", Uuid::now_v7()),
+                    "harnessKind": "mock",
+                    "tools": tools,
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{tools}: {body}");
+        assert_eq!(body["error"]["details"][0]["path"], "tools", "{body}");
+        assert!(
+            body["error"]["details"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(message),
+            "{body}"
+        );
+    }
+
+    let (status, created) = send(
+        &app.router,
+        post(
+            "/api/v1/worker-profiles",
+            json!({
+                "name": format!("tools-ok-{}", Uuid::now_v7()),
+                "harnessKind": "mock",
+                "tools": ["yq"],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["tools"], json!(["yq"]));
+    let id = created["id"].as_str().unwrap();
+
+    // A PATCH that does not mention tools keeps them.
+    let (status, renamed) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/worker-profiles/{id}"),
+            json!({ "name": format!("tools-renamed-{}", Uuid::now_v7()) }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+    assert_eq!(renamed["tools"], json!(["yq"]));
+
+    let (status, cleared) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/worker-profiles/{id}"),
+            json!({ "tools": [] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert_eq!(cleared["tools"], json!([]));
 }
 
 #[tokio::test]
@@ -17161,4 +17378,410 @@ async fn audit_records_api_token_and_client() {
     assert_eq!(row.metadata["client"], "orbit-mcp/9.9.9");
     assert_eq!(row.metadata["tokenId"], json!(token.id));
     assert_eq!(row.metadata["idempotencyKey"], "mcp-audit-1");
+}
+
+/// ADR 0018 step 3: skills and agents declare the command-line tools they need, the run
+/// keeps their union, and a worker claims it only when it reported all of them.
+#[tokio::test]
+async fn runs_wait_for_a_worker_with_the_required_tools() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let suffix = &Uuid::now_v7().simple().to_string()[20..];
+    let skill = |slug: String, tools: Value| json!({ "name": "Deploy", "slug": slug, "content": "Run helm.\n", "requiredTools": tools });
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/skills",
+            skill(format!("bad-{suffix}"), json!(["wget"])),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "requiredTools");
+
+    let slug = format!("deploy-{suffix}");
+    let (status, body) = send(
+        &app.router,
+        post("/api/v1/skills", skill(slug.clone(), json!(["helm"]))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["requiredTools"], json!(["helm"]));
+    let skill_id = body["id"].as_str().unwrap().to_string();
+
+    // Changing only the requirement is a new version.
+    let (status, body) = send(
+        &app.router,
+        auth_patch(
+            &format!("/api/v1/skills/{skill_id}"),
+            "test-token",
+            json!({ "requiredTools": ["helm", "kubectl"] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["version"], 2);
+    let (status, body) = send(
+        &app.router,
+        auth_patch(
+            &format!("/api/v1/skills/{skill_id}"),
+            "test-token",
+            json!({ "requiredTools": ["helm"] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["requiredTools"], json!(["helm"]));
+
+    let mut invalid = definition();
+    invalid["metadata"]["name"] = json!(format!("Bad tools {suffix}"));
+    invalid["spec"]["requiredTools"] = json!(["kubectl", "kubectl"]);
+    let (status, body) = send(&app.router, post("/api/v1/agents", invalid)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    let mut agent = definition();
+    agent["metadata"]["name"] = json!(format!("Cluster {suffix}"));
+    agent["spec"]["triggers"] = json!([]);
+    agent["spec"]["skills"] = json!([slug]);
+    agent["spec"]["requiredTools"] = json!(["kubectl"]);
+    let (status, body) = send(&app.router, post("/api/v1/agents", agent)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let agent_id = body["id"].as_str().unwrap().to_string();
+    let (status, body) = send(&app.router, get("/api/v1/agents?limit=100")).await;
+    assert_eq!(status, StatusCode::OK);
+    let summary = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == agent_id.as_str())
+        .unwrap();
+    assert_eq!(summary["requiredTools"], json!(["kubectl"]));
+
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/agents/{agent_id}/executions"),
+            "test-token",
+            json!({ "task": "deploy" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["requiredTools"], json!(["helm", "kubectl"]));
+    let execution = body["id"].as_str().unwrap().to_string();
+
+    let token = worker_token(&app.store, app.org_id, "tools-worker").await;
+    let claim = |tools: Option<Value>| {
+        let mut body =
+            json!({ "workerId": "tools-worker", "harnesses": ["mock"], "target": "local" });
+        if let Some(tools) = tools {
+            body["tools"] = tools;
+        }
+        worker_request("POST", "/api/v1/worker/claim", &token, Some(body))
+    };
+    // An older worker sends no tools; a worker with only kubectl lacks helm. Unknown
+    // slugs are ignored rather than refused.
+    for tools in [None, Some(json!(["kubectl", "wget"]))] {
+        let (status, body) = send(&app.router, claim(tools)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["execution"].is_null(), "{body}");
+    }
+    let (status, body) = send(&app.router, claim(Some(json!(["helm", "kubectl"])))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["execution"]["execution"]["id"], execution.as_str());
+    assert_eq!(
+        body["execution"]["execution"]["requiredTools"],
+        json!(["helm", "kubectl"])
+    );
+}
+
+/// The Agents list filters on the server (search terms, team, visibility, attention),
+/// counts per status under the other filters, and reports what each agent is doing.
+#[tokio::test]
+async fn agent_list_filters_counts_and_activity() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = app
+        .store
+        .list_users(app.org_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|user| user.role == "owner")
+        .unwrap();
+    let failing = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    let waiting = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    let quiet = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    for (id, name, description) in [
+        (failing, "Failing nightly", "Ships 100% of builds"),
+        (waiting, "Waiting deployer", "Needs a person"),
+        (quiet, "Quiet reporter", "Writes the weekly report"),
+    ] {
+        app.store
+            .update_agent_metadata(app.org_id, id, Some(name), Some(description), None)
+            .await
+            .unwrap();
+    }
+    let set_status = |id: Uuid, status: &'static str| {
+        let pool = app.store.pool().clone();
+        async move {
+            sqlx::query(
+                "UPDATE executions SET status = $2, finished_at = CASE WHEN $2 IN ('failed', 'succeeded') THEN now() END WHERE id = $1",
+            )
+            .bind(id)
+            .bind(status)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    let run = new_execution(&app, failing).await;
+    set_status(run, "failed").await;
+    let run = new_execution(&app, waiting).await;
+    set_status(run, "awaiting_approval").await;
+    // The quiet agent's latest run failed, but it was archived: the run before it counts.
+    let run = new_execution(&app, quiet).await;
+    set_status(run, "succeeded").await;
+    let run = new_execution(&app, quiet).await;
+    set_status(run, "failed").await;
+    sqlx::query("UPDATE executions SET archived_at = now() WHERE id = $1")
+        .bind(run)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+
+    let ids = |body: &Value| -> Vec<Uuid> {
+        let mut ids: Vec<Uuid> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().parse().unwrap())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let sorted = |mut ids: Vec<Uuid>| {
+        ids.sort();
+        ids
+    };
+
+    let (status, body) = send(&app.router, get("/api/v1/agents?attention=true")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(ids(&body), sorted(vec![failing, waiting]));
+
+    let (status, body) = send(&app.router, get("/api/v1/agents?limit=100")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let item = |id: Uuid| {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == json!(id.to_string()))
+            .unwrap()
+            .clone()
+    };
+    let failing_item = item(failing);
+    assert_eq!(failing_item["activity"]["lastRun"]["status"], "failed");
+    assert_eq!(failing_item["activity"]["needsAttention"], true);
+    // Active with an enabled schedule.
+    assert!(failing_item["activity"]["nextTriggerAt"].is_string());
+    let waiting_item = item(waiting);
+    assert_eq!(waiting_item["activity"]["awaitingApproval"], 1);
+    assert_eq!(waiting_item["activity"]["needsAttention"], true);
+    let quiet_item = item(quiet);
+    assert_eq!(quiet_item["activity"]["lastRun"]["status"], "succeeded");
+    assert_eq!(quiet_item["activity"]["needsAttention"], false);
+
+    let (status, counts) = send(&app.router, get("/api/v1/agents/counts")).await;
+    assert_eq!(status, StatusCode::OK, "{counts}");
+    assert_eq!(counts["attention"], 2);
+    assert!(counts["active"].as_i64().unwrap() >= 3);
+    let (_, narrowed) = send(&app.router, get("/api/v1/agents/counts?q=nightly")).await;
+    assert_eq!(narrowed["active"], 1);
+    assert_eq!(narrowed["attention"], 1);
+
+    // Every word must match the name, description, slug or harness; `%` is literal.
+    let (_, body) = send(&app.router, get("/api/v1/agents?q=nightly%20mock")).await;
+    assert_eq!(ids(&body), vec![failing]);
+    let (_, body) = send(&app.router, get("/api/v1/agents?q=%25")).await;
+    assert_eq!(ids(&body), vec![failing]);
+    // New agents get the organization's default team; clear it on one.
+    let team: Uuid = sqlx::query_scalar("SELECT owner_team_id FROM agents WHERE id = $1")
+        .bind(failing)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE agents SET owner_team_id = NULL WHERE id = $1")
+        .bind(quiet)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let (status, body) = send(&app.router, get("/api/v1/agents?team=none")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(ids(&body), vec![quiet]);
+    let (_, body) = send(
+        &app.router,
+        get(&format!("/api/v1/agents?team={team}&q=nightly")),
+    )
+    .await;
+    assert_eq!(ids(&body), vec![failing]);
+    let (_, body) = send(
+        &app.router,
+        get("/api/v1/agents?visibility=private&q=nightly"),
+    )
+    .await;
+    assert!(ids(&body).is_empty());
+
+    // A paused agent's schedules are skipped, so it has no next trigger.
+    app.store
+        .set_agent_status(app.org_id, quiet, orbit_domain::AgentStatus::Paused)
+        .await
+        .unwrap();
+    let (_, body) = send(&app.router, get("/api/v1/agents?status=paused")).await;
+    assert_eq!(ids(&body), vec![quiet]);
+    assert!(body["items"][0]["activity"]["nextTriggerAt"].is_null());
+
+    for path in [
+        "/api/v1/agents?team=someone",
+        "/api/v1/agents?visibility=public",
+        "/api/v1/agents/counts?team=someone",
+    ] {
+        let (status, body) = send(&app.router, get(path)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+        assert_eq!(body["error"]["code"], "bad_request", "{body}");
+    }
+}
+
+/// A provider remembers its last test, a report-only test leaves the catalog alone, and
+/// usage names what depends on it.
+#[tokio::test]
+async fn provider_test_result_is_remembered_and_usage_is_listed() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let suffix = Uuid::now_v7().simple().to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let models = axum::Router::new().route(
+        "/v1/models",
+        axum::routing::get(|| async {
+            axum::Json(json!({ "data": [{ "id": "m1" }, { "id": "m2" }] }))
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, models).await.unwrap() });
+
+    let name = format!("remembered-{suffix}");
+    let (status, provider) = send(
+        &app.router,
+        post(
+            "/api/v1/providers",
+            json!({ "name": name, "kind": "openai_compatible",
+                    "config": { "baseUrl": format!("http://{address}/v1"), "model": "m1" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{provider}");
+    let id = provider["id"].as_str().unwrap().to_string();
+    assert!(provider["lastTest"].is_null());
+    let path = format!("/api/v1/providers/{id}");
+
+    // Usage names the agent that picks the provider; an operator may not ask.
+    let mut agent = definition();
+    agent["metadata"]["name"] = json!(format!("Depends {suffix}"));
+    agent["spec"]["model"] = json!({ "management": "platform", "provider": name, "model": "m1" });
+    let (status, body) = send(&app.router, post("/api/v1/agents", agent)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, usage) = send(&app.router, get(&format!("{path}/usage"))).await;
+    assert_eq!(status, StatusCode::OK, "{usage}");
+    assert_eq!(usage["usedBy"], json!([format!("agent Depends {suffix}")]));
+    assert_eq!(usage["truncated"], false);
+    let operator = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("usage-op-{suffix}@test.local"),
+            "Operator",
+            UserRole::Operator,
+        )
+        .await
+        .unwrap();
+    let operator_token = token_for(&app.store, app.org_id, operator.id, "usage-op").await;
+    let (status, _) = send(
+        &app.router,
+        auth_get(&format!("{path}/usage"), &operator_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Reading one provider follows the list: the operator sees what the list shows them.
+    let (_, listed) = send(
+        &app.router,
+        auth_get("/api/v1/providers?limit=500", &operator_token),
+    )
+    .await;
+    let in_list = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["id"] == provider["id"]);
+    let (status, _) = send(&app.router, auth_get(&path, &operator_token)).await;
+    assert_eq!(
+        status,
+        if in_list {
+            StatusCode::OK
+        } else {
+            StatusCode::NOT_FOUND
+        }
+    );
+    let (status, body) = send(&app.router, get(&path)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], name);
+
+    // A report-only test remembers the outcome and leaves the catalog and `updatedAt` alone.
+    let (_, before) = send(&app.router, get(&path)).await;
+    let (status, body) = send(
+        &app.router,
+        post(&format!("{path}/test?saveModels=false"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true, "{body}");
+    assert_eq!(body["models"], json!(["m1", "m2"]));
+    let (_, after) = send(&app.router, get(&path)).await;
+    assert_eq!(after["lastTest"]["ok"], true);
+    assert_eq!(after["lastTest"]["modelCount"], 2);
+    assert!(after["lastTest"]["error"].is_null());
+    assert!(after["config"]["settings"]["models"].is_null(), "{after}");
+    assert_eq!(after["updatedAt"], before["updatedAt"]);
+
+    // The default still stores the catalog, and keeps the result: the target is unchanged.
+    let (status, _) = send(&app.router, post(&format!("{path}/test"), json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, after) = send(&app.router, get(&path)).await;
+    assert_eq!(after["config"]["settings"]["models"], json!(["m1", "m2"]));
+    assert_eq!(after["lastTest"]["ok"], true);
+
+    // Disabling keeps the result; a new base URL forgets it.
+    let (status, body) = send(&app.router, patch_json(&path, json!({ "enabled": false }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["lastTest"]["ok"], true);
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &path,
+            json!({ "config": { "baseUrl": "http://127.0.0.1:9/v1", "model": "m1" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["lastTest"].is_null(), "{body}");
+
+    // A failed test is remembered with its reason.
+    let (status, body) = send(&app.router, post(&format!("{path}/test"), json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], false);
+    let (_, after) = send(&app.router, get(&path)).await;
+    assert_eq!(after["lastTest"]["ok"], false);
+    assert_eq!(after["lastTest"]["error"], body["error"]);
 }

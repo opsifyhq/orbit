@@ -20,12 +20,29 @@ for (const file of ["deploy/docker/worker-opencode.Dockerfile", "deploy/docker/w
   const text = read(file);
   expect(`${file} GH_VERSION`, arg(text, "GH_VERSION"), versions.gh.version);
   expect(`${file} GH_SHA256`, arg(text, "GH_SHA256"), versions.gh.sha256);
+  expect(`${file} GH_SHA256_ARM64`, arg(text, "GH_SHA256_ARM64"), versions.gh.sha256Arm64);
   expect(`${file} GLAB_VERSION`, arg(text, "GLAB_VERSION"), versions.glab.version);
   expect(`${file} GLAB_SHA256`, arg(text, "GLAB_SHA256"), versions.glab.sha256);
+  expect(`${file} GLAB_SHA256_ARM64`, arg(text, "GLAB_SHA256_ARM64"), versions.glab.sha256Arm64);
+}
+const tools = read("deploy/docker/worker-tools.Dockerfile");
+for (const [slug, pin] of Object.entries(versions.workerTools)) {
+  const name = slug.toUpperCase();
+  expect(`worker-tools ${name}_VERSION`, arg(tools, `${name}_VERSION`), pin.version);
+  for (const arch of ["amd64", "arm64"]) {
+    const key = `${name}_SHA256_${arch.toUpperCase()}`;
+    expect(`worker-tools ${key}`, arg(tools, key), pin.sha256[arch]);
+  }
+}
+const catalog = read("crates/orbit-contracts/src/tools.rs");
+for (const [slug, pin] of Object.entries(versions.workerTools)) {
+  const entry = new RegExp(`CatalogWorkerTool \\{\\s*slug: "${slug}",[^}]*?version: "([^"]+)"`).exec(catalog)?.[1];
+  expect(`WORKER_TOOL_CATALOG ${slug}`, entry, pin.version);
 }
 const opencode = read("deploy/docker/worker-opencode.Dockerfile");
 expect("OpenCode version", arg(opencode, "OPENCODE_VERSION"), versions.opencode.version);
 expect("OpenCode SHA256", arg(opencode, "OPENCODE_SHA256"), versions.opencode.sha256);
+expect("OpenCode SHA256 (arm64)", arg(opencode, "OPENCODE_SHA256_ARM64"), versions.opencode.sha256Arm64);
 const pi = read("deploy/docker/worker-pi.Dockerfile");
 expect(
   "Pi npm package",
