@@ -11945,6 +11945,13 @@
             ],
             "description": "Where this run may execute: `auto` (any matching worker), `local`, `docker` or\n`kubernetes`. Overrides the placement stored on the agent for this run only."
           },
+          "sessionRef": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Resume a harness session. A2A uses this from its persisted context mapping; normal\ncallers should leave it unset."
+          },
           "skills": {
             "type": "array",
             "items": {

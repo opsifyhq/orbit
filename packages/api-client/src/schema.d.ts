@@ -2954,6 +2954,11 @@ export interface components {
              *     `kubernetes`. Overrides the placement stored on the agent for this run only.
              */
             placement?: string | null;
+            /**
+             * @description Resume a harness session. A2A uses this from its persisted context mapping; normal
+             *     callers should leave it unset.
+             */
+            sessionRef?: string | null;
             /** @description Skills to materialize for this execution, in addition to the agent spec. */
             skills?: string[];
             /** @description The task or message for the agent. */

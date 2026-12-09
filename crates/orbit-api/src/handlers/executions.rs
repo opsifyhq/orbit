@@ -390,7 +390,7 @@ pub async fn execute_agent(
             placement,
             trigger_id: None,
             input,
-            session_ref: None,
+            session_ref: body.session_ref.as_deref(),
             skills: &skills,
             timeout_seconds: spec.resources.timeout_seconds,
             requested_by: Some(auth.user_id),

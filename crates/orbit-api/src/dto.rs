@@ -381,6 +381,10 @@ pub struct CreateExecutionRequest {
     /// `kubernetes`. Overrides the placement stored on the agent for this run only.
     #[serde(default)]
     pub placement: Option<String>,
+    /// Resume a harness session. A2A uses this from its persisted context mapping; normal
+    /// callers should leave it unset.
+    #[serde(default)]
+    pub session_ref: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
