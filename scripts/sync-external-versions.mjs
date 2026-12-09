@@ -38,6 +38,26 @@ update("deploy/docker/worker-opencode.Dockerfile", (text) => {
 update("deploy/docker/worker-pi.Dockerfile", (text) =>
   text.replace(/@earendil-works\/pi-coding-agent@[0-9.]+/, `@earendil-works/pi-coding-agent@${versions.pi}`),
 );
+update("deploy/docker/worker-tools.Dockerfile", (text) => {
+  let next = text;
+  for (const [slug, pin] of Object.entries(versions.workerTools)) {
+    const name = slug.toUpperCase();
+    next = replaceArg(next, `${name}_VERSION`, pin.version);
+    next = replaceArg(next, `${name}_SHA256_AMD64`, pin.sha256.amd64);
+    next = replaceArg(next, `${name}_SHA256_ARM64`, pin.sha256.arm64);
+  }
+  return next;
+});
+update("crates/orbit-contracts/src/tools.rs", (text) => {
+  let next = text;
+  for (const [slug, pin] of Object.entries(versions.workerTools)) {
+    next = next.replace(
+      new RegExp(`(CatalogWorkerTool \\{\\s*slug: "${slug}",[^}]*?version: ")[^"]+(")`),
+      `$1${pin.version}$2`,
+    );
+  }
+  return next;
+});
 update("rust-toolchain.toml", (text) =>
   text.replace(/channel = "[^"]+"/, `channel = "${versions.rust}"`),
 );

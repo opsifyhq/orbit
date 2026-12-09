@@ -9,6 +9,7 @@ import { brandName } from "@/lib/presentation";
 import { KNOWN_OPENCODE_TOOLS, type ToolDecision, type ToolRule } from "@/lib/worker-profile-validation";
 
 import { FormGroup } from "./shared";
+import { ToolPaletteGroup } from "./tools-section";
 import type { WorkerFormApi } from "./worker-form";
 
 /** Web search and fetch for OpenCode. */
@@ -219,6 +220,7 @@ export function PermissionGroups({ form }: { form: WorkerFormApi }) {
       <FormGroup {...CLI_TOOLS_GROUP}>
         <CliToolFields form={form} />
       </FormGroup>
+      <ToolPaletteGroup form={form} />
       {opencode ? (
         <FormGroup title="OpenCode tool permissions" description="Allow, ask or deny each of OpenCode's own tools.">
           <NativeToolFields form={form} />

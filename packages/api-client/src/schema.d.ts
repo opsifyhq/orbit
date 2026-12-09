@@ -1961,6 +1961,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/worker-tools": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_worker_tools"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workers": {
         parameters: {
             query?: never;
@@ -2235,6 +2251,11 @@ export interface components {
             instructions: components["schemas"]["Instructions"];
             memory?: components["schemas"]["MemorySpec"];
             model?: components["schemas"]["ModelSpec"];
+            /**
+             * @description Command-line tools the agent needs on its worker (ADR 0018), beyond those its
+             *     skills declare. Only workers that report every one claim its runs.
+             */
+            requiredTools?: string[];
             resources?: components["schemas"]["ResourceLimits"];
             /** @description Defaults used when a manual run is created without an explicit task. */
             runDefaults?: components["schemas"]["RunDefaults"];
@@ -2268,6 +2289,11 @@ export interface components {
              * @description Owning access team, when the agent is team-owned.
              */
             ownerTeamId?: string | null;
+            /**
+             * @description Command-line tools the current version requires itself (ADR 0018); its skills'
+             *     requirements come on the skills.
+             */
+            requiredTools: string[];
             /** @description Slugs of the skills in the current version, so a skill can show which agents use it. */
             skills: string[];
             slug: string;
@@ -2718,6 +2744,8 @@ export interface components {
             description?: string;
             files?: unknown;
             name: string;
+            /** @description Command-line tool slugs the skill needs on the worker (ADR 0018). */
+            requiredTools?: string[];
             slug: string;
         };
         CreateTeamRequest: {
@@ -2837,6 +2865,11 @@ export interface components {
             resources?: unknown;
             skillSlugs?: string[];
             target?: string;
+            /**
+             * @description Catalog tool slugs (`GET /api/v1/worker-tools`) the launcher adds to this profile's
+             *     workers. Adding an infrastructure tool takes an Owner or Admin.
+             */
+            tools?: string[];
         };
         CreateWorkerTokenRequest: {
             harnesses?: string[];
@@ -3072,6 +3105,11 @@ export interface components {
             placement: string;
             /** Format: uuid */
             requestedBy?: string | null;
+            /**
+             * @description Tools a worker must have reported to claim this run: the agent version's and its
+             *     skills' requirements when the run was created (ADR 0018).
+             */
+            requiredTools?: string[];
             /** Format: date-time */
             runningStartedAt?: string | null;
             sessionRef?: string | null;
@@ -3999,6 +4037,8 @@ export interface components {
                 ownerTeamId?: string | null;
                 /** Format: uuid */
                 ownerUserId?: string | null;
+                /** @description Command-line tools the skill needs on the worker (ADR 0018). Versioned with it. */
+                requiredTools?: string[];
                 slug: string;
                 /** Format: date-time */
                 updatedAt: string;
@@ -4267,6 +4307,8 @@ export interface components {
                 resources: unknown;
                 skillSlugs: string[];
                 target: string;
+                /** @description Catalog tool slugs the launcher delivers to this profile's workers (ADR 0018). */
+                tools?: string[];
                 /** Format: date-time */
                 updatedAt: string;
                 visibility: string;
@@ -4339,6 +4381,11 @@ export interface components {
                 tokenName?: string | null;
                 /** Format: date-time */
                 tokenRevokedAt?: string | null;
+                /**
+                 * @description Command-line tools the worker found on its PATH at startup. Empty for workers that
+                 *     predate tool reporting.
+                 */
+                tools: components["schemas"]["WorkerToolReport"][];
                 /** @description Worker build version; absent on legacy workers. */
                 version?: string | null;
                 workerId: string;
@@ -4403,6 +4450,7 @@ export interface components {
             /** @description Fields left out keep their current value. */
             name?: string | null;
             reason?: string | null;
+            requiredTools?: string[] | null;
             /**
              * Format: int32
              * @description Propose bringing back this earlier version instead.
@@ -4576,6 +4624,8 @@ export interface components {
             ownerTeamId?: string | null;
             /** Format: uuid */
             ownerUserId?: string | null;
+            /** @description Command-line tools the skill needs on the worker (ADR 0018). Versioned with it. */
+            requiredTools?: string[];
             slug: string;
             /** Format: date-time */
             updatedAt: string;
@@ -4598,6 +4648,7 @@ export interface components {
             name: string;
             /** Format: uuid */
             orgId: string;
+            requiredTools?: string[];
             /** Format: uuid */
             skillId: string;
             /** Format: int32 */
@@ -5051,6 +5102,7 @@ export interface components {
             expectedVersion?: number | null;
             files?: unknown;
             name?: string | null;
+            requiredTools?: string[] | null;
         };
         UpdateTriggerRequest: {
             enabled?: boolean | null;
@@ -5184,6 +5236,8 @@ export interface components {
             resources: unknown;
             skillSlugs: string[];
             target: string;
+            /** @description Catalog tool slugs the launcher delivers to this profile's workers (ADR 0018). */
+            tools?: string[];
             /** Format: date-time */
             updatedAt: string;
             visibility: string;
@@ -5204,6 +5258,34 @@ export interface components {
             /** Format: date-time */
             revokedAt?: string | null;
             tokenPrefix: string;
+        };
+        WorkerToolCatalog: {
+            items: components["schemas"]["WorkerToolView"][];
+        };
+        /** @description One tool a worker found. `version` is absent when the tool did not print one. */
+        WorkerToolReport: {
+            slug: string;
+            version?: string | null;
+        };
+        /**
+         * @description How much a catalog tool can do on its own (ADR 0018). Installers allow `utility` tools
+         *     by default; `infrastructure` tools only when they opt in.
+         * @enum {string}
+         */
+        WorkerToolRisk: "utility" | "infrastructure";
+        /** @description One tool a worker profile can add, and whether this installation allows it. */
+        WorkerToolView: {
+            /** @description False when the installer's allowlist (`ORBIT_WORKER_TOOLS`) leaves it out. */
+            allowed: boolean;
+            binaries: string[];
+            description: string;
+            license: string;
+            name: string;
+            risk: components["schemas"]["WorkerToolRisk"];
+            slug: string;
+            /** @description A command pattern worth a "require approval" tool policy rule. */
+            suggestedApprovalRegex?: string | null;
+            version: string;
         };
         WorkerView: {
             /** @description Broker connector kinds the worker advertised. */
@@ -5228,6 +5310,11 @@ export interface components {
             tokenName?: string | null;
             /** Format: date-time */
             tokenRevokedAt?: string | null;
+            /**
+             * @description Command-line tools the worker found on its PATH at startup. Empty for workers that
+             *     predate tool reporting.
+             */
+            tools: components["schemas"]["WorkerToolReport"][];
             /** @description Worker build version; absent on legacy workers. */
             version?: string | null;
             workerId: string;
@@ -10207,6 +10294,32 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    list_worker_tools: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerToolCatalog"];
+                };
             };
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];

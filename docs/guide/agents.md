@@ -14,6 +14,8 @@ contain an execution loop; a worker runs it through a harness adapter.
 | `spec.instructions` | Trusted system prompt, kept separate from untrusted input |
 | `spec.runDefaults.task` | Optional task pre-filled for manual runs; never used as system instructions |
 | `spec.connectors` | Connector bindings and the capabilities the agent may request |
+| `spec.skills` | Skill slugs copied into the workspace before each run (see [Skills](skills.md)) |
+| `spec.requiredTools` | Command-line tools (`kubectl`, `helm`, `jq`, …) a worker must have to run the agent, at most 16; see [Required tools](worker-profiles.md#required-tools) |
 | `spec.triggers` | `manual`, `schedule` (cron, an optional IANA `timezone` that is UTC when omitted, and an optional `task`), `event` or `webhook`. Only manual and schedule start runs today; see [Triggers](#triggers) |
 | `spec.autonomy` | `level` 1–4 (default 2, Recommend), `approvalMode` and `maxExecutionsPerHour` (1–10000) |
 | `spec.resources` | Execution timeout (`timeoutSeconds`, default 300 = 5 minutes; Agent Studio edits it in minutes), concurrency, max output tokens. Worker CPU/memory live on the worker profile. `network` (egress mode and allowed hosts) is validated and recorded but **not yet enforced** (see below) |
@@ -123,7 +125,9 @@ shows one section at a time; the section rail on the left shows what is missing:
 2. **Instructions**: the system instructions and constraints.
 3. **Model**: who manages the model (harness or ORBIT platform provider), provider and model.
 4. **Connectors and skills**: bind connectors to a saved connection and choose the
-   "Allowed capabilities" (see [Connectors](connections.md)); attach skills.
+   "Allowed capabilities" (see [Connectors](connections.md)); attach skills; under
+   "Command-line tools", tick the tools the agent runs itself. Studio lists the tools its
+   skills already need.
 5. **Triggers**: schedules, events and webhooks (see [Triggers](#triggers)).
 6. **Autonomy and limits**: autonomy level, "Approval mode", and under "Run limits" the
    timeout, concurrent runs, runs per hour and output tokens.

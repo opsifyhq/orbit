@@ -160,6 +160,8 @@ Key values (all in `deploy/helm/orbit/values.yaml`):
 | `launcher.enabled` | `true` | Worker launcher: starts worker Deployments and Jobs and receives a per-launch token from the API |
 | `launcher.token` | generated | Shared bearer token between API and launcher, reused across upgrades |
 | `launcher.authSecrets` | `orbit-opencode-auth*,orbit-pi-auth*` | Secret names (exact or `prefix*`) a worker profile may mount as `authSecretName`. Empty allows none. Sets `ORBIT_WORKER_AUTH_SECRETS` on the API and the launcher |
+| `launcher.tools.allowed` | `utility` | Catalog tools worker profiles may add (`utility`, `infrastructure`, slugs, `all`, `none`). Sets `ORBIT_WORKER_TOOLS` on the API and the launcher; see [worker profiles](../guide/worker-profiles.md#extra-command-line-tools) |
+| `launcher.tools.image`, `launcher.tools.tag` | `orbit-worker-tools`, chart version | Image the launcher copies tools from (`ORBIT_LAUNCHER_TOOLS_IMAGE`) |
 | `launcher.imagePullSecret` | empty | Pull secret added to every pod the launcher creates |
 | `launcher.admissionPolicy.enabled` | `true` | ValidatingAdmissionPolicies that limit what the launcher ServiceAccount may create (names, Secret types, mounted Secrets, host access). Kubernetes 1.30+; cluster-scoped, so disable it when the installer has only namespace rights. See [kubernetes-launcher.md](kubernetes-launcher.md) |
 | `networkPolicy.enabled` | `false` | NetworkPolicies: PostgreSQL, NATS and the launcher accept only the API; worker pods accept nothing and reach only DNS, the API and addresses outside `networkPolicy.worker.egressExcept`. Needs a CNI that enforces NetworkPolicy. On in `values-prod.example.yaml`. Requires `monitoring.port` or `monitoring.token` (or `monitoring.allowWorkersOnApiPort=true`), since workers reach the API port |
@@ -427,6 +429,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_IMAGE_PREFIX`, `ORBIT_IMAGE_TAG` | `ghcr.io/opsifyhq/orbit`, `latest` | Default image for worker profiles that name none |
 | `ORBIT_CA_SECRET_NAME`, `ORBIT_CA_SECRET_KEY` | unset, `ca-bundle.crt` | Custom CA Secret mounted into launched workers |
 | `ORBIT_WORKER_AUTH_SECRETS` | `orbit-opencode-auth*,orbit-pi-auth*` | Allowlist for a profile's `authSecretName` (also read by the launcher) |
+| `ORBIT_WORKER_TOOLS` | `utility` | Catalog tools a profile may add (also read by the launcher) |
 | `ORBIT_ARCHIVE_AFTER_DAYS` | `30` | Archive terminal runs older than this; `0` disables |
 | `ORBIT_OUTPUT_DELIVERY_RETENTION_DAYS` | `30` | Delete terminal output deliveries older than this; `0` keeps them |
 | `ORBIT_AUDIT_RETENTION_DAYS` | `0` | Delete audit entries older than this; `0` keeps them |

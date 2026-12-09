@@ -18,5 +18,35 @@
     "version": "1.131.0",
     "sha256": "580dbca43835b47267e512476a442f6b2e8785a82b26ccacee22bd7010662b2d",
     "sha256Arm64": "7c4befd271203745b674caae2a69590ea5f9c6e5dee78bd3b40ba0e2a7c74749"
+  },
+  "workerTools": {
+    "yq": {
+      "version": "4.54.3",
+      "sha256": {
+        "amd64": "129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973",
+        "arm64": "89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67"
+      }
+    },
+    "kubectl": {
+      "version": "1.37.3",
+      "sha256": {
+        "amd64": "9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c",
+        "arm64": "da160b41491cc5c5e575d78bb665810fb900f70fad666d834094b24ec56d304f"
+      }
+    },
+    "helm": {
+      "version": "4.3.3",
+      "sha256": {
+        "amd64": "6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656",
+        "arm64": "4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637"
+      }
+    },
+    "tofu": {
+      "version": "1.13.11",
+      "sha256": {
+        "amd64": "a1a6709a90d0e83a8ad8108df9a1aeec7e9d33127670e5a4ccbe244125a79e44",
+        "arm64": "f161e2190a1b1c743748bc73acb2a0d9f139e01334d10fbf5213ced0cf7484aa"
+      }
+    }
   }
 }

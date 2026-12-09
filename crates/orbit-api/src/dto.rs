@@ -203,6 +203,9 @@ pub struct AgentSummary {
     pub visibility: String,
     /// Slugs of the skills in the current version, so a skill can show which agents use it.
     pub skills: Vec<String>,
+    /// Command-line tools the current version requires itself (ADR 0018); its skills'
+    /// requirements come on the skills.
+    pub required_tools: Vec<String>,
     /// What the agent is doing. Set by `GET /api/v1/agents`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activity: Option<AgentActivityView>,
@@ -276,6 +279,7 @@ impl AgentSummary {
             owner_team_id: agent.owner_team_id,
             visibility: agent.visibility.clone(),
             skills: spec.map(|s| s.skills.clone()).unwrap_or_default(),
+            required_tools: spec.map(|s| s.required_tools.clone()).unwrap_or_default(),
             activity: None,
             created_at: agent.created_at,
             updated_at: agent.updated_at,

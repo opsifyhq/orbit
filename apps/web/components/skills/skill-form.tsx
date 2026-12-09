@@ -27,6 +27,7 @@ import { Input } from "@/components/ui/input";
 import { Markdown } from "@/components/ui/markdown";
 import { Segmented } from "@/components/ui/segmented";
 import { Textarea } from "@/components/ui/textarea";
+import { RequiredToolsPicker } from "@/components/required-tools-picker";
 import {
   MAX_FILES,
   SCRIPT_EXTENSIONS,
@@ -39,15 +40,16 @@ import {
 import type { Skill } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type SectionId = "identity" | "instructions" | "files" | "sharing";
+type SectionId = "identity" | "instructions" | "files" | "tools" | "sharing";
 
 const SECTION_TITLES: Record<SectionId, string> = {
   identity: "Identity",
   instructions: "Instructions",
   files: "Bundled files",
+  tools: "Required tools",
   sharing: "Access control",
 };
-const SECTION_ORDER: SectionId[] = ["identity", "instructions", "files", "sharing"];
+const SECTION_ORDER: SectionId[] = ["identity", "instructions", "files", "tools", "sharing"];
 const isSectionId = (value: string): value is SectionId => (SECTION_ORDER as string[]).includes(value);
 
 const DEFAULT_BODY = `# Instructions
@@ -62,6 +64,8 @@ export interface SkillInput {
   description: string;
   content: string;
   files: Record<string, string>;
+  /** Command-line tools a worker must have to use the skill (ADR 0018). */
+  requiredTools: string[];
 }
 
 interface BundledFile {
@@ -77,10 +81,11 @@ interface Draft {
   /** Frontmatter keys other than name and description, verbatim. */
   extra: string;
   files: BundledFile[];
+  requiredTools: string[];
 }
 
 function draftFrom(skill?: Skill): Draft {
-  if (!skill) return { name: "", slug: "", description: "", body: DEFAULT_BODY, extra: "", files: [] };
+  if (!skill) return { name: "", slug: "", description: "", body: DEFAULT_BODY, extra: "", files: [], requiredTools: [] };
   const doc = parseSkill(skill.content);
   const files = skill.files && typeof skill.files === "object" && !Array.isArray(skill.files)
     ? Object.entries(skill.files as Record<string, unknown>).map(([path, content]) => ({
@@ -95,6 +100,7 @@ function draftFrom(skill?: Skill): Draft {
     body: doc.body,
     extra: doc.extra.join("\n"),
     files: files.sort((a, b) => a.path.localeCompare(b.path)),
+    requiredTools: skill.requiredTools ?? [],
   };
 }
 
@@ -243,7 +249,15 @@ export function SkillForm({
     issues.push({ section: "files", message: `Fix the path of ${badFiles.map((file) => file.path || "an unnamed file").join(", ")}.` });
   }
   const sectionOfPath = (path: string): SectionId =>
-    path.startsWith("files") ? "files" : path === "content" ? "instructions" : path.startsWith("sharing") ? "sharing" : "identity";
+    path.startsWith("files")
+      ? "files"
+      : path === "content"
+        ? "instructions"
+        : path.startsWith("sharing")
+          ? "sharing"
+          : path.startsWith("requiredTools")
+            ? "tools"
+            : "identity";
   for (const issue of serverIssues) issues.push({ section: sectionOfPath(issue.path), message: issue.message });
 
   const [showIssues, setShowIssues] = useState(false);
@@ -293,6 +307,7 @@ export function SkillForm({
         description: draft.description.replace(/\s+/g, " ").trim(),
         content: composeSkill({ slug: draft.slug.trim(), description: draft.description, body: draft.body, extra }),
         files: Object.fromEntries(draft.files.map((file) => [file.path, file.content])),
+        requiredTools: draft.requiredTools,
       },
       commitAccess,
     );
@@ -310,6 +325,7 @@ export function SkillForm({
       missing: !draft.body.trim(),
     },
     files: { value: draft.files.length ? plural(draft.files.length, "file") : "None" },
+    tools: { value: draft.requiredTools.length ? draft.requiredTools.join(", ") : "None" },
     sharing: { value: editing ? "Who can see and use it" : "After the first save" },
   };
 
@@ -584,6 +600,25 @@ export function SkillForm({
             )}
           </FormSection>
 
+          <FormSection
+            id="tools"
+            active={active}
+            go={go}
+            description="Command-line tools the instructions or scripts run. Only a worker that has every one of them takes a run that uses this skill."
+          >
+            {sectionIssues("tools")}
+            <RequiredToolsPicker
+              idPrefix="skill-tool"
+              value={draft.requiredTools}
+              onChange={(next) => set("requiredTools", next)}
+            />
+            <p className="text-[13px] text-muted-foreground">
+              Add a tool to a worker under Workers → the profile → Extra command-line tools, or build it into the
+              worker image. Exported SKILL.md files list these under{" "}
+              <code className="font-mono text-xs">metadata.orbit-requires-tools</code>.
+            </p>
+          </FormSection>
+
           {/* Kept mounted while hidden so its pending edits are still saved with the skill. */}
           <div className={cn(active !== "sharing" && "hidden")}>
             <Card id="section-sharing" className="scroll-mt-20" aria-labelledby="section-sharing-title">
@@ -602,8 +637,8 @@ export function SkillForm({
                   onDirtyChange={setAccessDirty}
                 />
                 <div className="flex items-center justify-between gap-3 border-t pt-4">
-                  <Button type="button" variant="ghost" onClick={() => go("files")}>
-                    <ChevronLeft /> {SECTION_TITLES.files}
+                  <Button type="button" variant="ghost" onClick={() => go("tools")}>
+                    <ChevronLeft /> {SECTION_TITLES.tools}
                   </Button>
                 </div>
               </CardContent>

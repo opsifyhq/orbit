@@ -9102,6 +9102,46 @@
         }
       }
     },
+    "/api/v1/worker-tools": {
+      "get": {
+        "tags": [
+          "workers"
+        ],
+        "operationId": "list_worker_tools",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerToolCatalog"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/workers": {
       "get": {
         "tags": [
@@ -9829,6 +9869,13 @@
           "model": {
             "$ref": "#/components/schemas/ModelSpec"
           },
+          "requiredTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Command-line tools the agent needs on its worker (ADR 0018), beyond those its\nskills declare. Only workers that report every one claim its runs."
+          },
           "resources": {
             "$ref": "#/components/schemas/ResourceLimits"
           },
@@ -9875,6 +9922,7 @@
           "connectorCount",
           "visibility",
           "skills",
+          "requiredTools",
           "createdAt",
           "updatedAt"
         ],
@@ -9940,6 +9988,13 @@
             ],
             "format": "uuid",
             "description": "Owning access team, when the agent is team-owned."
+          },
+          "requiredTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Command-line tools the current version requires itself (ADR 0018); its skills'\nrequirements come on the skills."
           },
           "skills": {
             "type": "array",
@@ -11322,6 +11377,13 @@
           "name": {
             "type": "string"
           },
+          "requiredTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Command-line tool slugs the skill needs on the worker (ADR 0018)."
+          },
           "slug": {
             "type": "string"
           }
@@ -11644,6 +11706,13 @@
           },
           "target": {
             "type": "string"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Catalog tool slugs (`GET /api/v1/worker-tools`) the launcher adds to this profile's\nworkers. Adding an infrastructure tool takes an Owner or Admin."
           }
         }
       },
@@ -12375,6 +12444,13 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "requiredTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tools a worker must have reported to claim this run: the agent version's and its\nskills' requirements when the run was created (ADR 0018)."
           },
           "runningStartedAt": {
             "type": [
@@ -15013,6 +15089,13 @@
                   ],
                   "format": "uuid"
                 },
+                "requiredTools": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Command-line tools the skill needs on the worker (ADR 0018). Versioned with it."
+                },
                 "slug": {
                   "type": "string"
                 },
@@ -15755,6 +15838,13 @@
                 "target": {
                   "type": "string"
                 },
+                "tools": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Catalog tool slugs the launcher delivers to this profile's workers (ADR 0018)."
+                },
                 "updatedAt": {
                   "type": "string",
                   "format": "date-time"
@@ -15882,6 +15972,7 @@
                 "workerId",
                 "harnesses",
                 "connectors",
+                "tools",
                 "target",
                 "startedAt",
                 "lastHeartbeatAt",
@@ -15955,6 +16046,13 @@
                     "null"
                   ],
                   "format": "date-time"
+                },
+                "tools": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WorkerToolReport"
+                  },
+                  "description": "Command-line tools the worker found on its PATH at startup. Empty for workers that\npredate tool reporting."
                 },
                 "version": {
                   "type": [
@@ -16140,6 +16238,15 @@
               "string",
               "null"
             ]
+          },
+          "requiredTools": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
           },
           "restoreFrom": {
             "type": [
@@ -16667,6 +16774,13 @@
             ],
             "format": "uuid"
           },
+          "requiredTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Command-line tools the skill needs on the worker (ADR 0018). Versioned with it."
+          },
           "slug": {
             "type": "string"
           },
@@ -16730,6 +16844,12 @@
           "orgId": {
             "type": "string",
             "format": "uuid"
+          },
+          "requiredTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "skillId": {
             "type": "string",
@@ -18026,6 +18146,15 @@
               "string",
               "null"
             ]
+          },
+          "requiredTools": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -18483,6 +18612,13 @@
           "target": {
             "type": "string"
           },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Catalog tool slugs the launcher delivers to this profile's workers (ADR 0018)."
+          },
           "updatedAt": {
             "type": "string",
             "format": "date-time"
@@ -18552,12 +18688,104 @@
           }
         }
       },
+      "WorkerToolCatalog": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkerToolView"
+            }
+          }
+        }
+      },
+      "WorkerToolReport": {
+        "type": "object",
+        "description": "One tool a worker found. `version` is absent when the tool did not print one.",
+        "required": [
+          "slug"
+        ],
+        "properties": {
+          "slug": {
+            "type": "string"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "WorkerToolRisk": {
+        "type": "string",
+        "description": "How much a catalog tool can do on its own (ADR 0018). Installers allow `utility` tools\nby default; `infrastructure` tools only when they opt in.",
+        "enum": [
+          "utility",
+          "infrastructure"
+        ]
+      },
+      "WorkerToolView": {
+        "type": "object",
+        "description": "One tool a worker profile can add, and whether this installation allows it.",
+        "required": [
+          "slug",
+          "name",
+          "description",
+          "version",
+          "license",
+          "risk",
+          "binaries",
+          "allowed"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean",
+            "description": "False when the installer's allowlist (`ORBIT_WORKER_TOOLS`) leaves it out."
+          },
+          "binaries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "description": {
+            "type": "string"
+          },
+          "license": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "risk": {
+            "$ref": "#/components/schemas/WorkerToolRisk"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "suggestedApprovalRegex": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A command pattern worth a \"require approval\" tool policy rule."
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
       "WorkerView": {
         "type": "object",
         "required": [
           "workerId",
           "harnesses",
           "connectors",
+          "tools",
           "target",
           "startedAt",
           "lastHeartbeatAt",
@@ -18631,6 +18859,13 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkerToolReport"
+            },
+            "description": "Command-line tools the worker found on its PATH at startup. Empty for workers that\npredate tool reporting."
           },
           "version": {
             "type": [

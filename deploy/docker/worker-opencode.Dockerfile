@@ -8,8 +8,10 @@ ARG WORKER_BASE=orbit-worker:latest
 FROM ${WORKER_BASE}
 
 USER root
+# jq, netcat-openbsd and ripgrep are the core tools every harness worker has (ADR 0018).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl git \
+        jq netcat-openbsd ripgrep \
     && rm -rf /var/lib/apt/lists/*
 
 # Opt-in CLI escape hatches (worker-profile allowGlab/allowGh). Pinned for reproducibility;

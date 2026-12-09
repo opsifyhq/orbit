@@ -932,6 +932,9 @@ pub struct WorkerView {
     pub version: Option<String>,
     /// Broker connector kinds the worker advertised.
     pub connectors: Vec<String>,
+    /// Command-line tools the worker found on its PATH at startup. Empty for workers that
+    /// predate tool reporting.
+    pub tools: Vec<orbit_contracts::WorkerToolReport>,
     pub target: String,
     pub hostname: Option<String>,
     pub started_at: chrono::DateTime<chrono::Utc>,
@@ -1208,6 +1211,57 @@ async fn probe_supported_connection(
     }
 }
 
+/// One tool a worker profile can add, and whether this installation allows it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerToolView {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub version: String,
+    pub license: String,
+    pub risk: orbit_contracts::WorkerToolRisk,
+    pub binaries: Vec<String>,
+    /// A command pattern worth a "require approval" tool policy rule.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_approval_regex: Option<String>,
+    /// False when the installer's allowlist (`ORBIT_WORKER_TOOLS`) leaves it out.
+    pub allowed: bool,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerToolCatalog {
+    pub items: Vec<WorkerToolView>,
+}
+
+#[utoipa::path(get, path = "/api/v1/worker-tools", tag = "workers", responses((status = 200, body = WorkerToolCatalog)))]
+pub async fn list_worker_tools(
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<WorkerToolCatalog>, ApiError> {
+    auth.require(Permission::HarnessesRead)?;
+    let policy = orbit_contracts::WorkerToolPolicy::from_env();
+    let items = orbit_contracts::WORKER_TOOL_CATALOG
+        .iter()
+        .map(|tool| WorkerToolView {
+            slug: tool.slug.into(),
+            name: tool.name.into(),
+            description: tool.description.into(),
+            version: tool.version.into(),
+            license: tool.license.into(),
+            risk: tool.risk,
+            binaries: tool
+                .binaries
+                .iter()
+                .map(|binary| binary.to_string())
+                .collect(),
+            suggested_approval_regex: tool.suggested_approval_regex.map(str::to_string),
+            allowed: policy.allows(tool),
+        })
+        .collect();
+    Ok(Json(WorkerToolCatalog { items }))
+}
+
 #[utoipa::path(get, path = "/api/v1/workers", tag = "harnesses", params(PageQuery), responses((status = 200, body = Page<WorkerView>)))]
 pub async fn list_workers(
     State(state): State<AppState>,
@@ -1226,6 +1280,7 @@ pub async fn list_workers(
             harnesses: worker.harnesses,
             version: worker.version,
             connectors: worker.connectors,
+            tools: worker.tools.0,
             target: worker.target,
             hostname: worker.hostname,
             started_at: worker.started_at,

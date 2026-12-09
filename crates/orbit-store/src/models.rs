@@ -314,6 +314,11 @@ pub struct ExecutionRecord {
     pub input: serde_json::Value,
     #[sqlx(default)]
     pub skills: Vec<String>,
+    /// Tools a worker must have reported to claim this run: the agent version's and its
+    /// skills' requirements when the run was created (ADR 0018).
+    #[sqlx(default)]
+    #[serde(default)]
+    pub required_tools: Vec<String>,
     pub output: Option<serde_json::Value>,
     pub error: Option<serde_json::Value>,
     pub usage: serde_json::Value,
@@ -451,6 +456,10 @@ pub struct Skill {
     pub description: String,
     pub content: String,
     pub files: serde_json::Value,
+    /// Command-line tools the skill needs on the worker (ADR 0018). Versioned with it.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub required_tools: Vec<String>,
     pub version: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -703,6 +712,10 @@ pub struct WorkerProfile {
     pub allow_gh: bool,
     #[sqlx(default)]
     pub native_tool_permissions: serde_json::Value,
+    /// Catalog tool slugs the launcher delivers to this profile's workers (ADR 0018).
+    #[sqlx(default)]
+    #[serde(default)]
+    pub tools: Vec<String>,
     pub enabled: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -869,6 +882,7 @@ mod redaction_tests {
             allow_glab: false,
             allow_gh: false,
             native_tool_permissions: serde_json::json!({}),
+            tools: vec![],
             enabled: true,
             created_at: Utc::now(),
             updated_at: Utc::now(),
