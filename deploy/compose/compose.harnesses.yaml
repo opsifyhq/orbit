@@ -1,0 +1,81 @@
+# Real-harness workers for the local stack: OpenCode and Pi, each in its own container.
+# Layer it on the base file; `make harnesses-up` issues the worker tokens and starts both.
+#   docker compose --env-file .env -f deploy/compose/compose.yaml \
+#     -f deploy/compose/compose.harnesses.yaml up -d --build --no-deps worker-opencode worker-pi
+#
+# Model credentials come from either place:
+#   * ORBIT itself (Models page): platform-managed providers need no files here.
+#   * Harness-managed auth in the gitignored `.orbit-local/` folder:
+#       .orbit-local/opencode/auth-export.json   (opencode auth export > that file)
+#       .orbit-local/pi-agent/                   (a copy of ~/.pi/agent)
+# Both are mounted read-only and copied into the container's home at start, the same way
+# the Helm chart's init containers do it.
+
+x-harness-worker: &harness-worker
+  environment: &harness-env
+    ORBIT_ENV: ${ORBIT_ENV:-development}
+    # Same Compose network as the API: no host round trip, no outbound-guard exemptions.
+    ORBIT_API_URL: http://api:8080
+    ORBIT_WORKER_TARGET: docker
+    ORBIT_WORKER_POLL_MS: ${ORBIT_WORKER_POLL_MS:-500}
+    ORBIT_WORKER_CONCURRENCY: ${ORBIT_HARNESS_WORKER_CONCURRENCY:-2}
+    ORBIT_WORKSPACE_ROOT: /tmp/orbit-workspaces
+    ORBIT_LOG_FORMAT: ${ORBIT_LOG_FORMAT:-text}
+  depends_on:
+    api:
+      condition: service_started
+  restart: unless-stopped
+
+services:
+  worker-opencode:
+    <<: *harness-worker
+    build:
+      context: ../..
+      dockerfile: deploy/docker/worker-opencode.Dockerfile
+      args:
+        WORKER_BASE: orbit-worker:dev
+    image: orbit-worker-opencode:dev
+    environment:
+      <<: *harness-env
+      ORBIT_WORKER_HARNESSES: opencode
+      ORBIT_WORKER_TOKEN: ${ORBIT_OPENCODE_WORKER_TOKEN:?run make harnesses-up (it issues ORBIT_OPENCODE_WORKER_TOKEN)}
+      XDG_CACHE_HOME: /tmp/.cache
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        if [ -s /opencode-auth/auth-export.json ]; then
+          opencode auth import --standalone /opencode-auth/auth-export.json >/dev/null
+          echo "OpenCode credentials imported"
+        else
+          echo "No .orbit-local/opencode/auth-export.json: use ORBIT-managed providers"
+        fi
+        exec /usr/local/bin/orbit-worker
+    volumes:
+      - ../../.orbit-local/opencode:/opencode-auth:ro
+
+  worker-pi:
+    <<: *harness-worker
+    build:
+      context: ../..
+      dockerfile: deploy/docker/worker-pi.Dockerfile
+      args:
+        WORKER_BASE: orbit-worker:dev
+    image: orbit-worker-pi:dev
+    environment:
+      <<: *harness-env
+      ORBIT_WORKER_HARNESSES: pi
+      ORBIT_WORKER_TOKEN: ${ORBIT_PI_WORKER_TOKEN:?run make harnesses-up (it issues ORBIT_PI_WORKER_TOKEN)}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        if [ -n "$$(ls -A /seed/pi-agent 2>/dev/null)" ]; then
+          cp -R /seed/pi-agent/. "$$PI_CODING_AGENT_DIR"/
+          echo "Pi agent directory seeded"
+        else
+          echo "No .orbit-local/pi-agent/: use ORBIT-managed providers"
+        fi
+        exec /usr/local/bin/orbit-worker
+    volumes:
+      - ../../.orbit-local/pi-agent:/seed/pi-agent:ro

@@ -23,12 +23,15 @@ const UNIT_LABEL: Record<QuantityKind, Record<string, string>> = {
 /** An amount and its unit. The unit picker converts the amount when it divides evenly. */
 function QuantityInput({
   id,
+  label,
   kind,
   value,
   invalid,
   onChange,
 }: {
   id: string;
+  /** The field's label, so each unit picker has a name of its own. */
+  label: string;
   kind: QuantityKind;
   value: string;
   invalid: boolean;
@@ -48,10 +51,11 @@ function QuantityInput({
         value={amount}
         placeholder="Default"
         aria-invalid={invalid ? true : undefined}
+        aria-describedby={`${id}-message`}
         onChange={(event) => onChange(joinQuantity(event.target.value, unit))}
       />
       <Select
-        aria-label="Unit"
+        aria-label={`${label} unit`}
         className="w-[7.5rem] shrink-0"
         value={unit}
         onChange={(event) => onChange(joinQuantity(convertAmount(amount, unit, event.target.value, kind), event.target.value))}
@@ -108,9 +112,11 @@ export function ResourceFields({ form }: { form: WorkerFormApi }) {
             htmlFor={`wp-${field.key}`}
             error={errors[field.key]}
             hint={field.hint}
+            messageId={`wp-${field.key}-message`}
           >
             <QuantityInput
               id={`wp-${field.key}`}
+              label={field.label}
               kind={field.kind}
               value={values[field.key]}
               invalid={Boolean(errors[field.key])}

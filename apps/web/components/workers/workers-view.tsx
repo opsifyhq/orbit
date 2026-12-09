@@ -12,23 +12,25 @@ import { PageHeader } from "@/components/ui/page-header";
 import { useMe, useMeta, useWorkerLaunches, useWorkerProfiles, useWorkers } from "@/lib/queries";
 import type { LaunchView } from "@/lib/run-controls";
 import type { WorkerProfile } from "@/lib/types";
+import { freshFailedLaunches, launchErrorParts } from "@/lib/worker-launches";
 
 import { BootstrapDialog } from "./bootstrap-dialog";
+import { isSectionId } from "./editor-sections";
 import { LaunchesSection } from "./launches-section";
 import { LogsDialog } from "./launch-dialogs";
 import { LiveWorkersSection } from "./live-workers-section";
 import { ProfilesSection } from "./profiles-section";
-import { launchErrorText } from "./shared";
+import { isActive } from "./shared";
 import { useWorkerActions } from "./use-worker-actions";
 import { WorkerEditor, type EditorTarget } from "./worker-editor";
-import { freshFailedLaunches, workersSummary } from "./workers-summary";
+import { workersSummary } from "./workers-summary";
 
 /** The Workers page: live workers, profiles and launches, plus the profile editor. */
 export function WorkersView() {
   const profiles = useWorkerProfiles();
-  const [launchView, setLaunchView] = useState<LaunchView>("active");
-  const showInactive = launchView !== "active";
-  const launches = useWorkerLaunches(showInactive);
+  const [launchView, setLaunchView] = useState<LaunchView>("history");
+  // Every launch, ended ones included: a failure has to be seen from the Active view too.
+  const launches = useWorkerLaunches(true);
   const me = useMe();
   const liveWorkers = useWorkers();
   const meta = useMeta();
@@ -83,7 +85,17 @@ export function WorkersView() {
     openEditor({ profile, attachMappingId: searchParams.get("attach") || undefined });
   }, [deepLinked, profiles.data, searchParams]);
 
+  // A section hash left by a reload inside the editor means nothing on the list.
+  useEffect(() => {
+    if (!editor && isSectionId(window.location.hash.replace(/^#/, ""))) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  }, [editor]);
+
   const failedLaunches = freshFailedLaunches(launchList);
+  const firstFailure = failedLaunches[0];
+  const profileList = profiles.data ?? [];
+  const profileNames = new Map(profileList.map((profile) => [profile.id, profile.name]));
   const summary = workersSummary({
     workers: liveWorkers.data,
     profiles: profiles.data,
@@ -99,7 +111,9 @@ export function WorkersView() {
         onOpenChange={actions.logsDialog.onOpenChange}
         name={actions.logsDialog.launch?.name}
         logs={actions.logsDialog.logs}
+        error={actions.logsDialog.error}
         loading={actions.logsDialog.loading}
+        onRefresh={actions.logsDialog.refresh}
       />
     </>
   );
@@ -123,39 +137,54 @@ export function WorkersView() {
     <div className="space-y-6">
       <PageHeader
         title="Workers"
-        description="Workers run agent executions. A profile fixes the image, target, agents, skills and harness auth; launch it from here or bootstrap it yourself with Docker, Compose or Kubernetes."
+        description="Workers run agent executions. Each one starts from a profile: launch it here, or bootstrap it yourself with Docker, Compose or Kubernetes."
         meta={summary.length ? summary : undefined}
         actions={
           <div className="flex flex-wrap gap-2">
             <ImportPortableButton />
             <Button onClick={() => openEditor({ profile: null })}>
-              <Plus /> New profile
+              <Plus /> New worker profile
             </Button>
           </div>
         }
       />
 
-      {failedLaunches.length ? (
+      {firstFailure ? (
         <Callout
           tone="danger"
-          title={`${failedLaunches.length} ${failedLaunches.length === 1 ? "launch has" : "launches have"} failed`}
+          title={
+            failedLaunches.length === 1
+              ? `${firstFailure.name} failed to launch`
+              : `${failedLaunches.length} launches have failed`
+          }
           action={
-            showInactive ? undefined : (
-              <Button size="sm" variant="outline" onClick={() => setLaunchView("history")}>
-                Show history
+            <>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void actions.openLogs(firstFailure.id, firstFailure.name)}
+              >
+                Logs
               </Button>
-            )
+              {launchView === "history" ? null : (
+                <Button size="sm" variant="outline" onClick={() => setLaunchView("history")}>
+                  Show history
+                </Button>
+              )}
+            </>
           }
         >
-          {failedLaunches[0].error
-            ? `${failedLaunches[0].name}: ${launchErrorText(failedLaunches[0].error)}`
-            : `${failedLaunches[0].name} did not start. Open its logs for details.`}
+          {failedLaunches.length > 1 ? `${firstFailure.name}: ` : ""}
+          {firstFailure.error
+            ? launchErrorParts(firstFailure.error).summary
+            : "The worker did not start. Open its logs for details."}
         </Callout>
       ) : null}
 
       <ProfilesSection
         profiles={profiles}
         launches={launchList}
+        liveWorkers={liveWorkers.data ?? []}
         platformVersion={platformVersion}
         launchPendingFor={(profile) => actions.launch.isPending && actions.launch.variables === profile.id}
         launchPending={actions.launch.isPending}
@@ -164,6 +193,9 @@ export function WorkersView() {
         onLaunch={(profile) => actions.launch.mutate(profile.id)}
         onRelaunch={(profile) => void actions.confirmRelaunchProfile(profile)}
         onBootstrap={setBootstrapProfile}
+        onLogs={(item) => void actions.openLogs(item.id, item.name)}
+        onStopLaunch={(item) => void actions.confirmStopLaunch(item)}
+        stoppingLaunch={(item) => actions.stop.isPending && actions.stop.variables === item.id}
         onEdit={(profile, section) => openEditor({ profile, section })}
         onToggle={(profile) => actions.toggle.mutate({ id: profile.id, enabled: !profile.enabled })}
         onDelete={(profile) => void actions.confirmDeleteProfile(profile)}
@@ -171,23 +203,38 @@ export function WorkersView() {
 
       <LaunchesSection
         launches={launches}
+        shownOnProfiles={
+          new Set(
+            launchList
+              .filter((item) => isActive(item) && profileNames.has(item.profileId))
+              .map((item) => item.id),
+          )
+        }
         view={launchView}
         onViewChange={setLaunchView}
         permissions={me.data?.permissions}
         isEnding={(item) =>
           (actions.archive.isPending && actions.archive.variables === item.id) ||
+          (actions.restore.isPending && actions.restore.variables === item.id) ||
           (actions.removeLaunch.isPending && actions.removeLaunch.variables === item.id)
         }
         onArchive={(item) => actions.archive.mutate(item.id)}
+        archivingEnded={actions.archiveEnded.isPending}
+        onArchiveEnded={(items) => void actions.confirmArchiveEnded(items)}
+        onRestore={(item) => actions.restore.mutate(item.id)}
         onDelete={(item) => void actions.confirmDeleteLaunch(item)}
         isRelaunching={(item) => actions.launch.isPending && actions.launch.variables === item.profileId}
         isStopping={(item) => actions.stop.isPending && actions.stop.variables === item.id}
         onLogs={(item) => void actions.openLogs(item.id, item.name)}
-        onStop={(item) => actions.stop.mutate(item.id)}
+        onStop={(item) => void actions.confirmStopLaunch(item)}
         onRelaunch={(item) => actions.launch.mutate(item.profileId)}
+        onBootstrap={(item) => {
+          const profile = profileList.find((candidate) => candidate.id === item.profileId);
+          return profile ? () => setBootstrapProfile(profile) : undefined;
+        }}
       />
 
-      <LiveWorkersSection workers={liveWorkers} />
+      <LiveWorkersSection workers={liveWorkers} profileNames={profileNames} />
 
       {dialogs}
     </div>

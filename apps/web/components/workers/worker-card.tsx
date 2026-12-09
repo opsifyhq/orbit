@@ -10,6 +10,8 @@ import {
   PowerOff,
   Rocket,
   RotateCw,
+  ScrollText,
+  Square,
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -28,17 +30,35 @@ import { ResourceAccess } from "@/components/ui/resource-access";
 import { Status, type StatusMeta } from "@/components/ui/status";
 import { copyText } from "@/lib/browser";
 import { brandName } from "@/lib/presentation";
-import type { WorkerProfile } from "@/lib/types";
+import type { WorkerLaunch, WorkerProfile } from "@/lib/types";
 import { relativeTime } from "@/lib/utils";
+import { pinnedTagState } from "@/lib/worker-launches";
 
 import type { SectionId } from "./editor-sections";
-import { targetLabel } from "./shared";
+import { ImageRef, launchStatusMeta, targetLabel } from "./shared";
 
 /** Whether the profile is running, idle or switched off. Always a glyph plus a word. */
-function runState(runningCount: number, enabled: boolean): StatusMeta {
+function runState(runningCount: number, connectedCount: number, enabled: boolean): StatusMeta {
   if (runningCount) return { label: `${runningCount} running`, tone: "success", shape: "orbiting" };
+  // A worker started by hand has no launch, but it is this profile at work all the same.
+  if (connectedCount) return { label: `${connectedCount} connected`, tone: "success", shape: "solid" };
   if (!enabled) return { label: "Disabled", tone: "neutral", shape: "slash" };
   return { label: "Not running", tone: "neutral", shape: "dashed" };
+}
+
+/** A worker this profile has running: a launch, the live worker behind it, or both. */
+export type ProfileActivity = {
+  key: string;
+  /** The launcher's record, absent for a worker started by hand. */
+  launch?: WorkerLaunch;
+  /** The worker's heartbeat, absent until it connects. */
+  worker?: { workerId: string; live: boolean; lastHeartbeatAt: string };
+};
+
+function activityState(item: ProfileActivity): StatusMeta {
+  if (item.worker && !item.worker.live) return { label: "Stale", tone: "warning", shape: "alert" };
+  if (item.worker) return { label: "Live", tone: "success", shape: "solid" };
+  return launchStatusMeta(item.launch?.status ?? "pending");
 }
 
 /** One worker profile in the Profiles list: state, what it runs, and the next action. */
@@ -46,6 +66,9 @@ export function WorkerCard({
   profile,
   checkbox,
   runningCount,
+  connectedCount,
+  activity,
+  lastLaunch,
   platformVersion,
   launching,
   launchDisabled,
@@ -53,6 +76,9 @@ export function WorkerCard({
   onLaunch,
   onRelaunch,
   onBootstrap,
+  onLogs,
+  onStopLaunch,
+  stoppingLaunch,
   onEdit,
   onToggle,
   onDelete,
@@ -60,6 +86,14 @@ export function WorkerCard({
   profile: WorkerProfile;
   checkbox?: React.ReactNode;
   runningCount: number;
+  /** Live workers on this profile that no launch accounts for (started by hand). */
+  connectedCount: number;
+  /** What is running from this profile right now, shown on the row itself. */
+  activity: ProfileActivity[];
+  onStopLaunch: (launch: WorkerLaunch) => void;
+  stoppingLaunch: (launch: WorkerLaunch) => boolean;
+  /** The profile's newest launch, to say how the last attempt ended. */
+  lastLaunch: WorkerLaunch | undefined;
   platformVersion: string | undefined;
   launching: boolean;
   launchDisabled: boolean;
@@ -67,66 +101,88 @@ export function WorkerCard({
   onLaunch: () => void;
   onRelaunch: () => void;
   onBootstrap: () => void;
+  onLogs: (launch: WorkerLaunch) => void;
   onEdit: (section?: SectionId) => void;
   onToggle: () => void;
   onDelete: () => void;
 }) {
   const scoped = (profile as WorkerProfile & { agentScope?: string }).agentScope === "selected";
-  const following = !profile.imageTag;
-  const updateAvailable = Boolean(platformVersion && profile.imageTag && profile.imageTag !== platformVersion);
+  const tagState = pinnedTagState(profile.imageTag, platformVersion);
   const shownTag = profile.imageTag || platformVersion || "platform tag";
+  const lastFailed = !runningCount && lastLaunch?.status === "failed" ? lastLaunch : undefined;
+  const skillCount = profile.skillSlugs.length;
 
   return (
     <li className="border-b px-4 py-3.5 last:border-b-0 sm:px-5">
       <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between md:gap-6">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            {checkbox ? <span className="relative z-10">{checkbox}</span> : null}
+            {checkbox}
             <h3 className="min-w-0 break-words text-sm font-semibold">{profile.name}</h3>
-            <Status meta={runState(runningCount, profile.enabled)} />
-            {runningCount && !profile.enabled ? <Badge variant="outline">Disabled</Badge> : null}
+            <Status meta={runState(runningCount, connectedCount, profile.enabled)} />
+            {(runningCount || connectedCount) && !profile.enabled ? <Badge variant="outline">Disabled</Badge> : null}
           </div>
+          {lastFailed ? (
+            <p className="flex flex-wrap items-center gap-x-2 text-[13px] text-destructive">
+              <span>Last launch failed {relativeTime(lastFailed.updatedAt)}.</span>
+              <button
+                type="button"
+                onClick={() => onLogs(lastFailed)}
+                className="inline-flex min-h-8 items-center rounded-md font-medium text-foreground underline decoration-border-strong underline-offset-2 hover:decoration-foreground"
+                aria-label={`Logs for the failed launch of ${profile.name}`}
+              >
+                Logs
+              </button>
+            </p>
+          ) : null}
           <p className="text-[13px] text-muted-foreground">
             {brandName(profile.harnessKind)} · {targetLabel(profile.target)} ·{" "}
             {profile.executionDriver === "docker" ? "container per execution" : "long-lived process"}
             <span className="hidden sm:inline"> · Updated {relativeTime(profile.updatedAt)}</span>
           </p>
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <p
-              className="min-w-0 max-w-full truncate font-mono text-xs text-muted-foreground"
-              title={`${profile.image}:${shownTag}`}
-            >
-              {profile.image}:{shownTag}
-            </p>
-            {updateAvailable ? (
+            <ImageRef image={profile.image} tag={shownTag} />
+            {tagState === "older" ? (
               <button
                 type="button"
                 onClick={() => onEdit("runtime")}
                 aria-label={`Update available for ${profile.name}: pinned to ${profile.imageTag}, platform is ${platformVersion}. Open runtime settings.`}
                 title={`Pinned to ${profile.imageTag}; the platform is ${platformVersion}. Edit to follow the platform.`}
-                className="rounded-md"
+                className="inline-flex min-h-8 items-center rounded-md"
               >
                 <Badge variant="warning">Update available</Badge>
               </button>
-            ) : following ? (
+            ) : tagState === "follows" ? (
               <Badge variant="secondary" title="Relaunched automatically after a platform upgrade">
                 Follows platform
               </Badge>
             ) : (
-              <Badge variant="outline">Pinned</Badge>
+              <Badge
+                variant="outline"
+                title={
+                  tagState === "current" || !platformVersion
+                    ? undefined
+                    : `The platform is on ${platformVersion}. This profile stays on ${profile.imageTag} until you change it.`
+                }
+              >
+                Pinned
+              </Badge>
             )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-            <Badge variant="secondary">{scoped ? `${profile.agentIds.length} agents` : "All agents"}</Badge>
-            <ResourceAccess ownerTeamId={profile.ownerTeamId} visibility={profile.visibility} />
             <Badge variant="secondary">
-              {profile.skillSlugs.length} {profile.skillSlugs.length === 1 ? "skill" : "skills"}
+              {scoped ? `${profile.agentIds.length} ${profile.agentIds.length === 1 ? "agent" : "agents"}` : "All agents"}
             </Badge>
-
+            <ResourceAccess inline ownerTeamId={profile.ownerTeamId} visibility={profile.visibility} />
+            {skillCount ? (
+              <Badge variant="secondary">
+                {skillCount} {skillCount === 1 ? "skill" : "skills"}
+              </Badge>
+            ) : null}
           </div>
         </div>
 
-        <div className="flex items-center gap-2 md:shrink-0">
+        <div className="flex items-center gap-2 md:shrink-0 md:order-none">
           {runningCount ? (
             <Button
               size="sm"
@@ -138,14 +194,17 @@ export function WorkerCard({
               <RotateCw /> Relaunch
             </Button>
           ) : (
+            // Outline: the page's one solid action is New profile.
             <Button
               size="sm"
+              variant="outline"
               className="max-md:flex-1"
               loading={launching}
-              disabled={launchDisabled}
+              disabled={launchDisabled || !profile.enabled}
+              title={profile.enabled ? undefined : "Enable the profile to launch it"}
               onClick={onLaunch}
             >
-              <Rocket /> Launch
+              <Rocket /> {lastFailed ? "Launch again" : "Launch"}
             </Button>
           )}
           <Button size="sm" variant="outline" className="max-md:flex-1" onClick={() => onEdit()}>
@@ -192,6 +251,51 @@ export function WorkerCard({
           </DropdownMenu>
         </div>
       </div>
+      {activity.length ? (
+        <ul className="mt-3 border-t" aria-label={`Workers running from ${profile.name}`}>
+          {activity.map((item) => {
+            const workerId = item.worker?.workerId ?? item.launch?.workerId;
+            return (
+              <li
+                key={item.key}
+                className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b py-2 last:border-b-0 last:pb-0"
+              >
+                <Status meta={activityState(item)} />
+                <p className="min-w-0 flex-1 basis-48 text-[13px] text-muted-foreground">
+                  {workerId ? (
+                    <span className="break-all font-mono text-foreground">{workerId}</span>
+                  ) : (
+                    "Waiting for the worker to connect"
+                  )}
+                  {item.worker ? ` · heartbeat ${relativeTime(item.worker.lastHeartbeatAt)}` : ""}
+                  {item.launch ? "" : " · started by hand"}
+                </p>
+                {item.launch ? (
+                  <div className="flex items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => onLogs(item.launch!)}
+                      aria-label={`Logs for ${workerId ?? `the launch of ${profile.name}`}`}
+                    >
+                      <ScrollText /> Logs
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      loading={stoppingLaunch(item.launch)}
+                      onClick={() => onStopLaunch(item.launch!)}
+                      aria-label={`Stop ${workerId ?? `the launch of ${profile.name}`}`}
+                    >
+                      <Square /> Stop
+                    </Button>
+                  </div>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
     </li>
   );
 }

@@ -1,13 +1,16 @@
 import { ChoiceCard } from "@/components/ui/choice-card";
 
-import { PickList } from "./shared";
+import { SkillPicker } from "@/components/skill-picker";
+
 import type { WorkerFormApi } from "./worker-form";
 
-type Named = { id: string; name: string };
+type Named = { id: string; name: string; description?: string | null };
 
-function FieldError({ message }: { message?: string }) {
+const AGENT_NOUN = { one: "agent", many: "agents" };
+
+function FieldError({ id, message }: { id: string; message?: string }) {
   return message ? (
-    <p className="text-[13px] text-destructive" role="alert">
+    <p id={id} className="text-[13px] text-destructive" role="alert">
       {message}
     </p>
   ) : null;
@@ -18,7 +21,13 @@ export function AgentScopeFields({ form, agents }: { form: WorkerFormApi; agents
   const { values, set } = form;
   return (
     <>
-      <div role="radiogroup" aria-label="Agent scope" className="grid gap-2 sm:grid-cols-2">
+      <div
+        role="radiogroup"
+        aria-label="Agent scope"
+        aria-invalid={form.errors.agents ? true : undefined}
+        aria-describedby={form.errors.agents ? "wp-agents-error" : undefined}
+        className="grid gap-2 sm:grid-cols-2"
+      >
         <ChoiceCard
           selected={values.agentScope === "all"}
           onSelect={() => set({ agentScope: "all" })}
@@ -33,16 +42,15 @@ export function AgentScopeFields({ form, agents }: { form: WorkerFormApi; agents
         />
       </div>
       {values.agentScope === "selected" ? (
-        <PickList
-          label="agents"
-          idPrefix="wp-agent"
-          selected={values.agentIds}
+        <SkillPicker
+          noun={AGENT_NOUN}
+          skills={agents.map((agent) => ({ slug: agent.id, name: agent.name, description: agent.description }))}
+          value={values.agentIds}
           onChange={(agentIds) => set({ agentIds })}
-          items={agents.map((agent) => ({ id: agent.id, label: agent.name }))}
           empty="There are no agents to select yet."
         />
       ) : null}
-      <FieldError message={form.errors.agents} />
+      <FieldError id="wp-agents-error" message={form.errors.agents} />
     </>
   );
 }
@@ -53,19 +61,17 @@ export function SkillFields({
   skills,
 }: {
   form: WorkerFormApi;
-  skills: Array<{ slug: string; name: string }>;
+  skills: Array<{ slug: string; name: string; description?: string | null }>;
 }) {
   return (
     <>
-      <PickList
-        label="skills"
-        idPrefix="wp-skill"
-        selected={form.values.skillSlugs}
+      <SkillPicker
+        skills={skills}
+        value={form.values.skillSlugs}
         onChange={(skillSlugs) => form.set({ skillSlugs })}
-        items={skills.map((skill) => ({ id: skill.slug, label: skill.name }))}
         empty="There are no skills to select yet."
       />
-      <FieldError message={form.errors.skills} />
+      <FieldError id="wp-skills-error" message={form.errors.skills} />
     </>
   );
 }

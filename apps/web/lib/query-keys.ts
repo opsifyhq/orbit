@@ -26,6 +26,7 @@ export const queryKeys = {
   skills: ["skills"] as const,
   skill: (id: string) => ["skills", id] as const,
   workerProfiles: ["worker-profiles"] as const,
+  workerAuthSecrets: ["worker-profiles", "auth-secrets"] as const,
   workerLaunches: ["worker-launches"] as const,
   agentTeams: ["agent-teams"] as const,
   agentTeam: (id: string) => ["agent-teams", id] as const,

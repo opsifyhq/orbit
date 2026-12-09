@@ -172,7 +172,8 @@ third-party connectors; the built-in connectors are not trait objects.
 - Rust 1.100.0 (pinned in `rust-toolchain.toml`; CI and Docker use the same version; MSRV is 1.94). Bump all three together
 - Node >= 20 and pnpm 12 (pinned by `packageManager`; `corepack enable`)
 - Docker + Compose v2
-- Helm 3 and (for cluster validation) kubectl + kind/k3d
+- Helm 3 and (for cluster validation) kubectl + kind/k3d, or OrbStack's Kubernetes on macOS
+  (`make k8s-up`, see `docs/development/orbstack.md`)
 
 ## Communication style (default)
 

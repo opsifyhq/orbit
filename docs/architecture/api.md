@@ -177,7 +177,8 @@ query string (path `path` or `query`) is a 422.
 | `POST /api/v1/worker-profiles/{id}/bootstrap` | generated Docker, Compose or Kubernetes manifests; issues one additional worker token for the profile and leaves existing tokens alone |
 | `GET /api/v1/worker-profiles/{id}/env-mappings` | environment mappings attached to a profile |
 | `GET /api/v1/worker-launches`, `GET/DELETE /api/v1/worker-launches/{id}` | launcher-managed workers (`archived`) |
-| `POST /api/v1/worker-launches/{id}/{stop,archive}`, `GET …/logs` | stop / archive a launch, read its logs |
+| `POST /api/v1/worker-launches/{id}/{stop,archive,unarchive}`, `GET …/logs` | stop, archive or restore a launch, read its logs |
+| `GET /api/v1/worker-profiles/auth-secrets` | allowed harness auth Secret names (`patterns`) and the ones already bound (`inUse`) |
 | `GET/POST /api/v1/worker-tokens`, `DELETE /api/v1/worker-tokens/{id}` | list / issue / revoke scoped worker tokens |
 | **Admin** | |
 | `GET/POST /api/v1/roles`, `PATCH/DELETE /api/v1/roles/{id}` | custom roles (licensed) |

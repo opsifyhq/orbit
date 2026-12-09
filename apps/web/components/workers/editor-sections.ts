@@ -5,7 +5,6 @@ import type { WorkerFormValues } from "./worker-form";
 
 export type SectionId =
   | "runtime"
-  | "model"
   | "scope"
   | "permissions"
   | "environment"
@@ -14,7 +13,6 @@ export type SectionId =
 
 export const SECTION_ORDER: SectionId[] = [
   "runtime",
-  "model",
   "scope",
   "permissions",
   "environment",
@@ -24,7 +22,6 @@ export const SECTION_ORDER: SectionId[] = [
 
 export const SECTION_TITLES: Record<SectionId, string> = {
   runtime: "Runtime",
-  model: "Harness auth",
   scope: "Agents and skills",
   permissions: "Permissions",
   environment: "Environment",
@@ -33,10 +30,9 @@ export const SECTION_TITLES: Record<SectionId, string> = {
 };
 
 export const SECTION_DESCRIPTIONS: Record<SectionId, string> = {
-  runtime: "What the worker is, where it runs and which image it starts from.",
-  model: "The secret the harness signs in with. Provider and model are chosen on each agent or team.",
+  runtime: "What the worker is, where it runs, which image it starts from and how its harness signs in.",
   scope: "Which agents this worker may claim, and the skills it prepares at startup.",
-  permissions: "Which tools the worker may use. Everything is off until you allow it.",
+  permissions: "Which tools the worker may use. The switches here are off until you turn them on.",
   environment: "Credentials the worker fetches at startup and injects into its process and every script it spawns.",
   resources: "Requests and limits for the worker container.",
   sharing: "Who can see and use this profile. Saved together with the profile.",
@@ -76,12 +72,12 @@ export function sectionSummaries(
             values.harness ? brandName(values.harness) : "Harness not set",
             targetLabel(values.target),
             values.tag ? `tag ${values.tag}` : "follows platform",
-          ].join(" · ")
+            values.authSecret ? `auth ${values.authSecret}` : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")
         : "Name not set",
       missing: !values.name.trim() || !values.harness,
-    },
-    model: {
-      value: values.authSecret || "No harness auth secret",
     },
     scope: {
       value: [

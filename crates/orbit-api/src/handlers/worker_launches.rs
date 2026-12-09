@@ -223,3 +223,20 @@ pub async fn archive_launch(
             .await?,
     ))
 }
+
+/// Put an archived launch back into the launch history.
+#[utoipa::path(post, path = "/api/v1/worker-launches/{launch_id}/unarchive", tag = "workers", responses((status = 200, body = WorkerLaunch)))]
+pub async fn unarchive_launch(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(launch_id): Path<Uuid>,
+) -> Result<Json<WorkerLaunch>, ApiError> {
+    auth.require(Permission::SettingsWrite)?;
+    load_managed_launch(&state, &auth, launch_id).await?;
+    Ok(Json(
+        state
+            .store
+            .unarchive_worker_launch(auth.org_id, launch_id)
+            .await?,
+    ))
+}

@@ -22,7 +22,14 @@ import { errorMessage } from "@orbit/api-client";
 import { targetLabel } from "./shared";
 
 /** Workers that have reported a heartbeat. */
-export function LiveWorkersSection({ workers }: { workers: ReturnType<typeof useWorkers> }) {
+export function LiveWorkersSection({
+  workers,
+  profileNames,
+}: {
+  workers: ReturnType<typeof useWorkers>;
+  /** Profile names by id, so a worker says which profile it runs. */
+  profileNames: Map<string, string>;
+}) {
   const workerList = workers.data ?? [];
   const meta = useMeta();
   const me = useMe();
@@ -71,14 +78,22 @@ export function LiveWorkersSection({ workers }: { workers: ReturnType<typeof use
           </div>
         </Card>
       ) : workers.isError ? (
-        <Callout tone="danger" title="Workers could not be loaded">
+        <Callout
+          tone="danger"
+          title="Workers could not be loaded"
+          action={
+            <Button size="sm" variant="outline" onClick={() => void workers.refetch()}>
+              Try again
+            </Button>
+          }
+        >
           {errorMessage(workers.error)}
         </Callout>
       ) : !workerList.length ? (
         <EmptyState
           icon={<Server />}
           title="No workers are connected"
-          description="Launch a profile above, or bootstrap one yourself. A worker appears here after its first heartbeat."
+          description="Launch a profile above, or choose Bootstrap by hand in its menu to start one yourself. A worker appears here after its first heartbeat."
         />
       ) : (
         <Card className="overflow-hidden">
@@ -101,11 +116,14 @@ export function LiveWorkersSection({ workers }: { workers: ReturnType<typeof use
                   <p className="truncate font-mono text-[13px]" title={worker.workerId}>
                     {worker.workerId}
                   </p>
-                  <p className="mt-0.5 truncate text-[13px] text-muted-foreground">
+                  <p className="mt-0.5 break-words text-[13px] text-muted-foreground md:truncate">
+                    {worker.profileId && profileNames.get(worker.profileId)
+                      ? `${profileNames.get(worker.profileId)} · `
+                      : ""}
                     {targetLabel(worker.target)} target
                     {worker.hostname ? ` on ${worker.hostname}` : ""}
                     {worker.version ? ` · v${worker.version}` : " · version unknown"}
-                    {worker.tokenName ? ` · ${worker.tokenName}` : ""}
+                    {worker.tokenName ? ` · token ${worker.tokenName}` : ""}
                   </p>
                   <div className="mt-1 flex flex-wrap gap-1.5">
                     {(() => {
@@ -127,8 +145,8 @@ export function LiveWorkersSection({ workers }: { workers: ReturnType<typeof use
                     ) : null}
                   </div>
                   {worker.connectors.length ? (
-                    <p className="mt-1 truncate text-xs text-muted-foreground" title={worker.connectors.join(", ")}>
-                      Connectors: {worker.connectors.join(", ")}
+                    <p className="mt-1 break-words text-xs text-muted-foreground md:truncate" title={worker.connectors.map(brandName).join(", ")}>
+                      Connectors: {worker.connectors.map(brandName).join(", ")}
                     </p>
                   ) : null}
                   {worker.tools.length ? (
@@ -146,6 +164,7 @@ export function LiveWorkersSection({ workers }: { workers: ReturnType<typeof use
                   }
                 />
                 <div className="col-span-2 flex flex-wrap gap-1.5 md:col-span-1">
+                  <span className="sr-only">Harnesses: </span>
                   {worker.harnesses.map((item) => (
                     <Badge key={item} variant="secondary">
                       {brandName(item)}
@@ -154,7 +173,7 @@ export function LiveWorkersSection({ workers }: { workers: ReturnType<typeof use
                 </div>
                 <div className="col-span-2 flex items-center justify-end gap-2 md:col-span-1">
                   <p className="tabular text-xs text-muted-foreground md:text-[13px]">
-                    <span className="md:hidden">Last heartbeat </span>
+                    <span className="md:sr-only">Last heartbeat </span>
                     {relativeTime(worker.lastHeartbeatAt)}
                   </p>
                   {canRevoke && worker.tokenId && worker.tokenName && !worker.tokenRevokedAt ? (

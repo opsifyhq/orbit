@@ -95,8 +95,27 @@ export function NativeToolFields({ form }: { form: WorkerFormApi }) {
   // Custom rows keep their index in `rules`, so their errors line up.
   const custom = rules.map((rule, index) => ({ rule, index })).filter(({ rule }) => rule.custom);
 
+  const anyKnownSet = rules.some((rule) => !rule.custom);
+
   return (
     <div className="space-y-3">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <p className="max-w-[68ch] text-[13px] text-muted-foreground">
+          Default leaves a tool to OpenCode&apos;s own setting. The stricter of a rule here and the agent&apos;s
+          autonomy level wins, so these rules can only tighten it. Web fetch and search follow the switches
+          above. Connector tools keep ORBIT&apos;s grants and approvals.
+        </p>
+        {anyKnownSet ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => set({ toolRules: rules.filter((rule) => rule.custom) })}
+          >
+            Reset all to Default
+          </Button>
+        ) : null}
+      </div>
       <ul className="divide-y rounded-lg border">
         {KNOWN_OPENCODE_TOOLS.map(({ tool, description }) => (
           <li key={tool} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2.5">
@@ -123,8 +142,10 @@ export function NativeToolFields({ form }: { form: WorkerFormApi }) {
               <li key={index} className="space-y-1.5 rounded-lg border bg-card p-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <Input
+                    id={`wp-tool-${index}`}
                     aria-label="Tool name"
                     aria-invalid={error ? true : undefined}
+                    aria-describedby={error ? `wp-tool-${index}-error` : undefined}
                     className="min-w-0 flex-1 basis-40 font-mono text-base md:text-[13px]"
                     value={rule.tool}
                     placeholder="tool name"
@@ -150,7 +171,7 @@ export function NativeToolFields({ form }: { form: WorkerFormApi }) {
                   </Button>
                 </div>
                 {error ? (
-                  <p className="text-[13px] text-destructive" role="alert">
+                  <p id={`wp-tool-${index}-error`} className="text-[13px] text-destructive" role="alert">
                     {error}
                   </p>
                 ) : null}
@@ -160,21 +181,19 @@ export function NativeToolFields({ form }: { form: WorkerFormApi }) {
         </ul>
       ) : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[13px] text-muted-foreground">
-          Enforced by OpenCode. The stricter of this and the agent&apos;s autonomy level wins, so these rules
-          can only tighten it. Web fetch and search follow the switches above. Connector tools keep
-          ORBIT&apos;s grants and approvals.
-        </p>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={() => set({ toolRules: [...rules, { tool: "", decision: "ask", custom: true }] })}
-        >
-          <Plus /> Another tool
-        </Button>
-      </div>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        onClick={() => {
+          const index = rules.length;
+          set({ toolRules: [...rules, { tool: "", decision: "ask", custom: true }] });
+          // The new row's name is the next thing to type.
+          window.requestAnimationFrame(() => document.getElementById(`wp-tool-${index}`)?.focus());
+        }}
+      >
+        <Plus /> Another tool
+      </Button>
     </div>
   );
 }

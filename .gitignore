@@ -32,3 +32,6 @@ dist/
 deploy/helm/**/charts/*.tgz
 .orbit-auth-export.json
 auth-export.json
+
+# Local OrbStack test environment: worker tokens and harness credentials (secrets)
+.orbit-local/

@@ -51,7 +51,15 @@ export function BootstrapDialog({
 
   return (
     <Dialog open={Boolean(profile)} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="max-w-3xl">
+      <DialogContent
+        className="max-w-3xl"
+        // Enter on open must not issue a token: focus starts on the dialog, not the button.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          (event.currentTarget as HTMLElement | null)?.focus();
+        }}
+        tabIndex={-1}
+      >
         <DialogHeader>
           <DialogTitle>Bootstrap {profile?.name}</DialogTitle>
           <DialogDescription>
@@ -62,8 +70,9 @@ export function BootstrapDialog({
         {bootstrap.isIdle ? (
           <div className="space-y-3">
             <p className="text-[13px] text-muted-foreground">
-              Generating the output issues a new worker token for this profile. Workers that
-              are already running keep their tokens.
+              Generating the output issues a new worker token for this profile and shows it
+              once: closing this dialog discards it. Workers that are already running keep
+              their tokens.
             </p>
             <Button onClick={() => bootstrap.mutate()}>
               <KeyRound /> Generate bootstrap output
@@ -72,7 +81,11 @@ export function BootstrapDialog({
         ) : bootstrap.isPending ? (
           <Skeleton className="h-64" />
         ) : bootstrap.data ? (
-          <Tabs defaultValue="docker">
+          <Tabs defaultValue={profile?.target === "kubernetes" ? "kubernetes" : "docker"}>
+            <Callout tone="warning" title="This output contains a worker token" className="mb-4">
+              Treat it like a password. Copy it now; it is not shown again. Revoke a token under
+              Live workers once its worker has connected.
+            </Callout>
             <TabsList>
               {MODES.map((mode) => (
                 <TabsTrigger key={mode.value} value={mode.value}>

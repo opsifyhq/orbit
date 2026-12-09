@@ -73,7 +73,8 @@ export function Segmented<T extends string>({
             className={cn(
               // The track scrolls, so it clips: draw the focus ring inside the segment.
               "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] font-medium transition-colors focus-visible:-outline-offset-2",
-              size === "sm" ? "h-7 px-2.5 text-[13px]" : "h-8 px-3 text-[13px]",
+              // Both sizes keep the 32px touch target; "sm" only tightens the padding.
+              size === "sm" ? "h-8 px-2.5 text-[13px]" : "h-8 px-3 text-[13px]",
               active
                 ? "bg-card text-foreground ring-1 ring-border-strong/70"
                 : "text-muted-foreground hover:text-foreground",

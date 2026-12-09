@@ -29,6 +29,7 @@ export function Field({
   error,
   optional,
   htmlFor,
+  messageId: givenMessageId,
   className,
   children,
 }: {
@@ -37,21 +38,26 @@ export function Field({
   error?: React.ReactNode;
   optional?: boolean;
   htmlFor?: string;
+  /**
+   * The id of the hint or error text. Pass it when the control sits inside a wrapper, and
+   * set the same id as the control's `aria-describedby`, so the message is still announced.
+   */
+  messageId?: string;
   className?: string;
   children: React.ReactNode;
 }) {
   const generatedId = React.useId();
-  const messageId = `${generatedId}-message`;
-  const hasMessage = Boolean(error || hint);
+  const messageId = givenMessageId ?? `${generatedId}-message`;
+  const hintId = `${messageId}-hint`;
+  // The hint often says what the rule is, so it stays under the error that broke it.
+  const describedIds = [error || hint ? messageId : null, error && hint ? hintId : null].filter(Boolean);
 
   let control = children;
   let controlId = htmlFor;
   if (React.Children.count(children) === 1 && isControl(children)) {
     const props = children.props;
     controlId = (props.id as string | undefined) ?? htmlFor ?? generatedId;
-    const describedBy = [props["aria-describedby"], hasMessage ? messageId : null]
-      .filter(Boolean)
-      .join(" ");
+    const describedBy = [props["aria-describedby"], ...describedIds].filter(Boolean).join(" ");
     control = React.cloneElement(children, {
       id: controlId,
       "aria-describedby": describedBy || undefined,
@@ -67,9 +73,16 @@ export function Field({
       </Label>
       {control}
       {error ? (
-        <p id={messageId} className="text-[13px] text-destructive first-letter:uppercase" role="alert">
-          {error}
-        </p>
+        <>
+          <p id={messageId} className="text-[13px] text-destructive first-letter:uppercase" role="alert">
+            {error}
+          </p>
+          {hint ? (
+            <p id={hintId} className="text-[13px] text-muted-foreground">
+              {hint}
+            </p>
+          ) : null}
+        </>
       ) : hint ? (
         <p id={messageId} className="text-[13px] text-muted-foreground">
           {hint}
