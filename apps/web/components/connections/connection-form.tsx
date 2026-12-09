@@ -42,6 +42,7 @@ import {
   type ConnectionInput,
 } from "@/lib/connections";
 import { effectLabel, effectTone, humanizeIdentifier } from "@/lib/presentation";
+import { tallyEffects, tallySummary } from "@/lib/connection-list";
 import type { ConnectionView } from "@/lib/types";
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
 import { kubernetesAuthMode as authModeOf, kubernetesCredentialIssue } from "@/lib/kubernetes-credential";
@@ -112,6 +113,8 @@ type Connector = {
   capabilities: unknown;
   configSchema: unknown;
   auth: unknown;
+  /** False when agents cannot call this service as tools yet. */
+  agentTools?: boolean;
 };
 
 interface Issue {
@@ -451,8 +454,7 @@ export function ConnectionForm({
             <div role="radiogroup" aria-label="Service" className="grid gap-2 sm:grid-cols-2">
               {connectors.map((item) => {
                 const caps = (item.capabilities ?? []) as Capability[];
-                const counts = { safe: 0, write: 0, external: 0 };
-                for (const cap of caps) counts[effectTone(cap.effect)] += 1;
+                const summary = tallySummary(tallyEffects(caps.map((cap) => cap.effect)));
                 return (
                   <ChoiceCard
                     key={item.slug}
@@ -464,15 +466,12 @@ export function ConnectionForm({
                     description={
                       <>
                         <span className="line-clamp-2">{item.description}</span>
-                        <span className="mt-1 block text-xs">
-                          {[
-                            counts.safe ? `${counts.safe} read` : null,
-                            counts.write ? `${counts.write} change` : null,
-                            counts.external ? `${counts.external} act outside` : null,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ") || "No capabilities"}
-                        </span>
+                        <span className="mt-1 block text-xs">{summary || "No capabilities"}</span>
+                        {item.agentTools !== false ? null : (
+                          <span className="mt-1 block text-xs">
+                            No agent tools yet: an environment mapping can pass its credential to a run.
+                          </span>
+                        )}
                       </>
                     }
                   />

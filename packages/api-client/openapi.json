@@ -3099,6 +3099,50 @@
         }
       }
     },
+    "/api/v1/connections/usage": {
+      "get": {
+        "tags": [
+          "connectors"
+        ],
+        "summary": "What uses each connection: agents, agent teams, environment mappings and worker\nprofiles, matched as the delete check matches them. Lists only connections the caller\ncan view, names only users the caller can view (and has the read permission for), and\ncounts the rest in `hidden`.",
+        "operationId": "connection_usage",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ConnectionUsage"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/connections/{connection_id}": {
       "delete": {
         "tags": [
@@ -11024,6 +11068,53 @@
           }
         }
       },
+      "ConnectionUsage": {
+        "type": "object",
+        "description": "What uses one connection. Only connections the caller can view are listed, and only\nusers the caller can view are named; `hidden` counts the rest, which still block a delete.",
+        "required": [
+          "connectionId",
+          "usedBy",
+          "hidden"
+        ],
+        "properties": {
+          "connectionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "hidden": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "usedBy": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConnectionUser"
+            }
+          }
+        }
+      },
+      "ConnectionUser": {
+        "type": "object",
+        "description": "One record that uses a connection.",
+        "required": [
+          "kind",
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`agent`, `agent_team`, `environment` or `worker_profile`."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "ConnectionView": {
         "type": "object",
         "required": [
@@ -11057,6 +11148,13 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "lastCheckMessage": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last test failed, when it did. Cleared by a passing test."
           },
           "lastCheckedAt": {
             "type": [
@@ -11132,9 +11230,14 @@
           "capabilities",
           "configSchema",
           "webhooks",
-          "builtin"
+          "builtin",
+          "agentTools"
         ],
         "properties": {
+          "agentTools": {
+            "type": "boolean",
+            "description": "Agents can call this connector's capabilities as tools through the worker's tool\nbroker. When false a connection can still be created, tested and passed to a worker\nthrough an environment mapping, but no agent tool uses it."
+          },
           "auth": {},
           "builtin": {
             "type": "boolean"
@@ -14280,6 +14383,13 @@
                   "type": "string",
                   "format": "uuid"
                 },
+                "lastCheckMessage": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why the last test failed, when it did. Cleared by a passing test."
+                },
                 "lastCheckedAt": {
                   "type": [
                     "string",
@@ -14353,9 +14463,14 @@
                 "capabilities",
                 "configSchema",
                 "webhooks",
-                "builtin"
+                "builtin",
+                "agentTools"
               ],
               "properties": {
+                "agentTools": {
+                  "type": "boolean",
+                  "description": "Agents can call this connector's capabilities as tools through the worker's tool\nbroker. When false a connection can still be created, tested and passed to a worker\nthrough an environment mapping, but no agent tool uses it."
+                },
                 "auth": {},
                 "builtin": {
                   "type": "boolean"

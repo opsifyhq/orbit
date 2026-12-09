@@ -25,9 +25,11 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Status } from "@/components/ui/status";
 import { api } from "@/lib/api";
-import { EFFECT_GROUPS, connectionStatus, useConnection, type Capability } from "@/lib/connections";
+import { connectionStatus, useConnection, type Capability } from "@/lib/connections";
+import { EFFECT_NAME, EFFECT_ORDER, effectGroup } from "@/lib/connection-list";
+import { connectionUsageSummary, kindWord, useConnectionUsage } from "@/lib/connection-usage";
 import { request } from "@/lib/http";
-import { capabilityLabel, effectLabel, effectTone, humanizeIdentifier } from "@/lib/presentation";
+import { capabilityLabel, effectLabel, humanizeIdentifier } from "@/lib/presentation";
 import { queryKeys, unwrap, useConnectors } from "@/lib/queries";
 import { formatDateTime, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
@@ -157,8 +159,24 @@ export default function ConnectionPage() {
         }
       />
 
+      {data.status === "expired" || data.status === "revoked" ? (
+        <Callout
+          tone="danger"
+          title={data.status === "revoked" ? "The credential was revoked" : "The credential expired"}
+          action={
+            <Button asChild size="sm" variant="outline">
+              <Link href={`/connections/${data.id}/edit#account`}>Replace credential</Link>
+            </Button>
+          }
+        >
+          Agents cannot use this connection until its credential is replaced.
+        </Callout>
+      ) : null}
       {data.status === "error" ? (
         <Callout tone="warning" title="The last check failed">
+          {data.lastCheckMessage ? (
+            <span className="mb-1 block font-mono text-xs text-foreground">{data.lastCheckMessage}</span>
+          ) : null}
           Agents can still use this connection: the check runs from the ORBIT API, which may not
           reach what your workers reach. If the URL or credential is wrong, fix it in Edit and run{" "}
           <span className="font-medium">Test</span> again.
@@ -188,13 +206,19 @@ export default function ConnectionPage() {
           </CardHeader>
           <CardContent className="space-y-5">
             {data.scopes.length ? (
-              EFFECT_GROUPS.map((group) => {
-                const scopes = data.scopes.filter((scope) => effectTone(byId.get(scope)?.effect) === group.tone);
+              // Riskiest first; a capability the catalogue does not describe is never shown as read only.
+              EFFECT_ORDER.map((group) => {
+                const scopes = connectors.isSuccess
+                  ? data.scopes.filter((scope) => effectGroup(byId.get(scope)?.effect) === group)
+                  : group === "unknown"
+                    ? data.scopes
+                    : [];
                 if (!scopes.length) return null;
                 return (
-                  <div key={group.tone} className="space-y-2">
-                    <p className="text-[13px] font-medium">
-                      {group.title} <span className="tabular font-normal text-muted-foreground">{scopes.length}</span>
+                  <div key={group} className="space-y-2">
+                    <p className="text-[13px] font-medium first-letter:uppercase">
+                      {connectors.isSuccess ? EFFECT_NAME[group] : "Allowed"}{" "}
+                      <span className="tabular font-normal text-muted-foreground">{scopes.length}</span>
                     </p>
                     <ul className="flex flex-wrap gap-1.5">
                       {scopes.map((scope) => {
@@ -202,7 +226,7 @@ export default function ConnectionPage() {
                         return (
                           <li key={scope}>
                             <Badge
-                              variant={group.tone === "safe" ? "secondary" : "warning"}
+                              variant={group === "read" ? "secondary" : group === "unknown" ? "outline" : "warning"}
                               title={`${scope}${cap ? ` · ${effectLabel(cap.effect)}` : ""}`}
                             >
                               {cap?.name ?? capabilityLabel(scope)}
@@ -232,6 +256,7 @@ export default function ConnectionPage() {
         </Card>
 
         <div className="space-y-6">
+          <UsedByCard connectionId={data.id} />
           <Card>
             <CardHeader>
               <CardTitle>Details</CardTitle>
@@ -252,5 +277,55 @@ export default function ConnectionPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+/** What would stop this connection being removed: the same list the delete check uses. */
+function UsedByCard({ connectionId }: { connectionId: string }) {
+  const usage = useConnectionUsage();
+  const used = usage.usersOf(connectionId);
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Used by</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-2 text-[13px]">
+        {!usage.isKnown ? (
+          usage.isError ? (
+            <p className="text-muted-foreground">
+              Usage could not be loaded.{" "}
+              <button type="button" onClick={usage.refetch} className="font-medium text-primary underline-offset-4 hover:underline">
+                Try again
+              </button>
+            </p>
+          ) : (
+            <Skeleton className="h-10" />
+          )
+        ) : used.users.length || used.hidden ? (
+          <>
+            <ul className="space-y-1.5">
+              {used.users.map((user) => (
+                <li key={`${user.kind}-${user.id}`} className="flex min-w-0 items-baseline justify-between gap-3">
+                  <Link href={user.href} className="truncate font-medium underline-offset-4 hover:underline">
+                    {user.name}
+                  </Link>
+                  <span className="shrink-0 text-xs text-muted-foreground first-letter:uppercase">{kindWord(user.kind)}</span>
+                </li>
+              ))}
+            </ul>
+            {used.hidden ? (
+              <p className="text-xs text-muted-foreground">
+                {used.hidden} more you cannot see. Ask an admin before removing this connection.
+              </p>
+            ) : null}
+            <p className="text-xs text-muted-foreground">
+              {connectionUsageSummary(used)}. Remove it there before removing the connection.
+            </p>
+          </>
+        ) : (
+          <p className="text-muted-foreground">Not used by any agent, agent team, environment mapping or worker profile.</p>
+        )}
+      </CardContent>
+    </Card>
   );
 }

@@ -644,6 +644,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/connections/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What uses each connection: agents, agent teams, environment mappings and worker
+         *     profiles, matched as the delete check matches them. Lists only connections the caller
+         *     can view, names only users the caller can view (and has the read permission for), and
+         *     counts the rest in `hidden`.
+         */
+        get: operations["connection_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/connections/{connection_id}": {
         parameters: {
             query?: never;
@@ -2617,6 +2639,24 @@ export interface components {
              */
             supported: boolean;
         };
+        /**
+         * @description What uses one connection. Only connections the caller can view are listed, and only
+         *     users the caller can view are named; `hidden` counts the rest, which still block a delete.
+         */
+        ConnectionUsage: {
+            /** Format: uuid */
+            connectionId: string;
+            hidden: number;
+            usedBy: components["schemas"]["ConnectionUser"][];
+        };
+        /** @description One record that uses a connection. */
+        ConnectionUser: {
+            /** Format: uuid */
+            id: string;
+            /** @description `agent`, `agent_team`, `environment` or `worker_profile`. */
+            kind: string;
+            name: string;
+        };
         ConnectionView: {
             config: unknown;
             connectorName: string;
@@ -2626,6 +2666,8 @@ export interface components {
             hasCredential: boolean;
             /** Format: uuid */
             id: string;
+            /** @description Why the last test failed, when it did. Cleared by a passing test. */
+            lastCheckMessage?: string | null;
             /** Format: date-time */
             lastCheckedAt?: string | null;
             name: string;
@@ -2658,6 +2700,12 @@ export interface components {
             connector: string;
         };
         ConnectorView: {
+            /**
+             * @description Agents can call this connector's capabilities as tools through the worker's tool
+             *     broker. When false a connection can still be created, tested and passed to a worker
+             *     through an environment mapping, but no agent tool uses it.
+             */
+            agentTools: boolean;
             auth: unknown;
             builtin: boolean;
             capabilities: unknown;
@@ -3720,6 +3768,8 @@ export interface components {
                 hasCredential: boolean;
                 /** Format: uuid */
                 id: string;
+                /** @description Why the last test failed, when it did. Cleared by a passing test. */
+                lastCheckMessage?: string | null;
                 /** Format: date-time */
                 lastCheckedAt?: string | null;
                 name: string;
@@ -3746,6 +3796,12 @@ export interface components {
         Page_ConnectorView: {
             /** @description Items on this page, in the endpoint's documented order. */
             items: {
+                /**
+                 * @description Agents can call this connector's capabilities as tools through the worker's tool
+                 *     broker. When false a connection can still be created, tested and passed to a worker
+                 *     through an environment mapping, but no agent tool uses it.
+                 */
+                agentTools: boolean;
                 auth: unknown;
                 builtin: boolean;
                 capabilities: unknown;
@@ -6913,6 +6969,32 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConnectionView"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    connection_usage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionUsage"][];
                 };
             };
             400: components["responses"]["ErrorResponse"];

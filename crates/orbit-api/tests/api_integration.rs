@@ -17509,3 +17509,208 @@ async fn provider_test_result_is_remembered_and_usage_is_listed() {
     assert_eq!(after["lastTest"]["ok"], false);
     assert_eq!(after["lastTest"]["error"], body["error"]);
 }
+
+#[tokio::test]
+async fn connection_usage_matches_the_delete_check() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, connection) = send(
+        &app.router,
+        post(
+            "/api/v1/connections",
+            json!({ "connectorSlug": "mock", "name": "Shared mock", "credential": "mock-secret" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{connection}");
+    let connection_id = connection["id"].as_str().unwrap().to_string();
+    let (_, unused) = send(
+        &app.router,
+        post(
+            "/api/v1/connections",
+            json!({ "connectorSlug": "mock", "name": "Unused mock" }),
+        ),
+    )
+    .await;
+
+    let alice = app
+        .store
+        .ensure_user(
+            app.org_id,
+            "alice-usage@test.local",
+            "Alice",
+            UserRole::Operator,
+        )
+        .await
+        .unwrap();
+    let bob = app
+        .store
+        .ensure_user(
+            app.org_id,
+            "bob-usage@test.local",
+            "Bob",
+            UserRole::Operator,
+        )
+        .await
+        .unwrap();
+    // One agent anyone can see and one only Bob can see, both bound to the connection.
+    let shared_agent = create_demo_agent(&app.store, app.org_id, alice.id).await;
+    let private_agent = create_demo_agent(&app.store, app.org_id, bob.id).await;
+    make_private(&app.store, app.org_id, "agents", private_agent, bob.id).await;
+    sqlx::query("UPDATE agents SET name = 'Bob private agent' WHERE id = $1")
+        .bind(private_agent)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    for agent in [shared_agent, private_agent] {
+        sqlx::query(
+            "UPDATE agent_versions v SET spec = jsonb_set(v.spec, '{connectors}', $2::jsonb)
+             FROM agents a WHERE a.id = v.agent_id AND v.version = a.current_version AND a.id = $1",
+        )
+        .bind(agent)
+        .bind(json!([{ "connector": "mock", "connectionId": connection_id, "capabilities": [] }]))
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    }
+    let (status, mapping) = send(
+        &app.router,
+        post(
+            "/api/v1/env-mappings",
+            json!({
+                "name": "usage-mapping",
+                "mappings": [{ "envVar": "MOCK_TOKEN", "connectionId": connection_id }]
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{mapping}");
+
+    // The owner sees every user by name; an unused connection is left out.
+    let (status, usage) = send(&app.router, get("/api/v1/connections/usage")).await;
+    assert_eq!(status, StatusCode::OK, "{usage}");
+    let rows = usage.as_array().unwrap();
+    assert!(rows.iter().all(|row| row["connectionId"] != unused["id"]));
+    let row = rows
+        .iter()
+        .find(|row| row["connectionId"] == connection_id.as_str())
+        .unwrap();
+    let mut kinds: Vec<&str> = row["usedBy"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|user| user["kind"].as_str().unwrap())
+        .collect();
+    kinds.sort();
+    assert_eq!(kinds, vec!["agent", "agent", "environment"]);
+    assert_eq!(row["hidden"], 0);
+
+    // The delete check refuses on the same three.
+    let response = app
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/connections/{connection_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let refused: Value = serde_json::from_slice(&bytes).unwrap();
+    let mut refused_on: Vec<&str> = refused["error"]["details"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|detail| detail["message"].as_str().unwrap())
+        .collect();
+    refused_on.sort();
+    let mut named: Vec<String> = row["usedBy"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|user| {
+            let kind = match user["kind"].as_str().unwrap() {
+                "environment" => "environment mapping",
+                other => other,
+            };
+            format!("{kind} {}", user["name"].as_str().unwrap())
+        })
+        .collect();
+    named.sort();
+    assert_eq!(refused_on, named, "{refused}");
+
+    // Alice cannot see Bob's private agent: it is counted, not named.
+    let owner_team: Uuid = connection["ownerTeamId"].as_str().unwrap().parse().unwrap();
+    app.store
+        .upsert_team_member(owner_team, alice.id, "member")
+        .await
+        .unwrap();
+    let alice_token = token_for(&app.store, app.org_id, alice.id, "alice-usage").await;
+    let (status, usage) = send(
+        &app.router,
+        auth_get("/api/v1/connections/usage", &alice_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{usage}");
+    let row = usage
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["connectionId"] == connection_id.as_str())
+        .unwrap_or_else(|| panic!("{usage}"));
+    assert_eq!(row["hidden"], 1, "{row}");
+    assert!(!row.to_string().contains(&private_agent.to_string()));
+
+    // A failed test keeps its reason; a passing one clears it.
+    let connection_uuid: Uuid = connection_id.parse().unwrap();
+    app.store
+        .set_connection_check(app.org_id, connection_uuid, false, "401 Unauthorized")
+        .await
+        .unwrap();
+    let find = |list: &Value| {
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == connection_id.as_str())
+            .unwrap()
+            .clone()
+    };
+    let (_, list) = send(&app.router, get("/api/v1/connections")).await;
+    let row = find(&list);
+    assert_eq!(row["status"], "error", "{row}");
+    assert_eq!(row["lastCheckMessage"], "401 Unauthorized", "{row}");
+    let (_, result) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/connections/{connection_id}/test"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(result["ok"], true, "{result}");
+    let (_, list) = send(&app.router, get("/api/v1/connections")).await;
+    let row = find(&list);
+    assert_eq!(row["status"], "active", "{row}");
+    assert!(row.get("lastCheckMessage").is_none(), "{row}");
+
+    // Agents can call tools only for connectors the broker serves.
+    let (_, connectors) = send(&app.router, get("/api/v1/connectors?limit=100")).await;
+    let tools = |slug: &str| {
+        connectors["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["slug"] == slug)
+            .map(|item| item["agentTools"].clone())
+            .unwrap()
+    };
+    assert_eq!(tools("github"), true);
+    assert_eq!(tools("telegram"), false);
+    assert_eq!(tools("webhook"), false);
+}
