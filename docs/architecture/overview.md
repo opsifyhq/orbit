@@ -26,7 +26,7 @@ contract.
 │    orbit-worker      ── claims executions, runs a harness adapter,    │
 │                         brokers connector tools                       │
 │    orbit-launcher    ── starts and stops workers (Docker, Kubernetes) │
-│    opencode · pi · mock (available) · claude-code / generic (planned) │
+│    opencode · pi · mock (available) · claude-code (scaffolded)      │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 

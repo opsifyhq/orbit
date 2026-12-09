@@ -14,10 +14,68 @@ async fn mock_adapter_satisfies_contract() {
 #[tokio::test]
 async fn unimplemented_adapters_fail_closed() {
     let registry = HarnessRegistry::builtin();
-    for kind in [HarnessKind::ClaudeCode, HarnessKind::Generic] {
-        let adapter = registry.require(kind).unwrap();
-        assert_fails_closed(adapter).await;
-    }
+    let adapter = registry.require(HarnessKind::Generic).unwrap();
+    assert_fails_closed(adapter).await;
+}
+
+#[tokio::test]
+async fn claude_code_adapter_satisfies_contract_and_rejects_bypass() {
+    let registry = HarnessRegistry::builtin();
+    let adapter = registry.require(HarnessKind::ClaudeCode).unwrap();
+    assert_adapter_contract(adapter.clone()).await;
+    let descriptor = adapter.descriptor();
+    assert_eq!(descriptor.implementation_status.as_str(), "scaffolded");
+    assert!(!descriptor.capabilities.supports_platform_providers);
+    let report = adapter
+        .validate_config(&orbit_contracts::HarnessConfig {
+            kind: HarnessKind::ClaudeCode,
+            settings: serde_json::json!({ "permissionMode": "bypassPermissions" }),
+        })
+        .await;
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.path == "permissionMode"),
+        "{:?}",
+        report.issues
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_code_adapter_runs_a_headless_stream() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("orbit-claude-cli-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let binary = dir.join("claude");
+    let script = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "2.1.0"; exit 0; fi
+printf '%s
+' '{"type":"system","subtype":"init","session_id":"sess-1"}'
+printf '%s
+' '{"type":"assistant","session_id":"sess-1","message":{"content":[{"type":"text","text":"hello"}]}}'
+printf '%s
+' '{"type":"result","subtype":"success","result":"done","session_id":"sess-1","usage":{"input_tokens":3,"output_tokens":2}}'
+"#;
+    let mut file = std::fs::File::create(&binary).unwrap();
+    file.write_all(script.as_bytes()).unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let registry = HarnessRegistry::builtin();
+    let adapter = registry.require(HarnessKind::ClaudeCode).unwrap();
+    let mut request = orbit_harness::testing::execution_request(adapter.as_ref(), "say hello");
+    request.harness_config = serde_json::json!({ "binary": binary });
+    request.workspace.root = dir.join("workspace").to_string_lossy().into_owned();
+    let outcome = adapter.execute(request).await.expect("headless run");
+    assert_eq!(outcome.status, orbit_domain::ExecutionStatus::Succeeded);
+    assert_eq!(outcome.output.unwrap()["text"], "done");
+    assert_eq!(outcome.session_ref.as_deref(), Some("sess-1"));
+    assert_eq!(outcome.usage.input_tokens, Some(3));
+    assert_eq!(outcome.usage.output_tokens, Some(2));
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]

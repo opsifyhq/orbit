@@ -20,41 +20,6 @@ impl DescriptorOnlyAdapter {
     }
 }
 
-pub fn claude_code() -> DescriptorOnlyAdapter {
-    DescriptorOnlyAdapter::new(HarnessDescriptor {
-        kind: HarnessKind::ClaudeCode,
-        name: "Claude Code".into(),
-        description: "Claude Code CLI harness (headless/programmatic). Adapter lands in Phase 2; \
-             authentication and licensing are harness-managed."
-            .into(),
-        capabilities: HarnessCapabilities {
-            supports_sessions: true,
-            supports_resume: true,
-            supports_streaming: true,
-            supports_cancel: true,
-            supports_instances: false,
-            supports_tool_events: true,
-            supports_usage_reporting: true,
-            harness_managed_providers: true,
-            supports_platform_providers: false,
-            execution_modes: vec![ExecutionMode::OnDemand],
-            max_timeout_seconds: 86_400,
-            max_memory_mb: 16_384,
-        },
-        implementation_status: ImplementationStatus::Planned,
-        config_schema: serde_json::json!({
-            "type": "object",
-            "properties": {
-                "binary": { "type": "string" },
-                "permissionMode": { "type": "string", "enum": ["default", "acceptEdits", "plan", "bypassPermissions"] },
-                "allowedTools": { "type": "array", "items": { "type": "string" } },
-                "extraArgs": { "type": "array", "items": { "type": "string" } }
-            }
-        }),
-        docs_url: Some("https://docs.anthropic.com/en/docs/claude-code".into()),
-    })
-}
-
 pub fn generic() -> DescriptorOnlyAdapter {
     DescriptorOnlyAdapter::new(HarnessDescriptor {
         kind: HarnessKind::Generic,

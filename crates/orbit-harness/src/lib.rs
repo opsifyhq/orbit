@@ -4,6 +4,7 @@
 //! the frontend. The control plane only stores their descriptors and capabilities; the
 //! worker executes them.
 
+pub mod claude_code;
 pub mod mock;
 pub mod opencode;
 pub mod paths;
@@ -16,6 +17,7 @@ pub mod registry;
 mod stream;
 pub mod testing;
 
+pub use claude_code::ClaudeCodeHarnessAdapter;
 pub use mock::MockHarnessAdapter;
 pub use opencode::OpenCodeHarnessAdapter;
 pub use pi::PiHarnessAdapter;
