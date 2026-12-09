@@ -48,6 +48,13 @@ export function useSkillUsage() {
     isLoading: agents.isLoading || teams.isLoading || profiles.isLoading,
     /** False while loading or after a failed load: "no users" cannot be claimed then. */
     isKnown: agents.isSuccess && teams.isSuccess && profiles.isSuccess,
+    isError: agents.isError || teams.isError || profiles.isError,
+    isRefetching: agents.isFetching || teams.isFetching || profiles.isFetching,
+    refetch: () => {
+      if (agents.isError) void agents.refetch();
+      if (teams.isError) void teams.refetch();
+      if (profiles.isError) void profiles.refetch();
+    },
   };
 }
 

@@ -72,7 +72,7 @@ export function SearchField({
           type="button"
           aria-label="Clear filter"
           onClick={() => onChange("")}
-          className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+          className="absolute right-0.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -187,7 +187,7 @@ export function ListRow({
 }) {
   const withAccess = access !== undefined;
   return (
-    <li className="group relative border-b last:border-b-0">
+    <li className="group relative border-b last:border-b-0 has-[input[type=checkbox]:checked]:bg-primary/[0.06]">
       <div
         className={cn(
           checkbox
@@ -203,7 +203,12 @@ export function ListRow({
         {checkbox ? <div className="relative z-10 flex">{checkbox}</div> : null}
         <div className="min-w-0">
           {name}
-          {withAccess ? <div className="mt-1.5 [@container(min-width:40rem)]:hidden">{access}</div> : null}
+          {withAccess ? (
+            // On a phone the team and its visibility badge share one line.
+            <div className="mt-1.5 [@container(min-width:40rem)]:hidden [&>span]:flex [&>span]:min-w-0 [&>span]:items-center [&>span]:gap-2 [&>span>*]:mt-0 [&>span>*:first-child]:min-w-0">
+              {access}
+            </div>
+          ) : null}
         </div>
         <div className="justify-self-end [@container(min-width:40rem)]:justify-self-start">{status}</div>
         {withAccess ? (
