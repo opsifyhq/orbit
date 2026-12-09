@@ -4,7 +4,7 @@ use std::sync::Arc;
 use orbit_contracts::HarnessDescriptor;
 use orbit_domain::HarnessKind;
 
-use crate::{HarnessAdapter, MockHarnessAdapter, OpenCodeHarnessAdapter};
+use crate::{ClaudeCodeHarnessAdapter, HarnessAdapter, MockHarnessAdapter, OpenCodeHarnessAdapter};
 
 /// Registry of adapter implementations available in this build.
 #[derive(Clone)]
@@ -17,7 +17,7 @@ impl HarnessRegistry {
         let adapters: Vec<Arc<dyn HarnessAdapter>> = vec![
             Arc::new(MockHarnessAdapter::default()),
             Arc::new(OpenCodeHarnessAdapter),
-            Arc::new(crate::planned::claude_code()),
+            Arc::new(ClaudeCodeHarnessAdapter),
             Arc::new(crate::PiHarnessAdapter),
             Arc::new(crate::planned::generic()),
         ];

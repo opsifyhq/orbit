@@ -904,7 +904,9 @@ async fn run_execution_inner(
             harness_config["nativeToolPermissions"] = state.native_tool_permissions.clone();
         }
     }
-    if let (Some(handle), HarnessKind::OpenCode | HarnessKind::Pi) = (&broker, harness_kind) {
+    if let (Some(handle), HarnessKind::OpenCode | HarnessKind::Pi | HarnessKind::ClaudeCode) =
+        (&broker, harness_kind)
+    {
         if !harness_config.is_object() {
             harness_config = serde_json::json!({});
         }

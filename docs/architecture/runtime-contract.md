@@ -388,14 +388,24 @@ currently `scaffolded`.
     is selected (`supports_platform_providers=true`)
   - writes the execution-scoped `.pi/mcp.json` broker bridge and accepts `--skill` paths
   - ships as its own worker image (`deploy/docker/worker-pi.Dockerfile`)
-- `claude_code` and `generic` — `planned`: registered as descriptors only
-  (`planned.rs`); they cannot execute and fail closed.
+- `claude_code` — **scaffolded**, not yet certified against a pinned real CLI:
+  - headless `claude -p --output-format stream-json`, session capture/resume, bounded
+    prompt, cancellation/timeout through the shared supervisor;
+  - writes `CLAUDE.md` with trusted instructions and untrusted-input policy, replaces
+    project `.claude/settings.json` with a `PreToolUse` hook and writes `.mcp.json` for
+    the execution-scoped ORBIT broker;
+  - every native tool reaches the worker broker `/policy` through
+    `orbit-worker claude-hook`; broker errors deny the tool, and the adapter rejects
+    `bypassPermissions`;
+  - contract and process tests pass; a real-harness smoke test and a pinned Claude Code
+    worker image remain before this can be marked available (#41).
+- `generic` — `planned`: registered as a descriptor only (`planned.rs`) and fails closed.
 
 ## Process supervision, workspace and environment
 
 The OpenCode and Pi adapters share the same supervisor, so their behaviour cannot drift.
 
-- **Process supervision** (`process.rs`). The harness starts in its own process group.
+- **Process supervision** (`process.rs`). OpenCode, Pi and Claude Code all start in their own process group.
   On cancel or timeout the supervisor sends SIGTERM to the whole group, waits 3 seconds
   and then sends SIGKILL. When a run ends for any reason it also SIGKILLs everything left
   in the group, so tool children or an MCP bridge cannot outlive the execution. After
@@ -498,7 +508,7 @@ What is enforced for native tools today:
     (`.opencode/tool[s]/orbit.*`, `orbit_*.*`) that OpenCode would name `orbit_...`.
     Workspace plugins (`.opencode/plugins/`) can register tools of any name and run code
     when OpenCode loads them; ORBIT does not inspect them.
-- Claude Code is `planned`; its `PreToolUse` integration does not exist.
+- Claude Code is `scaffolded`: its `PreToolUse` hook and stream mapping are implemented, but no pinned real-harness smoke test or default worker image exists yet.
 
 **Autonomy baseline for native tools (enforced by the adapter, independent of the
 broker).** Adapters derive a native-tool baseline from `request.autonomy` and never rely

@@ -1,4 +1,5 @@
 mod broker;
+mod claude_hook;
 mod client;
 mod connectors;
 mod dispatch;
@@ -102,8 +103,10 @@ async fn main() -> anyhow::Result<()> {
     // `.env` is loaded: the bridge's working directory is the agent workspace, and a
     // repository's `.env` must not set the proxy, CA or broker URL for a client that
     // carries the broker token (#325).
-    if std::env::args().nth(1).as_deref() == Some("mcp-broker") {
-        return mcp_broker::run().await;
+    match std::env::args().nth(1).as_deref() {
+        Some("mcp-broker") => return mcp_broker::run().await,
+        Some("claude-hook") => return claude_hook::run().await,
+        _ => {}
     }
 
     dotenvy::dotenv().ok();
