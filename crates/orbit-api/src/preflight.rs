@@ -189,11 +189,39 @@ pub async fn require_provider_use(
     Ok(())
 }
 
+/// Parse a harness name from a request, or a validation issue at `path` naming the
+/// known harnesses. The one place request handlers turn a harness string into a kind.
+pub fn parse_harness_issue(path: &str, value: &str) -> Result<HarnessKind, ValidationIssue> {
+    value.parse::<HarnessKind>().map_err(|_| {
+        let known: Vec<&str> = HarnessKind::ALL.iter().map(|kind| kind.as_str()).collect();
+        ValidationIssue::new(
+            path,
+            format!("unknown harness '{value}'; use {}", known.join(", ")),
+        )
+    })
+}
+
+/// [`parse_harness_issue`] as a validation error.
+pub fn parse_harness(path: &str, value: &str) -> Result<HarnessKind, ApiError> {
+    parse_harness_issue(path, value).map_err(|issue| ApiError::validation(vec![issue]))
+}
+
 /// Reject a disabled or not-yet-available harness.
 pub async fn require_harness_available(
     state: &AppState,
     org_id: Uuid,
     harness: HarnessKind,
+) -> Result<(), ApiError> {
+    require_harness_available_at(state, org_id, harness, "harness").await
+}
+
+/// [`require_harness_available`] reporting the issue at `path` (for a request field not
+/// called `harness`, such as `defaultHarness`).
+pub async fn require_harness_available_at(
+    state: &AppState,
+    org_id: Uuid,
+    harness: HarnessKind,
+    path: &str,
 ) -> Result<(), ApiError> {
     if let Some(record) = state
         .store
@@ -207,7 +235,7 @@ pub async fn require_harness_available(
                 "disabled".to_string()
             };
             return Err(ApiError::validation(vec![ValidationIssue::new(
-                "harness",
+                path,
                 format!("harness '{harness}' is {reason} and cannot run executions"),
             )]));
         }

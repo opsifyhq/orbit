@@ -630,12 +630,11 @@ pub async fn update_harness(
                 .map(str::to_string)
         });
     if let Some(harness) = &body.default_harness {
-        harness.parse::<orbit_domain::HarnessKind>().map_err(|_| {
-            ApiError::validation(vec![orbit_domain::ValidationIssue::new(
-                "defaultHarness",
-                "unknown harness",
-            )])
-        })?;
+        // The same rule as the execution preflight: a default that cannot run would
+        // only fail every run that falls back to it.
+        let kind = crate::preflight::parse_harness("defaultHarness", harness)?;
+        crate::preflight::require_harness_available_at(&state, auth.org_id, kind, "defaultHarness")
+            .await?;
     }
     let value = serde_json::json!({ "default": body.default_harness });
     state

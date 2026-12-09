@@ -144,13 +144,15 @@ export function PickList({
  * An image reference that keeps its tag readable: the repository truncates, the tag does
  * not, so a narrow row never hides which version runs.
  */
-export function ImageRef({ image, tag }: { image: string; tag?: string }) {
+export function ImageRef({ image, tag, prefix }: { image: string; tag?: string; prefix?: string }) {
   // A launch carries the tag inside the image string; a profile carries it apart.
   const split = tag === undefined ? /^(.*?)(?::([^:/]+))?$/.exec(image) : null;
   const repository = split ? split[1] : image;
   const shownTag = split ? split[2] : tag;
   return (
     <p className="flex min-w-0 max-w-full font-mono text-xs text-muted-foreground" title={shownTag ? `${repository}:${shownTag}` : repository}>
+      {/* A label, not code: set in the body face. */}
+      {prefix ? <span className="mr-1 shrink-0 font-sans">{prefix}</span> : null}
       <span className="min-w-0 truncate">{repository}</span>
       {shownTag ? <span className="shrink-0">:{shownTag}</span> : null}
     </p>

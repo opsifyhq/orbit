@@ -39,7 +39,16 @@ COPY docs ./docs
 COPY services ./services
 # orbit-mcp ships in the same image: the optional control-plane MCP server (Helm
 # `mcp.enabled`) runs `orbit-mcp http` from it, and `docker cp` can extract it for stdio use.
-RUN cargo build --release --locked -p orbit-api-server --bin orbit-api -p orbit-mcp --bin orbit-mcp
+# CARGO_PROFILE=dev produces a debug build, which accepts a throwaway local license via
+# ORBIT_LICENSE_PUBLIC_KEYS (docs/development/licensing.md). Release stays the default.
+ARG CARGO_PROFILE=release
+RUN case "$CARGO_PROFILE" in \
+      release) cargo build --release --locked -p orbit-api-server --bin orbit-api -p orbit-mcp --bin orbit-mcp \
+        && mkdir -p /out && cp target/release/orbit-api target/release/orbit-mcp /out/ ;; \
+      dev) cargo build --locked -p orbit-api-server --bin orbit-api -p orbit-mcp --bin orbit-mcp \
+        && mkdir -p /out && cp target/debug/orbit-api target/debug/orbit-mcp /out/ ;; \
+      *) echo "unsupported CARGO_PROFILE: $CARGO_PROFILE (use release or dev)" >&2; exit 1 ;; \
+    esac
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS harness
 RUN apt-get update \
@@ -49,8 +58,8 @@ RUN apt-get update \
     && groupadd --gid 10001 orbit \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin orbit
 
-COPY --from=builder /app/target/release/orbit-api /usr/local/bin/orbit-api
-COPY --from=builder /app/target/release/orbit-mcp /usr/local/bin/orbit-mcp
+COPY --from=builder /out/orbit-api /usr/local/bin/orbit-api
+COPY --from=builder /out/orbit-mcp /usr/local/bin/orbit-mcp
 USER 10001:10001
 EXPOSE 8080
 ENV ORBIT_HTTP_ADDR=0.0.0.0:8080

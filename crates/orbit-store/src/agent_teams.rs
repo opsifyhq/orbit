@@ -790,7 +790,9 @@ impl Store {
 
     pub async fn list_team_steps(&self, run_id: Uuid) -> StoreResult<Vec<TeamStep>> {
         Ok(sqlx::query_as::<_, TeamStep>(
-            "SELECT * FROM team_steps WHERE run_id = $1 ORDER BY step_index ASC",
+            "SELECT s.*, a.name AS agent_name FROM team_steps s \
+             LEFT JOIN agents a ON a.id = s.agent_id AND a.org_id = s.org_id \
+             WHERE s.run_id = $1 ORDER BY s.step_index ASC",
         )
         .bind(run_id)
         .fetch_all(&self.pool)

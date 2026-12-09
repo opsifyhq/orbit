@@ -7,7 +7,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Bot, CalendarClock, Play, Plug, Plus, Server, Sparkles, Workflow, Zap } from "lucide-react";
+import { Bot, CalendarClock, Play, Plus, Server, Sparkles, Workflow } from "lucide-react";
 import { toast } from "sonner";
 import { changeKeys, isReviewRequired, proposeAgentChange } from "@/lib/changes";
 
@@ -45,7 +45,7 @@ import {
 import { api } from "@/lib/api";
 import { toAgentDefinitionBody } from "@/lib/agent-body";
 import { errorMessage } from "@orbit/api-client";
-import { cn, titleCase } from "@/lib/utils";
+import { cn, plural, titleCase } from "@/lib/utils";
 import { brandName, autonomyName } from "@/lib/presentation";
 import { browserTimeZone, cronError, describeSchedule } from "@/lib/schedule";
 
@@ -263,7 +263,7 @@ export default function WorkPage() {
             body: {
               task: task.trim(),
               payload: repository.trim() ? { repository: repository.trim() } : {},
-              harnessOverride: harness || undefined,
+              harness: harness || undefined,
               // "Anywhere" leaves the agent's own placement in charge.
               placement: where === "auto" ? undefined : where,
               name: name.trim() || undefined,
@@ -384,7 +384,7 @@ export default function WorkPage() {
   const agentOptions = (agents.data?.items ?? []).filter(
     (agent) => agent.status === "active" || agent.status === "draft",
   );
-  // An agent with its own harness runs on it; other harnesses are not offered for it.
+  // A harness stored on an (older) agent is its default, not a lock: the run's harness wins.
   const agentHarness = whoType === "agent" ? selectedAgent?.harness ?? null : null;
   // Harness is chosen per run: with none on the agent and no organization default,
   // "Agent default" cannot resolve and the API would refuse the execution.
@@ -455,7 +455,7 @@ export default function WorkPage() {
     },
     then: {
       value: visibleOutputs.length
-        ? `${visibleOutputs.length} output${visibleOutputs.length === 1 ? "" : "s"}`
+        ? plural(visibleOutputs.length, "output")
         : "No outputs",
     },
   };
@@ -563,13 +563,9 @@ export default function WorkPage() {
                     <ChoiceCard
                       key={agent.id}
                       selected={who === agent.id}
-                      onSelect={() => {
-                        setWho(agent.id);
-                        // A harness picked for another agent may not apply to this one.
-                        if (agent.harness && harness && agent.harness !== harness) setHarness("");
-                      }}
+                      onSelect={() => setWho(agent.id)}
                       title={agent.name}
-                      description={`${agent.harness ? brandName(agent.harness) : "Any harness"}, ${autonomyName(agent.autonomyLevel).toLowerCase()}`}
+                      description={`${agent.harness ? `${brandName(agent.harness)} by default` : "Any harness"}, ${autonomyName(agent.autonomyLevel).toLowerCase()}`}
                       trailing={agent.status === "draft" ? <Badge variant="secondary">Draft</Badge> : undefined}
                     />
                   ))}
@@ -668,10 +664,10 @@ export default function WorkPage() {
                 description={whoType === "team" ? "Schedules are set per agent, not per team" : "Repeats, for example every weekday morning"}
                 icon={<CalendarClock />}
               />
-              {/* Shown so the options are known; events and connector messages cannot start work yet. */}
-              <ChoiceCard selected={false} onSelect={() => undefined} disabled title="On an event" description="Not available yet" icon={<Zap />} />
-              <ChoiceCard selected={false} onSelect={() => undefined} disabled title="From a connector" description="Not available yet, for example a Telegram message" icon={<Plug />} />
             </div>
+            <p className="text-[13px] text-muted-foreground">
+              Starting work from an event or a connector message is coming later.
+            </p>
             {scheduled ? (
               <>
                 <ScheduleEditor id="work-schedule" value={schedule} onChange={setSchedule} />
@@ -693,8 +689,9 @@ export default function WorkPage() {
               <Callout tone="info" title="Scheduled runs go to any free worker">
                 Each run uses {selectedAgent ? `${selectedAgent.name}'s` : "the agent's"} own harness
                 {scheduleHarness ? ` (${brandName(scheduleHarness)})` : ""} or the organization default, and
-                starts wherever a matching worker is free. Placement and harness are picked per run only
-                for work you start now.
+                starts wherever a matching worker is free. A schedule cannot carry a harness of its own,
+                so placement and harness are picked per run only for work you start now.
+                {harness ? ` The ${brandName(harness)} harness you picked does not apply to the schedule.` : ""}
               </Callout>
             ) : (
               <>
@@ -724,7 +721,7 @@ export default function WorkPage() {
                       title="Agent default"
                       description={
                         agentHarness
-                          ? `${selectedAgent?.name} runs on ${brandName(agentHarness)}`
+                          ? `${selectedAgent?.name}'s default, ${brandName(agentHarness)}`
                           : defaultHarness
                             ? `The agent's own harness, or the organization default (${titleCase(defaultHarness)})`
                             : "The harness set on the agent, if it has one"
@@ -735,8 +732,9 @@ export default function WorkPage() {
                         key={h.kind}
                         selected={harness === h.kind}
                         onSelect={() => setHarness(h.kind)}
-                        disabled={h.implementationStatus !== "available" || Boolean(agentHarness && agentHarness !== h.kind)}
+                        disabled={h.implementationStatus !== "available"}
                         title={h.name}
+                        description={agentHarness === h.kind ? "Agent default" : undefined}
                         trailing={<ImplementationBadge status={h.implementationStatus} />}
                       />
                     ))}
@@ -756,7 +754,7 @@ export default function WorkPage() {
                           <li key={p.id} className={cn("flex items-center justify-between gap-3 px-3 py-2 text-sm", !p.enabled && "text-muted-foreground")}>
                             <span className="truncate font-medium">{p.name}</span>
                             <span className="shrink-0 text-[13px] text-muted-foreground">
-                              {p.enabled ? "Enabled" : "Disabled"}, {p.target}, {p.agentIds.length} agent{p.agentIds.length === 1 ? "" : "s"}
+                              {p.enabled ? "Enabled" : "Disabled"}, {p.target}, {plural(p.agentIds.length, "agent")}
                             </span>
                           </li>
                         ))}
@@ -784,8 +782,10 @@ export default function WorkPage() {
           <FormSection id="then" active={active} go={go}>
             {sectionIssues("then")}
             <p className="text-[13px] text-muted-foreground">
-              Each piece of work runs once and then stops. Whether writes need approval follows the
-              agent&apos;s autonomy level.
+              {scheduled
+                ? "Each scheduled run stops when its task is done; the schedule fires again at its next time."
+                : "This work runs once and then stops."}{" "}
+              Whether writes need approval follows the agent&apos;s autonomy level.
             </p>
             <div className="rounded-lg border bg-card p-3">
               <div className="flex items-center justify-between gap-2">
@@ -794,12 +794,14 @@ export default function WorkPage() {
                   {who ? (
                     <Link
                       href={`/outputs/new?${whoType === "agent" ? "agent" : "team"}=${who}`}
+                      // Keep the draft: coming back to Start work restores it.
+                      onClick={saveWorkDraft}
                       className="text-primary underline-offset-4 hover:underline"
                     >
                       New output
                     </Link>
                   ) : null}
-                  <Link href="/outputs" className="text-muted-foreground underline-offset-4 hover:underline">
+                  <Link href="/outputs" onClick={saveWorkDraft} className="text-muted-foreground underline-offset-4 hover:underline">
                     Manage
                   </Link>
                 </div>

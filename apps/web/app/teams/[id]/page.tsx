@@ -44,6 +44,7 @@ import { api } from "@/lib/api";
 import { errorMessage } from "@orbit/api-client";
 import { unwrap, useLicense } from "@/lib/queries";
 import { formatDateTime, relativeTime } from "@/lib/utils";
+import { useResourceTitle } from "@/components/shell/use-resource-title";
 
 type TeamTab = "overview" | "resources" | "members" | "access";
 const TEAM_TABS: TeamTab[] = ["overview", "resources", "members", "access"];
@@ -69,7 +70,7 @@ const RESOURCE_LABELS: Record<string, string> = {
   agent_teams: "Agent Teams",
   triggers: "Triggers",
   tool_policies: "Tool policies",
-  env_mappings: "Environment mappings",
+  env_mappings: "Environments",
 };
 
 const ROLE_RULES = [
@@ -267,6 +268,7 @@ export default function TeamDetailPage() {
 
   const teams = useQuery({ queryKey: ["access-teams"], queryFn: listAccessTeams });
   const team = teams.data?.find((candidate) => candidate.id === teamId);
+  useResourceTitle(team?.name, "Access teams");
   const users = useQuery({
     queryKey: ["users"],
     queryFn: async () =>

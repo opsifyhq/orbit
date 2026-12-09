@@ -97,7 +97,7 @@ export function startTeamRun(
   task: string,
   repository?: string,
   autoApprove = false,
-  harnessOverride?: string,
+  harness?: string,
 ): Promise<TeamRunDetail> {
   return request<TeamRunDetail>(`/api/v1/agent-teams/${teamId}/runs`, {
     method: "POST",
@@ -105,7 +105,7 @@ export function startTeamRun(
       task,
       payload: repository?.trim() ? { repository: repository.trim() } : {},
       autoApprove,
-      harnessOverride: harnessOverride || undefined,
+      harness: harness || undefined,
     }),
   });
 }

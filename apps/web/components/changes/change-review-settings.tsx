@@ -15,7 +15,7 @@ import { unwrap, useMe } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
 
 const MODE_HINT: Record<string, string> = {
-  off: "Changes save directly. Anyone may still propose a change for review.",
+  off: "Changes save directly. Anyone who can edit agents or skills may still propose a change for review.",
   api_tokens:
     "Changes made with an API token (automation, MCP clients, scripts) must be approved by a person. Changes in the web app save directly.",
   all: "Every change to an agent's configuration or a skill must be approved, including changes made in the web app.",

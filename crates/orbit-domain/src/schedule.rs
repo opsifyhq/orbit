@@ -24,12 +24,48 @@ pub fn parse_timezone(timezone: Option<&str>) -> Result<Tz, ScheduleError> {
     }
 }
 
-/// Validate a cron expression and timezone without computing an occurrence.
-pub fn validate_schedule(cron: &str, timezone: Option<&str>) -> Result<(), ScheduleError> {
-    cron.parse::<croner::Cron>()
-        .map_err(|_| ScheduleError::InvalidCron)?;
-    parse_timezone(timezone)?;
-    Ok(())
+impl ScheduleError {
+    /// The schedule field the error is about: `cron` or `timezone`.
+    pub fn field(&self) -> &'static str {
+        match self {
+            Self::InvalidCron => "cron",
+            Self::UnknownTimezone(_) => "timezone",
+        }
+    }
+}
+
+/// Validate a cron expression and timezone without computing an occurrence. Returns
+/// every problem (cron and timezone are checked independently), so a form can mark both
+/// fields at once; use [`ScheduleError::field`] for the issue path.
+pub fn validate_schedule(cron: &str, timezone: Option<&str>) -> Result<(), Vec<ScheduleError>> {
+    let mut errors = Vec::new();
+    if cron.parse::<croner::Cron>().is_err() {
+        errors.push(ScheduleError::InvalidCron);
+    }
+    if let Err(error) = parse_timezone(timezone) {
+        errors.push(error);
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+/// [`validate_schedule`] as validation issues at `<prefix>cron` / `<prefix>timezone`.
+pub fn schedule_issues(
+    cron: &str,
+    timezone: Option<&str>,
+    prefix: &str,
+) -> Vec<crate::ValidationIssue> {
+    validate_schedule(cron, timezone)
+        .err()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|error| {
+            crate::ValidationIssue::new(format!("{prefix}{}", error.field()), error.to_string())
+        })
+        .collect()
 }
 
 /// Next occurrence of `cron` strictly after `after`, evaluated in `timezone` (default UTC)
@@ -78,12 +114,20 @@ mod tests {
     fn rejects_unknown_timezone_and_bad_cron() {
         assert_eq!(
             validate_schedule("0 9 * * *", Some("Mars/Olympus")),
-            Err(ScheduleError::UnknownTimezone("Mars/Olympus".into()))
+            Err(vec![ScheduleError::UnknownTimezone("Mars/Olympus".into())])
         );
         assert_eq!(
             validate_schedule("not cron", None),
-            Err(ScheduleError::InvalidCron)
+            Err(vec![ScheduleError::InvalidCron])
         );
         assert!(validate_schedule("0 9 * * *", Some("Europe/Amsterdam")).is_ok());
+    }
+
+    #[test]
+    fn schedule_issues_report_both_fields_under_the_prefix() {
+        let issues = schedule_issues("nope", Some("Mars/Olympus"), "config.");
+        let paths: Vec<&str> = issues.iter().map(|issue| issue.path.as_str()).collect();
+        assert_eq!(paths, ["config.cron", "config.timezone"]);
+        assert!(schedule_issues("0 9 * * *", None, "x.").is_empty());
     }
 }

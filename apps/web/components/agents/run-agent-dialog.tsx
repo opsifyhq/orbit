@@ -77,7 +77,7 @@ export function RunAgentDialog({
             task,
             payload,
             idempotencyKey,
-            harnessOverride: harness || undefined,
+            harness: harness || undefined,
           },
           headers: { "idempotency-key": idempotencyKey },
         }),
@@ -127,7 +127,7 @@ export function RunAgentDialog({
             htmlFor="run-harness"
             hint={
               fallbackHarness
-                ? "The runtime that executes this run. Changing it here does not change the agent."
+                ? "Any available harness can run it. Changing it here does not change the agent."
                 : "This agent has no harness of its own and no organization default is set, so pick one for this run. A default can be set in Settings."
             }
           >
@@ -139,7 +139,7 @@ export function RunAgentDialog({
             >
               <option value="">
                 {agentHarness
-                  ? `Agent's harness (${harnessName(agentHarness)})`
+                  ? `Agent default (${harnessName(agentHarness)})`
                   : defaultHarness
                     ? `Organization default (${harnessName(defaultHarness)})`
                     : defaultKnown
@@ -147,7 +147,11 @@ export function RunAgentDialog({
                       : "Default harness"}
               </option>
               {(harnesses.data ?? [])
-                .filter((item) => item.enabled && item.implementationStatus === "available")
+                // The default is the first option already; listing it again would repeat it.
+                .filter(
+                  (item) =>
+                    item.enabled && item.implementationStatus === "available" && item.kind !== fallbackHarness,
+                )
                 .map((item) => (
                   <option key={item.kind} value={item.kind}>
                     {item.name}

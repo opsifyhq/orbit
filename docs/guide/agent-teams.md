@@ -24,9 +24,10 @@ An Agent Team coordinates several agents for one outcome. Teams have three modes
   `autoRun` starts claimed items as the team's owner, so the team needs an owner who can
   use its agents and connections.
 
-`native` mode requires the primary agent to use the OpenCode harness; use `pipeline` mode
-for Pi and other harnesses. The API and Team Studio both refuse a native team whose
-primary agent is not OpenCode.
+`native` mode runs on OpenCode; use `pipeline` mode for Pi and other harnesses. The API
+and Team Studio both refuse a native team whose harness is set to anything else. Without a
+team harness, a primary agent's legacy `spec.harness` (from an older version) must be
+OpenCode.
 
 ## Scheduled runs
 
@@ -160,6 +161,11 @@ operate on the worker workspace, not the control plane.
 Team runs are executions (and count against the license's executions/day limit) and use
 the same worker profiles, skills, tool policy and approvals as single agents.
 
+Start a run with `POST /api/v1/agent-teams/{team_id}/runs` (body `task`, `payload`,
+`autoApprove`, `harness` and `idempotencyKey`). `harness` overrides the team's harness for
+that run; `harnessOverride` is still accepted as an alias. `GET /api/v1/agent-teams/{team_id}/runs`
+lists the runs of one team, and `GET /api/v1/team-runs` lists runs across teams.
+
 ## Ownership and visibility
 
 Agent Teams are shareable resources (separate from access teams). They carry
@@ -230,7 +236,8 @@ Rerunning a single step of a team run (pipeline or workflow) is refused with 409
 and cannot be rerun on its own"). The execution page shows "Open team run" instead of
 "Run again". Use **Run again** on the team run page to repeat the whole run: ORBIT creates
 a fresh run from the original task, payload and definition snapshot. The original run must
-be terminal; an active run returns 409. `autoApprove` is only carried over when the caller
+be terminal; an active run returns 409. Over the API this is
+`POST /api/v1/team-runs/{run_id}/rerun`. `autoApprove` is only carried over when the caller
 may decide approvals.
 
 ## Screens

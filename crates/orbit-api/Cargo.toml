@@ -31,6 +31,8 @@ tokio.workspace = true
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_path_to_error.workspace = true
+regex.workspace = true
 serde_yaml.workspace = true
 chrono.workspace = true
 uuid.workspace = true
@@ -43,7 +45,6 @@ sha2.workspace = true
 similar.workspace = true
 reqwest.workspace = true
 async-stream.workspace = true
-croner.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]

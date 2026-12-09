@@ -51,7 +51,7 @@ import {
 } from "@/lib/skill-list";
 import { usageSummary, useSkillUsage, type SkillUser } from "@/lib/skill-usage";
 import type { Skill } from "@/lib/types";
-import { relativeTime } from "@/lib/utils";
+import { cn, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
 const HEALTH: Record<SkillHealth, StatusMeta> = {
@@ -163,7 +163,8 @@ function Skills() {
         }
       />
 
-      <div className="space-y-3">
+      {/* Filters only help once there is something to filter. */}
+      <div className={cn("space-y-3", skills.isSuccess && all.length === 0 && "hidden")}>
         <ListToolbar>
           <SearchField
             value={query}
@@ -214,13 +215,13 @@ function Skills() {
         {filtersOpen ? (
           <div id="skill-filters" className="flex flex-col gap-2 rounded-lg border bg-subtle p-2 sm:flex-row sm:flex-wrap sm:items-center">
             <Select
-              aria-label="Filter by team"
+              aria-label="Filter by access team"
               value={params.team}
               onChange={(event) => update({ team: event.target.value })}
               className="sm:w-auto sm:min-w-44"
             >
-              <option value="all">All teams</option>
-              <option value="none">No team</option>
+              <option value="all">Any access team</option>
+              <option value="none">No access team</option>
               {(accessTeams.data ?? []).map((team) => (
                 <option key={team.id} value={team.id}>
                   {team.name}
@@ -389,7 +390,7 @@ function Skills() {
           action={
             <div className="flex flex-wrap justify-center gap-2">
               <ImportPortableButton label="Import SKILL.md" />
-              <Button asChild>
+              <Button asChild variant="outline">
                 <Link href="/skills/new">
                   <Plus /> New skill
                 </Link>
@@ -418,7 +419,7 @@ function describeFilters(params: SkillListParams, teamName: (id: string) => stri
   const parts = [
     params.q.trim() ? `“${params.q.trim()}”` : null,
     params.usage !== "all" ? USAGE_LABEL[params.usage] : null,
-    params.team === "none" ? "no team" : params.team !== "all" ? `team ${teamName(params.team)}` : null,
+    params.team === "none" ? "no access team" : params.team !== "all" ? `access team ${teamName(params.team)}` : null,
     params.access !== "all" ? `${ACCESS_LABEL[params.access]} access` : null,
   ].filter(Boolean);
   return parts.length ? `Filtered by ${parts.join(", ")}.` : "";

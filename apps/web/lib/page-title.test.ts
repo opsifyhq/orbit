@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { pageTitle } from "./page-title.ts";
+import { pageTitle, resourcePageTitle } from "./page-title.ts";
 
 test("create and edit pages get their own title", () => {
   assert.equal(pageTitle("/agents/new", "Agents"), "New agent");
@@ -16,4 +16,10 @@ test("other pages use their section label", () => {
   assert.equal(pageTitle("/agent-teams/runs", "Agent teams"), "Agent teams");
   assert.equal(pageTitle("/workers/new", "Workers"), "Workers");
   assert.equal(pageTitle("/", "Overview"), "Overview");
+});
+
+test("detail pages can carry the object's name", () => {
+  assert.equal(resourcePageTitle("Nightly triage", "Agents"), "Nightly triage · Agents · ORBIT");
+  assert.equal(resourcePageTitle("  ", "Agents"), "Agents · ORBIT");
+  assert.equal(resourcePageTitle(undefined, "Outputs"), "Outputs · ORBIT");
 });

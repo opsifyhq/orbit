@@ -7,7 +7,7 @@ import { CellLabel, ListRow, ROW_LINK } from "@/components/ui/resource-list";
 import { ResourceAccess } from "@/components/ui/resource-access";
 import { Status, executionStatusMeta } from "@/components/ui/status";
 import { AgentStatusBadge } from "@/components/ui/status-badge";
-import { relativeTime } from "@/lib/utils";
+import { plural, relativeTime } from "@/lib/utils";
 import { brandName, autonomyName } from "@/lib/presentation";
 import type { AgentSummary } from "@/lib/types";
 
@@ -17,10 +17,6 @@ const IN_ROW_LINK =
   "relative z-10 rounded-sm underline-offset-4 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
 
 const ACTIVE = new Set(["queued", "dispatched", "running"]);
-
-function plural(count: number, word: string) {
-  return `${count} ${word}${count === 1 ? "" : "s"}`;
-}
 
 /** "2 running · 1 needs approval · next run in 3 hours": what is happening besides the last run. */
 function activityNow(activity: Activity | null | undefined): string[] {

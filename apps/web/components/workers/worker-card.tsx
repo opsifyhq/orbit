@@ -38,7 +38,9 @@ import type { SectionId } from "./editor-sections";
 import { ImageRef, launchStatusMeta, targetLabel } from "./shared";
 
 /** Whether the profile is running, idle or switched off. Always a glyph plus a word. */
-function runState(runningCount: number, connectedCount: number, enabled: boolean): StatusMeta {
+function runState(runningCount: number, connectedCount: number, enabled: boolean, loading: boolean): StatusMeta {
+  // Until launches and workers load, "Not running" would be a guess that later flips.
+  if (loading) return { label: "Checking", tone: "neutral", shape: "dashed" };
   if (runningCount) return { label: `${runningCount} running`, tone: "success", shape: "orbiting" };
   // A worker started by hand has no launch, but it is this profile at work all the same.
   if (connectedCount) return { label: `${connectedCount} connected`, tone: "success", shape: "solid" };
@@ -68,6 +70,7 @@ export function WorkerCard({
   runningCount,
   connectedCount,
   activity,
+  activityLoading = false,
   lastLaunch,
   platformVersion,
   launching,
@@ -90,6 +93,8 @@ export function WorkerCard({
   connectedCount: number;
   /** What is running from this profile right now, shown on the row itself. */
   activity: ProfileActivity[];
+  /** Launches or live workers are still loading. */
+  activityLoading?: boolean;
   onStopLaunch: (launch: WorkerLaunch) => void;
   stoppingLaunch: (launch: WorkerLaunch) => boolean;
   /** The profile's newest launch, to say how the last attempt ended. */
@@ -119,7 +124,7 @@ export function WorkerCard({
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             {checkbox}
             <h3 className="min-w-0 break-words text-sm font-semibold">{profile.name}</h3>
-            <Status meta={runState(runningCount, connectedCount, profile.enabled)} />
+            <Status meta={runState(runningCount, connectedCount, profile.enabled, activityLoading)} />
             {(runningCount || connectedCount) && !profile.enabled ? <Badge variant="outline">Disabled</Badge> : null}
           </div>
           {lastFailed ? (

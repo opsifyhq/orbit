@@ -171,6 +171,29 @@ impl Store {
         )
     }
 
+    /// The enabled harness-managed provider whose harness-side provider id
+    /// (`config.provider`) is `key`, oldest first. Agent definitions written by the web app
+    /// store that id rather than the ORBIT provider name.
+    pub async fn find_harness_managed_provider(
+        &self,
+        org_id: Uuid,
+        key: &str,
+    ) -> StoreResult<Option<Provider>> {
+        Ok(sqlx::query_as::<_, Provider>(
+            r#"
+            SELECT * FROM providers
+            WHERE org_id = $1 AND kind = 'harness_managed' AND enabled
+              AND config->>'provider' = $2
+            ORDER BY created_at ASC
+            LIMIT 1
+            "#,
+        )
+        .bind(org_id)
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
     pub async fn update_provider(
         &self,
         org_id: Uuid,

@@ -66,10 +66,13 @@ This tab appears only with `settings:write`. It has three sections:
 
 - **This installation**: version, API version, environment, sign-in mode, event transport
   and which features are enabled.
-- **Default harness**: the harness used for runs that do not name one, such as scheduled
-  runs, until a harness can be stored on a trigger. The menu offers "No default (require an
-  explicit choice)" and the available harnesses, and saves as soon as you choose. It is
-  shown only with `settings:write`. The setting is `GET/PUT /api/v1/settings/harness`.
+- **Default harness**: the installation default, used when nothing else names a harness:
+  not the run request, not the trigger and not the agent's stored harness (for example a
+  scheduled run whose trigger has no harness). It is one setting for the whole installation,
+  not per organization. The menu offers "No default (require an explicit choice)" and the
+  available harnesses (scaffolded and planned ones cannot be chosen), and saves as soon as
+  you choose. It is shown only with `settings:write`. The setting is
+  `GET/PUT /api/v1/settings/harness`.
 - **Change review**: whether changes to agent configurations and skills must be proposed
   and approved ("Nothing (off)", "Changes made with API tokens", "All changes"), and
   whether a different person must approve. Everyone can read it; owners change it. See

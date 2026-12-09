@@ -29,6 +29,7 @@ import { deleteEnvMapping, useEnvMapping, useEnvMappingUsage } from "@/lib/env-m
 import { useConnections } from "@/lib/queries";
 import { formatDateTime, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
+import { useResourceTitle } from "@/components/shell/use-resource-title";
 
 export default function EnvironmentPage() {
   const params = useParams<{ id: string }>();
@@ -37,6 +38,7 @@ export default function EnvironmentPage() {
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   const mapping = useEnvMapping(id);
+  useResourceTitle(mapping.data?.name, "Environments");
   const connections = useConnections();
   const usage = useEnvMappingUsage();
   const connectionById = useMemo(

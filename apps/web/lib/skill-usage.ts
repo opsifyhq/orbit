@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
 
 import { useAgentTeams, useAllAgents, useWorkerProfiles } from "@/lib/queries";
+import { plural } from "./plural.ts";
 
 export interface SkillUser {
   kind: "agent" | "team" | "profile";
@@ -57,8 +58,6 @@ export function useSkillUsage() {
     },
   };
 }
-
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /** "2 agents, 1 team" — or "Not used". */
 export function usageSummary(users: SkillUser[]): string {

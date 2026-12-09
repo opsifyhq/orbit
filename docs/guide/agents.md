@@ -10,7 +10,7 @@ contain an execution loop; a worker runs it through a harness adapter.
 | `metadata.name` / `description` / `labels` | Identity and grouping |
 | `spec.harness` | Deprecated. New versions omit it; older versions may carry a harness `type` and `placement`. The harness is chosen per run (see [Harness and placement](#harness-and-placement)) |
 | `spec.harnessConfig` | Harness-specific options, keyed by harness kind (`opencode`, `pi`) |
-| `spec.model` | Harness-managed provider/model or a platform `openai_compatible` provider |
+| `spec.model` | Harness-managed provider/model or a platform `openai_compatible` provider. A harness-managed provider can be named by its ORBIT name or the harness's own provider id ([providers](providers.md#harness-managed-providers-in-an-agent)) |
 | `spec.instructions` | Trusted system prompt, kept separate from untrusted input |
 | `spec.runDefaults.task` | Optional task pre-filled for manual runs; never used as system instructions |
 | `spec.connectors` | Connector bindings and the capabilities the agent may request |
@@ -35,13 +35,13 @@ Levels 1 and 2 deny writes regardless of approval mode; an approver cannot overr
 To allow approval-gated writes, raise the agent to level 3 (Prepare). Reads that are on the
 connector allowlist are allowed at every level.
 
-`approvalMode` is `auto`, `always` or `writes`. Agent Studio labels them "Follow the
-autonomy level", "Ask for approval every time" and "Ask before external side effects".
-Today `always` and `writes` behave the same: at level 3 and above, both ask for approval
-for every write and every external side effect (`evaluate_capability` in
-`crates/orbit-domain/src/autonomy.rs`), so the "Ask before external side effects" label
-describes a narrower rule than the platform applies. With `auto`, level 3 asks and level 4
-runs allowlisted writes without approval. See [Approvals](approvals.md).
+`approvalMode` is `auto` or `always`. Agent Studio offers them as "Follow the autonomy
+level" (`auto`) and "Ask for approval for every write and side effect" (`always`). With
+`always`, at level 3 and above every write and every external side effect asks for approval
+(`evaluate_capability` in `crates/orbit-domain/src/autonomy.rs`). With `auto`, level 3 asks
+and level 4 runs allowlisted writes without approval. The older value `writes` is still
+accepted and behaves exactly like `always`; Studio shows such an agent as `always`. See
+[Approvals](approvals.md).
 
 Approval is enforced by the platform (`evaluate_capability`), never by the prompt. The
 tool policy layer can add argument-level restrictions and approvals on top
@@ -125,7 +125,7 @@ shows one section at a time; the section rail on the left shows what is missing:
 2. **Instructions**: the system instructions and constraints.
 3. **Model**: who manages the model (harness or ORBIT platform provider), provider and model.
 4. **Connectors and skills**: bind connectors to a saved connection and choose the
-   "Allowed capabilities" (see [Connectors](connections.md)); attach skills; under
+   "Allowed capabilities" (see [Connections](connections.md)); attach skills; under
    "Command-line tools", tick the tools the agent runs itself. Studio lists the tools its
    skills already need.
 5. **Triggers**: schedules, events and webhooks (see [Triggers](#triggers)).
@@ -146,12 +146,12 @@ editing". Reload, then make your change again.
 The harness is the execution environment, not the agent's identity. For a run, ORBIT picks
 the harness in this order: the `harness` sent with the request (`harnessOverride` is an
 older name for the same field), then the harness stored on an older agent version, then the
-organization default harness. The default is set at **Settings → Platform → Default
+installation default harness (one setting for the whole installation). The default is set at **Settings → Platform → Default
 harness** ([settings](settings.md)). If none of these exists, the run is refused with a
 validation error on `harness`.
 
 Placement (`auto`, `local`, `docker`, `kubernetes`) says which kind of worker may take the
 run. `POST /api/v1/agents/{id}/executions` accepts `placement` for that run only;
 "Where" in [Start work](start-work.md) sends it. Without it, the placement stored on an
-older agent version applies, else `auto`. Team runs accept `harnessOverride`
-([agent teams](agent-teams.md)).
+older agent version applies, else `auto`. Team runs accept `harness` too
+(`harnessOverride` is an alias; see [agent teams](agent-teams.md)).

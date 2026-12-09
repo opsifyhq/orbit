@@ -408,9 +408,13 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
             slug: "webhook".into(),
             name: "Generic webhook".into(),
             version: "0.1.0".into(),
-            description: "Send and receive signed JSON webhooks.".into(),
+            description: "Outbound JSON webhooks. Agents cannot call this connector yet, and \
+                          inbound webhooks are not implemented; to post run results to a URL, \
+                          use a webhook output."
+                .into(),
             auth: vec![AuthMethod::HmacWebhook, AuthMethod::None],
-            webhooks: true,
+            // Inbound webhooks are not implemented yet (AGENTS.md, Phase 2).
+            webhooks: false,
             capabilities: vec![capability(
                 "request.send",
                 "Send request",

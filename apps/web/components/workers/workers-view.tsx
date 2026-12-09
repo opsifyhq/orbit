@@ -23,7 +23,7 @@ import { ProfilesSection } from "./profiles-section";
 import { isActive } from "./shared";
 import { useWorkerActions } from "./use-worker-actions";
 import { WorkerEditor, type EditorTarget } from "./worker-editor";
-import { workersSummary } from "./workers-summary";
+import { unresolvedFailures, workersSummary } from "./workers-summary";
 
 /** The Workers page: live workers, profiles and launches, plus the profile editor. */
 export function WorkersView() {
@@ -92,7 +92,8 @@ export function WorkersView() {
     }
   }, [editor]);
 
-  const failedLaunches = freshFailedLaunches(launchList);
+  // Fresh failures that no later successful launch of the same profile has settled.
+  const failedLaunches = unresolvedFailures(freshFailedLaunches(launchList), launchList);
   const firstFailure = failedLaunches[0];
   const profileList = profiles.data ?? [];
   const profileNames = new Map(profileList.map((profile) => [profile.id, profile.name]));
@@ -185,6 +186,7 @@ export function WorkersView() {
         profiles={profiles}
         launches={launchList}
         liveWorkers={liveWorkers.data ?? []}
+        activityLoading={launches.isPending || liveWorkers.isPending}
         platformVersion={platformVersion}
         launchPendingFor={(profile) => actions.launch.isPending && actions.launch.variables === profile.id}
         launchPending={actions.launch.isPending}

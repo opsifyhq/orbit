@@ -9,6 +9,10 @@ Teams (workflows); see [agent-teams.md](agent-teams.md).
   team**, then add members as `lead`, `member` or `viewer`. The creator becomes lead.
 - The **Default** team is created with the organization and cannot be deleted. Existing
   resources belong to it.
+- Every user joins the Default team when the user is created (for example at the first
+  OIDC sign-in): owners and admins as `lead`, everyone else as `member`. This happens once,
+  on creation: a membership removed later stays removed, and a later role change does not
+  change the team role.
 - Org owners and admins see and manage every team's resources. Team leads manage the
   resources their team owns.
 - Creating, renaming and deleting teams need the `settings:write` permission
@@ -51,8 +55,11 @@ When enabled, non-admin users only see resources owned by their access teams (or
 private resources). Organization visibility no longer exposes a team-owned resource to
 other teams. Org owners/admins still see everything.
 
-Existing users are migrated into the **Default** team, so legacy Default-owned resources
-remain visible while non-default teams stay isolated.
+Every user is a member of the **Default** team from creation, so Default-owned resources
+stay visible to them while non-default teams stay isolated. Users created before this was
+automatic and in no access team at all were added by migration
+`0082_default_team_membership_on_insert.sql`; users already in another team were left
+where an admin put them.
 
 ## Team roles
 

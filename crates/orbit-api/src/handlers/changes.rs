@@ -424,7 +424,9 @@ pub async fn propose_agent_change(
 ) -> Result<(StatusCode, Json<ChangeProposal>), ApiError> {
     auth.require(Permission::AgentsWrite)?;
     let agent = state.store.get_agent(auth.org_id, agent_id).await?;
-    AccessScope::load(&state, &auth).await?.require_manage(
+    // Anyone who may use the agent may propose a change for review; deciding it needs
+    // manage access and approvals:decide.
+    AccessScope::load(&state, &auth).await?.require_use(
         "agent",
         agent.owner_user_id,
         agent.owner_team_id,
@@ -496,7 +498,13 @@ pub async fn propose_skill_change(
     crate::extract::ApiJson(body): crate::extract::ApiJson<ProposeSkillChangeRequest>,
 ) -> Result<(StatusCode, Json<ChangeProposal>), ApiError> {
     auth.require(Permission::AgentsWrite)?;
-    let skill = load_skill_for(&state, &auth, skill_id, true).await?;
+    let skill = state.store.get_skill(auth.org_id, skill_id).await?;
+    AccessScope::load(&state, &auth).await?.require_use(
+        "skill",
+        skill.owner_user_id,
+        skill.owner_team_id,
+        &skill.visibility,
+    )?;
     let reason = clean_text("reason", body.reason.as_deref(), MAX_REASON_CHARS)?;
     let base = require_base(body.base_version, skill.version)?;
     let current = SkillContent::from(&skill);

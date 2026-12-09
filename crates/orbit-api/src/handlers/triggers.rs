@@ -93,11 +93,8 @@ pub async fn create_trigger(
         }
     }
     if let Some(harness) = &body.harness {
-        if harness.parse::<orbit_domain::HarnessKind>().is_err() {
-            return Err(ApiError::validation(vec![
-                orbit_domain::ValidationIssue::new("harness", "unknown harness"),
-            ]));
-        }
+        let kind = crate::preflight::parse_harness("harness", harness)?;
+        crate::preflight::require_harness_available(&state, auth.org_id, kind).await?;
     }
     let mut issues = Vec::new();
     match body.kind.as_str() {
@@ -108,18 +105,7 @@ pub async fn create_trigger(
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
             let timezone = body.config.get("timezone").and_then(|v| v.as_str());
-            if cron.parse::<croner::Cron>().is_err() {
-                issues.push(orbit_domain::ValidationIssue::new(
-                    "config.cron",
-                    "invalid cron expression (standard 5-field cron)",
-                ));
-            }
-            if let Err(error) = orbit_domain::parse_timezone(timezone) {
-                issues.push(orbit_domain::ValidationIssue::new(
-                    "config.timezone",
-                    error.to_string(),
-                ));
-            }
+            issues.extend(orbit_domain::schedule_issues(cron, timezone, "config."));
         }
         "event" => {
             if body
@@ -260,6 +246,14 @@ pub async fn update_trigger(
         trigger.owner_team_id,
         &trigger.visibility,
     )?;
+    // Enabling a trigger that names a harness applies the create rule again: the
+    // harness may have been disabled since.
+    if body.enabled == Some(true) {
+        if let Some(harness) = trigger.harness_kind.as_deref() {
+            let kind = crate::preflight::parse_harness("harness", harness)?;
+            crate::preflight::require_harness_available(&state, auth.org_id, kind).await?;
+        }
+    }
     let trigger = match body.enabled {
         Some(enabled) => {
             state

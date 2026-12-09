@@ -41,6 +41,7 @@ import {
   formatTimeout,
   formatTokens,
   isTerminalStatus,
+  plural,
   relativeTime,
   titleCase,
 } from "@/lib/utils";
@@ -715,7 +716,7 @@ function queuedHint(
     return `${need} ${capable.length} matching worker${capable.length === 1 ? " is" : "s are"} online and busy; it starts when a slot frees up.`;
   }
   if (liveWorkers.length === 0) return `${need} No workers are online. Launch one from Workers.`;
-  return `${need} None of the ${liveWorkers.length} online worker${liveWorkers.length === 1 ? "" : "s"} can run it (${liveWorkers
+  return `${need} None of the ${plural(liveWorkers.length, "online worker")} can run it (${liveWorkers
     .map((worker) => `${worker.target}: ${worker.harnesses.join(", ")}`)
     .join("; ")}).`;
 }

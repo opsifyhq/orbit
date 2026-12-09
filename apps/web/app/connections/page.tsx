@@ -134,13 +134,23 @@ function Connections() {
     }
     return map;
   }, [connectors.data]);
+  // Capability names as the connector manifests give them; the shared labels until they load.
+  const scopeLabel = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const connector of connectors.data ?? []) {
+      for (const cap of (connector.capabilities ?? []) as Capability[]) {
+        if (cap.name && !names.has(cap.id)) names.set(cap.id, cap.name);
+      }
+    }
+    return (scope: string) => names.get(scope) ?? capabilityLabel(scope);
+  }, [connectors.data]);
 
   const live = { ...params, q: query };
   const all = useMemo(() => connections.data ?? [], [connections.data]);
   const { visible, counts } = useMemo(
-    () => listConnections(all, live, capabilityLabel),
+    () => listConnections(all, live, scopeLabel),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `live` is rebuilt from these each render
-    [all, query, params.status, params.team, params.access, params.sort],
+    [all, scopeLabel, query, params.status, params.team, params.access, params.sort],
   );
   const perConnector = useMemo(() => {
     const result = new Map<string, number>();
@@ -191,7 +201,7 @@ function Connections() {
   return (
     <div className="space-y-8">
       <PageHeader
-        title="Connectors"
+        title="Connections"
         description={
           <>
             A connector is a service ORBIT can reach; a connection is one account you have authorised for it.
@@ -200,7 +210,7 @@ function Connections() {
               href={docRoute("guide/connections")}
               className="whitespace-nowrap font-medium text-foreground underline decoration-border-strong underline-offset-4 hover:decoration-foreground"
             >
-              How connectors work
+              How connections work
             </Link>
           </>
         }
@@ -278,13 +288,13 @@ function Connections() {
                 className="flex flex-col gap-2 rounded-lg border bg-subtle p-2 sm:flex-row sm:flex-wrap sm:items-center"
               >
                 <Select
-                  aria-label="Filter by team"
+                  aria-label="Access team"
                   value={params.team}
                   onChange={(event) => update({ team: event.target.value })}
                   className="sm:w-auto sm:min-w-44"
                 >
-                  <option value="all">All teams</option>
-                  <option value="none">No team</option>
+                  <option value="all">All access teams</option>
+                  <option value="none">No access team</option>
                   {(accessTeams.data ?? []).map((team) => (
                     <option key={team.id} value={team.id}>
                       {team.name}
@@ -324,7 +334,7 @@ function Connections() {
                 </Button>
               }
             >
-              Which agents, teams, environment mappings and worker profiles use each connection is unknown until it
+              Which agents, teams, environments and worker profiles use each connection is unknown until it
               loads.
             </Callout>
           ) : null}
@@ -360,6 +370,7 @@ function Connections() {
                     key={connection.id}
                     connection={connection}
                     summary={scopeSummary(connection)}
+                    scopeLabel={scopeLabel}
                     users={usage.usersOf(connection.id)}
                     usageKnown={usage.isKnown}
                     selected={selected.has(connection.id)}
@@ -436,6 +447,7 @@ function describeFilters(params: ConnectionListParams, teamName: (id: string) =>
 function ConnectionRow({
   connection,
   summary,
+  scopeLabel,
   users,
   usageKnown,
   selected,
@@ -443,6 +455,7 @@ function ConnectionRow({
 }: {
   connection: ConnectionView;
   summary: string | null;
+  scopeLabel: (scope: string) => string;
   users: ConnectionUsers;
   usageKnown: boolean;
   selected: boolean;
@@ -482,7 +495,7 @@ function ConnectionRow({
             </p>
           ) : null}
           <p className="mt-0.5 line-clamp-1 text-[13px] text-muted-foreground">
-            {connection.scopes.length ? connection.scopes.map(capabilityLabel).join(", ") : "No capabilities allowed yet"}
+            {connection.scopes.length ? connection.scopes.map(scopeLabel).join(", ") : "No capabilities allowed yet"}
           </p>
           <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             <span className="sm:hidden">{connection.connectorName}</span>
@@ -624,7 +637,7 @@ function ConnectorCard({ connector, existing }: { connector: ConnectorView; exis
       {connector.agentTools ? null : (
         <p className="rounded-md border border-dashed px-2.5 py-1.5 text-xs text-muted-foreground">
           <span className="font-medium text-foreground">No agent tools yet.</span> Agents cannot call this service;
-          an environment mapping can still pass its credential to a run.
+          an environment can still pass its credential to a run.
         </p>
       )}
       <div className="flex flex-wrap gap-1.5">

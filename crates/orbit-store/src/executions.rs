@@ -956,8 +956,9 @@ impl Store {
             .ok_or_else(|| StoreError::NotFound("execution".into()))
     }
 
-    /// Record which worker token owns a claimed execution (single-execution launches,
-    /// where the API claims on behalf of the launched worker).
+    /// Record which worker token owns a claimed execution. Claims bind the token
+    /// themselves (`claim_next_queued*`); this is for tests that claim through
+    /// `claim_execution` and then act as a worker.
     pub async fn bind_execution_worker_token(
         &self,
         execution_id: Uuid,
@@ -982,8 +983,8 @@ impl Store {
         )
     }
 
-    /// Bind an already-dispatched execution to a specific worker (used by the
-    /// per-execution container dispatcher and single-execution worker mode).
+    /// Bind an already-dispatched execution to a specific worker. No runtime path uses
+    /// it today (dispatch claims set `worker_id` directly); kept for store tests.
     pub async fn take_execution_for_worker(
         &self,
         execution_id: Uuid,

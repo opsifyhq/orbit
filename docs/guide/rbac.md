@@ -55,7 +55,8 @@ login. See [docs/development/oidc.md](../development/oidc.md).
 
 Access teams (`/api/v1/teams`, sidebar **Access teams**) are available with the `teams` license
 feature. Members have `lead`, `member` or `viewer` roles; the creator becomes lead. The
-**Default** team cannot be deleted. These are distinct from **Agent Teams** (workflows).
+**Default** team cannot be deleted, and every user joins it when created (owners and admins
+as lead, others as member). These are distinct from **Agent Teams** (workflows).
 
 Shareable resources (agents, skills, connections, providers, worker profiles, triggers,
 tool policies, agent teams and environment mappings) carry `ownerUserId`, `ownerTeamId`

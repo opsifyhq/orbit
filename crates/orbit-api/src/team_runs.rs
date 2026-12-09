@@ -598,9 +598,7 @@ pub(crate) async fn start_step_with(
         .and_then(|value| value.as_str())
         .or(definition.harness.as_deref());
     let harness_kind = match requested_harness {
-        Some(value) => value.parse::<HarnessKind>().map_err(|_| {
-            ApiError::validation(vec![ValidationIssue::new("harness", "unknown harness")])
-        })?,
+        Some(value) => crate::preflight::parse_harness("harness", value)?,
         None => match spec.harness.as_ref().map(|harness| harness.kind) {
             Some(kind) => kind,
             None => state.default_harness().await.ok_or_else(|| {
@@ -1314,7 +1312,11 @@ pub(crate) async fn start_queue_item(
         }
     };
     match start_claimed_run(state, auth, &item, &run, &definition).await {
-        Ok(steps) => Ok(crate::team_runs::TeamRunDetail { run, steps }),
+        Ok(_) => {
+            // Listed again so the steps carry `agentName`.
+            let steps = state.store.list_team_steps(run.id).await?;
+            Ok(crate::team_runs::TeamRunDetail { run, steps })
+        }
         Err(error) => {
             release_failed_claim(state, auth, &item, Some(&run), &error.message).await;
             Err(error)

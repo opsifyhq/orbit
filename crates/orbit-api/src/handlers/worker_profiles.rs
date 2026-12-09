@@ -469,13 +469,7 @@ pub async fn create_token(
     // A token for a harness kind that does not exist can never claim anything (#438).
     let unknown: Vec<ValidationIssue> = harnesses
         .iter()
-        .filter(|kind| kind.parse::<orbit_domain::HarnessKind>().is_err())
-        .map(|kind| {
-            ValidationIssue::new(
-                "harnesses",
-                format!("unknown harness '{kind}'; use mock, opencode, pi, claude_code or generic"),
-            )
-        })
+        .filter_map(|kind| crate::preflight::parse_harness_issue("harnesses", kind).err())
         .collect();
     if !unknown.is_empty() {
         return Err(ApiError::validation(unknown));
@@ -792,7 +786,7 @@ pub async fn create_profile(
         "worker_profile.created",
         Some("worker_profile"),
         Some(profile.id),
-        serde_json::json!({ "harness": profile.harness_kind, "target": profile.target }),
+        serde_json::json!({ "name": profile.name, "harness": profile.harness_kind, "target": profile.target }),
     )
     .await;
     Ok((StatusCode::CREATED, Json(profile)))
@@ -1027,6 +1021,7 @@ pub async fn update_profile(
         Some("worker_profile"),
         Some(profile.id),
         serde_json::json!({
+            "name": profile.name,
             "harness": profile.harness_kind,
             "target": profile.target,
             "relaunchRequired": restart_required,

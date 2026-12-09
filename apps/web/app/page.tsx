@@ -17,11 +17,7 @@ import { UsageChart } from "@/components/dashboard/usage-chart";
 import { ExecutionRow } from "@/components/executions/execution-row";
 import { useAgents, useDashboard, useDefaultHarness } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
-import { relativeTime } from "@/lib/utils";
-
-function plural(count: number, noun: string) {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
-}
+import { plural, relativeTime } from "@/lib/utils";
 
 export default function OverviewPage() {
   const dashboard = useDashboard();
@@ -114,7 +110,12 @@ export default function OverviewPage() {
             {
               label: "Executions, last 24 h",
               value: summary.executions24h,
-              detail: `${plural(summary.enabledTriggers, "trigger")} enabled`,
+              detail:
+                summary.executions24h === 0
+                  ? "None started"
+                  : summary.failedExecutions24h === 0
+                    ? "None failed"
+                    : `${summary.executions24h - summary.failedExecutions24h} did not fail`,
               href: "/executions",
             },
             {

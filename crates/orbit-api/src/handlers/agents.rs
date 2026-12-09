@@ -208,12 +208,10 @@ pub(crate) async fn validate_harness_config(
     let mut issues = Vec::new();
     let mut configs: Vec<(String, orbit_domain::HarnessKind, serde_json::Value)> = Vec::new();
     for (key, value) in &spec.harness_config {
-        match key.parse::<orbit_domain::HarnessKind>().ok() {
-            Some(kind) => configs.push((format!("spec.harnessConfig.{key}"), kind, value.clone())),
-            None => issues.push(orbit_domain::ValidationIssue::new(
-                format!("spec.harnessConfig.{key}"),
-                "unknown harness",
-            )),
+        let path = format!("spec.harnessConfig.{key}");
+        match crate::preflight::parse_harness_issue(&path, key) {
+            Ok(kind) => configs.push((path, kind, value.clone())),
+            Err(issue) => issues.push(issue),
         }
     }
     if let Some(harness) = &spec.harness {
@@ -296,7 +294,7 @@ pub async fn update_agent(
     crate::extract::ApiJson(body): crate::extract::ApiJson<UpdateAgentRequest>,
 ) -> Result<Json<AgentDetail>, ApiError> {
     auth.require(Permission::AgentsWrite)?;
-    require_agent_manage(&state, &auth, agent_id).await?;
+    let existing = require_agent_manage(&state, &auth, agent_id).await?;
     if let Some(definition) = &body.definition {
         check_agent_definition(&state, &auth, definition).await?;
         let agent = state.store.get_agent(auth.org_id, agent_id).await?;
@@ -331,7 +329,7 @@ pub async fn update_agent(
                 "agent.updated",
                 Some("agent"),
                 Some(agent_id),
-                serde_json::json!({ "fields": ["metadata"] }),
+                serde_json::json!({ "name": definition.metadata.name.trim(), "fields": ["metadata"] }),
             )
             .await;
         } else {
@@ -354,7 +352,7 @@ pub async fn update_agent(
                 "agent.version_created",
                 Some("agent"),
                 Some(agent_id),
-                serde_json::json!({ "version": version.version }),
+                serde_json::json!({ "name": agent.name, "version": version.version }),
             )
             .await;
         }
@@ -385,7 +383,7 @@ pub async fn update_agent(
             "agent.updated",
             Some("agent"),
             Some(agent_id),
-            serde_json::json!({ "fields": ["metadata"] }),
+            serde_json::json!({ "name": name.unwrap_or(&existing.name), "fields": ["metadata"] }),
         )
         .await;
     }
@@ -485,7 +483,7 @@ pub async fn activate_agent(
         "agent.activated",
         Some("agent"),
         Some(agent_id),
-        serde_json::json!({}),
+        serde_json::json!({ "name": agent.name }),
     )
     .await;
     Ok(Json(load_agent_detail(&state, &auth, agent_id).await?))
@@ -498,7 +496,7 @@ pub async fn pause_agent(
     Path(agent_id): Path<Uuid>,
 ) -> Result<Json<AgentDetail>, ApiError> {
     auth.require(Permission::AgentsWrite)?;
-    require_agent_manage(&state, &auth, agent_id).await?;
+    let agent = require_agent_manage(&state, &auth, agent_id).await?;
     state
         .store
         .set_agent_status(auth.org_id, agent_id, AgentStatus::Paused)
@@ -509,7 +507,7 @@ pub async fn pause_agent(
         "agent.paused",
         Some("agent"),
         Some(agent_id),
-        serde_json::json!({}),
+        serde_json::json!({ "name": agent.name }),
     )
     .await;
     Ok(Json(load_agent_detail(&state, &auth, agent_id).await?))

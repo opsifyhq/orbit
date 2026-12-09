@@ -1,40 +1,52 @@
 import { AUTONOMY_LEVELS } from "@orbit/contracts";
+import { HARNESS_NAMES } from "./harness-names.ts";
 import { describeSchedule } from "./schedule.ts";
 
 // Human-friendly labels for the technical primitives ORBIT exposes in the UI.
 // Kept in one place so capability ids, effects and cron expressions read like
 // English everywhere instead of internal identifiers.
 
+// Fallback names for when the connector catalogue is not at hand. They match the
+// capability names in the built-in manifests (crates/orbit-api/src/connectors.rs);
+// prefer the manifest's `name` where the catalogue is loaded.
 const CAPABILITY_LABELS: Record<string, string> = {
   "notes.list": "List notes",
   "notes.create": "Create note",
-  "messages.list": "Read messages",
+  "messages.list": "List updates",
   "messages.send": "Send message",
+  "mail.search": "Search mail",
+  "mail.get": "Get mail",
+  "mail.send": "Send mail",
+  "mail.reply": "Reply to mail",
+  "mail.forward": "Forward mail",
+  "mail.mark_read": "Mark mail read",
+  "mail.move": "Move mail",
   "issues.list": "List issues",
-  "issues.get": "Read issue",
+  "issues.get": "Get issue",
   "issues.comment": "Comment on issue",
   "issues.create": "Create issue",
   "issues.update": "Update issue",
   "pulls.list": "List pull requests",
-  "pulls.get": "Read pull request",
-  "pulls.create": "Open pull request",
-  "checks.list": "Check CI status",
-  "repo.checkout": "Check out repository",
+  "pulls.get": "Get pull request",
+  "pulls.create": "Create pull request",
+  "checks.list": "List checks",
+  "repo.checkout": "Checkout repository",
   "repo.commit": "Commit changes",
   "repo.push": "Push branch",
   "projects.list": "List projects",
   "group_issues.list": "List group issues",
-  "boards.list": "List issue boards",
+  "boards.list": "List group boards",
   "merge_requests.list": "List merge requests",
-  "merge_requests.get": "Read merge request",
-  "merge_requests.create": "Open merge request",
+  "merge_requests.get": "Get merge request",
+  "merge_requests.create": "Create merge request",
   "merge_requests.comment": "Comment on merge request",
   "merge_requests.approve": "Approve merge request",
-  "merge_requests.merge": "Merge request",
-  "pipelines.status": "Check pipeline status",
+  "merge_requests.merge": "Merge merge request",
+  "pipelines.status": "Pipeline status",
+  "pods.logs": "Pod logs",
   "posts.search": "Search posts",
-  "posts.create": "Create post",
-  "request.send": "Send webhook",
+  "posts.create": "Publish a post",
+  "request.send": "Send request",
 };
 
 const EFFECT_LABELS: Record<string, { label: string; tone: "safe" | "write" | "external" }> = {
@@ -84,10 +96,8 @@ const BRAND_NAMES: Record<string, string> = {
   kubernetes: "Kubernetes",
   telegram: "Telegram",
   webhook: "Webhook",
-  mock: "Mock",
-  opencode: "OpenCode",
-  pi: "Pi",
-  claude_code: "Claude Code",
+  // Harness names come from their one source.
+  ...HARNESS_NAMES,
 };
 
 /** Product names keep their own capitalisation ("GitLab", not "Gitlab"). */

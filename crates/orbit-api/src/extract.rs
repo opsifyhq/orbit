@@ -38,9 +38,47 @@ where
             )]));
         }
         let request = Request::from_parts(parts, Body::from(bytes));
-        let axum::Json(value) = axum::Json::<T>::from_request(request, state).await?;
-        Ok(Self(value))
+        // Content type and JSON syntax are checked by axum; the typed decoding happens here
+        // so a client learns which field is wrong instead of a bare "invalid fields".
+        let axum::Json(value) =
+            axum::Json::<serde_json::Value>::from_request(request, state).await?;
+        decode_body(value).map(Self)
     }
+}
+
+/// serde quotes the offending value (`invalid type: string "sk-…", expected u32`,
+/// `unknown variant `x``). A client may have put a credential in the wrong field, and
+/// rule 4 says such values never come back, so keep the kind of value and drop the value.
+fn redact_values(message: &str) -> String {
+    static QUOTED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let quoted = QUOTED.get_or_init(|| {
+        regex::Regex::new(r#"^(invalid (?:type|value): [a-z ]+?) (?:"(?:[^"\\]|\\.)*"|`[^`]*`|\S+)(,|$)|^(unknown variant) `[^`]*`"#)
+            .expect("valid pattern")
+    });
+    quoted
+        .replace(message, |captures: &regex::Captures| {
+            match captures.get(1) {
+                Some(head) => format!("{}{}", head.as_str(), &captures[2]),
+                None => captures[3].to_string(),
+            }
+        })
+        .into_owned()
+}
+
+/// Decode a JSON body into `T`, reporting the failing field path (`spec.connectors[0]`)
+/// and serde's reason (`unknown field`, `missing field`, `invalid type`) as a validation
+/// issue.
+fn decode_body<T: DeserializeOwned>(value: serde_json::Value) -> Result<T, ApiError> {
+    serde_path_to_error::deserialize(value).map_err(|error| {
+        let path = error.path().to_string();
+        let path = if path == "." {
+            "body".to_string()
+        } else {
+            path
+        };
+        let message = redact_values(&error.inner().to_string());
+        ApiError::validation(vec![ValidationIssue::new(path, message)])
+    })
 }
 
 /// Like [`ApiJson`], but an empty body (no bytes or only whitespace) is the type's
@@ -130,7 +168,7 @@ fn contains_nul_escape(json: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{contains_nul_escape, has_encoded_nul};
+    use super::{contains_nul_escape, decode_body, has_encoded_nul, redact_values};
 
     #[test]
     fn finds_only_encoded_nul_in_uris() {
@@ -148,5 +186,72 @@ mod tests {
         assert!(contains_nul_escape(br#"{"name":"\u00001"}"#));
         assert!(!contains_nul_escape(br#"{"name":"\u0041"}"#));
         assert!(!contains_nul_escape(b"{\"name\":\"plain\"}"));
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Outer {
+        name: String,
+        items: Vec<Inner>,
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Inner {
+        id: u32,
+    }
+
+    #[test]
+    fn body_errors_name_the_field() {
+        let error = decode_body::<Outer>(serde_json::json!({"name": "a", "items": [{"id": "x"}]}))
+            .unwrap_err();
+        assert_eq!(error.details[0].path, "items[0].id");
+        assert!(error.details[0].message.contains("invalid type"));
+
+        let error = decode_body::<Outer>(serde_json::json!({"items": []})).unwrap_err();
+        assert_eq!(error.details[0].path, "body");
+        assert!(error.details[0].message.contains("missing field `name`"));
+
+        let error = decode_body::<Outer>(serde_json::json!({"name": "a", "items": [], "extra": 1}))
+            .unwrap_err();
+        assert!(error.details[0].message.contains("unknown field `extra`"));
+    }
+
+    #[test]
+    fn body_errors_never_echo_values() {
+        let error = decode_body::<Outer>(
+            serde_json::json!({"name": "a", "items": [{"id": "sk-live-secret"}]}),
+        )
+        .unwrap_err();
+        let message = &error.details[0].message;
+        assert!(!message.contains("sk-live-secret"), "{message}");
+        assert!(
+            message.starts_with("invalid type: string, expected"),
+            "{message}"
+        );
+        assert!(!error.message.contains("sk-live-secret"));
+
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code)]
+        enum Kind {
+            A,
+        }
+        let error = decode_body::<Kind>(serde_json::json!("sk-live-secret")).unwrap_err();
+        assert!(
+            !error.details[0].message.contains("sk-live-secret"),
+            "{}",
+            error.details[0].message
+        );
+        assert!(error.details[0].message.starts_with("unknown variant"));
+        assert_eq!(
+            redact_values("invalid type: integer `5`, expected a string"),
+            "invalid type: integer, expected a string"
+        );
+        assert_eq!(
+            redact_values("missing field `name`"),
+            "missing field `name`"
+        );
     }
 }

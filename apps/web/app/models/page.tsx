@@ -114,6 +114,7 @@ function ModelsList() {
   const [testingId, setTestingId] = useState<string | null>(null);
 
   const all = useMemo(() => providers.data ?? [], [providers.data]);
+  const noProviders = providers.isSuccess && all.length === 0;
   const counts = useMemo(() => {
     const result: Record<Filter, number> = { all: all.length, openai_compatible: 0, anthropic: 0, harness_managed: 0 };
     for (const provider of all) if (provider.kind in result) result[provider.kind as ProviderKind] += 1;
@@ -206,16 +207,18 @@ function ModelsList() {
         }
         actions={
           <div className="flex flex-wrap gap-2">
-            <ImportPortableButton />
             <Button asChild>
               <Link href="/models/new">
-                <Plus /> Add provider
+                <Plus /> New provider
               </Link>
             </Button>
+            <ImportPortableButton />
           </div>
         }
       />
 
+      {/* With nothing to filter, the empty state stands alone. */}
+      {noProviders ? null : (
       <ListToolbar wrap>
         <SearchField
           value={search}
@@ -236,13 +239,13 @@ function ModelsList() {
         {accessControl ? (
           <div className="flex flex-wrap gap-2">
             <Select
-              aria-label="Filter by team"
+              aria-label="Access team"
               value={teamFilter}
               onChange={(event) => setParams({ team: event.target.value })}
               className="w-auto min-w-40"
             >
-              <option value="all">All teams</option>
-              <option value="none">No team</option>
+              <option value="all">All access teams</option>
+              <option value="none">No access team</option>
               {(accessTeams.data ?? []).map((team) => (
                 <option key={team.id} value={team.id}>
                   {team.name}
@@ -263,6 +266,7 @@ function ModelsList() {
           </div>
         ) : null}
       </ListToolbar>
+      )}
 
       <SelectionBar
         floating
@@ -364,7 +368,7 @@ function ModelsList() {
                       ) : null}
                       <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground [@container(min-width:60rem)]:hidden">
                         <span>{kindLabel(provider.kind)}</span>
-                        <span className="max-w-full truncate font-mono">{modelText}</span>
+                        <span className={model ? "max-w-full truncate font-mono" : "max-w-full truncate"}>{modelText}</span>
                         {countText ? <span>{countText}</span> : null}
                         {noCredential ? <span className="font-medium text-warning">No credential</span> : null}
                         <span className="[@container(min-width:40rem)]:hidden">{relativeTime(provider.updatedAt)}</span>
@@ -421,7 +425,7 @@ function ModelsList() {
           action={
             <Button asChild variant="outline">
               <Link href="/models/new">
-                <Plus /> Add provider
+                <Plus /> New provider
               </Link>
             </Button>
           }

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Check, Cpu, ExternalLink, Minus, Server } from "lucide-react";
+import { Check, Cpu, ExternalLink, Minus } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Callout } from "@/components/ui/callout";
@@ -10,11 +10,13 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { Section } from "@/components/ui/section";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Status } from "@/components/ui/status";
+import { Status, type StatusMeta } from "@/components/ui/status";
 import { ImplementationBadge } from "@/components/ui/status-badge";
 import { useMeta, useHarnesses, useWorkers } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
-import { cn, relativeTime, titleCase } from "@/lib/utils";
+import { HARNESS_NAMES } from "@/lib/harness-names";
+import { humanizeIdentifier } from "@/lib/presentation";
+import { cn, plural, relativeTime, titleCase } from "@/lib/utils";
 
 const STATUS_ORDER = ["available", "scaffolded", "planned"] as const;
 
@@ -25,13 +27,31 @@ const STATUS_SECTION: Record<string, { title: string; description: string }> = {
   },
   scaffolded: {
     title: "Scaffolded",
-    description: "Validates configuration and checks the CLI, but does not run tasks yet.",
+    description: "Implemented but not yet certified against the real harness; ORBIT will not run it.",
   },
   planned: {
     title: "Planned",
     description: "Registered so agents can reference them. Execution fails closed until they ship.",
   },
 };
+
+/** The health the API reports, as a glyph and a word. Unrecognised values stay neutral. */
+function healthMeta(status: string): StatusMeta {
+  const value = status.toLowerCase();
+  if (["healthy", "ok", "ready", "live", "available"].includes(value)) {
+    return { label: "Healthy", tone: "success", shape: "solid" };
+  }
+  if (["degraded", "stale", "warning"].includes(value)) {
+    return { label: humanizeIdentifier(value), tone: "warning", shape: "alert" };
+  }
+  if (["unhealthy", "failed", "failing", "down", "error"].includes(value)) {
+    return { label: humanizeIdentifier(value), tone: "danger", shape: "cross" };
+  }
+  if (["no_workers", "offline", "idle"].includes(value)) {
+    return { label: humanizeIdentifier(value), tone: "neutral", shape: "dashed" };
+  }
+  return { label: value === "unknown" ? "Unknown" : humanizeIdentifier(value), tone: "neutral", shape: "ring" };
+}
 
 function statusRank(status: string) {
   const index = STATUS_ORDER.indexOf(status as (typeof STATUS_ORDER)[number]);
@@ -42,6 +62,14 @@ export default function HarnessesPage() {
   const harnesses = useHarnesses();
   const meta = useMeta();
   const workers = useWorkers();
+  const live = (workers.data ?? []).filter((worker) => worker.live);
+  const liveCount = live.length;
+  // "OpenCode on 2, Pi on 1": which harnesses the live workers offer.
+  const offered = (() => {
+    const counts = new Map<string, number>();
+    for (const worker of live) for (const kind of worker.harnesses) counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    return [...counts.entries()].map(([kind, count]) => `${HARNESS_NAMES[kind] ?? humanizeIdentifier(kind)} on ${count}`).join(", ");
+  })();
 
   const groups = (() => {
     const byStatus = new Map<string, NonNullable<typeof harnesses.data>>();
@@ -138,7 +166,7 @@ export default function HarnessesPage() {
                         <div className="mt-3 flex flex-wrap gap-1.5">
                           {modes.map((mode) => (
                             <Badge key={mode} variant="secondary">
-                              {titleCase(mode)}
+                              {humanizeIdentifier(mode)}
                             </Badge>
                           ))}
                           {timeout ? <Badge variant="outline">Timeout up to {timeout} s</Badge> : null}
@@ -172,7 +200,17 @@ export default function HarnessesPage() {
 
                       <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-t pt-4 text-[13px] text-muted-foreground">
                         <span>{harness.enabled ? "Enabled" : "Disabled"}</span>
-                        <span>Health: {titleCase(harness.health.status)}</span>
+                        <span
+                          className="inline-flex items-center gap-1.5"
+                          title={harness.health.message ?? undefined}
+                        >
+                          Health: <Status meta={healthMeta(harness.health.status)} />
+                          {harness.health.reportedAt ? (
+                            <span className="sr-only sm:not-sr-only">
+                              · {relativeTime(harness.health.reportedAt)}
+                            </span>
+                          ) : null}
+                        </span>
                         {harness.descriptor?.docsUrl ? (
                           <a
                             href={harness.descriptor.docsUrl}
@@ -194,69 +232,34 @@ export default function HarnessesPage() {
         })
       )}
 
+      {/* The workers themselves are listed on Workers; here only how many are there. */}
       <Section
-        title="Workers reporting in"
-        count={workers.data?.length}
-        description="Which harnesses each connected worker offers."
-        actions={
-          <Link href="/workers" className="text-[13px] font-medium text-primary hover:underline">
-            Manage workers
-          </Link>
-        }
+        title="Workers"
+        description="Harness health comes from the workers that offer each harness."
       >
         {workers.isError ? (
           <Callout tone="danger" title="Workers could not be loaded">
             {errorMessage(workers.error)}
           </Callout>
-        ) : workers.data?.length ? (
-          <Card className="overflow-hidden">
-            <ul>
-              {workers.data.map((worker) => (
-                <li
-                  key={worker.workerId}
-                  className="flex flex-col gap-1.5 border-b px-4 py-3 last:border-b-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5"
-                >
-                  <div className="min-w-0">
-                    <p className="truncate font-mono text-[13px]" title={worker.workerId}>
-                      {worker.workerId}
-                    </p>
-                    <p className="mt-0.5 text-[13px] text-muted-foreground">
-                      {worker.harnesses.length
-                        ? worker.harnesses.map((item) => titleCase(item)).join(", ")
-                        : "No harnesses"}{" "}
-                      on {worker.target}
-                      {worker.hostname ? `, host ${worker.hostname}` : ""}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="tabular text-xs text-muted-foreground">
-                      {relativeTime(worker.lastHeartbeatAt)}
-                    </span>
-                    <Status
-                      meta={
-                        worker.live
-                          ? { label: "Live", tone: "success", shape: "solid" }
-                          : { label: "Stale", tone: "warning", shape: "alert" }
-                      }
-                    />
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </Card>
         ) : (
-          <EmptyState
-            icon={<Server />}
-            title="No workers have reported yet"
-            description="Harness health appears here once a worker sends its first heartbeat."
-          />
+          <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+            <span className="tabular">
+              {workers.data
+                ? liveCount
+                  ? `${plural(liveCount, "live worker")} reporting in${offered ? `: ${offered}` : ""}.`
+                  : "No live workers are reporting in."
+                : "Checking workers…"}
+            </span>
+            <Link href="/workers" className="text-[13px] font-medium text-primary hover:underline">
+              Open Workers
+            </Link>
+          </p>
         )}
       </Section>
 
       {meta.data ? (
         <p className="text-[13px] text-muted-foreground">
           Event transport is {meta.data.eventsDriver} in the {meta.data.environment} environment.
-          Harness health arrives with worker heartbeats.
         </p>
       ) : null}
     </div>

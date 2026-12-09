@@ -272,7 +272,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** The runs of one team, newest first. Same page as `GET /api/v1/team-runs?teamId=`. */
+        get: operations["list_team_runs"];
         put?: never;
         post: operations["create_run"];
         delete?: never;
@@ -2578,6 +2579,11 @@ export interface components {
             decidedAt?: string | null;
             /** Format: uuid */
             decidedBy?: string | null;
+            /**
+             * @description The decider's email (joined from `users`); `null` while pending or if the user
+             *     was removed.
+             */
+            decidedByEmail?: string | null;
             /** Format: uuid */
             executionId: string;
             /** Format: date-time */
@@ -2602,6 +2608,11 @@ export interface components {
             decidedAt?: string | null;
             /** Format: uuid */
             decidedBy?: string | null;
+            /**
+             * @description The decider's email (joined from `users`); `null` while pending or if the user
+             *     was removed.
+             */
+            decidedByEmail?: string | null;
             /** Format: uuid */
             executionId: string;
             /** Format: date-time */
@@ -2981,6 +2992,10 @@ export interface components {
             requiredTools?: string[];
             slug: string;
         };
+        /**
+         * @description Unknown fields are refused (#E14): a client that posted the GET shape (fields under
+         *     `spec`) used to get a misleading "at least one step is required".
+         */
         CreateTeamRequest: {
             autoLaunch?: boolean;
             autonomy?: components["schemas"]["TeamAutonomy"] | null;
@@ -3043,7 +3058,12 @@ export interface components {
              *     execution's level is already L3+, and never raises the level.
              */
             autoApprove?: boolean;
-            /** @description Override the agent's stored harness for this run. */
+            /**
+             * @description Harness for this run (overrides the team's harness). `harnessOverride` is
+             *     accepted as a legacy alias, like on agent executions.
+             */
+            harness?: string | null;
+            /** @description Legacy alias of `harness`; `harness` wins when both are sent. */
             harnessOverride?: string | null;
             /** @description Client-generated key for this run. The `Idempotency-Key` header takes precedence. */
             idempotencyKey?: string | null;
@@ -3410,7 +3430,10 @@ export interface components {
             message?: string | null;
             /** Format: date-time */
             reportedAt?: string | null;
-            /** @description `unknown` in Phase 0: harness health is reported by workers in a later phase. */
+            /**
+             * @description `healthy` while at least one live worker (heartbeat in the last 60 s, valid
+             *     token) serves the harness, otherwise `no_workers`.
+             */
             status: string;
         };
         /**
@@ -3953,6 +3976,11 @@ export interface components {
                 decidedAt?: string | null;
                 /** Format: uuid */
                 decidedBy?: string | null;
+                /**
+                 * @description The decider's email (joined from `users`); `null` while pending or if the user
+                 *     was removed.
+                 */
+                decidedByEmail?: string | null;
                 /** Format: uuid */
                 executionId: string;
                 /** Format: date-time */
@@ -5115,6 +5143,11 @@ export interface components {
             activatedBy: components["schemas"]["TeamStepActivation"][];
             /** Format: uuid */
             agentId: string;
+            /**
+             * @description The step's agent name now (`name` is the workflow step name in workflow runs).
+             *     Filled when steps are listed; `null` if the agent was deleted.
+             */
+            agentName?: string | null;
             /** Format: uuid */
             agentVersionId: string;
             /**
@@ -6223,6 +6256,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TeamRunDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    list_team_runs: {
+        parameters: {
+            query?: {
+                archived?: boolean;
+                /** @description Newest first; 1 to 200, default 100. */
+                limit?: number;
+                /** @description Opaque cursor from the previous page. */
+                cursor?: string;
+                /** @description Case-insensitive substring of the task, team name or run status. */
+                q?: string;
+            };
+            header?: never;
+            path: {
+                team_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamRunPage"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

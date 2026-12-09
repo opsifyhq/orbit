@@ -47,7 +47,7 @@ Expected:
 Then:
 8. **Activate** → status `Active`.
 9. **Run agent** → task “Summarize the current ORBIT deployment.” → choose harness **Mock** (required
-   when the agent has no harness and no organization default is set) → **Run agent**.
+   when the agent has no harness and no installation default is set) → **Run agent**.
 10. Execution page opens; status moves `queued → dispatched/running → succeeded`.
 11. Timeline streams events (dispatch, harness session, logs, output).
 12. Output is shown first once the run finishes (Text/JSON switch); Details shows tokens and
@@ -100,7 +100,7 @@ Then:
    type on the meta line and Save is pinned above the tab bar.
 
 ### Connections
-5. **Connectors** list: same layout as Agents (search, **All / Connected / Check failed / Not
+5. **Connections** list: same layout as Agents (search, **All / Connected / Check failed / Not
    checked** filter, status column, row checkboxes with **Change access**, count). **Connect**
    on a catalogue card opens Connection Studio at `/connections/new?connector=<slug>` on the
    Account section.
@@ -300,7 +300,7 @@ licence messages instead.
 
 | Step | Expected |
 |---|---|
-| `/harnesses` | Harnesses grouped as Available (mock, OpenCode, Pi) and Planned (Claude Code, generic); a “Workers reporting in” section lists which harnesses each connected worker offers |
+| `/harnesses` | Harnesses grouped as Available (mock, OpenCode, Pi), Scaffolded (Claude Code) and Planned (generic); health on each card comes from live worker heartbeats; a “Workers” section counts the live workers and the harnesses they offer, with **Open Workers** |
 | `/documentation` | The handbook opens without network access, with the sidebar from `docs/navigation.yaml` |
 | Open a page and use a link between pages | Navigates inside the handbook; no page is missing from the sidebar |
 

@@ -215,7 +215,10 @@ export default function TeamsPage() {
                   >
                     {team.name}
                   </Link>
-                  {team.slug === "default" ? <Badge variant="secondary">Default</Badge> : null}
+                  {/* The badge marks the default team only when its name does not already say so. */}
+                  {team.slug === "default" && team.name.trim().toLowerCase() !== "default" ? (
+                    <Badge variant="secondary">Default</Badge>
+                  ) : null}
                 </div>
                 <p className="mt-0.5 flex flex-wrap items-baseline gap-x-3 text-[13px] text-muted-foreground">
                   <span className="break-all font-mono text-xs">{team.slug}</span>

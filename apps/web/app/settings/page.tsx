@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, KeyRound, LogOut, Plus } from "lucide-react";
 import { toast } from "sonner";
@@ -48,7 +49,8 @@ import {
 import { errorMessage, type components } from "@orbit/api-client";
 import { formatDate, formatDateTime, relativeTime, titleCase } from "@/lib/utils";
 import { humanizeIdentifier } from "@/lib/presentation";
-import { AUDIT_AREAS, auditMetadataText, auditTargetLabel } from "@/lib/audit";
+import { docRoute } from "@/lib/docs";
+import { AUDIT_AREAS, auditActionLabel, auditMetadataText, auditTargetLabel } from "@/lib/audit";
 import type { AuditLogRecord } from "@/lib/types";
 
 /* ----------------------------------------------------------------------------
@@ -133,6 +135,14 @@ export default function SettingsPage() {
   const visibleTabs = TABS.filter((item) => item.id !== "members" || canManage);
   const activeTab = visibleTabs.some((item) => item.id === tab) ? tab : "account";
 
+  // On a phone the tab row scrolls sideways; keep the active tab in view (#members
+  // would otherwise open with its tab off-screen).
+  const tabsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const active = tabsRef.current?.querySelector<HTMLElement>('[role="tab"][data-state="active"]');
+    active?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeTab]);
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -146,7 +156,7 @@ export default function SettingsPage() {
       />
 
       <Tabs value={activeTab} onValueChange={selectTab}>
-        <TabsList aria-label="Settings sections">
+        <TabsList ref={tabsRef} aria-label="Settings sections">
           {visibleTabs.map((item) => (
             <TabsTrigger key={item.id} value={item.id}>
               {item.label}
@@ -375,7 +385,9 @@ function TokensTab() {
                         ? `${token.scopes.length} ${token.scopes.length === 1 ? "scope" : "scopes"}`
                         : "Inherits your role"}
                     </span>
-                    <span>
+                    {/* Created and last used tell apart tokens that share a name and prefix. */}
+                    <span title={formatDateTime(token.createdAt)}>Created {formatDate(token.createdAt)}</span>
+                    <span title={token.lastUsedAt ? formatDateTime(token.lastUsedAt) : undefined}>
                       {token.revokedAt
                         ? `Revoked ${relativeTime(token.revokedAt)}`
                         : token.lastUsedAt
@@ -601,8 +613,10 @@ function OidcSettingsEditor({ loaded }: { loaded: OidcSettings }) {
         </Field>
         <Field label="Default role" htmlFor="oidc-role" hint="Role given to people who sign in for the first time.">
           <Select id="oidc-role" value={defaultRole} onChange={(e) => setDefaultRole(e.target.value)}>
-            {[...new Set([defaultRole, ...BUILTIN_ROLES])].filter(Boolean).map((role) => (
-              <option key={role} value={role}>
+            {/* A fixed order, and never Owner: first sign-in must not hand out ownership.
+                A stored value outside the list is kept at the end so the select is truthful. */}
+            {[...new Set([...SSO_DEFAULT_ROLES, defaultRole])].filter(Boolean).map((role) => (
+              <option key={role} value={role} disabled={role === "owner"}>
                 {humanize(role)}
               </option>
             ))}
@@ -688,6 +702,7 @@ type UserRow = {
 };
 type RoleRow = { id: string; name: string; permissions: string[] };
 const BUILTIN_ROLES = ["owner", "admin", "operator", "viewer"];
+const SSO_DEFAULT_ROLES = BUILTIN_ROLES.filter((role) => role !== "owner");
 
 function MembersTab() {
   return (
@@ -821,7 +836,8 @@ function UsersSection() {
                   setRole.mutate({ id: user.id, role });
                 }}
               >
-                {[...new Set([user.role, ...roleOptions])].map((role) => (
+                {/* Same order on every row; a role outside the list goes last. */}
+                {[...new Set([...roleOptions, user.role])].map((role) => (
                   <option key={role} value={role}>
                     {humanize(role)}
                   </option>
@@ -1104,8 +1120,10 @@ function LicenseDetails({ data }: { data: NonNullable<ReturnType<typeof useLicen
   if (!license.valid) {
     return (
       <Callout tone="info" title="Community edition">
-        No valid license is installed. Install an offline license secret to unlock enterprise features
-        (see docs/development/licensing.md).
+        No valid license is installed. Install an offline license secret to unlock enterprise features.{" "}
+        <Link href={docRoute("guide/licensing")} className="font-medium text-primary underline-offset-4 hover:underline">
+          How licensing works
+        </Link>
       </Callout>
     );
   }
@@ -1220,8 +1238,8 @@ function DefaultHarnessSection() {
 
   return (
     <Section
-      title="Default harness"
-      description="Used for runs started by triggers and in the background, until a harness can be stored on the trigger itself."
+      title="Installation default harness"
+      description="Used for runs that don't name a harness, such as scheduled runs whose trigger has none. It applies to the whole installation."
     >
       <Card className="p-4">
         <Field label="Harness" htmlFor="default-harness" hint="Saved as soon as you choose.">
@@ -1234,12 +1252,24 @@ function DefaultHarnessSection() {
           >
             <option value="">No default (require an explicit choice)</option>
             {(harnesses.data ?? [])
-              .filter((harness) => harness.implementationStatus === "available")
+              // Only a harness that can run: available and switched on.
+              .filter((harness) => harness.implementationStatus === "available" && harness.enabled)
               .map((harness) => (
               <option key={harness.kind} value={harness.kind}>
                 {harness.name}
               </option>
             ))}
+            {/* A stored default that can no longer run stays visible, so the select tells the truth. */}
+            {(() => {
+              const stored = settings.data?.defaultHarness;
+              const harness = (harnesses.data ?? []).find((item) => item.kind === stored);
+              if (!stored || (harness && harness.implementationStatus === "available" && harness.enabled)) return null;
+              return (
+                <option value={stored} disabled>
+                  {harness?.name ?? stored} (cannot run)
+                </option>
+              );
+            })()}
           </Select>
         </Field>
       </Card>
@@ -1331,7 +1361,7 @@ function AuditRow({ entry }: { entry: AuditLogRecord }) {
       <div className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-4">
         <div className="min-w-0">
           <p className="break-words text-sm font-medium" title={entry.action}>
-            {humanize(entry.action)}
+            {auditActionLabel(entry.action, humanize)}
             {target ? <span className="font-normal text-muted-foreground">: {target}</span> : null}
           </p>
           <p className="break-words text-[13px] text-muted-foreground">

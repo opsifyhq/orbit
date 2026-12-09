@@ -73,7 +73,9 @@ output before trusting a green result.
 A harness adapter is only called "available" after these tests have passed against the
 real CLI. The OpenCode adapter is tested against OpenCode v2.3.0 and the Pi adapter
 against Pi v1.5.2 (see [the runtime contract](../architecture/runtime-contract.md)).
-Claude Code and the generic adapter are registered as planned and fail closed.
+The Claude Code adapter is scaffolded: its contract and process tests pass, but it is not
+available until a pinned real-harness smoke test passes. The generic adapter is registered
+as planned and fails closed.
 
 ## Documentation consistency
 

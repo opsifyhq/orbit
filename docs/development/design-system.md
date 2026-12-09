@@ -110,10 +110,14 @@ header row (`bg-subtle text-xs font-medium text-muted-foreground`) appears once 
 (`ExecutionListHeader`, the agents list); compact previews such as Overview's recent list omit it.
 Use cards in a grid only for a catalogue of unlike things (connectors, harnesses).
 
-**Registry lists** (Agents, Agent teams, Skills, Team runs, Connectors, Outputs, Model providers, Environments) share `components/ui/resource-list.tsx`:
-`ListToolbar` with `SearchField` (always shown, left) and a `Segmented` filter with counts
-(pass `wrap` when the toolbar also holds selects, so they move to a second line instead of
-clipping; pass `selected` to `ListRow` to tint a ticked row);
+**Registry lists** (Agents, Agent teams, Skills, Team runs, Connections, Outputs, Model providers, Environments) share `components/ui/resource-list.tsx`:
+`ListToolbar` with `SearchField` (always shown, left) and a `Segmented` filter with counts.
+The toolbar stacks its controls on phones and, from `md` up, puts them on one row that wraps
+onto the next line when they do not fit, so selects never clip (the old `wrap` prop is
+still accepted but does nothing). A `Segmented` control wraps its options on phones; from
+`sm` up it scrolls sideways, fading the edge that hides options and keeping the chosen one
+in view (`components/ui/use-scroll-affordance.ts`, which `TabsList` uses too). Pass
+`selected` to `ListRow` to tint a ticked row;
 `SelectionBar` once a row is ticked (select all shown, bulk actions, clear; `floating` keeps
 it out of the flow so ticking a row does not move the list — used by Model providers) — Agents and Skills
 use `BulkActionsBar` there so archive/delete stay available; `ListCard` whose
@@ -242,7 +246,7 @@ they can reach (Connect) → where they run (Infrastructure) → who may do what
 Infrastructure and Admin start folded (remembered per browser), and the group that holds
 the current page is always open. The phone tab bar carries four daily
 destinations and "More", which lists every page. `⌘K` / `Ctrl+K` opens the command
-palette (pages, agents, actions).
+palette (pages, actions, and agents, agent teams, skills, connections, model providers and outputs by name).
 
 Adding a page: add it to `NAV_GROUPS` with `keywords` for the palette. Do not add a
 sixth group without removing one.

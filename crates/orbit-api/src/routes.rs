@@ -172,7 +172,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/v1/agent-teams/{team_id}/runs",
-            post(handlers::teams::create_run),
+            get(handlers::teams::list_team_runs).post(handlers::teams::create_run),
         )
         .route(
             "/api/v1/agent-teams/{team_id}/queue",
