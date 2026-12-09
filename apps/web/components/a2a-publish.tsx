@@ -1,0 +1,83 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { Copy, Network } from "lucide-react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { copyText } from "@/lib/browser";
+import { setAgentA2a, setTeamA2a } from "@/lib/a2a";
+import { queryKeys } from "@/lib/queries";
+import { errorMessage } from "@orbit/api-client";
+
+/** Publish an agent/team as an A2A server and show its Agent Card URL. */
+export function A2aPublish({
+  kind,
+  id,
+  enabled: initialEnabled,
+}: {
+  kind: "agent" | "team";
+  id: string;
+  enabled: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const [enabled, setEnabled] = useState(initialEnabled);
+  const [cardUrl, setCardUrl] = useState("");
+  useEffect(() => setEnabled(initialEnabled), [initialEnabled]);
+  const publish = useMutation({
+    mutationFn: (next: boolean) =>
+      kind === "agent" ? setAgentA2a(id, next) : setTeamA2a(id, next),
+    onSuccess: (publication) => {
+      setEnabled(publication.enabled);
+      setCardUrl(publication.cardUrl);
+      toast.success(publication.enabled ? "Published as an A2A agent" : "A2A publishing disabled");
+      void queryClient.invalidateQueries({
+        queryKey: kind === "agent" ? queryKeys.agent(id) : queryKeys.agentTeam(id),
+      });
+    },
+    onError: (error) => toast.error(`A2A publishing failed: ${errorMessage(error)}`),
+  });
+
+  async function copyCard() {
+    if (await copyText(cardUrl)) toast.success("Agent Card URL copied");
+    else toast.error("Copying is not available in this browser");
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle as="h2">A2A</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-[13px] text-muted-foreground">
+            Let an external A2A client start this {kind === "agent" ? "agent" : "team"}. Requests still use the caller&apos;s ORBIT permissions.
+          </p>
+          <Badge variant={enabled ? "success" : "secondary"}>{enabled ? "Published" : "Not published"}</Badge>
+        </div>
+        {enabled && cardUrl ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <code className="min-w-0 flex-1 break-all rounded-md border bg-subtle px-2 py-1.5 text-xs">
+              {cardUrl}
+            </code>
+            <Button type="button" size="sm" variant="outline" onClick={() => void copyCard()}>
+              <Copy /> Copy
+            </Button>
+          </div>
+        ) : null}
+        <Button
+          type="button"
+          size="sm"
+          variant={enabled ? "outline" : "default"}
+          loading={publish.isPending}
+          onClick={() => publish.mutate(!enabled)}
+        >
+          <Network /> {enabled ? "Unpublish A2A" : "Publish as A2A"}
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}

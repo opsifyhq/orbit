@@ -90,6 +90,8 @@ pub struct Agent {
     pub status: String,
     pub current_version: i32,
     pub labels: serde_json::Value,
+    #[sqlx(default)]
+    pub a2a_enabled: bool,
     pub created_by: Option<Uuid>,
     pub archived_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
@@ -499,6 +501,8 @@ pub struct AgentTeam {
     pub name: String,
     pub description: String,
     pub definition: serde_json::Value,
+    #[sqlx(default)]
+    pub a2a_enabled: bool,
     pub created_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

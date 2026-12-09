@@ -5,7 +5,7 @@ use orbit_contracts::{ConnectorManifest, HarnessDescriptor};
 use orbit_domain::new_id;
 
 use crate::models::{
-    Connection, ConnectionUsageRow, ConnectionWithConnector, ConnectorRecord, HarnessRecord,
+    Agent, Connection, ConnectionUsageRow, ConnectionWithConnector, ConnectorRecord, HarnessRecord,
     Provider,
 };
 use crate::{Store, StoreError, StoreResult};
@@ -704,4 +704,23 @@ fn tested_target(config: &Value) -> String {
         .trim()
         .trim_end_matches('/')
         .to_ascii_lowercase()
+}
+
+impl Store {
+    pub async fn set_agent_a2a_enabled(
+        &self,
+        org_id: Uuid,
+        agent_id: Uuid,
+        enabled: bool,
+    ) -> StoreResult<Agent> {
+        sqlx::query_as::<_, Agent>(
+            "UPDATE agents SET a2a_enabled = $3, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING *",
+        )
+        .bind(org_id)
+        .bind(agent_id)
+        .bind(enabled)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| StoreError::NotFound("agent".into()))
+    }
 }

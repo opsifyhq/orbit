@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { A2aPublish } from "@/components/a2a-publish";
 import { RunAgentDialog } from "@/components/agents/run-agent-dialog";
 import { VersionHistory } from "@/components/changes/version-history";
 import { LinkedOutputs } from "@/components/outputs/linked-outputs";
@@ -576,6 +577,8 @@ export default function AgentDetailPage() {
                   )}
                 </CardContent>
               </Card>
+
+              <A2aPublish kind="agent" id={data.id} enabled={data.a2aEnabled} />
 
               <LinkedOutputs outputs={outputs.data ?? []} scope="agent" id={agentId} />
             </div>

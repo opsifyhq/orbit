@@ -524,6 +524,7 @@ mod tests {
             name: "t".into(),
             description: String::new(),
             definition: serde_json::json!({}),
+            a2a_enabled: false,
             created_by: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),

@@ -64,6 +64,10 @@ pub fn build_router(state: AppState) -> Router {
                 .delete(handlers::agents::delete_agent),
         )
         .route(
+            "/api/v1/agents/{agent_id}/a2a",
+            post(handlers::a2a::publish_agent),
+        )
+        .route(
             "/api/v1/agents/{agent_id}/activate",
             post(handlers::agents::activate_agent),
         )
@@ -161,6 +165,10 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::teams::get_team)
                 .patch(handlers::teams::update_team)
                 .delete(handlers::teams::delete_team),
+        )
+        .route(
+            "/api/v1/agent-teams/{team_id}/a2a",
+            post(handlers::a2a::publish_team),
         )
         .route(
             "/api/v1/agent-teams/{team_id}/runs",
@@ -476,6 +484,32 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/tool-policies/{policy_id}",
             patch(handlers::tool_policies::update).delete(handlers::tool_policies::delete),
+        )
+        .route(
+            "/a2a/agents/{agent_id}/.well-known/agent-card.json",
+            get(handlers::a2a::agent_card),
+        )
+        .route(
+            "/a2a/agents/{agent_id}/invoke/.well-known/agent-card.json",
+            get(handlers::a2a::agent_card_invoke),
+        )
+        .route("/a2a/agents/{agent_id}", post(handlers::a2a::agent_rpc))
+        .route(
+            "/a2a/agents/{agent_id}/invoke",
+            post(handlers::a2a::agent_rpc_invoke),
+        )
+        .route(
+            "/a2a/teams/{team_id}/.well-known/agent-card.json",
+            get(handlers::a2a::team_card),
+        )
+        .route(
+            "/a2a/teams/{team_id}/invoke/.well-known/agent-card.json",
+            get(handlers::a2a::team_card_invoke),
+        )
+        .route("/a2a/teams/{team_id}", post(handlers::a2a::team_rpc))
+        .route(
+            "/a2a/teams/{team_id}/invoke",
+            post(handlers::a2a::team_rpc_invoke),
         )
         .layer(middleware::from_fn_with_state(
             state.clone(),

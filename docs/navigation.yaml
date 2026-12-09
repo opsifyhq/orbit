@@ -64,6 +64,8 @@ sections:
         title: CLI tools (gh, glab)
       - path: guide/control-plane-mcp.md
         title: Control-plane MCP server
+      - path: guide/a2a.md
+        title: A2A agents
       - path: guide/kubernetes-connector.md
         title: Kubernetes connector
       - path: guide/exchange-connector.md
