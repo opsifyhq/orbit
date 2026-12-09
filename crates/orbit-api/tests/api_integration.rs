@@ -7363,6 +7363,67 @@ async fn worker_memory_requires_a_bound_execution_and_uses_its_agent() {
 }
 
 #[tokio::test]
+async fn worker_heartbeat_reports_tools_and_the_list_shows_them_sanitized() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let token = worker_token(&app.store, app.org_id, "hb-tools").await;
+    let worker_id = format!("tools-worker-{}", Uuid::now_v7());
+    let beat = json!({
+        "workerId": worker_id,
+        "harnesses": ["mock"],
+        "target": "docker",
+        "tools": [
+            { "slug": "kubectl", "version": "1.31.0" },
+            { "slug": "jq" },
+            { "slug": "kubectl", "version": "9.9.9" },
+            { "slug": "Not A Slug", "version": "1.0" },
+            { "slug": "rg", "version": "$(id)" }
+        ]
+    });
+    let (status, _) = send(
+        &app.router,
+        worker_request("POST", "/api/v1/worker/heartbeat", &token, Some(beat)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, body) = send(&app.router, get("/api/v1/workers")).await;
+    assert_eq!(status, StatusCode::OK);
+    let worker = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|worker| worker["workerId"] == worker_id)
+        .expect("listed");
+    assert_eq!(
+        worker["tools"],
+        json!([
+            { "slug": "kubectl", "version": "1.31.0" },
+            { "slug": "jq" },
+            { "slug": "rg" }
+        ])
+    );
+
+    // A worker that predates tool reporting sends no `tools`: the list is empty, not missing.
+    let legacy = json!({ "workerId": worker_id, "harnesses": ["mock"], "target": "docker" });
+    let (status, _) = send(
+        &app.router,
+        worker_request("POST", "/api/v1/worker/heartbeat", &token, Some(legacy)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = send(&app.router, get("/api/v1/workers")).await;
+    let worker = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|worker| worker["workerId"] == worker_id)
+        .expect("listed");
+    assert_eq!(worker["tools"], json!([]));
+}
+
+#[tokio::test]
 async fn worker_offline_and_heartbeat_are_owner_scoped() {
     let Some(app) = test_app(true).await else {
         return;
@@ -12429,6 +12490,7 @@ async fn worker_facing_paths_still_receive_env_values_and_resolved_secrets() {
                 "authSecretName": "orbit-pi-auth",
                 "env": { "PROFILE_VAR": "plain-profile-value" },
                 "envMappings": [{ "envVar": "MAPPED", "secretKey": secret_ref }],
+                "tools": ["yq"],
             }),
         ),
     )
@@ -12479,6 +12541,9 @@ async fn worker_facing_paths_still_receive_env_values_and_resolved_secrets() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0]["env"]["PROFILE_VAR"], "plain-profile-value");
     assert_eq!(sent[0]["authSecretName"], "orbit-pi-auth");
+    // The launcher gets the slugs only; it picks the tools image itself.
+    assert_eq!(sent[0]["tools"], json!(["yq"]));
+    assert!(sent[0].get("toolsImage").is_none());
 }
 
 #[tokio::test]
@@ -12610,6 +12675,101 @@ async fn env_mappings_hold_references_only() {
         serde_json::to_value(&legacy).unwrap()["mappings"],
         json!([{ "envVar": "X", "secretKey": "k" }])
     );
+}
+
+#[tokio::test]
+async fn worker_profile_tools_come_from_the_catalog_and_the_installer_policy() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    // The catalog says which tools the default policy (`utility`) allows.
+    let (status, catalog) = send(&app.router, get("/api/v1/worker-tools")).await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    let allowed = |slug: &str| {
+        catalog["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["slug"] == slug)
+            .map(|tool| tool["allowed"].clone())
+    };
+    assert_eq!(allowed("yq"), Some(json!(true)));
+    assert_eq!(allowed("kubectl"), Some(json!(false)));
+    let kubectl = catalog["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["slug"] == "kubectl")
+        .unwrap();
+    assert_eq!(kubectl["risk"], "infrastructure");
+    assert!(kubectl["suggestedApprovalRegex"].is_string());
+
+    for (tools, message) in [
+        (json!(["kubectl"]), "infrastructure"),
+        (json!(["wget"]), "not in the worker tool catalog"),
+        (json!(["yq", "yq"]), "listed twice"),
+    ] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                "/api/v1/worker-profiles",
+                json!({
+                    "name": format!("tools-bad-{}", Uuid::now_v7()),
+                    "harnessKind": "mock",
+                    "tools": tools,
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{tools}: {body}");
+        assert_eq!(body["error"]["details"][0]["path"], "tools", "{body}");
+        assert!(
+            body["error"]["details"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(message),
+            "{body}"
+        );
+    }
+
+    let (status, created) = send(
+        &app.router,
+        post(
+            "/api/v1/worker-profiles",
+            json!({
+                "name": format!("tools-ok-{}", Uuid::now_v7()),
+                "harnessKind": "mock",
+                "tools": ["yq"],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["tools"], json!(["yq"]));
+    let id = created["id"].as_str().unwrap();
+
+    // A PATCH that does not mention tools keeps them.
+    let (status, renamed) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/worker-profiles/{id}"),
+            json!({ "name": format!("tools-renamed-{}", Uuid::now_v7()) }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+    assert_eq!(renamed["tools"], json!(["yq"]));
+
+    let (status, cleared) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/worker-profiles/{id}"),
+            json!({ "tools": [] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert_eq!(cleared["tools"], json!([]));
 }
 
 #[tokio::test]
@@ -17218,6 +17378,122 @@ async fn audit_records_api_token_and_client() {
     assert_eq!(row.metadata["client"], "orbit-mcp/9.9.9");
     assert_eq!(row.metadata["tokenId"], json!(token.id));
     assert_eq!(row.metadata["idempotencyKey"], "mcp-audit-1");
+}
+
+/// ADR 0018 step 3: skills and agents declare the command-line tools they need, the run
+/// keeps their union, and a worker claims it only when it reported all of them.
+#[tokio::test]
+async fn runs_wait_for_a_worker_with_the_required_tools() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let suffix = &Uuid::now_v7().simple().to_string()[20..];
+    let skill = |slug: String, tools: Value| json!({ "name": "Deploy", "slug": slug, "content": "Run helm.\n", "requiredTools": tools });
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/skills",
+            skill(format!("bad-{suffix}"), json!(["wget"])),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "requiredTools");
+
+    let slug = format!("deploy-{suffix}");
+    let (status, body) = send(
+        &app.router,
+        post("/api/v1/skills", skill(slug.clone(), json!(["helm"]))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["requiredTools"], json!(["helm"]));
+    let skill_id = body["id"].as_str().unwrap().to_string();
+
+    // Changing only the requirement is a new version.
+    let (status, body) = send(
+        &app.router,
+        auth_patch(
+            &format!("/api/v1/skills/{skill_id}"),
+            "test-token",
+            json!({ "requiredTools": ["helm", "kubectl"] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["version"], 2);
+    let (status, body) = send(
+        &app.router,
+        auth_patch(
+            &format!("/api/v1/skills/{skill_id}"),
+            "test-token",
+            json!({ "requiredTools": ["helm"] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["requiredTools"], json!(["helm"]));
+
+    let mut invalid = definition();
+    invalid["metadata"]["name"] = json!(format!("Bad tools {suffix}"));
+    invalid["spec"]["requiredTools"] = json!(["kubectl", "kubectl"]);
+    let (status, body) = send(&app.router, post("/api/v1/agents", invalid)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    let mut agent = definition();
+    agent["metadata"]["name"] = json!(format!("Cluster {suffix}"));
+    agent["spec"]["triggers"] = json!([]);
+    agent["spec"]["skills"] = json!([slug]);
+    agent["spec"]["requiredTools"] = json!(["kubectl"]);
+    let (status, body) = send(&app.router, post("/api/v1/agents", agent)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let agent_id = body["id"].as_str().unwrap().to_string();
+    let (status, body) = send(&app.router, get("/api/v1/agents?limit=100")).await;
+    assert_eq!(status, StatusCode::OK);
+    let summary = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == agent_id.as_str())
+        .unwrap();
+    assert_eq!(summary["requiredTools"], json!(["kubectl"]));
+
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/agents/{agent_id}/executions"),
+            "test-token",
+            json!({ "task": "deploy" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["requiredTools"], json!(["helm", "kubectl"]));
+    let execution = body["id"].as_str().unwrap().to_string();
+
+    let token = worker_token(&app.store, app.org_id, "tools-worker").await;
+    let claim = |tools: Option<Value>| {
+        let mut body =
+            json!({ "workerId": "tools-worker", "harnesses": ["mock"], "target": "local" });
+        if let Some(tools) = tools {
+            body["tools"] = tools;
+        }
+        worker_request("POST", "/api/v1/worker/claim", &token, Some(body))
+    };
+    // An older worker sends no tools; a worker with only kubectl lacks helm. Unknown
+    // slugs are ignored rather than refused.
+    for tools in [None, Some(json!(["kubectl", "wget"]))] {
+        let (status, body) = send(&app.router, claim(tools)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["execution"].is_null(), "{body}");
+    }
+    let (status, body) = send(&app.router, claim(Some(json!(["helm", "kubectl"])))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["execution"]["execution"]["id"], execution.as_str());
+    assert_eq!(
+        body["execution"]["execution"]["requiredTools"],
+        json!(["helm", "kubectl"])
+    );
 }
 
 /// The Agents list filters on the server (search terms, team, visibility, attention),

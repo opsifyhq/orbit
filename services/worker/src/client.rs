@@ -137,6 +137,8 @@ pub struct HeartbeatRequest<'a> {
     pub hostname: Option<&'a str>,
     pub version: Option<&'a str>,
     pub connectors: &'a [&'a str],
+    /// Command-line tools found on PATH at startup (ADR 0018).
+    pub tools: &'a [orbit_contracts::WorkerToolReport],
     pub boot_id: Uuid,
     #[serde(rename = "startedAt")]
     pub boot_started_at: chrono::DateTime<chrono::Utc>,
@@ -152,6 +154,8 @@ pub struct ClaimRequest<'a> {
     pub agent_ids: &'a [Uuid],
     pub version: Option<&'a str>,
     pub connectors: &'a [&'a str],
+    /// Slugs of the command-line tools found at startup (ADR 0018).
+    pub tools: &'a [String],
 }
 
 #[derive(Debug, Clone, Serialize)]

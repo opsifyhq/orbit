@@ -50,6 +50,8 @@ export type WorkerFormValues = {
   allowGlab: boolean;
   allowGh: boolean;
   toolRules: ToolRule[];
+  /** Catalog tool slugs the launcher adds to the worker (ADR 0018). */
+  tools: string[];
 };
 
 export type FieldErrors = Partial<Record<ProfileField, string>>;
@@ -100,6 +102,7 @@ export const DEFAULT_WORKER_FORM: WorkerFormValues = {
   allowGlab: false,
   allowGh: false,
   toolRules: [],
+  tools: [],
 };
 
 /** Form values for an existing profile. */
@@ -147,6 +150,7 @@ export function valuesFromProfile(profile: WorkerProfile): WorkerFormValues {
     allowGlab: profile.allowGlab,
     allowGh: profile.allowGh,
     toolRules: toolRulesFrom(profile.nativeToolPermissions),
+    tools: profile.tools ?? [],
   };
 }
 
@@ -282,6 +286,7 @@ export function buildProfileBody(values: WorkerFormValues, editing: WorkerProfil
     allowGlab: values.allowGlab,
     allowGh: values.allowGh,
     nativeToolPermissions: toolRulesBody(values.toolRules),
+    tools: values.tools,
     resources: resourcesFrom(values),
   };
 }
@@ -298,6 +303,7 @@ export function restartFieldsChanged(editing: WorkerProfile | null, values: Work
     editing.executionDriver !== values.driver ||
     editing.harnessKind !== values.harness ||
     (editing.authSecretName ?? "") !== values.authSecret ||
+    (editing.tools ?? []).join(",") !== values.tools.join(",") ||
     JSON.stringify(existingResources) !== JSON.stringify(resourcesFrom(values))
   );
 }

@@ -38,6 +38,10 @@ struct LauncherRequest {
     /// Execution timeout; the launcher derives the Job `activeDeadlineSeconds` from it.
     #[serde(skip_serializing_if = "Option::is_none")]
     timeout_seconds: Option<u64>,
+    /// Catalog tools to deliver. The launcher picks the tools image and checks the slugs
+    /// against its own policy.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -452,6 +456,7 @@ pub(crate) async fn launch_profile_internal(
         ca_secret_key: state.ca_secret_key.clone(),
         single_execution_id,
         timeout_seconds,
+        tools: profile.tools.clone(),
     };
     let launch_started = std::time::Instant::now();
     let launched = call_launcher(

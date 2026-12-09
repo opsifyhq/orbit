@@ -16,6 +16,7 @@ import { useMeta, useMe, useWorkers, queryKeys, unwrap } from "@/lib/queries";
 import { brandName } from "@/lib/presentation";
 import { relativeTime } from "@/lib/utils";
 import { workerVersionState } from "@/lib/worker-versions";
+import { toolSummary } from "@/lib/worker-tools";
 import { errorMessage } from "@orbit/api-client";
 
 import { targetLabel } from "./shared";
@@ -146,6 +147,11 @@ export function LiveWorkersSection({
                   {worker.connectors.length ? (
                     <p className="mt-1 break-words text-xs text-muted-foreground md:truncate" title={worker.connectors.map(brandName).join(", ")}>
                       Connectors: {worker.connectors.map(brandName).join(", ")}
+                    </p>
+                  ) : null}
+                  {worker.tools.length ? (
+                    <p className="mt-0.5 truncate text-xs text-muted-foreground" title={toolSummary(worker.tools)}>
+                      Tools: {toolSummary(worker.tools)}
                     </p>
                   ) : null}
                 </div>

@@ -192,3 +192,5 @@ sections:
         title: 0016 chrono dependencies
       - path: decisions/0017-orbstack-test-environment.md
         title: 0017 OrbStack test environment
+      - path: decisions/0018-worker-tool-palette.md
+        title: 0018 Worker tool palette

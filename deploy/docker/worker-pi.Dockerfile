@@ -6,8 +6,10 @@ FROM node:26.13-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11
 FROM ${WORKER_BASE}
 
 USER root
+# jq, netcat-openbsd and ripgrep are the core tools every harness worker has (ADR 0018).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl git libatomic1 \
+        jq netcat-openbsd ripgrep \
     && rm -rf /var/lib/apt/lists/*
 
 # Opt-in CLI escape hatches (worker-profile allowGlab/allowGh). Pinned for reproducibility;

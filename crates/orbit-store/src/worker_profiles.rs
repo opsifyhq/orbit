@@ -180,6 +180,24 @@ impl Store {
         .ok_or_else(|| StoreError::NotFound("worker profile".into()))
     }
 
+    /// Replace the catalog tools of a profile. Callers validate the slugs.
+    pub async fn set_worker_profile_tools(
+        &self,
+        org_id: Uuid,
+        profile_id: Uuid,
+        tools: &[String],
+    ) -> StoreResult<WorkerProfile> {
+        sqlx::query_as::<_, WorkerProfile>(
+            "UPDATE worker_profiles SET tools = $3 WHERE org_id = $1 AND id = $2 RETURNING *",
+        )
+        .bind(org_id)
+        .bind(profile_id)
+        .bind(tools)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| StoreError::NotFound("worker profile".into()))
+    }
+
     pub async fn set_worker_profile_enabled(
         &self,
         org_id: Uuid,
