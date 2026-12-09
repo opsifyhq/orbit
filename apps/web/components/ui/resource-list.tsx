@@ -24,18 +24,18 @@ import { cn } from "@/lib/utils";
 // is one block; from 40rem the updated column appears; from 60rem the details column.
 // Class names are written out in full so Tailwind finds them.
 export const LIST_GRID =
-  "grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 sm:px-5 [@container(min-width:40rem)]:grid-cols-[1.5rem_minmax(0,1fr)_8.5rem_6.5rem] [@container(min-width:40rem)]:gap-x-4 [@container(min-width:60rem)]:grid-cols-[1.5rem_minmax(0,1fr)_9rem_13rem_6.5rem]";
+  "grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 px-4 sm:px-5 [@container(min-width:40rem)]:items-center [@container(min-width:40rem)]:grid-cols-[1.5rem_minmax(0,1fr)_8.5rem_6.5rem] [@container(min-width:40rem)]:gap-x-4 [@container(min-width:60rem)]:grid-cols-[1.5rem_minmax(0,1fr)_9rem_13rem_6.5rem]";
 
 /** With an extra Team & access column: status/access at 40rem, details at 60rem. */
 export const LIST_GRID_ACCESS =
-  "grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 sm:px-5 [@container(min-width:40rem)]:grid-cols-[1.5rem_minmax(0,1fr)_8.5rem_10rem_6.5rem] [@container(min-width:40rem)]:gap-x-4 [@container(min-width:60rem)]:grid-cols-[1.5rem_minmax(0,1fr)_9rem_10rem_13rem_6.5rem]";
+  "grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 px-4 sm:px-5 [@container(min-width:40rem)]:items-center [@container(min-width:40rem)]:grid-cols-[1.5rem_minmax(0,1fr)_8.5rem_10rem_6.5rem] [@container(min-width:40rem)]:gap-x-4 [@container(min-width:60rem)]:grid-cols-[1.5rem_minmax(0,1fr)_9rem_10rem_13rem_6.5rem]";
 
 export const LIST_GRID_PLAIN_ACCESS =
-  "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 sm:px-5 [@container(min-width:40rem)]:grid-cols-[minmax(0,1fr)_8.5rem_10rem_6.5rem] [@container(min-width:40rem)]:gap-x-4 [@container(min-width:60rem)]:grid-cols-[minmax(0,1fr)_9rem_10rem_13rem_6.5rem]";
+  "grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 px-4 sm:px-5 [@container(min-width:40rem)]:items-center [@container(min-width:40rem)]:grid-cols-[minmax(0,1fr)_8.5rem_10rem_6.5rem] [@container(min-width:40rem)]:gap-x-4 [@container(min-width:60rem)]:grid-cols-[minmax(0,1fr)_9rem_10rem_13rem_6.5rem]";
 
 /** The same columns without the checkbox, for lists with no bulk actions (Team runs, Outputs). */
 export const LIST_GRID_PLAIN =
-  "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 sm:px-5 [@container(min-width:40rem)]:grid-cols-[minmax(0,1fr)_8.5rem_6.5rem] [@container(min-width:40rem)]:gap-x-4 [@container(min-width:60rem)]:grid-cols-[minmax(0,1fr)_9rem_13rem_6.5rem]";
+  "grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 px-4 sm:px-5 [@container(min-width:40rem)]:items-center [@container(min-width:40rem)]:grid-cols-[minmax(0,1fr)_8.5rem_6.5rem] [@container(min-width:40rem)]:gap-x-4 [@container(min-width:60rem)]:grid-cols-[minmax(0,1fr)_9rem_13rem_6.5rem]";
 
 /** Classes for the whole-row link on a row's name. */
 export const ROW_LINK =
@@ -96,6 +96,7 @@ export function SelectionBar({
   noun,
   floating = false,
   children,
+  className,
 }: {
   /**
    * Floats the bar over the bottom of the page instead of placing it above the list, so
@@ -109,6 +110,7 @@ export function SelectionBar({
   /** Plural, for the select-all label: "agents". */
   noun: string;
   children: ReactNode;
+  className?: string;
 }) {
   if (!count) return null;
   return (
@@ -124,6 +126,7 @@ export function SelectionBar({
           : "bg-subtle",
       )}
     >
+
       <Checkbox
         aria-label={`Select all shown ${noun}`}
         checked={allShownSelected}
@@ -251,7 +254,7 @@ export function ListRow({
           selected ? "bg-accent/40" : "group-hover:bg-muted/50",
         )}
       >
-        {checkbox ? <div className="relative z-10 flex">{checkbox}</div> : null}
+        {checkbox ? <div className="relative z-10 flex pt-0.5 [@container(min-width:40rem)]:pt-0">{checkbox}</div> : null}
         <div className="min-w-0">
           {name}
           {withAccess ? (
@@ -296,12 +299,17 @@ export function SelectAllButton({
   );
 }
 
+/** Placeholder rows shaped like the rows that will load: name, a line under it, a status. */
 export function ListSkeleton({ rows = 4 }: { rows?: number }) {
   return (
-    <Card className="overflow-hidden">
+    <Card className="overflow-hidden" aria-busy="true" aria-label="Loading">
       {Array.from({ length: rows }).map((_, index) => (
-        <div key={index} className="border-b px-5 py-4 last:border-b-0">
-          <Skeleton className="h-10" />
+        <div key={index} className="flex items-start gap-3 border-b px-4 py-3.5 last:border-b-0 sm:px-5">
+          <div className="min-w-0 flex-1 space-y-2">
+            <Skeleton className={index % 2 ? "h-4 w-36" : "h-4 w-48"} />
+            <Skeleton className={index % 2 ? "h-3 w-3/5" : "h-3 w-4/5"} />
+          </div>
+          <Skeleton className="h-4 w-20 shrink-0" />
         </div>
       ))}
     </Card>

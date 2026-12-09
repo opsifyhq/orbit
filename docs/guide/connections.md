@@ -21,6 +21,10 @@ prompt. Open **Connectors** in the Connect group of the sidebar (`/connections`)
 | Telegram | Listed with `messages.list` and `messages.send`, but the worker has no implementation for it yet, so an agent cannot use it |
 | Generic webhook | Listed with `request.send`, but the worker has no implementation for it yet. A connection can be created and tested, not used by an agent |
 
+Telegram and the generic webhook are marked **No agent tools yet** in the catalogue and in
+Connection Studio. You can still create a connection for them and pass its credential to a run
+through an [environment mapping](worker-profiles.md#environments).
+
 Connections for GitHub, GitLab and Kubernetes also feed the CLI tokens described in
 [CLI tools](cli-tools.md).
 
@@ -106,8 +110,23 @@ user-context token with `tweet.write` is required and never echoes the credentia
 
 ## Find connections
 
-The list has a search field, a filter (All, Connected, Check failed, Not checked), a status
-column, bulk access changes, **Import** and **New connection**.
+**Your connections** lists every connection you can see, with a search field, a status filter
+(All, Blocked, Check failed, Not checked, Connected; Blocked shows only when a connection is
+expired or revoked), **Filters** for team and access, and a sort. **Needs attention** is the
+default sort: blocked connections first, then failed checks, then connections without a stored
+credential, then unchecked ones. The search, filters and sort are kept in the address, so a view
+can be linked and survives the back button.
+
+Each row shows the capabilities the connection allows, counted riskiest first (act outside
+ORBIT, change data, read only; a capability the catalogue does not describe is counted as
+"unknown effect"), why the last check failed, and **Used by**: the agents, agent teams,
+environment mappings and worker profiles that use it. These are the same ones that stop it
+being removed. Ones you cannot see are counted, not named.
+
+Select rows to change their access in bulk. Only rows in the current view are changed.
+
+Once you have a connection, the catalogue folds into **Connect another service** under the
+list.
 
 ## API
 
@@ -115,4 +134,11 @@ column, bulk access changes, **Import** and **New connection**.
 - `GET/POST /api/v1/connections`, `PATCH/DELETE /api/v1/connections/{id}`: listing needs
   `connections:read`; creating and changing need `connections:write` plus manage access.
 - `POST /api/v1/connections/{id}/test`: returns `supported`, `ok`, `latencyMs` and a
-  `message`. `supported: false` means the connector has no probe.
+  `message`. `supported: false` means the connector has no probe. A failed test stores the
+  message as the connection's `lastCheckMessage` (at most 500 characters); a passing test
+  clears it. It is never part of an export.
+- `GET /api/v1/connections/usage`: for each connection in use, `usedBy` (`kind` is `agent`,
+  `agent_team`, `environment` or `worker_profile`, with `id` and `name`) and `hidden`, the
+  number of users the caller may not see. Needs `connections:read`.
+- `agentTools` on each connector is `true` when agents can call it as tools through the
+  broker.
