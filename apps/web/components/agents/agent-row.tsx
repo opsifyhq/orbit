@@ -1,17 +1,63 @@
 import Link from "next/link";
-import { Cable, RotateCcw, ShieldCheck, Trash2 } from "lucide-react";
+import { RotateCcw, Trash2 } from "lucide-react";
+import { AUTONOMY_LEVELS } from "@orbit/contracts";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { ListRow, ROW_LINK } from "@/components/ui/resource-list";
+import { CellLabel, ListRow, ROW_LINK } from "@/components/ui/resource-list";
 import { ResourceAccess } from "@/components/ui/resource-access";
+import { Status, executionStatusMeta } from "@/components/ui/status";
 import { AgentStatusBadge } from "@/components/ui/status-badge";
 import { relativeTime } from "@/lib/utils";
 import { brandName, autonomyName } from "@/lib/presentation";
 import type { AgentSummary } from "@/lib/types";
 
+type Activity = NonNullable<AgentSummary["activity"]>;
+
+const IN_ROW_LINK =
+  "relative z-10 rounded-sm underline-offset-4 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
+
+const ACTIVE = new Set(["queued", "dispatched", "running"]);
+
+function plural(count: number, word: string) {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
+/** "2 running · 1 needs approval · next run in 3 hours": what is happening besides the last run. */
+function activityNow(activity: Activity | null | undefined): string[] {
+  if (!activity) return [];
+  // The last run is already shown; count only the others.
+  const last = activity.lastRun?.status;
+  const running = activity.running - (last && ACTIVE.has(last) ? 1 : 0);
+  const waiting = activity.awaitingApproval - (last === "awaiting_approval" ? 1 : 0);
+  return [
+    running > 0 ? `${running} more running` : null,
+    waiting > 0 ? `${waiting} more ${waiting === 1 ? "needs" : "need"} approval` : null,
+    activity.nextTriggerAt ? `next run ${relativeTime(activity.nextTriggerAt)}` : null,
+  ].filter((part): part is string => Boolean(part));
+}
+
+/** The latest run: its status, linked to the run, and when. */
+function LastRun({ activity, compact }: { activity: Activity | null | undefined; compact?: boolean }) {
+  const last = activity?.lastRun;
+  if (!last) {
+    return <span className="text-muted-foreground">{compact ? "Never run" : "No runs yet"}</span>;
+  }
+  return (
+    <span className={compact ? "inline-flex flex-wrap items-center gap-x-1.5" : "inline-flex min-w-0 items-center gap-1.5"}>
+      <Link href={`/executions/${last.id}`} className={IN_ROW_LINK}>
+        <Status meta={executionStatusMeta(last.status)} className={compact ? "text-xs" : undefined} />
+      </Link>
+      <span className={compact ? "tabular whitespace-nowrap text-muted-foreground" : "tabular truncate text-muted-foreground"}>
+        {relativeTime(last.at)}
+      </span>
+    </span>
+  );
+}
+
 /**
  * One agent in the registry. A row, not a card: agents are compared against each
- * other (status, harness, autonomy), which needs aligned columns.
+ * other (status, last run), which needs aligned columns. The definition (harness,
+ * autonomy, connectors) sits under the name; the columns say what the agent is doing.
  */
 export function AgentRow({
   agent,
@@ -27,12 +73,15 @@ export function AgentRow({
   onDelete?: (agent: AgentSummary) => void;
 }) {
   const archived = agent.status === "archived";
+  const now = activityNow(agent.activity);
+  const autonomy = AUTONOMY_LEVELS.find((entry) => entry.level === agent.autonomyLevel);
 
   return (
     <ListRow
       checkbox={
         onSelect ? (
           <Checkbox
+            data-target="lg"
             aria-label={`Select ${agent.name}`}
             checked={Boolean(selected)}
             onChange={(event) => onSelect(event.target.checked)}
@@ -47,13 +96,30 @@ export function AgentRow({
             </Link>
             <span className="tabular shrink-0 text-xs text-muted-foreground">v{agent.currentVersion}</span>
           </p>
-          <p className="mt-0.5 line-clamp-1 text-[13px] text-muted-foreground">
-            {agent.description || "No description"}
+          {agent.description ? (
+            <p className="mt-0.5 line-clamp-1 text-[13px] text-muted-foreground">{agent.description}</p>
+          ) : null}
+          <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <span>
+              <span className="sr-only">Harness: </span>
+              {agent.harness ? brandName(agent.harness) : "Harness chosen per run"}
+            </span>
+            <span title={autonomy?.description}>
+              Autonomy: <span className="text-foreground/80">{autonomyName(agent.autonomyLevel)}</span>
+            </span>
+            <span>{agent.connectorCount ? plural(agent.connectorCount, "connector") : "No connectors"}</span>
           </p>
-          <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground [@container(min-width:60rem)]:hidden">
-            <span>{agent.harness ? brandName(agent.harness) : "Harness per run"}</span>
-            <span>{autonomyName(agent.autonomyLevel)}</span>
-            <span>{relativeTime(agent.updatedAt)}</span>
+          {/* Below the Last run column's width the run sits under the name. */}
+          <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs [@container(min-width:60rem)]:hidden">
+            <span className="inline-flex flex-wrap items-center gap-x-1.5">
+              <span className="whitespace-nowrap text-muted-foreground">Last run</span>
+              <LastRun activity={agent.activity} compact />
+            </span>
+            {now.map((part) => (
+              <span key={part} className="text-muted-foreground">
+                {part}
+              </span>
+            ))}
           </p>
         </>
       }
@@ -61,18 +127,21 @@ export function AgentRow({
       access={<ResourceAccess ownerTeamId={agent.ownerTeamId} visibility={agent.visibility} />}
       details={
         <>
-          <p className="truncate">{agent.harness ? brandName(agent.harness) : "Harness per run"}</p>
-          <p className="mt-0.5 flex items-center gap-2.5 text-xs text-muted-foreground">
-            <span className="inline-flex items-center gap-1">
-              <ShieldCheck className="h-3.5 w-3.5" /> {autonomyName(agent.autonomyLevel)}
-            </span>
-            <span className="inline-flex items-center gap-1" title={`${agent.connectorCount} connectors`}>
-              <Cable className="h-3.5 w-3.5" /> {agent.connectorCount}
-            </span>
+          <p className="truncate">
+            <CellLabel>Last run</CellLabel>
+            <LastRun activity={agent.activity} />
           </p>
+          {now.length ? (
+            <p className="mt-0.5 truncate text-xs text-muted-foreground">{now.join(" · ")}</p>
+          ) : null}
         </>
       }
-      updated={relativeTime(agent.updatedAt)}
+      updated={
+        <>
+          <CellLabel>Updated</CellLabel>
+          {relativeTime(agent.updatedAt)}
+        </>
+      }
       footer={
         archived && (onRestore || onDelete) ? (
           <>

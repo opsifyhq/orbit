@@ -1,14 +1,16 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
+import { Building2, Lock, Users, type LucideIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { listAccessTeams } from "@/lib/access-teams";
 
-const VISIBILITY: Record<string, { label: string; variant: "secondary" | "info" | "success" }> = {
-  private: { label: "Private", variant: "secondary" },
-  team: { label: "Team", variant: "info" },
-  org: { label: "Organization", variant: "success" },
+// Who can see it is not a health signal, so no green: the icon and word carry it.
+const VISIBILITY: Record<string, { label: string; variant: "secondary" | "info"; icon: LucideIcon }> = {
+  private: { label: "Private", variant: "secondary", icon: Lock },
+  team: { label: "Team", variant: "info", icon: Users },
+  org: { label: "Organization", variant: "secondary", icon: Building2 },
 };
 
 /**
@@ -37,6 +39,7 @@ export function ResourceAccess({
   const scope = VISIBILITY[visibility ?? ""] ?? {
     label: visibility ? visibility[0].toUpperCase() + visibility.slice(1) : "Unknown",
     variant: "secondary" as const,
+    icon: null,
   };
   if (inline) {
     return (
@@ -45,10 +48,12 @@ export function ResourceAccess({
       </Badge>
     );
   }
+  const Icon = scope.icon;
   return (
     <span className={className}>
       <span className="block truncate text-[13px] font-medium">{name}</span>
       <Badge variant={scope.variant} className="mt-1">
+        {Icon ? <Icon className="h-3 w-3" aria-hidden /> : null}
         {scope.label}
       </Badge>
     </span>

@@ -103,6 +103,44 @@ pub struct AgentWithSpec {
     pub spec: Option<serde_json::Value>,
 }
 
+/// What an agent is doing, for the Agents list (`Store::agent_activity`).
+#[derive(Debug, Clone, FromRow)]
+pub struct AgentActivity {
+    pub agent_id: Uuid,
+    /// The latest execution that is not archived.
+    pub last_execution_id: Option<Uuid>,
+    pub last_status: Option<String>,
+    /// When it finished, or started, or was queued.
+    pub last_at: Option<DateTime<Utc>>,
+    /// Executions queued, dispatched or running.
+    pub running: i64,
+    pub awaiting_approval: i64,
+    /// The next enabled schedule, for an active agent.
+    pub next_trigger_at: Option<DateTime<Utc>>,
+}
+
+impl AgentActivity {
+    /// The same rule as the `attention` list filter: a run waits for an approval, or the
+    /// latest run failed or timed out.
+    pub fn needs_attention(&self) -> bool {
+        self.awaiting_approval > 0
+            || matches!(self.last_status.as_deref(), Some("failed" | "timed_out"))
+    }
+}
+
+/// Agents per status under the list's other filters (`Store::count_agents`).
+#[derive(Debug, Clone, Default, Serialize, FromRow, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCounts {
+    pub draft: i64,
+    pub active: i64,
+    pub paused: i64,
+    pub archived: i64,
+    /// Agents that are not archived and need attention: a run waits for an approval, or
+    /// the latest run failed or timed out.
+    pub attention: i64,
+}
+
 #[derive(Debug, Clone, FromRow)]
 pub struct ConnectionWithConnector {
     #[sqlx(flatten)]

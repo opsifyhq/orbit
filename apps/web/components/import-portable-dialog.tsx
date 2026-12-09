@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { FileUp, Upload } from "lucide-react";
 import { toast } from "sonner";
@@ -112,9 +112,18 @@ function ItemRow({ item }: { item: ImportItemReport }) {
 export function ImportPortableButton({
   label = "Import",
   variant = "outline",
+  renderTrigger,
+  returnFocus,
 }: {
   label?: string;
   variant?: "outline" | "default" | "ghost";
+  /** Replaces the button, e.g. with a menu item; call `start` to open the dialog. */
+  renderTrigger?: (start: () => void) => ReactNode;
+  /**
+   * Where focus goes when the dialog closes. Needed with `renderTrigger` from a menu:
+   * the item that opened the dialog is gone by then.
+   */
+  returnFocus?: RefObject<HTMLElement | null>;
 }) {
   const queryClient = useQueryClient();
   const fileInput = useRef<HTMLInputElement>(null);
@@ -187,6 +196,11 @@ export function ImportPortableButton({
     }
   }
 
+  function start() {
+    reset();
+    setOpen(true);
+  }
+
   const toCreate = report?.items.filter((item) => item.action === "create").length ?? 0;
   const toUpdate = report?.items.filter((item) => item.action === "update").length ?? 0;
   const problems = report ? report.items.filter((item) => item.status !== "ok").length : 0;
@@ -194,15 +208,13 @@ export function ImportPortableButton({
 
   return (
     <>
-      <Button
-        variant={variant}
-        onClick={() => {
-          reset();
-          setOpen(true);
-        }}
-      >
-        <Upload /> {label}
-      </Button>
+      {renderTrigger ? (
+        renderTrigger(start)
+      ) : (
+        <Button variant={variant} onClick={start}>
+          <Upload /> {label}
+        </Button>
+      )}
       <Dialog
         open={open}
         onOpenChange={(next) => {
@@ -211,7 +223,14 @@ export function ImportPortableButton({
           if (!next) reset();
         }}
       >
-        <DialogContent className="max-w-2xl">
+        <DialogContent
+          className="max-w-2xl"
+          onCloseAutoFocus={(event) => {
+            if (!returnFocus?.current) return;
+            event.preventDefault();
+            returnFocus.current.focus();
+          }}
+        >
           <DialogHeader>
             <DialogTitle>Import from file</DialogTitle>
             <DialogDescription>

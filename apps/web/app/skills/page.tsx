@@ -14,7 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Checkbox } from "@/components/ui/checkbox";
 import { EmptyState } from "@/components/ui/empty-state";
-import { PageHeader } from "@/components/ui/page-header";
+import { HEADER_PRIMARY, PageHeader } from "@/components/ui/page-header";
 import {
   ListCard,
   ListCount,
@@ -153,12 +153,12 @@ function Skills() {
         }
         actions={
           <div className="flex flex-wrap gap-2">
-            <ImportPortableButton />
-            <Button asChild>
+            <Button asChild className={HEADER_PRIMARY}>
               <Link href="/skills/new">
                 <Plus /> New skill
               </Link>
             </Button>
+            <ImportPortableButton />
           </div>
         }
       />
@@ -327,6 +327,7 @@ function Skills() {
                   key={skill.id}
                   checkbox={
                     <Checkbox
+                      data-target="lg"
                       aria-label={`Select ${skill.name}`}
                       checked={selected.has(skill.id)}
                       onChange={(event) => setSelected((current) => toggleId(current, skill.id, event.target.checked))}

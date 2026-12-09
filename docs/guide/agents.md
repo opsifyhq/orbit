@@ -81,6 +81,9 @@ no longer sent for it), and the audit entry records the same list. An agent that
 team or a worker profile still lists, or that agent team runs used, cannot be deleted: the
 page names them so you can remove it there first (the API answers `409` with them in
 `details`, path `usedBy`; `GET /api/v1/agents/{id}/delete-impact` returns both lists).
+Bulk **Delete permanently** in the Agents list (`POST /api/v1/agents/bulk/delete`) also
+deletes only archived agents: any other agent is refused with `conflict` and stays
+selected, so archive it first.
 
 Editing creates a new immutable version; executions pin the version they started with.
 Undoing a change (returning to an earlier configuration) is saved as a new version too;
@@ -90,8 +93,26 @@ earlier one; an organization can require changes to be proposed and approved fir
 [Versions and change review](change-review.md)). Run an agent from its page,
 [Start work](start-work.md), or the API.
 
-`GET /api/v1/agents` accepts `status` as `draft`, `active`, `paused`, `archived` or
-`current` (everything that is not archived).
+## Agents list
+
+The Agents list filters on the server, and the filters are kept in the page URL so a
+filtered view can be shared or reloaded:
+
+- `status`: `draft`, `active`, `paused`, `archived` or `current` (everything that is not
+  archived).
+- `q`: words that must each appear in the name, description, slug or harness. `%` and `_`
+  match themselves.
+- `team`: an access team id, or `none` for agents without an owner team.
+- `visibility`: `private`, `team` or `org`.
+- `attention=true`: agents that are not archived and have a run waiting for approval, or
+  whose latest run failed or timed out. The list calls this **Needs attention**.
+
+`GET /api/v1/agents/counts` returns how many agents match `q`, `team` and `visibility` in
+each status, plus `attention`; the list shows them on its status filter. Each agent in
+`GET /api/v1/agents` carries `activity`: its latest run (`lastRun`, ignoring archived
+runs), how many runs are `running` (queued, dispatched or running), how many are
+`awaitingApproval`, `needsAttention`, and `nextTriggerAt`, the next enabled schedule. Only
+Active agents have a next trigger, because schedules skip other agents.
 
 ## Agent Studio
 
