@@ -599,7 +599,7 @@ async fn org_scoping_is_enforced() {
         .await
         .unwrap()
         .iter()
-        .any(|t| t.agent_id == agent.id));
+        .any(|t| t.agent_id == Some(agent.id)));
 }
 
 #[tokio::test]
@@ -5968,4 +5968,55 @@ async fn team_run_idempotency_keys_are_unique_per_org() {
             .unwrap();
         assert!(run.idempotency_key.is_none());
     }
+}
+
+#[tokio::test]
+async fn team_schedule_triggers_are_synced_with_the_team() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(
+            org,
+            "Scheduled team",
+            "",
+            &serde_json::json!({}),
+            Some(user),
+        )
+        .await
+        .unwrap();
+    store
+        .sync_team_triggers(
+            org,
+            team.id,
+            &[TriggerSpec::Schedule {
+                cron: "0 9 * * 1-5".into(),
+                timezone: Some("Europe/Amsterdam".into()),
+                task: Some("Daily review".into()),
+            }],
+            Some(user),
+            None,
+            "private",
+        )
+        .await
+        .unwrap();
+
+    let triggers = store.list_team_triggers(org, team.id, None).await.unwrap();
+    assert_eq!(triggers.len(), 1);
+    assert_eq!(triggers[0].agent_id, None);
+    assert_eq!(triggers[0].agent_team_id, Some(team.id));
+    assert_eq!(triggers[0].config["task"], "Daily review");
+    assert!(triggers[0].next_run_at.is_some());
+
+    // Saving the team without triggers removes the managed schedule.
+    store
+        .sync_team_triggers(org, team.id, &[], Some(user), None, "private")
+        .await
+        .unwrap();
+    assert!(store
+        .list_team_triggers(org, team.id, None)
+        .await
+        .unwrap()
+        .is_empty());
 }

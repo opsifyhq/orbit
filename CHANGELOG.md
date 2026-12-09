@@ -8,6 +8,59 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-08
+
+### Added
+
+- Agent teams support schedule triggers, like agents. The team editor has a Triggers
+  section; the scheduler starts a normal team run, skips while a run is active, and
+  re-checks the team owner's access before firing. Webhook and event team triggers remain
+  a later slice.
+
+## [0.36.0] - 2026-12-08
+
+### Added
+
+- Version history and change review for agents and skills (#86): compare any two
+  versions side by side, restore an earlier version (appended as a new version), keep
+  skill versions, and propose changes for review. Owners can require review for changes
+  made with API tokens or for all changes; approval is refused once the agent or skill
+  moved past the proposal's base version, so a proposal never overwrites a newer change.
+  New **Changes** page, endpoints under `/api/v1/change-proposals` and
+  `/api/v1/settings/change-review`, and `pendingChanges` on the dashboard summary. See
+  [Versions and change review](docs/guide/change-review.md).
+- Workers can keep one long-running harness instance per continuous runtime and run its
+  executions as turns, with tool calls scoped to the turn in progress (#88). Off by
+  default (`ORBIT_WORKER_INSTANCES=true`), mock harness only, and without a lease between
+  workers yet. See [the runtime contract](docs/architecture/runtime-contract.md#how-the-worker-owns-an-instance).
+- `orbit-mcp` operator mode (`ORBIT_MCP_MODE=operator`): `executions_start`,
+  `executions_cancel`, `team_runs_start` and `team_runs_cancel`, with idempotency keys and
+  the API's permission, autonomy, approval and audit rules. Read-only stays the default
+  ([#425](https://github.com/opsifyhq/orbit/issues/425)).
+- `orbit-mcp http`: stateless Streamable HTTP transport that forwards each caller's bearer
+  token, and an opt-in Helm deployment (`mcp.enabled`, `mcp.ingress`). The binary now ships
+  in the `orbit-api` image.
+- Starting a team run accepts an `Idempotency-Key` header or `idempotencyKey` field; a
+  repeat returns the first run with `200`.
+- Audit entries record the API token (`tokenId`) and the client the caller reported
+  (`client`, from `User-Agent`).
+
+### Changed
+
+- Saving a skill without changes no longer increases its version, and
+  `PATCH /api/v1/skills/{id}` accepts `expectedVersion` to refuse a save based on an older
+  version (#86).
+- `orbit-mcp` tool names use underscores (`agents_list` instead of `agents.list`) because
+  some clients and model APIs reject dots. **Upgrade:** update any client configuration
+  or prompt that names the old tools. Lists now default to 20 items, results are capped
+  at 64 KiB, API errors are reduced to code, message and request id, and the server
+  negotiates MCP revisions 2024-11-05 to 2025-11-25.
+
+### Security
+
+- Update `serde_json` to 1.0.157 for RUSTSEC-2026-0649 (unvalidated `RawValue` from a map)
+  and RUSTSEC-2026-0650 (stack overflow parsing untrusted `Value`).
+
 ## [0.35.0] - 2026-12-07
 
 ### Added

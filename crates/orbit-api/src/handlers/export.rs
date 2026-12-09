@@ -410,6 +410,7 @@ pub(crate) async fn build_document(
                 "harness": definition.harness,
                 "connections": connections,
                 "envMappings": env_mappings,
+                "triggers": definition.triggers,
                 "timeoutSeconds": definition.timeout_seconds,
                 // Elevations are installation-specific authorisations; an import re-authorises.
                 "autonomy": definition.autonomy.as_ref().map(orbit_domain::TeamAutonomy::snapshot),
@@ -424,8 +425,11 @@ pub(crate) async fn build_document(
         }
         PortableKind::Trigger => {
             let trigger = store.get_trigger(org_id, id).await?;
+            let agent_id = trigger
+                .agent_id
+                .ok_or_else(|| ApiError::conflict("team triggers are exported with their team"))?;
             let agent = names
-                .agent(trigger.agent_id)
+                .agent(agent_id)
                 .await
                 .ok_or_else(|| ApiError::not_found("agent of trigger"))?
                 .portable();

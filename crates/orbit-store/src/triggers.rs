@@ -124,7 +124,138 @@ pub(crate) async fn sync_agent_triggers(
     Ok(())
 }
 
+/// Reconcile the spec-managed triggers for an agent team, mirroring agent spec sync.
+/// Team triggers currently use only schedules; the row carries the team's access fields
+/// so trigger listings do not expose a private team's schedule.
+pub(crate) async fn sync_team_triggers_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    team_id: Uuid,
+    triggers: &[TriggerSpec],
+    owner_user_id: Option<Uuid>,
+    owner_team_id: Option<Uuid>,
+    visibility: &str,
+) -> StoreResult<()> {
+    let mut existing: Vec<(Uuid, String, serde_json::Value)> = sqlx::query_as(
+        "SELECT id, kind, config FROM triggers          WHERE org_id = $1 AND agent_team_id = $2 AND managed          ORDER BY created_at, id FOR UPDATE",
+    )
+    .bind(org_id)
+    .bind(team_id)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    let now = Utc::now();
+    for spec in triggers {
+        let (kind, config) = match spec {
+            TriggerSpec::Schedule {
+                cron,
+                timezone,
+                task,
+            } => (
+                "schedule",
+                match task
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|task| !task.is_empty())
+                {
+                    Some(task) => json!({ "cron": cron, "timezone": timezone, "task": task }),
+                    None => json!({ "cron": cron, "timezone": timezone }),
+                },
+            ),
+            // Team triggers are schedule-only until webhook/event delivery exists.
+            TriggerSpec::Webhook { secret_ref } => ("webhook", json!({ "secretRef": secret_ref })),
+            TriggerSpec::Event { subject } => ("event", json!({ "subject": subject })),
+            TriggerSpec::Manual => continue,
+        };
+        let next_run_at = if kind == "schedule" {
+            schedule_next_run(&config, now)
+        } else {
+            None
+        };
+
+        if let Some(pos) = existing
+            .iter()
+            .position(|(_, k, c)| k == kind && *c == config)
+        {
+            let (id, _, _) = existing.remove(pos);
+            sqlx::query(
+                r#"
+                UPDATE triggers
+                SET enabled = true, consecutive_failures = 0,
+                    owner_user_id = $2, owner_team_id = $3, visibility = $4,
+                    next_run_at = CASE WHEN kind = 'schedule' AND next_run_at IS NULL
+                                       THEN $5 ELSE next_run_at END,
+                    updated_at = now()
+                WHERE id = $1
+                "#,
+            )
+            .bind(id)
+            .bind(owner_user_id)
+            .bind(owner_team_id)
+            .bind(visibility)
+            .bind(next_run_at)
+            .execute(&mut **tx)
+            .await?;
+            continue;
+        }
+
+        sqlx::query(
+            r#"
+            INSERT INTO triggers
+                (id, org_id, agent_team_id, kind, enabled, config, next_run_at, managed,
+                 owner_user_id, owner_team_id, visibility)
+            VALUES ($1, $2, $3, $4, true, $5, $6, true, $7, $8, $9)
+            "#,
+        )
+        .bind(new_id())
+        .bind(org_id)
+        .bind(team_id)
+        .bind(kind)
+        .bind(config)
+        .bind(next_run_at)
+        .bind(owner_user_id)
+        .bind(owner_team_id)
+        .bind(visibility)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    let stale: Vec<Uuid> = existing.into_iter().map(|(id, _, _)| id).collect();
+    if !stale.is_empty() {
+        sqlx::query("DELETE FROM triggers WHERE org_id = $1 AND id = ANY($2) AND managed")
+            .bind(org_id)
+            .bind(&stale)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
 impl Store {
+    pub async fn sync_team_triggers(
+        &self,
+        org_id: Uuid,
+        team_id: Uuid,
+        triggers: &[TriggerSpec],
+        owner_user_id: Option<Uuid>,
+        owner_team_id: Option<Uuid>,
+        visibility: &str,
+    ) -> StoreResult<()> {
+        let mut tx = self.pool.begin().await?;
+        sync_team_triggers_tx(
+            &mut tx,
+            org_id,
+            team_id,
+            triggers,
+            owner_user_id,
+            owner_team_id,
+            visibility,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn list_triggers(
         &self,
         org_id: Uuid,
@@ -151,6 +282,72 @@ impl Store {
         .bind(&team_ids)
         .bind(isolation)
         .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub async fn list_team_triggers(
+        &self,
+        org_id: Uuid,
+        team_id: Uuid,
+        access: Option<&crate::access::ResourceAccess>,
+    ) -> StoreResult<Vec<Trigger>> {
+        let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
+        Ok(sqlx::query_as::<_, Trigger>(
+            r#"
+            SELECT * FROM triggers
+            WHERE org_id = $1 AND agent_team_id = $2
+              AND ($3::bool OR owner_user_id = $4
+                   OR CASE WHEN $6::bool AND owner_team_id IS NOT NULL
+                        THEN owner_team_id = ANY($5)
+                        ELSE visibility = 'org'
+                             OR (visibility = 'team' AND owner_team_id = ANY($5)) END)
+            ORDER BY created_at DESC
+            "#,
+        )
+        .bind(org_id)
+        .bind(team_id)
+        .bind(privileged)
+        .bind(user_id)
+        .bind(&team_ids)
+        .bind(isolation)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub async fn create_team_trigger(
+        &self,
+        org_id: Uuid,
+        team_id: Uuid,
+        kind: &str,
+        config: serde_json::Value,
+        enabled: bool,
+    ) -> StoreResult<Trigger> {
+        self.get_agent_team(org_id, team_id).await?;
+        if kind != "schedule" && kind != "manual" {
+            return Err(StoreError::Invalid(format!(
+                "team triggers support only schedule, not '{kind}'"
+            )));
+        }
+        let next_run_at = if kind == "schedule" {
+            schedule_next_run(&config, Utc::now())
+        } else {
+            None
+        };
+        Ok(sqlx::query_as::<_, Trigger>(
+            r#"
+            INSERT INTO triggers (id, org_id, agent_team_id, kind, enabled, config, next_run_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            RETURNING *
+            "#,
+        )
+        .bind(new_id())
+        .bind(org_id)
+        .bind(team_id)
+        .bind(kind)
+        .bind(enabled)
+        .bind(config)
+        .bind(next_run_at)
+        .fetch_one(&self.pool)
         .await?)
     }
 

@@ -16,6 +16,9 @@ export type TeamModel = { provider?: string | null; model?: string | null; manag
 
 export type TeamStepInput = { agentId: string; model?: TeamModel | null };
 
+/** Team triggers are schedules; webhook/event delivery is a later slice. */
+export type TeamTrigger = { type: "schedule"; cron: string; timezone?: string; task?: string };
+
 /** Optional explicit team-wide autonomy; `follow_primary` is the server default. */
 export type TeamAutonomy = {
   mode: "follow_primary" | "fixed";
@@ -57,6 +60,7 @@ export type TeamInput = {
   harness?: string | null;
   connectionIds: string[];
   envMappingIds: string[];
+  triggers: TeamTrigger[];
   timeoutSeconds?: number | null;
   autonomy?: TeamAutonomy | null;
   steps: TeamStepInput[];

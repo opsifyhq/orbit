@@ -610,7 +610,11 @@ impl From<ConnectionWithConnector> for ConnectionView {
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateTriggerRequest {
-    pub agent_id: Uuid,
+    #[serde(default)]
+    pub agent_id: Option<Uuid>,
+    /// A team trigger when set. Exactly one of agentId/teamId is required.
+    #[serde(default)]
+    pub team_id: Option<Uuid>,
     pub kind: String,
     /// Optional harness for executions fired by this trigger.
     #[serde(default)]

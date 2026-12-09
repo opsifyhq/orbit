@@ -68,6 +68,9 @@ pub struct TeamDefinition {
     pub connection_ids: Vec<Uuid>,
     #[serde(default)]
     pub env_mapping_ids: Vec<Uuid>,
+    /// Schedule triggers stored with the team definition and reconciled into `triggers`.
+    #[serde(default)]
+    pub triggers: Vec<orbit_domain::TriggerSpec>,
     #[serde(default)]
     pub model: Option<TeamModelOverride>,
     /// Wall-clock timeout for each step. Defaults to 1 hour for team runs.
