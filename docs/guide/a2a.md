@@ -41,15 +41,18 @@ and the same for `/api/v1/agent-teams/<team-id>/a2a` with `settings:write` plus 
 Register the Agent Card URL above as a LiteLLM A2A agent and configure the same ORBIT bearer
 token for its requests. The card advertises JSON-RPC over HTTP with bearer security. The
 `/invoke` card form exists for LiteLLM's path-style discovery; the card's `url` keeps pointing
-at the JSON-RPC endpoint.
+at the JSON-RPC endpoint. The server negotiates `A2A-Version` `0.3.0` or `1.0.0` (missing
+header defaults to `0.3.0`) and returns the chosen version in the response and card.
 
 ## JSON-RPC
 
 The endpoint accepts the A2A methods:
 
 - `message/send` (and the legacy `tasks/send` alias)
+- `message/stream` (SSE snapshots of the task)
 - `tasks/get`
 - `tasks/cancel`
+- `tasks/resubscribe` (SSE snapshots of an existing task)
 
 Task ids are stable and carry their resource:
 
@@ -59,8 +62,9 @@ team:<team-id>:<team-run-id>
 ```
 
 `messageId` is used as ORBIT's idempotency key, so retrying the same A2A message returns the
-same task instead of creating duplicate work. `contextId` is echoed in the task; mapping it
-to a resumable harness session is not implemented yet.
+same task instead of creating duplicate work. For an agent, `contextId` resumes the latest
+recorded harness session for that agent and context. Team contexts are echoed but team steps
+are not resumed across runs yet.
 
 Status mapping:
 
@@ -73,8 +77,9 @@ Status mapping:
 | failed / timed_out | `failed` |
 | cancelled | `canceled` |
 
-The final execution or team-run output is returned as a text artifact. Streaming, push
-notifications and an outbound A2A client are not implemented.
+The final execution or team-run output is returned as a text artifact. `message/stream` and
+`tasks/resubscribe` emit task snapshots as SSE until a terminal state. Push notifications and
+an outbound A2A client remain out of scope (the former is explicitly out of scope in #424).
 
 ## Security
 

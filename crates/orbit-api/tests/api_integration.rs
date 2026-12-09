@@ -3647,6 +3647,28 @@ async fn a2a_publishes_cards_and_maps_tasks_to_executions() {
         .unwrap()
         .ends_with(&format!("/a2a/agents/{agent_id}/invoke")));
 
+    // A2A version negotiation is explicit in the response and card.
+    let versioned_request = Request::builder()
+        .uri(format!(
+            "/a2a/agents/{agent_id}/.well-known/agent-card.json"
+        ))
+        .header("a2a-version", "1.0.0")
+        .body(Body::empty())
+        .unwrap();
+    let versioned_response = app.router.clone().oneshot(versioned_request).await.unwrap();
+    assert_eq!(versioned_response.status(), StatusCode::OK);
+    assert_eq!(versioned_response.headers()["a2a-version"], "1.0.0");
+    let versioned_card: Value = serde_json::from_slice(
+        &versioned_response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(versioned_card["protocolVersion"], "1.0.0");
+
     let message_id = Uuid::now_v7().to_string();
     let send_body = json!({
         "jsonrpc": "2.0", "id": 1, "method": "message/send",
@@ -3696,6 +3718,45 @@ async fn a2a_publishes_cards_and_maps_tasks_to_executions() {
     .await;
     assert_eq!(status, StatusCode::OK, "{cancelled}");
     assert_eq!(cancelled["result"]["status"]["state"], "canceled");
+
+    // A later message in the same agent/context resumes the recorded session.
+    let execution_id = task_id.rsplit(':').next().unwrap().parse::<Uuid>().unwrap();
+    sqlx::query(
+        "UPDATE executions SET session_ref = 'a2a-session-1', status = 'succeeded', finished_at = now() WHERE id = $1",
+    )
+        .bind(execution_id)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    let (status, next) = send(
+        &app.router,
+        post(
+            &format!("/a2a/agents/{agent_id}"),
+            json!({
+                "jsonrpc": "2.0", "id": 9, "method": "message/send",
+                "params": { "message": {
+                    "kind": "message", "messageId": Uuid::now_v7().to_string(), "role": "user",
+                    "contextId": "ctx-1", "parts": [{ "kind": "text", "text": "follow up" }]
+                }}
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{next}");
+    let next_execution = next["result"]["id"]
+        .as_str()
+        .unwrap()
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .parse::<Uuid>()
+        .unwrap();
+    let resumed = app
+        .store
+        .get_execution(app.org_id, next_execution)
+        .await
+        .unwrap();
+    assert_eq!(resumed.session_ref.as_deref(), Some("a2a-session-1"));
 
     // Unpublishing makes the card disappear.
     let (status, _) = send(

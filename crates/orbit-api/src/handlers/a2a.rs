@@ -5,8 +5,12 @@
 //! handlers as the UI. Task ids carry their resource kind, so polling and cancellation
 //! cannot cross into another resource.
 
+use std::time::Duration;
+
 use axum::extract::{Path, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, HeaderValue};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
 use axum::Extension;
 use axum::Json;
 use serde::Deserialize;
@@ -111,15 +115,22 @@ pub async fn agent_card(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(agent_id): Path<Uuid>,
-) -> Result<Json<Value>, ApiError> {
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let version = negotiated_version(&headers)?;
     let agent = published_agent(&state, &auth, agent_id).await?;
-    Ok(Json(card(
-        &state,
-        "agents",
-        agent.id,
-        &agent.name,
-        &agent.description,
-    )))
+    Ok(versioned(
+        Json(card(
+            &state,
+            "agents",
+            agent.id,
+            &agent.name,
+            &agent.description,
+            version,
+        ))
+        .into_response(),
+        version,
+    ))
 }
 
 #[utoipa::path(get, path = "/a2a/teams/{team_id}/.well-known/agent-card.json", tag = "a2a", responses((status = 200)))]
@@ -127,15 +138,22 @@ pub async fn team_card(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(team_id): Path<Uuid>,
-) -> Result<Json<Value>, ApiError> {
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let version = negotiated_version(&headers)?;
     let team = published_team(&state, &auth, team_id).await?;
-    Ok(Json(card(
-        &state,
-        "teams",
-        team.id,
-        &team.name,
-        &team.description,
-    )))
+    Ok(versioned(
+        Json(card(
+            &state,
+            "teams",
+            team.id,
+            &team.name,
+            &team.description,
+            version,
+        ))
+        .into_response(),
+        version,
+    ))
 }
 
 #[utoipa::path(post, path = "/a2a/agents/{agent_id}", tag = "a2a", responses((status = 200)))]
@@ -143,10 +161,12 @@ pub async fn agent_rpc(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(agent_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<Value>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
+    let version = negotiated_version(&headers)?;
     let agent = published_agent(&state, &auth, agent_id).await?;
-    rpc(&state, &auth, "agent", agent.id, body).await
+    rpc(&state, &auth, "agent", agent.id, body, version).await
 }
 
 #[utoipa::path(post, path = "/a2a/teams/{team_id}", tag = "a2a", responses((status = 200)))]
@@ -154,10 +174,12 @@ pub async fn team_rpc(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(team_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<Value>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
+    let version = negotiated_version(&headers)?;
     let team = published_team(&state, &auth, team_id).await?;
-    rpc(&state, &auth, "team", team.id, body).await
+    rpc(&state, &auth, "team", team.id, body, version).await
 }
 
 #[utoipa::path(get, path = "/a2a/agents/{agent_id}/invoke/.well-known/agent-card.json", tag = "a2a", responses((status = 200)))]
@@ -165,8 +187,9 @@ pub async fn agent_card_invoke(
     state: State<AppState>,
     auth: Extension<AuthContext>,
     agent_id: Path<Uuid>,
-) -> Result<Json<Value>, ApiError> {
-    agent_card(state, auth, agent_id).await
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    agent_card(state, auth, agent_id, headers).await
 }
 
 #[utoipa::path(get, path = "/a2a/teams/{team_id}/invoke/.well-known/agent-card.json", tag = "a2a", responses((status = 200)))]
@@ -174,8 +197,9 @@ pub async fn team_card_invoke(
     state: State<AppState>,
     auth: Extension<AuthContext>,
     team_id: Path<Uuid>,
-) -> Result<Json<Value>, ApiError> {
-    team_card(state, auth, team_id).await
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    team_card(state, auth, team_id, headers).await
 }
 
 #[utoipa::path(post, path = "/a2a/agents/{agent_id}/invoke", tag = "a2a", responses((status = 200)))]
@@ -183,9 +207,10 @@ pub async fn agent_rpc_invoke(
     state: State<AppState>,
     auth: Extension<AuthContext>,
     agent_id: Path<Uuid>,
+    headers: HeaderMap,
     body: Json<Value>,
-) -> Result<Json<Value>, ApiError> {
-    agent_rpc(state, auth, agent_id, body).await
+) -> Result<Response, ApiError> {
+    agent_rpc(state, auth, agent_id, headers, body).await
 }
 
 #[utoipa::path(post, path = "/a2a/teams/{team_id}/invoke", tag = "a2a", responses((status = 200)))]
@@ -193,9 +218,10 @@ pub async fn team_rpc_invoke(
     state: State<AppState>,
     auth: Extension<AuthContext>,
     team_id: Path<Uuid>,
+    headers: HeaderMap,
     body: Json<Value>,
-) -> Result<Json<Value>, ApiError> {
-    team_rpc(state, auth, team_id, body).await
+) -> Result<Response, ApiError> {
+    team_rpc(state, auth, team_id, headers, body).await
 }
 
 async fn rpc(
@@ -204,30 +230,144 @@ async fn rpc(
     kind: &str,
     resource_id: Uuid,
     body: Value,
-) -> Result<Json<Value>, ApiError> {
+    version: &'static str,
+) -> Result<Response, ApiError> {
     let id = body.get("id").cloned().unwrap_or(Value::Null);
     let method = body.get("method").and_then(Value::as_str).unwrap_or("");
     let params = body.get("params").cloned().unwrap_or(Value::Null);
     match method {
         "message/send" | "tasks/send" => {
             let task_id = send(state, auth, kind, resource_id, &params).await?;
-            Ok(Json(rpc_ok(id, task(state, auth, kind, &task_id).await?)))
+            Ok(json_response(
+                id,
+                task(state, auth, kind, &task_id).await?,
+                version,
+            ))
+        }
+        "message/stream" => {
+            let task_id = send(state, auth, kind, resource_id, &params).await?;
+            Ok(stream_task(
+                state.clone(),
+                auth.clone(),
+                kind.to_string(),
+                task_id,
+                version,
+            ))
         }
         "tasks/get" => {
             let task_id = task_id_param(&params)?;
-            Ok(Json(rpc_ok(id, task(state, auth, kind, &task_id).await?)))
+            Ok(json_response(
+                id,
+                task(state, auth, kind, &task_id).await?,
+                version,
+            ))
         }
         "tasks/cancel" => {
             let task_id = task_id_param(&params)?;
             cancel(state, auth, kind, &task_id).await?;
-            Ok(Json(rpc_ok(id, task(state, auth, kind, &task_id).await?)))
+            Ok(json_response(
+                id,
+                task(state, auth, kind, &task_id).await?,
+                version,
+            ))
         }
-        other => Ok(Json(rpc_error(
-            id,
-            -32601,
-            &format!("method not found: {other}"),
-        ))),
+        "tasks/resubscribe" => {
+            let task_id = task_id_param(&params)?;
+            let _ = task(state, auth, kind, &task_id).await?;
+            Ok(stream_task(
+                state.clone(),
+                auth.clone(),
+                kind.to_string(),
+                task_id,
+                version,
+            ))
+        }
+        other => Ok(json_response(
+            id.clone(),
+            rpc_error(id, -32601, &format!("method not found: {other}")),
+            version,
+        )),
     }
+}
+
+fn json_response(id: Value, result: Value, version: &'static str) -> Response {
+    let body = if result.get("error").is_some() || result.get("jsonrpc").is_some() {
+        result
+    } else {
+        rpc_ok(id, result)
+    };
+    versioned(Json(body).into_response(), version)
+}
+
+fn stream_task(
+    state: AppState,
+    auth: AuthContext,
+    kind: String,
+    task_id: String,
+    version: &'static str,
+) -> Response {
+    let stream = async_stream::stream! {
+        loop {
+            match task(&state, &auth, &kind, &task_id).await {
+                Ok(value) => {
+                    let terminal = matches!(
+                        value.pointer("/status/state").and_then(Value::as_str),
+                        Some("completed" | "failed" | "canceled" | "rejected")
+                    );
+                    yield Ok::<_, std::convert::Infallible>(
+                        Event::default().event("task").data(value.to_string())
+                    );
+                    if terminal {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    yield Ok::<_, std::convert::Infallible>(
+                        Event::default().event("error").data(
+                            json!({ "error": { "code": error.code, "message": error.message } })
+                                .to_string()
+                        )
+                    );
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    let mut response = Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response();
+    response
+        .headers_mut()
+        .insert("a2a-version", HeaderValue::from_static(version));
+    response
+}
+
+fn negotiated_version(headers: &HeaderMap) -> Result<&'static str, ApiError> {
+    let Some(raw) = headers
+        .get("a2a-version")
+        .and_then(|value| value.to_str().ok())
+    else {
+        return Ok("0.3.0");
+    };
+    let version = match raw.trim() {
+        "0.3" | "0.3.0" => "0.3.0",
+        "1.0" | "1.0.0" => "1.0.0",
+        "" => "0.3.0",
+        other => {
+            return Err(ApiError::bad_request(format!(
+                "unsupported A2A-Version '{other}'; supported: 0.3.0, 1.0.0"
+            )))
+        }
+    };
+    Ok(version)
+}
+
+fn versioned(mut response: Response, version: &'static str) -> Response {
+    response
+        .headers_mut()
+        .insert("a2a-version", HeaderValue::from_static(version));
+    response
 }
 
 async fn send(
@@ -267,6 +407,14 @@ async fn send(
         }
     });
     let idempotency_key = format!("a2a:{kind}:{resource_id}:{message_id}");
+    let session_ref = if kind == "agent" {
+        state
+            .store
+            .find_a2a_context_session(auth.org_id, resource_id, &context_id)
+            .await?
+    } else {
+        None
+    };
     if kind == "agent" {
         let (_, Json(execution)) = crate::handlers::executions::execute_agent(
             State(state.clone()),
@@ -282,6 +430,7 @@ async fn send(
                 harness: None,
                 harness_override: None,
                 placement: None,
+                session_ref,
             }),
         )
         .await?;
@@ -408,13 +557,20 @@ async fn published_team(
     Ok(team)
 }
 
-fn card(state: &AppState, kind: &str, id: Uuid, name: &str, description: &str) -> Value {
+fn card(
+    state: &AppState,
+    kind: &str,
+    id: Uuid,
+    name: &str,
+    description: &str,
+    version: &str,
+) -> Value {
     json!({
         "name": name,
         "description": description,
         "url": agent_card_url(state, kind, id).replace("/.well-known/agent-card.json", "/invoke"),
         "version": env!("CARGO_PKG_VERSION"),
-        "protocolVersion": "0.3.0",
+        "protocolVersion": version,
         "preferredTransport": "JSONRPC",
         "capabilities": {
             "streaming": false,

@@ -450,6 +450,31 @@ impl Store {
         }
     }
 
+    /// Latest resumable session for an A2A context on one agent. Context ids are opaque
+    /// strings supplied by the A2A client and scoped to the agent.
+    pub async fn find_a2a_context_session(
+        &self,
+        org_id: Uuid,
+        agent_id: Uuid,
+        context_id: &str,
+    ) -> StoreResult<Option<String>> {
+        Ok(sqlx::query_scalar(
+            r#"
+            SELECT session_ref FROM executions
+            WHERE org_id = $1 AND agent_id = $2
+              AND input->'payload'->'a2a'->>'contextId' = $3
+              AND session_ref IS NOT NULL
+            ORDER BY created_at DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(org_id)
+        .bind(agent_id)
+        .bind(context_id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
     pub async fn is_cancel_requested(&self, execution_id: Uuid) -> StoreResult<bool> {
         let flag: Option<bool> =
             sqlx::query_scalar("SELECT cancel_requested FROM executions WHERE id = $1")
