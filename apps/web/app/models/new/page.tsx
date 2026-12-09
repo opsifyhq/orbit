@@ -47,7 +47,7 @@ export default function NewProviderPage() {
     <div className="space-y-6">
       <PageHeader
         back={{ href: "/models", label: "Model providers" }}
-        title="Add provider"
+        title="New model provider"
         description="Where agents get their models. Providers are separate from harnesses, so agents can mix them freely."
       />
       <ProviderForm

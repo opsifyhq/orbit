@@ -9,7 +9,12 @@ import {
   isOrbitManagedProvider,
   parseModels,
   probeBody,
+  PROVIDER_STATUS,
+  catalogDiff,
+  explainTestError,
+  fieldOfPath,
   providerState,
+  storedTest,
   renderConfig,
 } from "./provider-meta.ts";
 
@@ -79,7 +84,7 @@ test("draftIssues names what blocks a save", () => {
   assert.ok(issues.includes("Enter a name."));
   assert.ok(issues.includes("Enter the base URL."));
   assert.ok(issues.includes("Context window must be a whole number of tokens."));
-  assert.ok(issues.includes("Choose a default model. Test connection can list them."));
+  assert.ok(issues.includes("Choose a default model. Import model list can fill the choices."));
   assert.ok(
     draftIssues({ ...EMPTY_DRAFT, name: "a", kind: "anthropic", model: "c", contextWindow: "64" })
       .map((issue) => issue.message)
@@ -97,10 +102,49 @@ test("probeBody discovers models when none is set", () => {
   assert.equal(body.credential, "key");
 });
 
-test("providerState: disabled wins, then a failed test", () => {
-  assert.equal(providerState({ enabled: true }), "ready");
-  assert.equal(providerState({ enabled: true }, { ok: false, at: 1 }), "failing");
-  assert.equal(providerState({ enabled: false }, { ok: false, at: 1 }), "disabled");
+test("providerState: enabled is not healthy until a test says so", () => {
+  const failed = { at: "2026-12-08T10:00:00Z", ok: false, latencyMs: 0, modelCount: 0, error: "endpoint refused (dns)" };
+  const passed = { at: "2026-12-08T10:00:00Z", ok: true, latencyMs: 12, modelCount: 3 };
+  const endpoint = { enabled: true, kind: "openai_compatible" };
+  assert.equal(providerState({ ...endpoint, lastTest: null }), "untested");
+  assert.equal(providerState({ ...endpoint, lastTest: passed }), "reachable");
+  assert.equal(providerState({ ...endpoint, lastTest: failed }), "failing");
+  assert.equal(providerState({ ...endpoint, enabled: false, lastTest: failed }), "disabled");
+  assert.equal(providerState({ enabled: true, kind: "harness_managed" }), "harness", "ORBIT cannot test it");
+  assert.equal(PROVIDER_STATUS.untested.tone, "neutral");
+  assert.equal(PROVIDER_STATUS.harness.tone, "neutral");
+  assert.equal(storedTest({ lastTest: passed })?.latencyMs, 12);
+  assert.equal(storedTest({ lastTest: null }), null);
+});
+
+test("draftIssues names the field each problem belongs to", () => {
+  const issues = draftIssues({ ...EMPTY_DRAFT, contextWindow: "x" });
+  assert.deepEqual(
+    issues.map((issue) => issue.field),
+    ["name", "baseUrl", "model", "contextWindow"],
+  );
+  assert.equal(fieldOfPath("config.baseUrl"), "baseUrl");
+  assert.equal(fieldOfPath("config.settings.models"), undefined);
+});
+
+test("explainTestError says what to check", () => {
+  assert.match(explainTestError("endpoint refused (dns)").message, /does not resolve/);
+  assert.match(explainTestError("endpoint returned status 401").message, /rejected the credential/);
+  assert.match(explainTestError("request failed (timeout)").message, /10 seconds/);
+  assert.equal(explainTestError("something new").message, "something new");
+  assert.equal(explainTestError(null).message, "The endpoint did not answer.");
+});
+
+test("catalogDiff counts what an import changes and whether the default survives", () => {
+  assert.deepEqual(catalogDiff(["a", "b"], ["b", "c", "d"], "a"), {
+    added: 2,
+    removed: 1,
+    unchanged: false,
+    keepsDefault: false,
+    nextDefault: "b",
+  });
+  assert.equal(catalogDiff(["a"], ["a"], "a").unchanged, true);
+  assert.equal(catalogDiff([], ["a"], "").nextDefault, "");
 });
 
 test("every non-harness provider kind is ORBIT-managed", () => {

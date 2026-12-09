@@ -37,7 +37,7 @@ export function PageHeader({
         <div className="min-w-0">
           <h1 className="font-display break-words text-2xl leading-tight sm:text-[1.75rem]">{title}</h1>
           {description ? (
-            <p className="mt-1.5 max-w-[68ch] text-sm text-muted-foreground">{description}</p>
+            <p className="mt-1.5 max-w-[68ch] text-pretty text-sm text-muted-foreground">{description}</p>
           ) : null}
           {meta ? <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5">{meta}</div> : null}
         </div>

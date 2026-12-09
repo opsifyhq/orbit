@@ -302,7 +302,13 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/v1/providers/{provider_id}",
-            patch(handlers::catalog::update_provider).delete(handlers::catalog::delete_provider),
+            get(handlers::catalog::get_provider)
+                .patch(handlers::catalog::update_provider)
+                .delete(handlers::catalog::delete_provider),
+        )
+        .route(
+            "/api/v1/providers/{provider_id}/usage",
+            get(handlers::catalog::provider_usage),
         )
         .route(
             "/api/v1/providers/probe",
