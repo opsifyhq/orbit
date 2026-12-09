@@ -192,6 +192,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/team-runs/{run_id}/cancel",
             post(handlers::teams::cancel_run),
         )
+        .route(
+            "/api/v1/team-runs/{run_id}/rerun",
+            post(handlers::teams::rerun_run),
+        )
         .route("/api/v1/harnesses", get(handlers::catalog::list_harnesses))
         .route("/api/v1/workers", get(handlers::catalog::list_workers))
         .route(

@@ -892,7 +892,7 @@ async fn has_work(state: &AppState, run: &TeamRun) -> anyhow::Result<bool> {
 }
 
 /// The definition a run was started with, when the run carries a readable snapshot.
-fn run_definition(run: &TeamRun) -> Option<TeamDefinition> {
+pub(crate) fn run_definition(run: &TeamRun) -> Option<TeamDefinition> {
     serde_json::from_value(run.input.get("definition")?.clone()).ok()
 }
 

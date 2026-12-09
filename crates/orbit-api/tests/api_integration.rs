@@ -4685,6 +4685,39 @@ async fn team_run_task_is_not_mixed_with_configured_goal() {
     assert_eq!(input["team"]["goal"], goal);
 }
 
+#[tokio::test]
+async fn terminal_team_run_can_be_rerun_with_its_original_input() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+    let original_id = start_run(&app, team_id).await;
+    app.store
+        .update_team_run(original_id, "failed", None, Some("boom"))
+        .await
+        .unwrap();
+
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{original_id}/rerun"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let rerun_id: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    assert_ne!(rerun_id, original_id);
+    assert_eq!(body["run"]["input"]["rerunOf"], original_id.to_string());
+    assert_eq!(body["run"]["input"]["task"], "go");
+    assert_eq!(body["run"]["teamId"], team_id.to_string());
+
+    // The new run is active, so it cannot itself be rerun yet.
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{rerun_id}/rerun"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}
+
 async fn succeed_current_step(app: &TestApp, run_id: Uuid) {
     let step = app.store.current_team_step(run_id).await.unwrap().unwrap();
     // Since #139 the store refuses queued -> succeeded, so walk the real lifecycle first.

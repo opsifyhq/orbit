@@ -4,8 +4,8 @@ import { scrollBehavior } from "@/lib/motion";
 import { LoadFailure } from "@/components/load-failure";
 import { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { ExternalLink, Square } from "lucide-react";
+import { useParams, useRouter } from "next/navigation";
+import { ExternalLink, RotateCw, Square } from "lucide-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { errorMessage } from "@orbit/api-client";
@@ -24,7 +24,7 @@ import { ExecutionStatusBadge } from "@/components/ui/status-badge";
 import { useConfirm } from "@/components/ui/confirm";
 import { queryKeys, useAgentTeam, useAllAgents, useMe, useTeamRun } from "@/lib/queries";
 import { canStopTeamRun } from "@/lib/run-controls";
-import { cancelTeamRun } from "@/lib/teams";
+import { cancelTeamRun, rerunTeamRun } from "@/lib/teams";
 import { cn, formatDateTime, relativeTime } from "@/lib/utils";
 
 const DONE_STEP = new Set(["succeeded", "completed"]);
@@ -43,12 +43,24 @@ function duration(start?: string | null, end?: string | null): string | null {
 /** One team run: progress, each step and its execution. Refreshes until the run ends. */
 export default function TeamRunPage() {
   const params = useParams<{ runId: string }>();
+  const router = useRouter();
   const run = useTeamRun(params.runId);
   const team = useAgentTeam(run.data?.run.teamId ?? "");
   const agents = useAllAgents();
   const me = useMe();
   const confirm = useConfirm();
   const queryClient = useQueryClient();
+  const rerun = useMutation({
+    mutationFn: () => rerunTeamRun(params.runId),
+    onSuccess: (detail) => {
+      queryClient.setQueryData(queryKeys.teamRun(detail.run.id), detail);
+      toast.success("New run started");
+      void queryClient.invalidateQueries({ queryKey: queryKeys.teamRuns });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.executions() });
+      router.push(`/agent-teams/runs/${detail.run.id}`);
+    },
+    onError: (error) => toast.error(`The run could not be repeated: ${errorMessage(error)}`),
+  });
   const stop = useMutation({
     mutationFn: () => cancelTeamRun(params.runId),
     onSuccess: (detail) => {
@@ -127,6 +139,11 @@ export default function TeamRunPage() {
           canStopTeamRun(detail.status, me.data?.permissions) ? (
             <Button variant="destructive" loading={stop.isPending} onClick={() => void confirmStop()}>
               <Square /> Stop run
+            </Button>
+          ) : me.data?.permissions?.includes("executions:create") &&
+            ["succeeded", "failed", "cancelled"].includes(detail.status) ? (
+            <Button loading={rerun.isPending} onClick={() => rerun.mutate()}>
+              <RotateCw /> Run again
             </Button>
           ) : undefined
         }
