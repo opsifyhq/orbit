@@ -108,6 +108,7 @@ pub async fn claim_and_dispatch(
     poll_interval: Duration,
 ) -> anyhow::Result<()> {
     let mut dispatched = 0usize;
+    let tools = crate::tools::reported_slugs();
     loop {
         if state.shutdown.is_cancelled() {
             return Ok(());
@@ -125,6 +126,7 @@ pub async fn claim_and_dispatch(
                 agent_ids: &state.profile_agent_ids,
                 version: Some(env!("CARGO_PKG_VERSION")),
                 connectors: orbit_contracts::BROKER_CONNECTORS,
+                tools: &tools,
             })
             .await
         {
@@ -469,6 +471,26 @@ async fn run_execution_inner(
             .await;
         }
     };
+
+    // The claim filter already matched the tools this worker reported, but a run handed
+    // over directly (a launched single-execution worker) skips that filter. Fail clearly
+    // here instead of letting the agent discover a missing command halfway (ADR 0018).
+    let missing_tools = crate::tools::missing(&execution.required_tools, crate::tools::reported());
+    if !missing_tools.is_empty() {
+        return fail_execution(
+            &state,
+            &execution,
+            HarnessError::new(
+                HarnessErrorKind::InvalidConfig,
+                format!(
+                    "this worker does not have the command-line tools the run requires: {}. \
+                     Add them to the worker profile's extra tools or to the worker image",
+                    missing_tools.join(", ")
+                ),
+            ),
+        )
+        .await;
+    }
 
     // Watch for user cancellation from the very start, so checkout and tool setup are
     // cancellable too. Dropped (aborting the poll task) on every exit path.
@@ -1654,6 +1676,85 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("invalid harness kind 'opencod'"));
+    }
+
+    #[tokio::test]
+    async fn missing_required_tools_fail_before_the_harness_starts() {
+        let api = FakeApi::default();
+        let state = serve(api.clone()).await;
+        let workspace_root = tempfile::tempdir().unwrap();
+        let mut state = state;
+        state.workspace_root = workspace_root.path().to_path_buf();
+
+        let now = chrono::Utc::now();
+        let execution_id = Uuid::now_v7();
+        let execution = serde_json::from_value(serde_json::json!({
+            "id": execution_id,
+            "orgId": Uuid::now_v7(),
+            "agentId": Uuid::now_v7(),
+            "agentVersionId": Uuid::now_v7(),
+            "agentName": "needs tofu",
+            "harnessKind": "mock",
+            "triggerId": null,
+            "triggerSource": "manual",
+            "placement": "local",
+            "status": "dispatched",
+            "sessionRef": null,
+            "input": {
+                "task": "hello",
+                "payload": {},
+                "provenance": {
+                    "source": "test",
+                    "trusted": false,
+                    "receivedAt": now
+                }
+            },
+            "skills": [],
+            "requiredTools": ["tofu"],
+            "output": null,
+            "error": null,
+            "usage": {},
+            "timeoutSeconds": 10,
+            "idempotencyKey": null,
+            "requestedBy": null,
+            "workerId": "test-worker",
+            "teamRunId": null,
+            "teamStepIndex": null,
+            "createdAt": now,
+            "startedAt": null,
+            "finishedAt": null,
+            "updatedAt": now,
+            "archivedAt": null
+        }))
+        .unwrap();
+        let spec = serde_json::from_value(serde_json::json!({
+            "instructions": { "system": "test" }
+        }))
+        .unwrap();
+        let context = crate::client::WorkerExecutionContext {
+            execution,
+            spec,
+            model: None,
+            grants: Vec::new(),
+            skills: Vec::new(),
+            tool_policies: Vec::new(),
+            env: Vec::new(),
+            subagent_models: Vec::new(),
+        };
+
+        run_execution(state, context, tokio_util::sync::CancellationToken::new())
+            .await
+            .unwrap();
+
+        let completes = api.completes.lock().unwrap();
+        assert_eq!(completes.len(), 1);
+        assert_eq!(completes[0]["status"], "failed");
+        assert_eq!(completes[0]["error"]["kind"], "invalid_config");
+        assert!(completes[0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("command-line tools the run requires: tofu"));
+        // The mock harness would have succeeded: failing proves it never started.
     }
 }
 

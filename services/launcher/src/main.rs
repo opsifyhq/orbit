@@ -36,6 +36,11 @@ struct AppState {
     auth_secrets: orbit_domain::AuthSecretPolicy,
     /// Capability, privilege, PID and user restrictions for Docker-target containers.
     docker_sandbox: orbit_domain::DockerSandbox,
+    /// Image carrying the catalog tools (`ORBIT_LAUNCHER_TOOLS_IMAGE`). The request never
+    /// chooses it.
+    tools_image: Option<String>,
+    /// Catalog tools a launch may deliver (`ORBIT_WORKER_TOOLS`), checked again here.
+    tool_policy: orbit_contracts::WorkerToolPolicy,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -67,6 +72,9 @@ struct LaunchRequest {
     /// `activeDeadlineSeconds`.
     #[serde(default)]
     timeout_seconds: Option<u64>,
+    /// Catalog tool slugs to copy into the worker (ADR 0018).
+    #[serde(default)]
+    tools: Vec<String>,
 }
 
 /// Deadline for single-execution Jobs whose request carries no timeout (older API).
@@ -156,6 +164,11 @@ async fn main() -> anyhow::Result<()> {
             .collect(),
         auth_secrets: orbit_domain::AuthSecretPolicy::from_env(),
         docker_sandbox: orbit_domain::DockerSandbox::from_env(),
+        tools_image: std::env::var("ORBIT_LAUNCHER_TOOLS_IMAGE")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
+        tool_policy: orbit_contracts::WorkerToolPolicy::from_env(),
     };
     let addr = std::env::var("ORBIT_LAUNCHER_ADDR").unwrap_or_else(|_| "0.0.0.0:8090".into());
     let app = Router::new()
@@ -474,7 +487,149 @@ fn docker_run_base_args(
     args
 }
 
+/// The tools image for a launch that asks for tools, after checking every slug against
+/// the catalog and this installation's policy. `None` when the launch has no tools.
+fn tools_for_launch<'a>(
+    state: &'a AppState,
+    request: &LaunchRequest,
+) -> anyhow::Result<Option<&'a str>> {
+    if request.tools.is_empty() {
+        return Ok(None);
+    }
+    state
+        .tool_policy
+        .check(&request.tools)
+        .map_err(|problems| anyhow::anyhow!("tools refused: {}", problems.join("; ")))?;
+    let image = state.tools_image.as_deref().ok_or_else(|| {
+        anyhow::anyhow!(
+            "the profile adds tools ({}) but ORBIT_LAUNCHER_TOOLS_IMAGE is not set",
+            request.tools.join(", ")
+        )
+    })?;
+    Ok(Some(image))
+}
+
+/// `export PATH=...; ` putting the delivered tools first.
+fn tools_path_prefix() -> String {
+    format!(
+        "export PATH=\"{}:$PATH\"; ",
+        orbit_contracts::WORKER_TOOLS_DIR
+    )
+}
+
+/// Prefix a worker command so the delivered tools come first on `PATH`. The image's own
+/// `PATH` is kept: it differs between the harness images.
+fn with_tools_path(command: Vec<String>) -> Vec<String> {
+    let export = tools_path_prefix();
+    match command.as_slice() {
+        [shell, flag, script] if shell == "/bin/sh" && flag == "-c" => {
+            vec![shell.clone(), flag.clone(), format!("{export}{script}")]
+        }
+        _ => vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!("{export}exec {}", command.join(" ")),
+        ],
+    }
+}
+
+/// Docker volume holding one set of tools from one tools image. Launches with the same
+/// set share it read-only, so it is filled once and never removed while in use; unused
+/// ones carry the `orbit.worker-tools` label for `docker volume prune`.
+fn docker_tools_volume(image: &str, tools: &[String]) -> String {
+    // FNV-1a: stable across builds, unlike `DefaultHasher`.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in image
+        .bytes()
+        .chain(std::iter::once(0))
+        .chain(tools.join(",").bytes())
+    {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("orbit-tools-{hash:016x}")
+}
+
+/// Fill the tools volume with a one-shot copy container: sandboxed like the worker, no
+/// network, slugs passed as arguments. Re-running it is a no-op once the files match.
+async fn prepare_docker_tools(
+    state: &AppState,
+    image: &str,
+    tools: &[String],
+) -> anyhow::Result<String> {
+    let volume = docker_tools_volume(image, tools);
+    let created = Command::new(&state.docker)
+        .args([
+            "volume",
+            "create",
+            "--label",
+            "orbit.worker-tools=true",
+            &volume,
+        ])
+        .stdout(Stdio::null())
+        .output()
+        .await?;
+    anyhow::ensure!(
+        created.status.success(),
+        "docker volume create failed: {}",
+        String::from_utf8_lossy(&created.stderr).trim()
+    );
+    let mut args: Vec<String> = vec![
+        "run".into(),
+        "--rm".into(),
+        "--network".into(),
+        "none".into(),
+    ];
+    // No API URL: the copy never needs the host gateway.
+    args.extend(state.docker_sandbox.args(""));
+    args.push("-v".into());
+    args.push(format!("{volume}:{}", orbit_contracts::WORKER_TOOLS_DIR));
+    args.push(image.to_string());
+    args.push(orbit_contracts::WORKER_TOOLS_DIR.to_string());
+    args.extend(tools.iter().cloned());
+    let output = Command::new(&state.docker).args(&args).output().await?;
+    anyhow::ensure!(
+        output.status.success(),
+        "copying tools ({}) from {image} failed: {}",
+        tools.join(", "),
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(volume)
+}
+
+/// The Kubernetes side of tool delivery: an init container that copies the tools into
+/// an `emptyDir`, the volume, and the read-only mount for the worker container.
+fn kubernetes_tools(image: &str, tools: &[String]) -> (Value, Value, Value) {
+    let mut args = vec![orbit_contracts::WORKER_TOOLS_DIR.to_string()];
+    args.extend(tools.iter().cloned());
+    let init = json!({
+        "name": "tools",
+        "image": image,
+        "imagePullPolicy": "IfNotPresent",
+        "args": args,
+        "volumeMounts": [{ "name": "orbit-tools", "mountPath": orbit_contracts::WORKER_TOOLS_DIR }],
+        "resources": {
+            "requests": { "cpu": "10m", "memory": "16Mi" },
+            "limits": { "cpu": "500m", "memory": "128Mi" }
+        },
+        "securityContext": {
+            "runAsNonRoot": true,
+            "allowPrivilegeEscalation": false,
+            "readOnlyRootFilesystem": true,
+            "capabilities": { "drop": ["ALL"] }
+        }
+    });
+    let volume = json!({ "name": "orbit-tools", "emptyDir": { "sizeLimit": "1Gi" } });
+    let mount = json!({
+        "name": "orbit-tools",
+        "mountPath": orbit_contracts::WORKER_TOOLS_DIR,
+        "readOnly": true
+    });
+    (init, volume, mount)
+}
+
 async fn launch_docker(state: &AppState, request: &LaunchRequest) -> anyhow::Result<LaunchStatus> {
+    let tools_image = tools_for_launch(state, request)?;
     let name = pod_name(request.launch_id);
     let _ = Command::new(&state.docker)
         .args(["rm", "-f", &name])
@@ -528,6 +683,16 @@ async fn launch_docker(state: &AppState, request: &LaunchRequest) -> anyhow::Res
     // returns, never in argv (visible in `ps`) and never in the launcher's own logs.
     let env_file = EnvFile::write(request.launch_id, &secret_env)?;
     args.extend(docker_env_args(request, &api_url, env_file.path()));
+    let mut tools_volume = None;
+    if let Some(image) = tools_image {
+        let volume = prepare_docker_tools(state, image, &request.tools).await?;
+        args.push("-v".into());
+        args.push(format!("{volume}:{}:ro", orbit_contracts::WORKER_TOOLS_DIR));
+        // The per-execution Docker driver mounts the same volume into its containers.
+        args.push("--env".into());
+        args.push(format!("ORBIT_TOOLS_VOLUME={volume}"));
+        tools_volume = Some(volume);
+    }
     let command = "mkdir -p \"$HOME/.local/share/opencode\"; \
          if command -v opencode >/dev/null 2>&1 && [ -f /seed/auth-export.json ]; then \
            opencode auth import --standalone /seed/auth-export.json || true; \
@@ -564,7 +729,12 @@ async fn launch_docker(state: &AppState, request: &LaunchRequest) -> anyhow::Res
     args.push("/bin/sh".into());
     args.push(resolve_docker_image(state, &request.image, &request.image_tag).await);
     args.push("-c".into());
-    args.push(command.to_string());
+    let path_prefix = if tools_volume.is_some() {
+        tools_path_prefix()
+    } else {
+        String::new()
+    };
+    args.push(format!("{path_prefix}{command}"));
     let output = Command::new(&state.docker).args(&args).output().await?;
     drop(env_file);
     if !output.status.success() {
@@ -792,6 +962,7 @@ async fn launch_kubernetes(
     request: &LaunchRequest,
 ) -> anyhow::Result<LaunchStatus> {
     check_auth_secret(&state.auth_secrets, request)?;
+    let tools_image = tools_for_launch(state, request)?;
     let name = pod_name(request.launch_id);
     let secret_name = format!("{name}-env");
     let (mut env, secret_data) = kubernetes_env(request, &secret_name)?;
@@ -886,6 +1057,14 @@ async fn launch_kubernetes(
     if let Some(size) = resources.workspace.size_limit.as_deref() {
         pod_volumes[0] = json!({ "name": "tmp", "emptyDir": { "sizeLimit": size } });
     }
+    let mut init_containers = Vec::new();
+    if let Some(image) = tools_image {
+        let (init, volume, mount) = kubernetes_tools(image, &request.tools);
+        init_containers.push(init);
+        pod_volumes.push(volume);
+        mounts.push(mount);
+        command = with_tools_path(command);
+    }
     let mut container = json!({
         "name": "worker",
         "image": format!("{}:{}", request.image, request.image_tag),
@@ -908,6 +1087,9 @@ async fn launch_kubernetes(
         "orbit.launch-id": request.launch_id.to_string()
     });
     let mut pod_spec = base_pod_spec(container, pod_volumes);
+    if !init_containers.is_empty() {
+        pod_spec["initContainers"] = json!(init_containers);
+    }
     if let Some(secret) = &state.image_pull_secret {
         pod_spec["imagePullSecrets"] = json!([{ "name": secret }]);
     }
@@ -1344,6 +1526,7 @@ mod credential_tests {
             ca_secret_key: default_ca_key(),
             single_execution_id: single,
             timeout_seconds: None,
+            tools: Vec::new(),
         }
     }
 
@@ -1450,7 +1633,87 @@ mod credential_tests {
             image_aliases: Vec::new(),
             auth_secrets: policy,
             docker_sandbox: orbit_domain::DockerSandbox::default(),
+            tools_image: Some("registry/orbit-worker-tools:1".into()),
+            tool_policy: orbit_contracts::WorkerToolPolicy::default(),
         }
+    }
+
+    #[test]
+    fn tools_are_checked_against_the_launcher_policy() {
+        let state = state_with(orbit_domain::AuthSecretPolicy::default_policy());
+        let mut req = request(Value::Null, None);
+        assert_eq!(tools_for_launch(&state, &req).unwrap(), None);
+        req.tools = vec!["yq".into()];
+        assert_eq!(
+            tools_for_launch(&state, &req).unwrap(),
+            Some("registry/orbit-worker-tools:1")
+        );
+        // Infrastructure tools are not allowed by default, whatever the API sent.
+        req.tools = vec!["kubectl".into()];
+        let error = tools_for_launch(&state, &req).unwrap_err().to_string();
+        assert!(error.contains("infrastructure"), "{error}");
+        req.tools = vec!["yq; rm -rf /".into()];
+        assert!(tools_for_launch(&state, &req).is_err());
+
+        let mut unset = state_with(orbit_domain::AuthSecretPolicy::default_policy());
+        unset.tools_image = None;
+        req.tools = vec!["yq".into()];
+        let error = tools_for_launch(&unset, &req).unwrap_err().to_string();
+        assert!(error.contains("ORBIT_LAUNCHER_TOOLS_IMAGE"), "{error}");
+    }
+
+    #[test]
+    fn tools_come_first_on_path_without_replacing_it() {
+        assert_eq!(
+            with_tools_path(vec!["/usr/local/bin/orbit-worker".into()]),
+            [
+                "/bin/sh",
+                "-c",
+                "export PATH=\"/opt/orbit/bin:$PATH\"; exec /usr/local/bin/orbit-worker"
+            ]
+        );
+        let wrapped = with_tools_path(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "mkdir -p x; exec w".into(),
+        ]);
+        assert_eq!(
+            wrapped[2],
+            "export PATH=\"/opt/orbit/bin:$PATH\"; mkdir -p x; exec w"
+        );
+    }
+
+    #[test]
+    fn kubernetes_tools_copy_in_a_restricted_init_container_and_mount_read_only() {
+        let tools = vec!["kubectl".to_string(), "helm".to_string()];
+        let (init, volume, mount) = kubernetes_tools("registry/orbit-worker-tools:1", &tools);
+        assert_eq!(init["image"], "registry/orbit-worker-tools:1");
+        assert_eq!(init["args"], json!(["/opt/orbit/bin", "kubectl", "helm"]));
+        assert!(
+            init.get("command").is_none(),
+            "the image entrypoint does the copy"
+        );
+        assert_eq!(init["securityContext"]["runAsNonRoot"], true);
+        assert_eq!(init["securityContext"]["allowPrivilegeEscalation"], false);
+        assert_eq!(
+            init["securityContext"]["capabilities"]["drop"],
+            json!(["ALL"])
+        );
+        assert!(volume.get("emptyDir").is_some());
+        assert_eq!(mount["readOnly"], true);
+        assert_eq!(mount["mountPath"], "/opt/orbit/bin");
+    }
+
+    #[test]
+    fn docker_tools_volumes_are_shared_per_image_and_set() {
+        let a = docker_tools_volume("img:1", &["kubectl".into()]);
+        assert_eq!(a, docker_tools_volume("img:1", &["kubectl".into()]));
+        assert_ne!(a, docker_tools_volume("img:2", &["kubectl".into()]));
+        assert_ne!(
+            a,
+            docker_tools_volume("img:1", &["kubectl".into(), "helm".into()])
+        );
+        assert!(a.starts_with("orbit-tools-") && a.len() == "orbit-tools-".len() + 16);
     }
 
     #[test]
@@ -1476,6 +1739,87 @@ mod credential_tests {
         assert!(local
             .windows(2)
             .any(|w| w == ["--add-host", "host.docker.internal:host-gateway"]));
+    }
+
+    /// A `kubectl` that records every manifest piped to `create` and succeeds otherwise.
+    #[cfg(unix)]
+    fn stub_kubectl() -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("orbit-launcher-test-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("manifests.jsonl");
+        let script = dir.join("kubectl");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = create ] && {{ cat >> '{}'; echo >> '{}'; exit 0; }}; [ \"$a\" = get ] && {{ echo uid-1; exit 0; }}; done\nexit 0\n",
+                log.display(),
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (script, log)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kubernetes_launch_with_tools_adds_the_init_container_and_path() {
+        let (kubectl, log) = stub_kubectl();
+        let mut state = state_with(orbit_domain::AuthSecretPolicy::default_policy());
+        state.kubectl = kubectl.display().to_string();
+        state.tool_policy = orbit_contracts::WorkerToolPolicy::parse("all");
+        let mut req = request(json!({}), Some(Uuid::now_v7()));
+        req.tools = vec!["kubectl".into(), "yq".into()];
+        launch_kubernetes(&state, &req).await.unwrap();
+
+        let manifests: Vec<Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let job = manifests
+            .iter()
+            .find(|m| m["kind"] == "Job")
+            .expect("a Job");
+        let spec = &job["spec"]["template"]["spec"];
+        let init = &spec["initContainers"][0];
+        assert_eq!(init["image"], "registry/orbit-worker-tools:1");
+        assert_eq!(init["args"], json!(["/opt/orbit/bin", "kubectl", "yq"]));
+        assert!(spec["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["name"] == "orbit-tools" && v.get("emptyDir").is_some()));
+        let worker = &spec["containers"][0];
+        assert!(worker["volumeMounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["mountPath"] == "/opt/orbit/bin" && m["readOnly"] == true));
+        let command = worker["command"].as_array().unwrap();
+        assert_eq!(command[0], "/bin/sh");
+        assert!(command[2]
+            .as_str()
+            .unwrap()
+            .starts_with("export PATH=\"/opt/orbit/bin:$PATH\"; exec /usr/local/bin/orbit-worker"));
+        // No tools, no init container.
+        let _ = std::fs::remove_file(&log);
+        req.tools.clear();
+        launch_kubernetes(&state, &req).await.unwrap();
+        let plain: Value = serde_json::from_str(
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(plain["spec"]["template"]["spec"]
+            .get("initContainers")
+            .is_none());
+        let _ = std::fs::remove_dir_all(kubectl.parent().unwrap());
     }
 
     #[tokio::test]

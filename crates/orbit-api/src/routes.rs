@@ -44,6 +44,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/agents",
             get(handlers::agents::list_agents).post(handlers::agents::create_agent),
         )
+        .route("/api/v1/agents/counts", get(handlers::agents::count_agents))
         .route(
             "/api/v1/agents/bulk/activate",
             post(handlers::bulk_lifecycle::bulk_activate_agents),
@@ -194,6 +195,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/harnesses", get(handlers::catalog::list_harnesses))
         .route("/api/v1/workers", get(handlers::catalog::list_workers))
         .route(
+            "/api/v1/worker-tools",
+            get(handlers::catalog::list_worker_tools),
+        )
+        .route(
             "/api/v1/skills",
             get(handlers::skills::list_skills).post(handlers::skills::create_skill),
         )
@@ -231,6 +236,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/worker-profiles",
             get(handlers::worker_profiles::list_profiles)
                 .post(handlers::worker_profiles::create_profile),
+        )
+        .route(
+            "/api/v1/worker-profiles/auth-secrets",
+            get(handlers::worker_profiles::auth_secrets),
         )
         .route(
             "/api/v1/worker-profiles/{profile_id}",
@@ -272,6 +281,10 @@ pub fn build_router(state: AppState) -> Router {
             post(handlers::worker_launches::archive_launch),
         )
         .route(
+            "/api/v1/worker-launches/{launch_id}/unarchive",
+            post(handlers::worker_launches::unarchive_launch),
+        )
+        .route(
             "/api/v1/worker-launches/{launch_id}/stop",
             post(handlers::worker_launches::stop_launch),
         )
@@ -294,7 +307,13 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/v1/providers/{provider_id}",
-            patch(handlers::catalog::update_provider).delete(handlers::catalog::delete_provider),
+            get(handlers::catalog::get_provider)
+                .patch(handlers::catalog::update_provider)
+                .delete(handlers::catalog::delete_provider),
+        )
+        .route(
+            "/api/v1/providers/{provider_id}/usage",
+            get(handlers::catalog::provider_usage),
         )
         .route(
             "/api/v1/providers/probe",

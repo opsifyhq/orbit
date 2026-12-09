@@ -19,7 +19,7 @@ impl Store {
                         THEN owner_team_id = ANY($4)
                         ELSE visibility = 'org'
                              OR (visibility = 'team' AND owner_team_id = ANY($4)) END)
-            ORDER BY name ASC
+            ORDER BY lower(name), name, slug
             "#,
         )
         .bind(org_id)
@@ -55,7 +55,7 @@ impl Store {
             return Ok(Vec::new());
         }
         Ok(sqlx::query_as::<_, Skill>(
-            "SELECT * FROM skills WHERE org_id = $1 AND slug = ANY($2) ORDER BY name ASC",
+            "SELECT * FROM skills WHERE org_id = $1 AND slug = ANY($2) ORDER BY lower(name), name, slug",
         )
         .bind(org_id)
         .bind(slugs)
@@ -73,7 +73,7 @@ impl Store {
         content: &str,
         files: &serde_json::Value,
     ) -> StoreResult<Skill> {
-        self.create_skill_by(org_id, None, slug, name, description, content, files)
+        self.create_skill_by(org_id, None, slug, name, description, content, files, &[])
             .await
     }
 
@@ -93,6 +93,7 @@ impl Store {
             description,
             content,
             files,
+            required_tools: None,
         };
         Ok(self
             .update_skill_versioned(org_id, skill_id, None, &change, None)

@@ -1,0 +1,240 @@
+{
+  "mappings": [
+    {
+      "name": "GitHub: connection probe",
+      "request": {
+        "method": "GET",
+        "urlPath": "/github/user"
+      },
+      "response": {
+        "status": 200,
+        "jsonBody": {
+          "login": "orbit-fake",
+          "id": 1,
+          "type": "User"
+        }
+      }
+    },
+    {
+      "name": "GitHub: list issues",
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/github/repos/[^/]+/[^/]+/issues"
+      },
+      "response": {
+        "status": 200,
+        "jsonBody": [
+          {
+            "id": 1001,
+            "number": 1,
+            "title": "Fake issue: login page is slow",
+            "state": "open",
+            "body": "Reported by the ORBIT fake GitHub.",
+            "html_url": "https://github.example/acme/app/issues/1",
+            "user": {
+              "login": "octo-fake"
+            },
+            "labels": [
+              {
+                "name": "bug"
+              }
+            ],
+            "created_at": "2026-12-01T09:00:00Z",
+            "updated_at": "2026-12-02T09:00:00Z"
+          },
+          {
+            "id": 1002,
+            "number": 2,
+            "title": "Fake issue: add dark mode",
+            "state": "open",
+            "body": "A feature request from the fake.",
+            "html_url": "https://github.example/acme/app/issues/2",
+            "user": {
+              "login": "octo-fake"
+            },
+            "labels": [
+              {
+                "name": "enhancement"
+              }
+            ],
+            "created_at": "2026-12-03T09:00:00Z",
+            "updated_at": "2026-12-03T09:00:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "name": "GitHub: get or update one issue",
+      "request": {
+        "method": "ANY",
+        "urlPathPattern": "/github/repos/[^/]+/[^/]+/issues/[0-9]+"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"id\": 1001, \"number\": {{regexExtract request.path '(issues|merge_requests|pulls)/([0-9]+)' 'm'}}{{m.1}}, \"title\": \"Fake issue\", \"state\": \"open\", \"body\": \"Issue served by the ORBIT fake GitHub.\", \"html_url\": \"https://github.example/{{request.pathSegments.[2]}}/{{request.pathSegments.[3]}}/issues\", \"user\": {\"login\": \"octo-fake\"}, \"labels\": [], \"created_at\": \"2026-12-01T09:00:00Z\", \"updated_at\": \"2026-12-02T09:00:00Z\"}"
+      }
+    },
+    {
+      "name": "GitHub: comment on an issue",
+      "request": {
+        "method": "POST",
+        "urlPathPattern": "/github/repos/[^/]+/[^/]+/issues/[0-9]+/comments"
+      },
+      "response": {
+        "status": 201,
+        "jsonBody": {
+          "id": 5001,
+          "body": "{{jsonPath request.body '$.body'}}",
+          "html_url": "https://github.example/{{request.pathSegments.[2]}}/{{request.pathSegments.[3]}}/issues/{{request.pathSegments.[5]}}#issuecomment-5001",
+          "user": {
+            "login": "orbit-fake"
+          }
+        }
+      }
+    },
+    {
+      "name": "GitHub: create an issue",
+      "request": {
+        "method": "POST",
+        "urlPathPattern": "/github/repos/[^/]+/[^/]+/issues"
+      },
+      "response": {
+        "status": 201,
+        "jsonBody": {
+          "id": 1003,
+          "number": 3,
+          "title": "{{jsonPath request.body '$.title'}}",
+          "state": "open",
+          "html_url": "https://github.example/{{request.pathSegments.[2]}}/{{request.pathSegments.[3]}}/issues/3",
+          "user": {
+            "login": "orbit-fake"
+          }
+        }
+      }
+    },
+    {
+      "name": "GitHub: list pull requests",
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/github/repos/[^/]+/[^/]+/pulls"
+      },
+      "response": {
+        "status": 200,
+        "jsonBody": [
+          {
+            "id": 2001,
+            "number": 7,
+            "title": "Fake PR: speed up login",
+            "state": "open",
+            "draft": false,
+            "body": "Pull request from the ORBIT fake GitHub.",
+            "html_url": "https://github.example/acme/app/pull/7",
+            "head": {
+              "ref": "fix/login"
+            },
+            "base": {
+              "ref": "main"
+            },
+            "user": {
+              "login": "octo-fake"
+            },
+            "mergeable": true,
+            "created_at": "2026-12-04T09:00:00Z",
+            "updated_at": "2026-12-04T10:00:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "name": "GitHub: get one pull request",
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/github/repos/[^/]+/[^/]+/pulls/[0-9]+"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"id\": 2001, \"number\": {{regexExtract request.path '(issues|merge_requests|pulls)/([0-9]+)' 'm'}}{{m.1}}, \"title\": \"Fake PR\", \"state\": \"open\", \"draft\": false, \"body\": \"Pull request from the ORBIT fake GitHub.\", \"html_url\": \"https://github.example/{{request.pathSegments.[2]}}/{{request.pathSegments.[3]}}/pulls\", \"head\": {\"ref\": \"fix/login\"}, \"base\": {\"ref\": \"main\"}, \"user\": {\"login\": \"octo-fake\"}, \"mergeable\": true, \"created_at\": \"2026-12-04T09:00:00Z\", \"updated_at\": \"2026-12-04T10:00:00Z\"}"
+      }
+    },
+    {
+      "name": "GitHub: open a pull request",
+      "request": {
+        "method": "POST",
+        "urlPathPattern": "/github/repos/[^/]+/[^/]+/pulls"
+      },
+      "response": {
+        "status": 201,
+        "jsonBody": {
+          "id": 2002,
+          "number": 8,
+          "title": "{{jsonPath request.body '$.title'}}",
+          "state": "open",
+          "draft": false,
+          "html_url": "https://github.example/{{request.pathSegments.[2]}}/{{request.pathSegments.[3]}}/pull/8",
+          "head": {
+            "ref": "{{jsonPath request.body '$.head'}}"
+          },
+          "base": {
+            "ref": "{{jsonPath request.body '$.base'}}"
+          },
+          "user": {
+            "login": "orbit-fake"
+          }
+        }
+      }
+    },
+    {
+      "name": "GitHub: check runs",
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/github/repos/[^/]+/[^/]+/commits/.+/check-runs"
+      },
+      "response": {
+        "status": 200,
+        "jsonBody": {
+          "total_count": 2,
+          "check_runs": [
+            {
+              "id": 3001,
+              "name": "build",
+              "status": "completed",
+              "conclusion": "success",
+              "details_url": "https://github.example/checks/3001",
+              "started_at": "2026-12-04T09:01:00Z",
+              "completed_at": "2026-12-04T09:05:00Z"
+            },
+            {
+              "id": 3002,
+              "name": "test",
+              "status": "completed",
+              "conclusion": "failure",
+              "details_url": "https://github.example/checks/3002",
+              "started_at": "2026-12-04T09:01:00Z",
+              "completed_at": "2026-12-04T09:08:00Z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "GitHub: anything else",
+      "priority": 10,
+      "request": {
+        "method": "ANY",
+        "urlPathPattern": "/github/.*"
+      },
+      "response": {
+        "status": 404,
+        "jsonBody": {
+          "message": "Not Found (no route in the ORBIT fake GitHub)"
+        }
+      }
+    }
+  ]
+}

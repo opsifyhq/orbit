@@ -51,6 +51,10 @@ pub struct AgentSpec {
     /// Slugs from the organization's skill library to materialize in the workspace.
     #[serde(default)]
     pub skills: Vec<String>,
+    /// Command-line tools the agent needs on its worker (ADR 0018), beyond those its
+    /// skills declare. Only workers that report every one claim its runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_tools: Vec<String>,
     #[serde(default)]
     pub triggers: Vec<TriggerSpec>,
     #[serde(default)]
@@ -488,6 +492,11 @@ impl AgentSpec {
             }
         }
 
+        // Required tools
+        for message in crate::required_tools_issues(&self.required_tools) {
+            report.push("spec.requiredTools", message);
+        }
+
         // Connectors
         let mut seen = std::collections::BTreeSet::new();
         for (idx, binding) in self.connectors.iter().enumerate() {
@@ -650,6 +659,7 @@ mod tests {
             },
             connectors: vec![],
             skills: vec![],
+            required_tools: vec![],
             triggers: vec![],
             autonomy: AutonomySpec::default(),
             resources: ResourceLimits::default(),

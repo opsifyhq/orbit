@@ -332,6 +332,8 @@ pub struct ProposeSkillChangeRequest {
     pub content: Option<String>,
     #[serde(default)]
     pub files: Option<serde_json::Value>,
+    #[serde(default)]
+    pub required_tools: Option<Vec<String>>,
     /// Propose bringing back this earlier version instead.
     #[serde(default)]
     pub restore_from: Option<i32>,
@@ -502,7 +504,8 @@ pub async fn propose_skill_change(
         let edits = body.name.is_some()
             || body.description.is_some()
             || body.content.is_some()
-            || body.files.is_some();
+            || body.files.is_some()
+            || body.required_tools.is_some();
         if edits {
             return Err(ApiError::validation(vec![ValidationIssue::new(
                 "restoreFrom",
@@ -526,6 +529,9 @@ pub async fn propose_skill_change(
                 .unwrap_or(current.description.clone()),
             content: body.content.unwrap_or(current.content.clone()),
             files: body.files.unwrap_or(current.files.clone()),
+            required_tools: body
+                .required_tools
+                .unwrap_or(current.required_tools.clone()),
         }
     };
     crate::handlers::skills::validate_skill(
@@ -533,6 +539,7 @@ pub async fn propose_skill_change(
         &proposed.name,
         &proposed.content,
         &proposed.files,
+        &proposed.required_tools,
     )?;
     if proposed == current {
         return Err(ApiError::conflict(
@@ -817,6 +824,7 @@ pub async fn approve_change_proposal(
             &content.name,
             &content.content,
             &content.files,
+            &content.required_tools,
         )?;
         let (approved, skill) = state
             .store

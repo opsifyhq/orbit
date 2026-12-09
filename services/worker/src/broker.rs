@@ -2386,6 +2386,7 @@ mod tests {
             session_ref: None,
             input: json!({}),
             skills: vec![],
+            required_tools: vec![],
             output: None,
             error: None,
             usage: json!({}),

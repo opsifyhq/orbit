@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef } from "react";
+import { useRef, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { Upload } from "lucide-react";
@@ -12,7 +12,14 @@ import { queryKeys } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
 
 /** Import an OpenCode agent .md or SKILL.md and create the matching ORBIT resource. */
-export function ImportOpenCodeButton({ kind }: { kind: "agent" | "skill" }) {
+export function ImportOpenCodeButton({
+  kind,
+  renderTrigger,
+}: {
+  kind: "agent" | "skill";
+  /** Replaces the button, e.g. with a menu item; call `pick` to choose the file. */
+  renderTrigger?: (pick: () => void) => ReactNode;
+}) {
   const input = useRef<HTMLInputElement>(null);
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -64,9 +71,13 @@ export function ImportOpenCodeButton({ kind }: { kind: "agent" | "skill" }) {
           if (file) void upload(file);
         }}
       />
-      <Button variant="outline" onClick={() => input.current?.click()}>
-        <Upload /> Import {kind === "agent" ? "agent .md" : "SKILL.md"}
-      </Button>
+      {renderTrigger ? (
+        renderTrigger(() => input.current?.click())
+      ) : (
+        <Button variant="outline" onClick={() => input.current?.click()}>
+          <Upload /> Import {kind === "agent" ? "agent .md" : "SKILL.md"}
+        </Button>
+      )}
     </>
   );
 }

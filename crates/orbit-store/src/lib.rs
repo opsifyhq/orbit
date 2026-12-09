@@ -61,6 +61,7 @@ pub mod worker_profiles;
 pub mod worker_tokens;
 pub mod workers;
 
+pub use agents::{AgentListFilter, TeamFilter};
 pub use changes::{
     ChangeProposal, ChangeProposalFilter, ChangeReviewPolicy, NewChangeProposal, SkillChange,
     SkillVersion, SkillVersionSummary, CHANGE_REVIEW_MODES,

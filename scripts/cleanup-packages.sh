@@ -19,6 +19,7 @@ PACKAGES=(
   orbit-launcher
   orbit-worker-opencode
   orbit-worker-pi
+  orbit-worker-tools
 )
 
 declare -A PROTECTED

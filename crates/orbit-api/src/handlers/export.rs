@@ -240,8 +240,14 @@ pub(crate) async fn build_document(
                     "slug": skill.slug,
                     "content": skill.content,
                     "files": string_map(&skill.files),
+                    "requiredTools": skill.required_tools,
                 }),
             );
+            if skill.required_tools.is_empty() {
+                if let Some(object) = doc.spec.as_object_mut() {
+                    object.remove("requiredTools");
+                }
+            }
             if doc.spec["files"].as_object().is_some_and(|m| m.is_empty()) {
                 if let Some(object) = doc.spec.as_object_mut() {
                     object.remove("files");
@@ -320,6 +326,9 @@ pub(crate) async fn build_document(
                 "allowGh": profile.allow_gh,
                 "nativeToolPermissions": profile.native_tool_permissions,
             }));
+            if !profile.tools.is_empty() {
+                spec["tools"] = json!(profile.tools);
+            }
             // `env` is built after redaction: names are kept, values never leave.
             spec["env"] = serde_json::to_value(env).map_err(internal)?;
             PortableDocument::new(PortableKind::WorkerProfile, profile.name, spec)
@@ -555,6 +564,17 @@ pub async fn export_resource(
                 &document.metadata.name,
                 &document.metadata.description,
                 spec["content"].as_str().unwrap_or_default(),
+                &spec
+                    .get("requiredTools")
+                    .and_then(Value::as_array)
+                    .map(|tools| {
+                        tools
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
             );
             let omitted = spec
                 .get("files")

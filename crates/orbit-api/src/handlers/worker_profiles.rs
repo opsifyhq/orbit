@@ -65,6 +65,10 @@ pub struct CreateWorkerProfileRequest {
     /// Native harness tool name -> allow|ask|deny (OpenCode permission map).
     #[serde(default)]
     pub native_tool_permissions: serde_json::Value,
+    /// Catalog tool slugs (`GET /api/v1/worker-tools`) the launcher adds to this profile's
+    /// workers. Adding an infrastructure tool takes an Owner or Admin.
+    #[serde(default)]
+    pub tools: Vec<String>,
 }
 
 async fn require_profile_manage(
@@ -250,6 +254,54 @@ pub(crate) async fn require_auth_secret_binding(
     } else {
         Err(ApiError::forbidden(format!(
             "authSecretName '{next}' is not bound to a worker profile you manage; an Owner or Admin must bind a new harness auth Secret"
+        )))
+    }
+}
+
+/// Catalog tools for a profile: known, allowed by the installer (`ORBIT_WORKER_TOOLS`),
+/// each once. Returned in catalog order so comparisons and launches are stable.
+pub(crate) fn validate_profile_tools(tools: &[String]) -> Result<Vec<String>, ApiError> {
+    orbit_contracts::WorkerToolPolicy::from_env()
+        .check(tools)
+        .map_err(|problems| {
+            ApiError::validation(
+                problems
+                    .into_iter()
+                    .map(|message| ValidationIssue::new("tools", message))
+                    .collect(),
+            )
+        })?;
+    Ok(orbit_contracts::WORKER_TOOL_CATALOG
+        .iter()
+        .filter(|tool| tools.iter().any(|slug| slug == tool.slug))
+        .map(|tool| tool.slug.to_string())
+        .collect())
+}
+
+/// Infrastructure tools act with whatever credential the worker holds, so adding one
+/// takes the role that binding a new harness auth Secret takes. Keeping or removing one
+/// does not.
+pub(crate) fn require_tool_grant(
+    access: &crate::access::AccessScope,
+    previous: &[String],
+    next: &[String],
+) -> Result<(), ApiError> {
+    if access.is_privileged() {
+        return Ok(());
+    }
+    let added: Vec<&str> = next
+        .iter()
+        .filter(|slug| !previous.contains(slug))
+        .filter_map(|slug| orbit_contracts::catalog_worker_tool(slug))
+        .filter(|tool| tool.risk == orbit_contracts::WorkerToolRisk::Infrastructure)
+        .map(|tool| tool.slug)
+        .collect();
+    if added.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden(format!(
+            "adding infrastructure tools ({}) to a worker profile takes an Owner or Admin",
+            added.join(", ")
         )))
     }
 }
@@ -570,6 +622,41 @@ pub async fn list_profiles(
     Ok(Json(Page::from_vec(profiles, &query, 100)?))
 }
 
+/// Which harness auth Secret names a profile may use, so an editor can offer them
+/// instead of asking the user to remember what the installer allowed.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerAuthSecrets {
+    /// The installer's allowlist (`ORBIT_WORKER_AUTH_SECRETS`): exact names, or `prefix*`.
+    pub patterns: Vec<String>,
+    /// Names already bound to worker profiles the caller can see, sorted.
+    pub in_use: Vec<String>,
+}
+
+#[utoipa::path(get, path = "/api/v1/worker-profiles/auth-secrets", tag = "workers", responses((status = 200, body = WorkerAuthSecrets)))]
+pub async fn auth_secrets(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<WorkerAuthSecrets>, ApiError> {
+    auth.require(Permission::HarnessesRead)?;
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    let in_use: std::collections::BTreeSet<String> = state
+        .store
+        .list_worker_profiles(auth.org_id, Some(&access.store_access()))
+        .await?
+        .into_iter()
+        .filter_map(|profile| profile.auth_secret_name)
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .collect();
+    Ok(Json(WorkerAuthSecrets {
+        patterns: orbit_domain::AuthSecretPolicy::from_env()
+            .patterns()
+            .to_vec(),
+        in_use: in_use.into_iter().collect(),
+    }))
+}
+
 #[utoipa::path(post, path = "/api/v1/worker-profiles", tag = "workers", request_body = CreateWorkerProfileRequest, responses((status = 201, body = WorkerProfile)))]
 pub async fn create_profile(
     State(state): State<AppState>,
@@ -580,8 +667,10 @@ pub async fn create_profile(
     validate_native_tool_permissions(&body.native_tool_permissions)?;
     validate_auth_secret_name(body.auth_secret_name.as_deref())?;
     validate_inline_env_mappings(&body.env_mappings)?;
+    let tools = validate_profile_tools(&body.tools)?;
     let env = merge_profile_env(None, &body.env)?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
+    require_tool_grant(&access, &[], &tools)?;
     require_auth_secret_binding(
         &state,
         &auth,
@@ -685,6 +774,10 @@ pub async fn create_profile(
             &body.native_tool_permissions,
         )
         .await?;
+    let profile = state
+        .store
+        .set_worker_profile_tools(auth.org_id, profile.id, &tools)
+        .await?;
     state
         .store
         .set_worker_profile_env_mappings(auth.org_id, profile.id, &body.env_mapping_ids)
@@ -737,6 +830,7 @@ fn stored_profile_request(profile: &WorkerProfile, env_mapping_ids: &[Uuid]) -> 
         "allowGlab": profile.allow_glab,
         "allowGh": profile.allow_gh,
         "nativeToolPermissions": profile.native_tool_permissions,
+        "tools": profile.tools,
     })
 }
 
@@ -769,6 +863,7 @@ pub async fn update_profile(
     validate_native_tool_permissions(&body.native_tool_permissions)?;
     validate_auth_secret_name(body.auth_secret_name.as_deref())?;
     validate_inline_env_mappings(&body.env_mappings)?;
+    let tools = validate_profile_tools(&body.tools)?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     access.require_manage(
         "worker profile",
@@ -776,6 +871,7 @@ pub async fn update_profile(
         existing.owner_team_id,
         &existing.visibility,
     )?;
+    require_tool_grant(&access, &existing.tools, &tools)?;
     require_auth_secret_binding(
         &state,
         &auth,
@@ -881,6 +977,10 @@ pub async fn update_profile(
             &body.native_tool_permissions,
         )
         .await?;
+    let profile = state
+        .store
+        .set_worker_profile_tools(auth.org_id, profile.id, &tools)
+        .await?;
     state
         .store
         .set_worker_profile_env_mappings(auth.org_id, profile.id, &body.env_mapping_ids)
@@ -905,7 +1005,8 @@ pub async fn update_profile(
         || existing.auth_secret_name != profile.auth_secret_name
         || existing.env != profile.env
         || existing.env_mappings != profile.env_mappings
-        || existing.resources != profile.resources;
+        || existing.resources != profile.resources
+        || existing.tools != profile.tools;
     if restart_required {
         let marked = state
             .store
@@ -1193,6 +1294,17 @@ spec:
         "Credentials are never included here; mount the harness auth Secret/volume.".into(),
         "Pin the image tag to a release and use the generated manifest as a starting point.".into(),
     ];
+    if !profile.tools.is_empty() {
+        notes.push(format!(
+            "Profile tools ({slugs}) are not in the worker image. Copy them from {image}/orbit-worker-tools:{tag} into a volume (`orbit-copy-tools {dir} {slugs_args}`, as an init container on Kubernetes), mount it read-only at {dir} and put {dir} first on PATH. Or build them into your own image.",
+            slugs = profile.tools.join(", "),
+            slugs_args = profile.tools.join(" "),
+            image = crate::images::image_prefix(),
+            // The tools image follows the platform release, not the profile's own tag.
+            tag = crate::images::image_tag(),
+            dir = orbit_contracts::WORKER_TOOLS_DIR,
+        ));
+    }
     if has_auth {
         notes.push(format!(
             "Profile references auth secret '{}'.",
@@ -1264,6 +1376,48 @@ mod workload_name_tests {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
             assert!(name.starts_with("orbit-worker-"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tool_grant_tests {
+    use super::require_tool_grant;
+    use crate::access::AccessScope;
+    use orbit_domain::UserRole;
+
+    fn scope(role: UserRole) -> AccessScope {
+        AccessScope {
+            user_id: uuid::Uuid::nil(),
+            role,
+            teams: Default::default(),
+            team_isolation: false,
+        }
+    }
+
+    fn slugs(list: &[&str]) -> Vec<String> {
+        list.iter().map(|slug| slug.to_string()).collect()
+    }
+
+    #[test]
+    fn only_owners_and_admins_add_infrastructure_tools() {
+        let operator = scope(UserRole::Operator);
+        // Utility tools need no grant.
+        assert!(require_tool_grant(&operator, &[], &slugs(&["yq"])).is_ok());
+        // Adding kubectl does; the message names it.
+        let error =
+            require_tool_grant(&operator, &slugs(&["yq"]), &slugs(&["yq", "kubectl"])).unwrap_err();
+        assert_eq!(error.status, axum::http::StatusCode::FORBIDDEN);
+        assert!(error.message.contains("kubectl"), "{}", error.message);
+        // Keeping or removing one does not.
+        assert!(require_tool_grant(
+            &operator,
+            &slugs(&["kubectl", "helm"]),
+            &slugs(&["kubectl"])
+        )
+        .is_ok());
+        for role in [UserRole::Owner, UserRole::Admin] {
+            assert!(require_tool_grant(&scope(role), &[], &slugs(&["kubectl", "tofu"])).is_ok());
         }
     }
 }
