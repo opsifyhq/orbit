@@ -163,8 +163,9 @@ query string (path `path` or `query`) is a 422.
 | `GET /api/v1/export/{resource}/{id}` | portable export of one resource |
 | **Connect** | |
 | `GET /api/v1/harnesses` | harness registry, capabilities and health |
-| `GET/POST /api/v1/providers`, `PATCH/DELETE /api/v1/providers/{id}` | model providers (secrets are never returned) |
-| `POST /api/v1/providers/{id}/test`, `POST /api/v1/providers/probe` | connectivity check of a saved provider / of a configuration before saving |
+| `GET/POST /api/v1/providers`, `GET/PATCH/DELETE /api/v1/providers/{id}` | model providers (secrets are never returned; `lastTest` is the stored result of the last connection test) |
+| `GET /api/v1/providers/{id}/usage` | agents, agent teams and worker profiles that name the provider |
+| `POST /api/v1/providers/{id}/test`, `POST /api/v1/providers/probe` | connectivity check of a saved provider (records the result; `?saveModels=false` leaves the model list alone) / of a configuration before saving |
 | `GET /api/v1/connectors` | connector registry and manifests |
 | `GET/POST /api/v1/connections`, `PATCH/DELETE /api/v1/connections/{id}` | connections |
 | `POST /api/v1/connections/{id}/test` | check a connection; `supported: false` when the connector has no probe |
@@ -177,7 +178,8 @@ query string (path `path` or `query`) is a 422.
 | `POST /api/v1/worker-profiles/{id}/bootstrap` | generated Docker, Compose or Kubernetes manifests; issues one additional worker token for the profile and leaves existing tokens alone |
 | `GET /api/v1/worker-profiles/{id}/env-mappings` | environment mappings attached to a profile |
 | `GET /api/v1/worker-launches`, `GET/DELETE /api/v1/worker-launches/{id}` | launcher-managed workers (`archived`) |
-| `POST /api/v1/worker-launches/{id}/{stop,archive}`, `GET …/logs` | stop / archive a launch, read its logs |
+| `POST /api/v1/worker-launches/{id}/{stop,archive,unarchive}`, `GET …/logs` | stop, archive or restore a launch, read its logs |
+| `GET /api/v1/worker-profiles/auth-secrets` | allowed harness auth Secret names (`patterns`) and the ones already bound (`inUse`) |
 | `GET/POST /api/v1/worker-tokens`, `DELETE /api/v1/worker-tokens/{id}` | list / issue / revoke scoped worker tokens |
 | **Admin** | |
 | `GET/POST /api/v1/roles`, `PATCH/DELETE /api/v1/roles/{id}` | custom roles (licensed) |

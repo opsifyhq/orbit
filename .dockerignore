@@ -19,3 +19,4 @@ screenshots
 tmp
 .orbit-auth-export.json
 auth-export.json
+.orbit-local

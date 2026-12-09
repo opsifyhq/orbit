@@ -1109,7 +1109,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** One provider. Refused with 404 when the caller cannot see it, as the list would omit it. */
+        get: operations["get_provider"];
         put?: never;
         post?: never;
         delete: operations["delete_provider"];
@@ -1127,8 +1128,32 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Probe an OpenAI-compatible endpoint by listing models. */
+        /**
+         * Test a stored provider by listing its models. The outcome is remembered on the provider
+         *     (`lastTest`). Unless `saveModels=false`, the listed models also replace its catalog.
+         */
         post: operations["probe_provider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/providers/{provider_id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The agents, agent teams and worker profiles that use the provider: what disabling it
+         *     stops and what refuses its delete. Needs the rights to manage the provider, because the
+         *     labels name records the caller may not otherwise see.
+         */
+        get: operations["provider_usage"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1737,6 +1762,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/worker-launches/{launch_id}/unarchive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Put an archived launch back into the launch history. */
+        post: operations["unarchive_launch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/worker-profiles": {
         parameters: {
             query?: never;
@@ -1747,6 +1789,22 @@ export interface paths {
         get: operations["list_profiles"];
         put?: never;
         post: operations["create_profile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/worker-profiles/auth-secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["auth_secrets"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3904,6 +3962,7 @@ export interface components {
                 /** Format: uuid */
                 id: string;
                 kind: string;
+                lastTest?: components["schemas"]["ProviderLastTest"] | null;
                 name: string;
                 /** Format: uuid */
                 ownerTeamId?: string | null;
@@ -4358,6 +4417,18 @@ export interface components {
             /** Format: uuid */
             id: string;
             kind: string;
+            /**
+             * Format: date-time
+             * @description When the provider was last tested; `None` when never, or since its base URL or
+             *     credential changed.
+             */
+            lastTestAt?: string | null;
+            lastTestError?: string | null;
+            /** Format: int64 */
+            lastTestLatencyMs?: number | null;
+            /** Format: int32 */
+            lastTestModelCount?: number | null;
+            lastTestOk?: boolean | null;
             name: string;
             /** Format: uuid */
             orgId: string;
@@ -4386,12 +4457,33 @@ export interface components {
          * @enum {string}
          */
         ProviderKind: "openai_compatible" | "anthropic" | "harness_managed";
+        /** @description The outcome of a provider's last connection test. */
+        ProviderLastTest: {
+            /** Format: date-time */
+            at: string;
+            error?: string | null;
+            /** Format: int64 */
+            latencyMs: number;
+            /**
+             * Format: int32
+             * @description Models the endpoint listed.
+             */
+            modelCount: number;
+            ok: boolean;
+        };
         ProviderProbeResponse: {
             error?: string | null;
             /** Format: int64 */
             latencyMs: number;
             models: string[];
             ok: boolean;
+        };
+        /** @description What still uses a provider. */
+        ProviderUsage: {
+            /** @description The list is cut off: more records use the provider than are named. */
+            truncated: boolean;
+            /** @description Labels such as "agent Triage" or "worker profile ci", sorted. */
+            usedBy: string[];
         };
         ProviderView: {
             capabilities: unknown;
@@ -4403,6 +4495,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             kind: string;
+            lastTest?: components["schemas"]["ProviderLastTest"] | null;
             name: string;
             /** Format: uuid */
             ownerTeamId?: string | null;
@@ -5006,6 +5099,16 @@ export interface components {
             project?: string | null;
             provider: string;
             repository?: string | null;
+        };
+        /**
+         * @description Which harness auth Secret names a profile may use, so an editor can offer them
+         *     instead of asking the user to remember what the installer allowed.
+         */
+        WorkerAuthSecrets: {
+            /** @description Names already bound to worker profiles the caller can see, sorted. */
+            inUse: string[];
+            /** @description The installer's allowlist (`ORBIT_WORKER_AUTH_SECRETS`): exact names, or `prefix*`. */
+            patterns: string[];
         };
         WorkerBootstrap: {
             compose: string;
@@ -7858,6 +7961,34 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    get_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderView"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     delete_provider: {
         parameters: {
             query?: never;
@@ -7918,7 +8049,13 @@ export interface operations {
     };
     probe_provider: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description `false` only reports what the endpoint lists. By default the listed models replace
+                 *     the provider's stored catalog.
+                 */
+                saveModels?: boolean;
+            };
             header?: never;
             path: {
                 provider_id: string;
@@ -7933,6 +8070,34 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProviderProbeResponse"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    provider_usage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderUsage"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -9585,6 +9750,34 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    unarchive_launch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                launch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerLaunch"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     list_profiles: {
         parameters: {
             query?: {
@@ -9638,6 +9831,32 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkerProfile"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    auth_secrets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerAuthSecrets"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

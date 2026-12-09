@@ -234,6 +234,10 @@ pub fn build_router(state: AppState) -> Router {
                 .post(handlers::worker_profiles::create_profile),
         )
         .route(
+            "/api/v1/worker-profiles/auth-secrets",
+            get(handlers::worker_profiles::auth_secrets),
+        )
+        .route(
             "/api/v1/worker-profiles/{profile_id}",
             get(handlers::worker_profiles::get_profile)
                 .patch(handlers::worker_profiles::update_profile)
@@ -273,6 +277,10 @@ pub fn build_router(state: AppState) -> Router {
             post(handlers::worker_launches::archive_launch),
         )
         .route(
+            "/api/v1/worker-launches/{launch_id}/unarchive",
+            post(handlers::worker_launches::unarchive_launch),
+        )
+        .route(
             "/api/v1/worker-launches/{launch_id}/stop",
             post(handlers::worker_launches::stop_launch),
         )
@@ -295,7 +303,13 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/v1/providers/{provider_id}",
-            patch(handlers::catalog::update_provider).delete(handlers::catalog::delete_provider),
+            get(handlers::catalog::get_provider)
+                .patch(handlers::catalog::update_provider)
+                .delete(handlers::catalog::delete_provider),
+        )
+        .route(
+            "/api/v1/providers/{provider_id}/usage",
+            get(handlers::catalog::provider_usage),
         )
         .route(
             "/api/v1/providers/probe",

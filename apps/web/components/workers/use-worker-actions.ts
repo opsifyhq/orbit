@@ -7,11 +7,13 @@ import { api } from "@/lib/api";
 import {
   archiveWorkerLaunch,
   deleteWorkerLaunch,
+  unarchiveWorkerLaunch,
   launchWorkerProfile,
   stopWorkerLaunch,
   workerLaunchLogs,
 } from "@/lib/launcher";
 import { queryKeys, unwrap } from "@/lib/queries";
+import { isLauncherUnreachable } from "@/lib/worker-launches";
 import type { WorkerLaunch, WorkerProfile } from "@/lib/types";
 import { errorMessage } from "@orbit/api-client";
 
@@ -23,6 +25,7 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
   const confirm = useConfirm();
   const [logsLaunch, setLogsLaunch] = useState<{ id: string; name: string } | null>(null);
   const [logs, setLogs] = useState("");
+  const [logsError, setLogsError] = useState<string | null>(null);
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
 
@@ -37,7 +40,7 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
       // The launcher is an optional service; its absence should not read as a crash.
       toast.error(
         /launcher/i.test(message)
-          ? "No worker launcher is reachable, so ORBIT cannot start this worker itself. Use Bootstrap to start it by hand, or configure the launcher."
+          ? "No worker launcher is reachable, so ORBIT cannot start this worker itself. Choose Bootstrap in the profile's menu to start it by hand, or configure the launcher."
           : `Launch failed: ${message}`,
       );
     },
@@ -74,6 +77,35 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.workerLaunches });
     },
     onError: (error) => toast.error(errorMessage(error)),
+  });
+
+  const restore = useMutation({
+    mutationFn: unarchiveWorkerLaunch,
+    onSuccess: () => {
+      toast.success("Launch restored to History");
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workerLaunches });
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+
+  // One request per launch: the API archives a launch at a time. Whatever was archived
+  // before a failure stays archived, and the toast says how far it got.
+  const archiveEnded = useMutation({
+    mutationFn: async (ids: string[]) => {
+      let done = 0;
+      try {
+        for (const id of ids) {
+          await archiveWorkerLaunch(id);
+          done += 1;
+        }
+      } catch (error) {
+        throw new Error(`${done} of ${ids.length} archived. ${errorMessage(error)}`);
+      }
+      return done;
+    },
+    onSuccess: (done) => toast.success(`${done} ${done === 1 ? "launch" : "launches"} archived`),
+    onError: (error) => toast.error(errorMessage(error)),
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: queryKeys.workerLaunches }),
   });
 
   const removeLaunch = useMutation({
@@ -116,24 +148,49 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
     onError: (error) => toast.error(errorMessage(error)),
   });
 
-  async function openLogs(launchId: string, launchName: string) {
-    setLogsLaunch({ id: launchId, name: launchName });
-    setLogsOpen(true);
+  async function loadLogs(launchId: string) {
     setLogs("");
+    setLogsError(null);
     setLogsLoading(true);
     try {
       const result = await workerLaunchLogs(launchId);
-      setLogs(result.logs || "No log output yet.");
+      setLogs(result.logs);
     } catch (error) {
       const message = errorMessage(error);
-      setLogs(
-        /worker launcher request failed|launcher.*error sending request|no worker launcher/i.test(message)
-          ? "No logs: ORBIT could not reach the worker launcher, which keeps them. Logs from a worker you started yourself are in its own container or process output."
+      setLogsError(
+        isLauncherUnreachable(message)
+          ? "ORBIT could not reach the worker launcher, which keeps these logs. Logs from a worker you started yourself are in its own container or process output."
           : message,
       );
     } finally {
       setLogsLoading(false);
     }
+  }
+
+  async function openLogs(launchId: string, launchName: string) {
+    setLogsLaunch({ id: launchId, name: launchName });
+    setLogsOpen(true);
+    await loadLogs(launchId);
+  }
+
+  async function confirmArchiveEnded(items: WorkerLaunch[]) {
+    if (!items.length) return;
+    const confirmed = await confirm({
+      title: `Archive ${items.length} ended ${items.length === 1 ? "launch" : "launches"}?`,
+      description: "They move from History to Archived, where each one can be restored or deleted.",
+      confirmLabel: "Archive ended launches",
+    });
+    if (confirmed) archiveEnded.mutate(items.map((item) => item.id));
+  }
+
+  async function confirmStopLaunch(item: WorkerLaunch) {
+    const confirmed = await confirm({
+      title: `Stop ${item.name}?`,
+      description: "The worker is stopped. Agents running on it may be interrupted.",
+      confirmLabel: "Stop worker",
+      destructive: true,
+    });
+    if (confirmed) stop.mutate(item.id);
   }
 
   async function confirmRelaunchProfile(profile: WorkerProfile) {
@@ -171,6 +228,9 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
   return {
     launch,
     archive,
+    restore,
+    archiveEnded,
+    confirmArchiveEnded,
     removeLaunch,
     confirmDeleteLaunch,
     relaunch,
@@ -180,6 +240,15 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
     openLogs,
     confirmRelaunchProfile,
     confirmDeleteProfile,
-    logsDialog: { open: logsOpen, onOpenChange: setLogsOpen, launch: logsLaunch, logs, loading: logsLoading },
+    confirmStopLaunch,
+    logsDialog: {
+      open: logsOpen,
+      onOpenChange: setLogsOpen,
+      launch: logsLaunch,
+      logs,
+      error: logsError,
+      loading: logsLoading,
+      refresh: () => (logsLaunch ? void loadLogs(logsLaunch.id) : undefined),
+    },
   };
 }

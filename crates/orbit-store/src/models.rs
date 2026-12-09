@@ -196,6 +196,23 @@ pub struct Provider {
     #[serde(skip_serializing)]
     pub secret_ref: Option<String>,
     pub enabled: bool,
+    /// When the provider was last tested; `None` when never, or since its base URL or
+    /// credential changed.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub last_test_at: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub last_test_ok: Option<bool>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub last_test_latency_ms: Option<i64>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub last_test_model_count: Option<i32>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub last_test_error: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

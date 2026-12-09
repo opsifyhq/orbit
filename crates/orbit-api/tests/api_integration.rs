@@ -923,12 +923,17 @@ async fn provider_credentials_are_write_only() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["error"]["code"], "validation_error");
 
-    let (status, _) = send(
+    // Reading one provider returns the same view as the list: no credential, no reference.
+    let (status, body) = send(
         &app.router,
         get(&format!("/api/v1/providers/{provider_id}")),
     )
     .await;
-    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["hasCredential"], true);
+    assert!(body.get("secretRef").is_none());
+    assert!(body.get("credential").is_none());
+    assert!(!body.to_string().contains("sk-"), "{body}");
 }
 
 #[tokio::test]
@@ -11683,6 +11688,30 @@ async fn archiving_a_live_worker_launch_is_a_conflict() {
     let (status, body) = send(&app.router, auth_post(&path, "test-token", json!({}))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body["archivedAt"].is_string());
+
+    // An archived launch can be put back into the history.
+    let path = format!("/api/v1/worker-launches/{}/unarchive", launch.id);
+    let (status, body) = send(&app.router, auth_post(&path, "test-token", json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["archivedAt"].is_null(), "{body}");
+    let missing = format!("/api/v1/worker-launches/{}/unarchive", Uuid::now_v7());
+    let (status, body) = send(&app.router, auth_post(&missing, "test-token", json!({}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    // The editor can ask which harness auth Secret names are allowed and already bound.
+    let (status, body) = send(
+        &app.router,
+        auth_get("/api/v1/worker-profiles/auth-secrets", "test-token"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["patterns"]
+            .as_array()
+            .is_some_and(|list| !list.is_empty()),
+        "{body}"
+    );
+    assert!(body["inUse"].is_array(), "{body}");
 }
 
 /// Lists are filtered where the data lives: the web app used to fetch a capped page and
@@ -17347,4 +17376,136 @@ async fn agent_list_filters_counts_and_activity() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
         assert_eq!(body["error"]["code"], "bad_request", "{body}");
     }
+}
+
+/// A provider remembers its last test, a report-only test leaves the catalog alone, and
+/// usage names what depends on it.
+#[tokio::test]
+async fn provider_test_result_is_remembered_and_usage_is_listed() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let suffix = Uuid::now_v7().simple().to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let models = axum::Router::new().route(
+        "/v1/models",
+        axum::routing::get(|| async {
+            axum::Json(json!({ "data": [{ "id": "m1" }, { "id": "m2" }] }))
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, models).await.unwrap() });
+
+    let name = format!("remembered-{suffix}");
+    let (status, provider) = send(
+        &app.router,
+        post(
+            "/api/v1/providers",
+            json!({ "name": name, "kind": "openai_compatible",
+                    "config": { "baseUrl": format!("http://{address}/v1"), "model": "m1" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{provider}");
+    let id = provider["id"].as_str().unwrap().to_string();
+    assert!(provider["lastTest"].is_null());
+    let path = format!("/api/v1/providers/{id}");
+
+    // Usage names the agent that picks the provider; an operator may not ask.
+    let mut agent = definition();
+    agent["metadata"]["name"] = json!(format!("Depends {suffix}"));
+    agent["spec"]["model"] = json!({ "management": "platform", "provider": name, "model": "m1" });
+    let (status, body) = send(&app.router, post("/api/v1/agents", agent)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, usage) = send(&app.router, get(&format!("{path}/usage"))).await;
+    assert_eq!(status, StatusCode::OK, "{usage}");
+    assert_eq!(usage["usedBy"], json!([format!("agent Depends {suffix}")]));
+    assert_eq!(usage["truncated"], false);
+    let operator = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("usage-op-{suffix}@test.local"),
+            "Operator",
+            UserRole::Operator,
+        )
+        .await
+        .unwrap();
+    let operator_token = token_for(&app.store, app.org_id, operator.id, "usage-op").await;
+    let (status, _) = send(
+        &app.router,
+        auth_get(&format!("{path}/usage"), &operator_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Reading one provider follows the list: the operator sees what the list shows them.
+    let (_, listed) = send(
+        &app.router,
+        auth_get("/api/v1/providers?limit=500", &operator_token),
+    )
+    .await;
+    let in_list = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["id"] == provider["id"]);
+    let (status, _) = send(&app.router, auth_get(&path, &operator_token)).await;
+    assert_eq!(
+        status,
+        if in_list {
+            StatusCode::OK
+        } else {
+            StatusCode::NOT_FOUND
+        }
+    );
+    let (status, body) = send(&app.router, get(&path)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], name);
+
+    // A report-only test remembers the outcome and leaves the catalog and `updatedAt` alone.
+    let (_, before) = send(&app.router, get(&path)).await;
+    let (status, body) = send(
+        &app.router,
+        post(&format!("{path}/test?saveModels=false"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true, "{body}");
+    assert_eq!(body["models"], json!(["m1", "m2"]));
+    let (_, after) = send(&app.router, get(&path)).await;
+    assert_eq!(after["lastTest"]["ok"], true);
+    assert_eq!(after["lastTest"]["modelCount"], 2);
+    assert!(after["lastTest"]["error"].is_null());
+    assert!(after["config"]["settings"]["models"].is_null(), "{after}");
+    assert_eq!(after["updatedAt"], before["updatedAt"]);
+
+    // The default still stores the catalog, and keeps the result: the target is unchanged.
+    let (status, _) = send(&app.router, post(&format!("{path}/test"), json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, after) = send(&app.router, get(&path)).await;
+    assert_eq!(after["config"]["settings"]["models"], json!(["m1", "m2"]));
+    assert_eq!(after["lastTest"]["ok"], true);
+
+    // Disabling keeps the result; a new base URL forgets it.
+    let (status, body) = send(&app.router, patch_json(&path, json!({ "enabled": false }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["lastTest"]["ok"], true);
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &path,
+            json!({ "config": { "baseUrl": "http://127.0.0.1:9/v1", "model": "m1" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["lastTest"].is_null(), "{body}");
+
+    // A failed test is remembered with its reason.
+    let (status, body) = send(&app.router, post(&format!("{path}/test"), json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], false);
+    let (_, after) = send(&app.router, get(&path)).await;
+    assert_eq!(after["lastTest"]["ok"], false);
+    assert_eq!(after["lastTest"]["error"], body["error"]);
 }

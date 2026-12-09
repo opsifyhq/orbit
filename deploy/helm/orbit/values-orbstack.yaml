@@ -1,0 +1,29 @@
+# ORBIT on OrbStack's built-in Kubernetes (local testing of the chart, the launcher and
+# Jobs mode). Use `make k8s-up`, which builds the images, tags them orbit.local/<name>:dev
+# and installs with this file. Not for any shared or production cluster.
+#
+# OrbStack's cluster uses the Docker images on this Mac directly, so nothing is pushed:
+# the `orbit.local` prefix only has to match the local tags, and a non-`latest` tag keeps
+# Kubernetes from trying to pull. Worker pods the launcher starts get the same prefix
+# through ORBIT_IMAGE_PREFIX.
+imageRegistry: orbit.local
+imagePullPolicy: IfNotPresent
+# Image tags stay empty here (scripts/check-versions.sh); `make k8s-up` passes `dev` to
+# scripts/deploy.sh, which sets every component's tag.
+
+platform:
+  environment: development
+  logFormat: text
+  # OrbStack serves every Service on its cluster.local name from the Mac; no ingress needed.
+  corsOrigins: "http://orbit-web.orbit.svc.cluster.local"
+  publicBaseUrl: "http://orbit-api.orbit.svc.cluster.local:8080"
+
+# OrbStack installs no ingress controller.
+ingress:
+  enabled: false
+
+# Bundled database and NATS on OrbStack's default `local-path` StorageClass (left empty).
+postgresql:
+  storage: 1Gi
+nats:
+  storage: 512Mi

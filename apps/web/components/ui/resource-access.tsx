@@ -20,10 +20,13 @@ const VISIBILITY: Record<string, { label: string; variant: "secondary" | "info";
 export function ResourceAccess({
   ownerTeamId,
   visibility,
+  inline,
   className,
 }: {
   ownerTeamId?: string | null;
   visibility?: string | null;
+  /** One neutral badge, for a row of badges, instead of the stacked list-column form. */
+  inline?: boolean;
   className?: string;
 }) {
   const teams = useQuery({ queryKey: ["access-teams"], queryFn: listAccessTeams, staleTime: 60_000 });
@@ -38,6 +41,13 @@ export function ResourceAccess({
     variant: "secondary" as const,
     icon: null,
   };
+  if (inline) {
+    return (
+      <Badge variant="secondary" className={className} title="Owner and who can see it">
+        {name === scope.label ? name : `${name} · ${scope.label}`}
+      </Badge>
+    );
+  }
   const Icon = scope.icon;
   return (
     <span className={className}>

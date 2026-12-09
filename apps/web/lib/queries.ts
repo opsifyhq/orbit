@@ -628,6 +628,15 @@ export function usePagedTeamRuns(
   };
 }
 
+/** The harness auth secret names the installer allows, and the ones already bound to a profile. */
+export function useWorkerAuthSecrets() {
+  return useQuery({
+    queryKey: queryKeys.workerAuthSecrets,
+    queryFn: async () => unwrap(await api.GET("/api/v1/worker-profiles/auth-secrets")),
+    staleTime: 60_000,
+  });
+}
+
 export function useWorkerLaunches(includeInactive = false) {
   return useQuery<WorkerLaunch[]>({
     queryKey: [...queryKeys.workerLaunches, includeInactive ? "all" : "active"],

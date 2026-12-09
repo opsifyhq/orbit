@@ -18,6 +18,8 @@ sections:
         title: How ORBIT fits together
       - path: development/local.md
         title: Run ORBIT locally
+      - path: development/orbstack.md
+        title: OrbStack test environment
 
   # The sidebar's first group (Overview, Executions, Approvals) has no label, and Start
   # work is its button, so these three pages share one section.
@@ -188,3 +190,5 @@ sections:
         title: 0015 Team workflows
       - path: decisions/0016-chrono-dependencies.md
         title: 0016 chrono dependencies
+      - path: decisions/0017-orbstack-test-environment.md
+        title: 0017 OrbStack test environment

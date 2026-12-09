@@ -12,6 +12,7 @@ export function ChoiceCard({
   icon,
   trailing,
   disabled,
+  roving = false,
   className,
 }: {
   selected: boolean;
@@ -21,6 +22,12 @@ export function ChoiceCard({
   icon?: ReactNode;
   trailing?: ReactNode;
   disabled?: boolean;
+  /**
+   * Make the group one tab stop, like a native radio group: only the selected card takes
+   * focus from Tab and the arrow keys move within the group. Use it only for a group that
+   * always has a selected card, or the group cannot be reached.
+   */
+  roving?: boolean;
   className?: string;
 }) {
   /** Arrow keys move through the group and select, as a native radio group does. */
@@ -51,6 +58,7 @@ export function ChoiceCard({
       role="radio"
       aria-checked={selected}
       disabled={disabled}
+      tabIndex={roving ? (selected ? 0 : -1) : undefined}
       onClick={onSelect}
       onKeyDown={onKeyDown}
       className={cn(

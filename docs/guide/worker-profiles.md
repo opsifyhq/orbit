@@ -10,7 +10,7 @@ in-cluster launcher; the API mints a scoped token per launch and revokes it on s
 |---|---|
 | `harnessKind` | Harness the worker claims (`mock`, `opencode`, `pi`, …) |
 | `image` / `imageTag` | Execution-plane image. Empty tag defaults to `ORBIT_IMAGE_TAG`, which the chart sets to the release version (never `latest` in a release install) |
-| `target` / `executionDriver` | `local`, `docker`, `kubernetes` (default `docker`); `process` or `docker` (default `process`) |
+| `target` / `executionDriver` | `local`, `docker`, `kubernetes` (default `docker`); `process` or `docker` (default `process`). Kubernetes worker pods have no Docker socket, so the editor offers only `process` there |
 | `agentScope` | `all` (dynamic: new agents included) or `selected` |
 | `agentIds` | Allowlist when scope is `selected` |
 | `skillSlugs`, `agentIds` | What the worker may run |
@@ -95,17 +95,18 @@ may be interrupted). API: `GET/POST /api/v1/env-mappings`,
 
 - **Profiles**: one card per profile, with **Launch** (or **Relaunch**), a menu with
   "Bootstrap by hand", Export as YAML, enable or disable, and delete (a profile must be
-  disabled first). **New profile** opens the worker editor; **Import** loads a profile from
-  YAML. The editor has the sections Runtime, Model and auth, Agents and skills,
-  Permissions, Environment, Resources and Access control, and asks before you leave with
-  unsaved changes.
-- **Launches**: worker instances started from a profile by the launcher, with an
-  "Active" / "History" / "Archived" switch. Each launch shows its status and, when it
-  failed, the error. **Stop** ends a running launch, **Launch again** starts a fresh one,
-  and **Logs** shows its container log. A launch marked "Relaunch required" runs an older
-  version of its profile. An ended (stopped or failed) launch also has **Archive**, which
-  moves it from History to Archived, and **Delete**, which removes the launch record after
-  you confirm.
+  disabled first). The card lists the workers running from the profile, each with **Logs**
+  and **Stop**, and says when its last launch failed. **New worker profile** opens the
+  worker editor; **Import** loads a profile from YAML. The editor has the sections Runtime
+  (which includes the harness auth secret), Agents and skills, Permissions, Environment,
+  Resources and Access control, and asks before you leave with unsaved changes.
+- **Launch history**: launches that have ended, with a "History" / "Archived" switch.
+  Each launch shows its status and, when it failed, the error. **Launch again** starts a
+  fresh one and **Logs** shows its container log. An ended (stopped or failed) launch
+  has **Archive**, which moves it from History to Archived, and **Delete**, which removes
+  the launch record after you confirm. **Archive all ended** archives every launch in
+  History at once, and **Restore** on an archived launch moves it back. Running launches
+  are on their profile's card, not here.
 - **Live workers**: workers that have reported a heartbeat, marked Live or Stale. A
   worker is stale when its heartbeat stops. Each row shows the worker build version and
   the connector kinds it advertised. A worker older than the platform is marked
@@ -127,7 +128,17 @@ Launches that are old enough are archived automatically (see
 [Executions](executions.md#statuses-and-retention)). Creating, changing, launching and
 stopping profiles, and archiving or deleting launches, needs `settings:write`. The API is
 `POST /api/v1/worker-launches/{id}/archive` and `DELETE /api/v1/worker-launches/{id}`;
-both refuse a launch that has not ended (409).
+both refuse a launch that has not ended (409). An archived launch goes back to the
+history with `POST /api/v1/worker-launches/{id}/unarchive`, or **Restore** under Archived
+on the Workers page; **Archive all ended** there archives every ended launch in one go.
+
+On the Workers page a profile's row shows what is running from it: each active launch with
+its worker and heartbeat, and any worker started by hand with that profile. **Launch
+history** below lists the launches that have ended.
+
+`GET /api/v1/worker-profiles/auth-secrets` returns the installer's allowlist (`patterns`)
+and the Secret names already bound to profiles you can see (`inUse`). The editor uses it
+to suggest a harness auth secret and to say which names are allowed.
 
 ## Launch lifecycle
 
@@ -182,6 +193,12 @@ worker profile (`nativeToolPermissions`):
   "read": "allow"
 }
 ```
+
+In the web app, **Permissions** shows this map as a table for OpenCode profiles: each known
+tool is Default (left out of the map), Allow, Ask or Deny, and **Another tool** adds a rule
+for any other tool name. A rule can only tighten what the agent's autonomy level allows (the
+stricter decision wins), and `webfetch` and `websearch` always follow `allowWebFetch` and
+`allowWebSearch`.
 
 ORBIT writes this into `opencode.json` under `permission`. Tool names are OpenCode's
 native tool names (`bash`, `edit`, `read`, `webfetch`, `websearch`, …); `shell` only
