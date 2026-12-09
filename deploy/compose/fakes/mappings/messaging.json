@@ -1,0 +1,57 @@
+{
+  "mappings": [
+    {
+      "name": "Telegram: send a message (any bot token)",
+      "request": { "method": "POST", "urlPathPattern": "/telegram/bot[^/]+/sendMessage" },
+      "response": {
+        "status": 200,
+        "jsonBody": {
+          "ok": true,
+          "result": {
+            "message_id": 101, "date": 1765180800, "text": "{{jsonPath request.body '$.text'}}",
+            "chat": { "id": "{{jsonPath request.body '$.chat_id'}}", "type": "private" }
+          }
+        }
+      }
+    },
+    {
+      "name": "Telegram: bot identity",
+      "request": { "method": "GET", "urlPathPattern": "/telegram/bot[^/]+/getMe" },
+      "response": { "status": 200, "jsonBody": { "ok": true, "result": { "id": 1, "is_bot": true, "username": "orbit_fake_bot" } } }
+    },
+    {
+      "name": "X: search recent posts",
+      "request": { "method": "GET", "urlPath": "/x/2/tweets/search/recent" },
+      "response": {
+        "status": 200,
+        "jsonBody": {
+          "data": [
+            { "id": "1900000000000000001", "text": "Fake post: ORBIT local test environment works", "author_id": "11", "created_at": "2026-12-08T08:00:00Z" },
+            { "id": "1900000000000000002", "text": "Fake post: another result for {{request.query.query}}", "author_id": "12", "created_at": "2026-12-08T07:00:00Z" }
+          ],
+          "meta": { "result_count": 2 }
+        }
+      }
+    },
+    {
+      "name": "X: create a post",
+      "request": { "method": "POST", "urlPath": "/x/2/tweets" },
+      "response": { "status": 201, "jsonBody": { "data": { "id": "1900000000000000099", "text": "{{jsonPath request.body '$.text'}}" } } }
+    },
+    {
+      "name": "X: current user",
+      "request": { "method": "GET", "urlPath": "/x/2/users/me" },
+      "response": { "status": 200, "jsonBody": { "data": { "id": "10", "username": "orbit_fake", "name": "ORBIT Fake" } } }
+    },
+    {
+      "name": "Webhook receiver: accept anything under /hook",
+      "request": { "method": "ANY", "urlPathPattern": "/hook(/.*)?" },
+      "response": { "status": 200, "jsonBody": { "ok": true, "receiver": "orbit-fake" } }
+    },
+    {
+      "name": "Failing receiver: anything under /hook-fail answers 503",
+      "request": { "method": "ANY", "urlPathPattern": "/hook-fail(/.*)?" },
+      "response": { "status": 503, "jsonBody": { "error": "forced failure from the ORBIT fake" } }
+    }
+  ]
+}

@@ -9,7 +9,8 @@ API_URL ?= http://localhost:8080
 .PHONY: help dev-infra compose-up compose-down compose-logs compose-reset compose-env \
         worker-opencode worker-docker worker-pi compose-build-opencode api worker web test \
         test-db fmt clippy typecheck build-web api-client helm-lint helm-template images push \
-        deploy smoke-k8s
+        deploy smoke-k8s harnesses-up harnesses-down harnesses-logs fakes-up fakes-down \
+        fakes-requests k8s-up k8s-smoke k8s-status k8s-down k8s-stop
 
 # The full Compose stack needs .env (ORBIT_WORKER_TOKEN and secrets); see docs/development/local.md.
 COMPOSE := docker compose --env-file .env -f deploy/compose/compose.yaml
@@ -35,6 +36,10 @@ help:
 	@echo "  deploy         helm upgrade orbit ($(KUBE_CONTEXT), $(NAMESPACE), $(VALUES))"
 	@echo "  helm-lint      helm lint + template validation"
 	@echo "  smoke-k8s      End-to-end smoke test against $(API_URL)"
+	@echo "OrbStack test environment (docs/development/orbstack.md)"
+	@echo "  harnesses-up   OpenCode + Pi workers in containers next to the Compose stack"
+	@echo "  fakes-up       Fake GitHub/GitLab/Telegram/X/webhook service; fakes-requests lists calls"
+	@echo "  k8s-up         ORBIT on OrbStack's Kubernetes (local images); k8s-smoke, k8s-down, k8s-stop"
 
 dev-infra:
 	docker compose -f deploy/compose/compose.dev.yaml up -d
@@ -66,7 +71,6 @@ worker-pi:
 compose-build-opencode:
 	docker build -f deploy/docker/worker.Dockerfile -t orbit-worker:dev .
 	docker build --build-arg WORKER_BASE=orbit-worker:dev \
-	  --build-arg OPENCODE_ARCH=$$( [ "$$(uname -m)" = "arm64" ] && echo arm64 || echo x64 ) \
 	  -f deploy/docker/worker-opencode.Dockerfile -t orbit-worker-opencode:dev .
 
 api:
@@ -126,3 +130,37 @@ deploy:
 
 smoke-k8s:
 	API_URL=$(API_URL) ./scripts/smoke-k8s.sh
+
+# OrbStack test environment (docs/development/orbstack.md)
+harnesses-up:
+	./scripts/orbstack/harnesses.sh up
+
+harnesses-down:
+	./scripts/orbstack/harnesses.sh down
+
+harnesses-logs:
+	./scripts/orbstack/harnesses.sh logs
+
+fakes-up:
+	./scripts/orbstack/fakes.sh up
+
+fakes-down:
+	./scripts/orbstack/fakes.sh down
+
+fakes-requests:
+	./scripts/orbstack/fakes.sh requests
+
+k8s-up:
+	./scripts/orbstack/k8s.sh up
+
+k8s-smoke:
+	./scripts/orbstack/k8s.sh smoke
+
+k8s-status:
+	./scripts/orbstack/k8s.sh status
+
+k8s-down:
+	./scripts/orbstack/k8s.sh down
+
+k8s-stop:
+	./scripts/orbstack/k8s.sh stop
