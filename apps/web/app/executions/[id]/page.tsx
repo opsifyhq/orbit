@@ -12,6 +12,7 @@ import { Ban, Bot, Check, Copy, RotateCw, Workflow, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { executionTask, executionTitle } from "@/components/executions/execution-row";
+import { RunAgentDialog } from "@/components/agents/run-agent-dialog";
 import { ExecutionTimeline } from "@/components/executions/execution-timeline";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -344,9 +345,20 @@ function ExecutionDetail() {
               </Link>
             </Button>
           ) : task ? (
-            <Button variant="outline" loading={rerun.isPending} onClick={() => rerun.mutate()}>
-              <RotateCw /> Run again
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <RunAgentDialog
+                agentId={execution.agentId}
+                agentName={execution.agentName}
+                defaultTask=""
+                previousOutput={execution.output}
+                sessionRef={execution.sessionRef}
+                followUp
+                triggerVariant="outline"
+              />
+              <Button variant="outline" loading={rerun.isPending} onClick={() => rerun.mutate()}>
+                <RotateCw /> Run again
+              </Button>
+            </div>
           ) : null
         }
       />

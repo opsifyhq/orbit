@@ -8,6 +8,11 @@ pages. You need `executions:read` to see runs, `executions:create` to run again 
 
 ## Find an execution
 
+A finished standalone run also has **Follow up** next to **Run again**: ask a new question
+with the previous output passed as `payload.previousOutput` and the harness session resumed
+when the agent supports resume. Team-step executions keep their **Open team run** action
+instead, because a step's context belongs to its team run.
+
 To find a run, open **Executions** in the sidebar. The **Execution status** switch groups
 every status into one filter:
 
