@@ -159,15 +159,16 @@ user.
 > linking. If your IdP never sends the claim, invited users now get `403` on their first
 > login. Either make the IdP send `email_verified` (preferred), or set
 > `ORBIT_OIDC_REQUIRE_VERIFIED_EMAIL=false` (Helm `auth.oidc.requireVerifiedEmail: false`)
-> if the IdP does not let users choose their email. The switch under **Settings → OIDC /
-> SSO** can only turn the requirement on; it cannot turn off what the environment sets.
+> if the IdP does not let users choose their email. The switch under **Settings → Sign-in**
+> can only turn the requirement on; it cannot turn off what the environment sets.
 > Users that are already linked are not affected, and new users are still
 > auto-provisioned.
 
 ## Configure from the UI
 
-Once the platform is reachable, OIDC can also be configured under **Settings → OIDC / SSO**
-(`GET`/`PUT /api/v1/settings/oidc`). Values are stored in `platform_settings`, merged over
+Once the platform is reachable, OIDC can also be configured under **Settings → Sign-in**
+(`GET`/`PUT /api/v1/settings/oidc`); group-to-role and group-to-team mappings are under
+**Access → Policy → Sign-in group mappings** and use the same endpoint. Values are stored in `platform_settings`, merged over
 the environment configuration in OIDC mode, and applied when the API starts — restart the
 API after saving. `ORBIT_OIDC_CLIENT_SECRET` is never stored by the UI; keep
 confidential-client secrets in the deployment Secret.

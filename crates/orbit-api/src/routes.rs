@@ -23,10 +23,21 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/organizations/current",
             get(handlers::account::current_organization),
         )
-        .route("/api/v1/users", get(handlers::account::list_users))
+        .route(
+            "/api/v1/users",
+            get(handlers::account::list_users).post(handlers::account::create_user),
+        )
         .route(
             "/api/v1/users/{user_id}",
             patch(handlers::account::update_user_role),
+        )
+        .route(
+            "/api/v1/users/{user_id}/deactivate",
+            post(handlers::account::deactivate_user),
+        )
+        .route(
+            "/api/v1/users/{user_id}/reactivate",
+            post(handlers::account::reactivate_user),
         )
         .route(
             "/api/v1/api-tokens",
@@ -424,6 +435,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/teams",
             get(handlers::access_teams::list).post(handlers::access_teams::create),
+        )
+        .route(
+            "/api/v1/team-memberships",
+            get(handlers::access_teams::memberships),
         )
         .route(
             "/api/v1/teams/{team_id}",

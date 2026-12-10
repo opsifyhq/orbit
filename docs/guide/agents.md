@@ -146,8 +146,8 @@ editing". Reload, then make your change again.
 The harness is the execution environment, not the agent's identity. For a run, ORBIT picks
 the harness in this order: the `harness` sent with the request (`harnessOverride` is an
 older name for the same field), then the harness stored on an older agent version, then the
-installation default harness (one setting for the whole installation). The default is set at **Settings → Platform → Default
-harness** ([settings](settings.md)). If none of these exists, the run is refused with a
+installation default harness (one setting for the whole installation). The default is set at **Settings → Policies → Default
+harness** ([settings](settings.md#policies)). If none of these exists, the run is refused with a
 validation error on `harness`.
 
 Placement (`auto`, `local`, `docker`, `kubernetes`) says which kind of worker may take the

@@ -1632,6 +1632,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/team-memberships": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every access-team membership the caller may see, so People can show each person's
+         *     teams in one request. Owners and admins see all; others see their own teams' members.
+         */
+        get: operations["memberships"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/team-runs": {
         parameters: {
             query?: never;
@@ -1859,7 +1879,11 @@ export interface paths {
         };
         get: operations["list_users"];
         put?: never;
-        post?: never;
+        /**
+         * Add a person before they first sign in. With OIDC their first sign-in links to this
+         *     account by (verified) email; until then they hold a seat, like any active user.
+         */
+        post: operations["create_user"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1880,6 +1904,43 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["update_user_role"];
+        trace?: never;
+    };
+    "/api/v1/users/{user_id}/deactivate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deactivate a person: they can no longer sign in, their API tokens stop working and
+         *     scheduled work that runs as them fails preflight. Nothing they own is deleted.
+         */
+        post: operations["deactivate_user"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/{user_id}/reactivate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reactivate a deactivated person. They take a seat again, so the licence limit applies. */
+        post: operations["reactivate_user"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/worker-launches": {
@@ -3084,6 +3145,15 @@ export interface components {
              * @description A team trigger when set. Exactly one of agentId/teamId is required.
              */
             teamId?: string | null;
+        };
+        CreateUserRequest: {
+            /** @description Shown in the app until the person signs in; defaults to the email address. */
+            displayName?: string | null;
+            email: string;
+            /** @description Organization role: a built-in role or a custom role name. */
+            role: string;
+            /** @description Access teams to add the person to, besides the Default team every user joins. */
+            teams?: components["schemas"]["TeamGrant"][];
         };
         CreateWorkerProfileRequest: {
             agentIds?: string[];
@@ -4999,6 +5069,12 @@ export interface components {
          * @enum {string}
          */
         TeamAutonomyMode: "follow_primary" | "fixed";
+        TeamGrant: {
+            /** @description Team role: `lead`, `member` or `viewer`. */
+            role: string;
+            /** Format: uuid */
+            teamId: string;
+        };
         TeamMember: {
             /** Format: date-time */
             createdAt: string;
@@ -9639,6 +9715,32 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    memberships: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamMember"][];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     list_runs: {
         parameters: {
             query?: {
@@ -10278,6 +10380,36 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    create_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateUserRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     update_user_role: {
         parameters: {
             query?: never;
@@ -10292,6 +10424,62 @@ export interface operations {
                 "application/json": components["schemas"]["UpdateUserRoleRequest"];
             };
         };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    deactivate_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    reactivate_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             200: {
                 headers: {

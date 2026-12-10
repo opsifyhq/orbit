@@ -147,7 +147,7 @@ export default function OverviewPage() {
           title="No default harness is set"
           action={
             <Button asChild size="sm" variant="outline">
-              <Link href="/settings#platform">Choose a default</Link>
+              <Link href="/settings#policies">Choose a default</Link>
             </Button>
           }
         >

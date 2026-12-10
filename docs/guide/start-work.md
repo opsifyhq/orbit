@@ -56,7 +56,7 @@ remove the schedule later, edit the agent's Triggers in Agent Studio.
 A schedule fires only while the agent is **Active**, and skips a tick when the agent is
 already at its concurrent-run limit. After five consecutive failures to start a run, ORBIT
 disables the trigger. A schedule runs on the agent's own harness or the installation
-default harness, so set one under **Settings → Platform → Default harness**
+default harness, so set one under **Settings → Policies → Default harness**
 ([Settings](settings.md)) if the agent has none; Start work refuses to create the schedule
 otherwise.
 

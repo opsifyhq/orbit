@@ -95,6 +95,37 @@ pub async fn update_user_role(
 ) -> Result<Json<User>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     let role_name = body.role.trim();
+    if user_id == auth.user_id {
+        return Err(ApiError::bad_request("you cannot change your own role"));
+    }
+    let target = state.store.get_user(auth.org_id, user_id).await?;
+    check_role_grant(&state, &auth, role_name, Some(&target.role)).await?;
+    let user = state
+        .store
+        .set_user_role_name(auth.org_id, user_id, role_name)
+        .await?;
+    audit::record(
+        &state,
+        &auth,
+        "user.role_changed",
+        Some("user"),
+        Some(user_id),
+        serde_json::json!({ "role": body.role, "name": user.display_name, "previous": target.role }),
+    )
+    .await;
+    Ok(Json(user))
+}
+
+/// Whether `auth` may give someone `role_name` (and, for an existing user, take away
+/// `current`): the role must exist (custom roles need the licence), only an Owner assigns or
+/// changes the Owner role, and nobody hands out or removes a role with permissions they do
+/// not hold themselves.
+async fn check_role_grant(
+    state: &AppState,
+    auth: &AuthContext,
+    role_name: &str,
+    current: Option<&str>,
+) -> Result<(), ApiError> {
     let builtin = role_name.parse::<UserRole>().is_ok();
     let custom = !builtin
         && state
@@ -108,21 +139,15 @@ pub async fn update_user_role(
     if custom {
         state.require_feature(orbit_security::license::FEATURE_CUSTOM_ROLES)?;
     }
-    if user_id == auth.user_id {
-        return Err(ApiError::bad_request("you cannot change your own role"));
-    }
-    // Grant ceiling: only an Owner assigns or changes the Owner role, and nobody hands out
-    // (or takes away) a role that is more powerful than what they hold themselves.
     let is_owner = auth.role == UserRole::Owner;
-    let target = state.store.get_user(auth.org_id, user_id).await?;
-    if !is_owner && (role_name == "owner" || target.role == "owner") {
+    if !is_owner && (role_name == "owner" || current == Some("owner")) {
         return Err(ApiError::forbidden(
             "only an owner can assign or change the owner role",
         ));
     }
     let held = auth.permissions();
-    for name in [role_name, target.role.as_str()] {
-        let permissions = role_permission_set(&state, auth.org_id, name).await?;
+    for name in std::iter::once(role_name).chain(current) {
+        let permissions = role_permission_set(state, auth.org_id, name).await?;
         let beyond = orbit_security::ungranted_permissions(&held, &permissions);
         if !beyond.is_empty() {
             return Err(ApiError::forbidden(format!(
@@ -131,17 +156,201 @@ pub async fn update_user_role(
             )));
         }
     }
+    Ok(())
+}
+
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TeamGrant {
+    pub team_id: Uuid,
+    /// Team role: `lead`, `member` or `viewer`.
+    pub role: String,
+}
+
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateUserRequest {
+    pub email: String,
+    /// Shown in the app until the person signs in; defaults to the email address.
+    #[serde(default)]
+    pub display_name: Option<String>,
+    /// Organization role: a built-in role or a custom role name.
+    pub role: String,
+    /// Access teams to add the person to, besides the Default team every user joins.
+    #[serde(default)]
+    pub teams: Vec<TeamGrant>,
+}
+
+/// Add a person before they first sign in. With OIDC their first sign-in links to this
+/// account by (verified) email; until then they hold a seat, like any active user.
+#[utoipa::path(post, path = "/api/v1/users", tag = "account", request_body = CreateUserRequest, responses((status = 201, body = User), (status = 409, description = "A user with this email already exists")))]
+pub async fn create_user(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<CreateUserRequest>,
+) -> Result<(StatusCode, Json<User>), ApiError> {
+    auth.require(Permission::SettingsWrite)?;
+    let email = body.email.trim().to_lowercase();
+    let mut issues = Vec::new();
+    if email.len() > 254
+        || !email.contains('@')
+        || email.starts_with('@')
+        || email.ends_with('@')
+        || email.contains(char::is_whitespace)
+    {
+        issues.push(orbit_domain::ValidationIssue::new(
+            "email",
+            "enter an email address such as name@example.com",
+        ));
+    }
+    let display_name = body
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&email)
+        .to_string();
+    if display_name.chars().count() > 200 {
+        issues.push(orbit_domain::ValidationIssue::new(
+            "displayName",
+            "use at most 200 characters",
+        ));
+    }
+    for (index, grant) in body.teams.iter().enumerate() {
+        if !matches!(grant.role.as_str(), "lead" | "member" | "viewer") {
+            issues.push(orbit_domain::ValidationIssue::new(
+                format!("teams[{index}].role"),
+                "use lead, member or viewer",
+            ));
+        }
+    }
+    if !issues.is_empty() {
+        return Err(ApiError::validation(issues));
+    }
+    let role_name = body.role.trim();
+    check_role_grant(&state, &auth, role_name, None).await?;
+    if !body.teams.is_empty() {
+        state.require_feature(orbit_security::FEATURE_TEAMS)?;
+        for grant in &body.teams {
+            state
+                .store
+                .get_access_team(auth.org_id, grant.team_id)
+                .await?;
+        }
+    }
+    // A new active user takes a seat: hold the licence lock until the row exists.
+    let seat_lock = state.license_limit_lock("seats").await?;
+    if seat_lock.is_some() {
+        state.enforce_seat_limit().await?;
+    }
+    let builtin = role_name.parse::<UserRole>().ok();
+    let mut user = state
+        .store
+        .create_user(
+            auth.org_id,
+            &email,
+            &display_name,
+            builtin.unwrap_or(UserRole::Viewer),
+        )
+        .await?;
+    drop(seat_lock);
+    if builtin.is_none() {
+        user = state
+            .store
+            .set_user_role_name(auth.org_id, user.id, role_name)
+            .await?;
+    }
+    for grant in &body.teams {
+        state
+            .store
+            .upsert_team_member(grant.team_id, user.id, &grant.role)
+            .await?;
+    }
+    audit::record(
+        &state,
+        &auth,
+        "user.created",
+        Some("user"),
+        Some(user.id),
+        serde_json::json!({ "name": user.display_name, "email": user.email, "role": user.role, "teams": body.teams.len() }),
+    )
+    .await;
+    Ok((StatusCode::CREATED, Json(user)))
+}
+
+/// Deactivate a person: they can no longer sign in, their API tokens stop working and
+/// scheduled work that runs as them fails preflight. Nothing they own is deleted.
+#[utoipa::path(post, path = "/api/v1/users/{user_id}/deactivate", tag = "account", responses((status = 200, body = User)))]
+pub async fn deactivate_user(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(user_id): Path<Uuid>,
+) -> Result<Json<User>, ApiError> {
+    auth.require(Permission::SettingsWrite)?;
+    if user_id == auth.user_id {
+        return Err(ApiError::bad_request("you cannot deactivate yourself"));
+    }
+    let target = state.store.get_user(auth.org_id, user_id).await?;
+    if auth.role != UserRole::Owner && target.role == "owner" {
+        return Err(ApiError::forbidden("only an owner can deactivate an owner"));
+    }
+    check_role_grant(&state, &auth, &target.role, None).await?;
+    if target.status == "disabled" {
+        return Ok(Json(target));
+    }
+    if target.role == "owner" && state.store.count_active_owners(auth.org_id).await? <= 1 {
+        return Err(ApiError::conflict(
+            "the organization needs at least one active owner",
+        ));
+    }
     let user = state
         .store
-        .set_user_role_name(auth.org_id, user_id, role_name)
+        .set_user_status(auth.org_id, user_id, "disabled")
         .await?;
     audit::record(
         &state,
         &auth,
-        "user.role_changed",
+        "user.deactivated",
         Some("user"),
         Some(user_id),
-        serde_json::json!({ "role": body.role }),
+        serde_json::json!({ "name": user.display_name, "email": user.email }),
+    )
+    .await;
+    Ok(Json(user))
+}
+
+/// Reactivate a deactivated person. They take a seat again, so the licence limit applies.
+#[utoipa::path(post, path = "/api/v1/users/{user_id}/reactivate", tag = "account", responses((status = 200, body = User)))]
+pub async fn reactivate_user(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(user_id): Path<Uuid>,
+) -> Result<Json<User>, ApiError> {
+    auth.require(Permission::SettingsWrite)?;
+    let target = state.store.get_user(auth.org_id, user_id).await?;
+    if auth.role != UserRole::Owner && target.role == "owner" {
+        return Err(ApiError::forbidden("only an owner can reactivate an owner"));
+    }
+    check_role_grant(&state, &auth, &target.role, None).await?;
+    if target.status == "active" {
+        return Ok(Json(target));
+    }
+    let seat_lock = state.license_limit_lock("seats").await?;
+    if seat_lock.is_some() {
+        state.enforce_seat_limit().await?;
+    }
+    let user = state
+        .store
+        .set_user_status(auth.org_id, user_id, "active")
+        .await?;
+    drop(seat_lock);
+    audit::record(
+        &state,
+        &auth,
+        "user.reactivated",
+        Some("user"),
+        Some(user_id),
+        serde_json::json!({ "name": user.display_name, "email": user.email }),
     )
     .await;
     Ok(Json(user))

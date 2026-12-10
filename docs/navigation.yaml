@@ -88,6 +88,8 @@ sections:
   - id: admin
     title: Admin
     pages:
+      - path: guide/people.md
+        title: People and access policy
       - path: guide/access-teams.md
         title: Access teams and sharing
       - path: guide/settings.md

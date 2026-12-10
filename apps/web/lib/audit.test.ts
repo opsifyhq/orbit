@@ -7,6 +7,7 @@ import {
   auditMetadataText,
   auditNextCursor,
   auditTargetLabel,
+  auditTargetTypeLabel,
 } from "./audit.ts";
 
 test("the next cursor is the numeric id, and absent on the last page", () => {
@@ -27,12 +28,42 @@ test("a row names its target, falling back to the short id", () => {
     auditTargetLabel({ targetId: id, targetType: "connection", metadata: {} }),
     "connection 0b7c6f9e",
   );
+  assert.equal(auditTargetLabel({ targetId: id, targetType: "team", metadata: {} }), "access team 0b7c6f9e");
 });
 
 test("approvals read as granted, other actions are humanized", () => {
   const humanize = (value: string) => value.replace(".", " ");
   assert.equal(auditActionLabel("approval.approved", humanize), "Approval granted");
   assert.equal(auditActionLabel("agent.created", humanize), "agent created");
+});
+
+test("access teams and agent teams read differently, including older team rows", () => {
+  const humanize = (value: string) => value;
+  assert.equal(auditActionLabel("access_team.created", humanize), "Access team created");
+  assert.equal(auditActionLabel("access_team.member_changed", humanize), "Access team membership changed");
+  assert.equal(auditActionLabel("team.created", humanize), "Agent team created");
+  assert.equal(auditActionLabel("team.created", humanize, "agent_team"), "Agent team created");
+  // Before the access_team family existed, access-team rows were team.* on a `team` target.
+  assert.equal(auditActionLabel("team.created", humanize, "team"), "Access team created");
+  assert.equal(auditActionLabel("team.member_changed", humanize, "team"), "Access team membership changed");
+  assert.equal(auditTargetTypeLabel("team"), "access team");
+  assert.equal(auditTargetTypeLabel("agent_team"), "agent team");
+  assert.equal(auditTargetTypeLabel("worker_profile"), "worker profile");
+});
+
+test("people events have their own labels", () => {
+  const humanize = (value: string) => value;
+  assert.equal(auditActionLabel("user.created", humanize), "Person added");
+  assert.equal(auditActionLabel("user.deactivated", humanize), "Person deactivated");
+  assert.equal(auditActionLabel("user.reactivated", humanize), "Person reactivated");
+  assert.equal(auditActionLabel("user.role_changed", humanize), "Role changed");
+  assert.equal(auditActionLabel("settings.harness.update", humanize), "Default harness changed");
+});
+
+test("there are separate filters for access teams and agent teams", () => {
+  const labels = new Map(AUDIT_AREAS.map((area) => [area.value, area.label]));
+  assert.equal(labels.get("access_team"), "Access teams");
+  assert.equal(labels.get("team"), "Agent teams");
 });
 
 test("empty metadata shows nothing; other metadata is pretty JSON", () => {

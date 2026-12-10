@@ -13,7 +13,8 @@ Practical, task-oriented documentation. For design rationale see
 | Worker profiles, launcher, sizing, environments | [worker-profiles.md](worker-profiles.md) |
 | Harnesses, implementation status and health | [harnesses.md](harnesses.md) |
 | Skills and script materialization | [skills.md](skills.md) |
-| Settings tabs and API tokens | [settings.md](settings.md) |
+| Settings tabs, your account and API tokens | [settings.md](settings.md) |
+| People: add, deactivate, roles, access policy | [people.md](people.md) |
 | Roles, permissions and RBAC | [rbac.md](rbac.md) |
 | Access teams and resource sharing | [access-teams.md](access-teams.md) |
 | Offline enterprise licensing | [licensing.md](licensing.md) |
