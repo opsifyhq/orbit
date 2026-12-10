@@ -8,6 +8,20 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-10
+
+### Added
+
+- Add `orbit-worker-claude`, pinned to Claude Code 2.1.337, and let Agent Studio and
+  worker profiles select scaffolded harnesses (with their status shown) so Claude Code can
+  be tested end to end. The adapter remains scaffolded until the real-harness policy and
+  resume matrix passes.
+
+### Security
+
+- Update `lettre` to 0.11.26 for the RUSTSEC-2026-0665 through 0669 SMTP and header
+  injection advisories.
+
 ## [0.40.0] - 2026-12-10
 
 ### Added
