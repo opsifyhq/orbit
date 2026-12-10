@@ -13,6 +13,7 @@ also attaches the Helm chart (`orbit-<version>.tgz`) and the worker binary
 | `orbit-worker` | `deploy/docker/worker.Dockerfile` | Execution plane with the mock harness; base for the two images below |
 | `orbit-worker-opencode` | `deploy/docker/worker-opencode.Dockerfile` | `orbit-worker` plus the OpenCode CLI |
 | `orbit-worker-pi` | `deploy/docker/worker-pi.Dockerfile` | `orbit-worker` plus Node and the Pi CLI |
+| `orbit-worker-claude` | `deploy/docker/worker-claude.Dockerfile` | `orbit-worker` plus Node and Claude Code 2.1.337 (scaffolded) |
 | `orbit-launcher` | `deploy/docker/launcher.Dockerfile` | Starts worker pods, Jobs or containers for the API |
 
 Tags are `X.Y.Z`, `X.Y`, `latest` and the full commit SHA; there is no `vX.Y.Z` image

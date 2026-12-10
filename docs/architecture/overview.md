@@ -45,6 +45,7 @@ dispatcher (`services/worker/src/dispatch.rs`) can start one container per execu
 | `orbit-worker` | container | Deployment (mock) or Job per execution |
 | `orbit-worker-opencode` | container | Deployment (OpenCode CLI bundled) |
 | `orbit-worker-pi` | container | Deployment (Pi CLI bundled) |
+| `orbit-worker-claude` | container | Deployment (Claude Code CLI bundled, scaffolded) |
 | web | container, port 3000 | Deployment + Service + Ingress |
 | PostgreSQL | container | external or bundled (opt-in) |
 | NATS JetStream | container | external or bundled (opt-in) |

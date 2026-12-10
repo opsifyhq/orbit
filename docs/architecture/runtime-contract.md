@@ -397,8 +397,9 @@ currently `scaffolded`.
   - every native tool reaches the worker broker `/policy` through
     `orbit-worker claude-hook`; broker errors deny the tool, and the adapter rejects
     `bypassPermissions`;
-  - contract and process tests pass; a real-harness smoke test and a pinned Claude Code
-    worker image remain before this can be marked available (#41).
+  - ships as `deploy/docker/worker-claude.Dockerfile` with Claude Code **2.1.337**;
+  - contract and process tests pass; a real-harness smoke test and the
+    allow/deny/approval/resume matrix remain before this can be marked available (#41).
 - `generic` — `planned`: registered as a descriptor only (`planned.rs`) and fails closed.
 
 ## Process supervision, workspace and environment

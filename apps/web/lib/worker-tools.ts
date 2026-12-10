@@ -114,19 +114,24 @@ export function joinTools(tools: readonly string[]): string {
   return `${tools.slice(0, -1).join(", ")} and ${tools[tools.length - 1]}`;
 }
 
-/** Tools the OpenCode and Pi images always have (ADR 0018, step 1). */
+/** Tools the OpenCode, Pi and Claude Code images always have (ADR 0018, step 1). */
 export const CORE_IMAGE_TOOLS = ["git", "curl", "gh", "glab", "rg", "jq", "nc"] as const;
-const CORE_IMAGE_HARNESSES = ["opencode", "pi"];
+const CORE_IMAGE_HARNESSES = ["opencode", "pi", "claude_code"];
+const HARNESS_IMAGE: Record<string, string> = {
+  opencode: "orbit-worker-opencode",
+  pi: "orbit-worker-pi",
+  claude_code: "orbit-worker-claude",
+};
 
 export type ToolGap = { tool: string; neededBy: string[] };
 
 /**
  * Whether `image` is ORBIT's own image for the harness: empty (the installation default)
- * or a repository named `orbit-worker-<harness>` in any registry, as the API stores it.
+ * or the repository the API uses for `orbit-worker-<harness>` in any registry.
  */
 export function isHarnessImage(image: string, harness: string): boolean {
   const name = image.trim().split("@")[0].split("/").pop()?.split(":")[0] ?? "";
-  return name === "" || name === `orbit-worker-${harness}`;
+  return name === "" || name === (HARNESS_IMAGE[harness] ?? `orbit-worker-${harness}`);
 }
 
 /**

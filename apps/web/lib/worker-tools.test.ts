@@ -87,6 +87,7 @@ test("profile gaps name the tools skills and agents need that the profile lacks"
   });
   assert.equal(profileToolGaps({ ...base, image: "ghcr.io/opsifyhq/orbit/orbit-worker-opencode" }).imageKnown, true);
   assert.equal(isHarnessImage("192.168.1.201:5000/orbit/orbit-worker-pi:0.37.0", "pi"), true);
+  assert.equal(isHarnessImage("orbit-worker-claude:0.40.0", "claude_code"), true);
   assert.equal(isHarnessImage("registry/orbit-worker-opencode-k8s", "opencode"), false);
   const custom = profileToolGaps({
     ...base,
