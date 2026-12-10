@@ -30,7 +30,8 @@ type StatusFilter = "active" | "deactivated" | "all";
 /** Seats in use against the license limit, next to the list that spends them (F26). */
 function SeatUsage() {
   const license = useLicense();
-  if (!license.data) return null;
+  // Usage is only returned to Owners and Admins; other roles see no seat line.
+  if (!license.data?.usage) return null;
   const used = license.data.usage.seats;
   const limit = license.data.license.limits.seats;
   if (typeof limit !== "number") {
@@ -122,8 +123,8 @@ export default function PeoplePage() {
           <SeatUsage />
           {!canManage && !permissions.loading ? (
             <p className="text-[13px] text-muted-foreground">
-              You can see who is here. Adding people or changing roles needs the Change settings and
-              people permission.
+              You can see who is here. Adding people or changing roles needs the &ldquo;Add,
+              deactivate and change people&rdquo; permission, which Owners and Admins have.
             </p>
           ) : null}
         </div>

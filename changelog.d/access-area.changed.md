@@ -12,3 +12,7 @@
   `access_team.deleted` and `access_team.member_changed` instead of `team.*`, which Agent
   Teams also use; older entries keep `team.*`. The audit log has an **Access teams** filter.
   **Upgrade:** update audit queries or alerts that match `team.*` for access teams.
+- New permission `members:write` (add, deactivate, reactivate people and change their
+  role), held by Owners and Admins. It used to need `settings:write`, so Admins could not
+  manage people. **Upgrade:** migration 0083 adds `members:write` to every custom role and
+  API token that holds `settings:write`.

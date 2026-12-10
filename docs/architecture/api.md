@@ -128,8 +128,8 @@ query string (path `path` or `query`) is a 422.
 | `GET /api/v1/me` | current user, organization, role, permissions |
 | `GET /api/v1/organizations/current` | current organization |
 | `GET /api/v1/users`, `PATCH /api/v1/users/{id}` | organization members / change a member's role (`user.role_changed`) |
-| `POST /api/v1/users` | add a person before their first sign-in: `email`, `displayName`, `role`, `teams` (`settings:write`; takes a seat; `409` for a known email; `user.created`) |
-| `POST /api/v1/users/{id}/deactivate`, `POST /api/v1/users/{id}/reactivate` | stop or restore a person's access; nothing is deleted, reactivation takes a seat (`settings:write`; `user.deactivated`, `user.reactivated`) |
+| `POST /api/v1/users` | add a person before their first sign-in: `email`, `displayName`, `role`, `teams` (`members:write`; takes a seat; `409` for a known email; `user.created`) |
+| `POST /api/v1/users/{id}/deactivate`, `POST /api/v1/users/{id}/reactivate` | stop or restore a person's access; nothing is deleted, reactivation takes a seat (`members:write`; `user.deactivated`, `user.reactivated`) |
 | `GET/POST /api/v1/api-tokens`, `DELETE /api/v1/api-tokens/{id}` | list / create / revoke user API tokens |
 | `GET /api/v1/dashboard/summary` | dashboard counters and recent activity |
 | `GET /api/v1/audit-logs` | audit trail; access-team changes are `access_team.created/updated/deleted/member_changed` (older entries keep `team.*`, which Agent Teams also use) |

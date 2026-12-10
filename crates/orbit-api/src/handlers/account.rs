@@ -93,7 +93,7 @@ pub async fn update_user_role(
     Path(user_id): Path<Uuid>,
     crate::extract::ApiJson(body): crate::extract::ApiJson<UpdateUserRoleRequest>,
 ) -> Result<Json<User>, ApiError> {
-    auth.require(Permission::SettingsWrite)?;
+    auth.require(Permission::MembersWrite)?;
     let role_name = body.role.trim();
     if user_id == auth.user_id {
         return Err(ApiError::bad_request("you cannot change your own role"));
@@ -189,7 +189,7 @@ pub async fn create_user(
     Extension(auth): Extension<AuthContext>,
     crate::extract::ApiJson(body): crate::extract::ApiJson<CreateUserRequest>,
 ) -> Result<(StatusCode, Json<User>), ApiError> {
-    auth.require(Permission::SettingsWrite)?;
+    auth.require(Permission::MembersWrite)?;
     let email = body.email.trim().to_lowercase();
     let mut issues = Vec::new();
     if email.len() > 254
@@ -286,7 +286,7 @@ pub async fn deactivate_user(
     Extension(auth): Extension<AuthContext>,
     Path(user_id): Path<Uuid>,
 ) -> Result<Json<User>, ApiError> {
-    auth.require(Permission::SettingsWrite)?;
+    auth.require(Permission::MembersWrite)?;
     if user_id == auth.user_id {
         return Err(ApiError::bad_request("you cannot deactivate yourself"));
     }
@@ -326,7 +326,7 @@ pub async fn reactivate_user(
     Extension(auth): Extension<AuthContext>,
     Path(user_id): Path<Uuid>,
 ) -> Result<Json<User>, ApiError> {
-    auth.require(Permission::SettingsWrite)?;
+    auth.require(Permission::MembersWrite)?;
     let target = state.store.get_user(auth.org_id, user_id).await?;
     if auth.role != UserRole::Owner && target.role == "owner" {
         return Err(ApiError::forbidden("only an owner can reactivate an owner"));

@@ -70,7 +70,7 @@ export function notSignedInYet(person: Person, signInMode: string | undefined): 
 export function usePeoplePermissions() {
   const me = useMe();
   const permissions = me.data?.permissions ?? [];
-  const canManage = permissions.includes("settings:write");
+  const canManage = hasPermission(permissions, "members:write");
   return {
     loading: me.isLoading,
     me: me.data?.user,

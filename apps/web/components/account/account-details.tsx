@@ -14,6 +14,7 @@ import { errorMessage } from "@orbit/api-client";
 const SIGN_IN_METHODS: Record<string, string> = {
   dev: "Development sign-in",
   oidc: "Single sign-on",
+  apitoken: "API token",
   api_token: "API token",
   anonymous: "Not signed in",
 };

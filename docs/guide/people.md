@@ -8,11 +8,11 @@ sidebar; People is its first tab (`/access`). The other tabs are
 | To | You need |
 |---|---|
 | See People and a person's page | `members:read` (every built-in role has it) |
-| Add, deactivate or reactivate people, change their organization role | `settings:write` (Owners, and custom roles that include it) |
+| Add, deactivate or reactivate people, change their organization role | `members:write` (Owners, Admins, and custom roles that include it) |
 | Change a person's access teams | team **Manager** of that team, or organization Owner/Admin |
 
-The built-in Admin and Operator roles see People read-only: Admin has every permission
-except `settings:write` ([roles](rbac.md)).
+Operators and Viewers see People read-only ([roles](rbac.md)). Admins manage people but
+cannot make anyone an Owner or act on an Owner; only an Owner can.
 
 ## The list
 

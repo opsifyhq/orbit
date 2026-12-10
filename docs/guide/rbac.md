@@ -11,7 +11,7 @@ their own team roles (Manager, Contributor, Read-only), described in
 | Role | Permissions |
 |---|---|
 | `owner` | all permissions |
-| `admin` | all except `settings:write` |
+| `admin` | all except `settings:write` (includes `members:write`: managing people) |
 | `operator` | `agents:read/write`, `executions:read/create/cancel`, `harnesses:read`, `providers:read`, `connections:read/write`, `triggers:write`, `settings:read`, `members:read` |
 | `viewer` | `agents:read`, `executions:read`, `harnesses:read`, `providers:read`, `connections:read`, `settings:read`, `members:read` |
 

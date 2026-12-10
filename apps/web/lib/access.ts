@@ -46,7 +46,7 @@ export function orgRoleLabel(role: string): string {
 
 export const ORG_ROLE_HINTS: Record<string, string> = {
   owner: "Everything, including people, roles and installation-wide settings.",
-  admin: "Sees and manages every resource and access team; cannot change installation settings or people's roles.",
+  admin: "Sees and manages every resource and access team; adds and deactivates people; cannot change installation settings or make Owners.",
   operator: "Builds and runs agents and manages connections and triggers; cannot decide approvals or change settings.",
   viewer: "Sees agents, runs and results; changes nothing.",
 };
@@ -99,8 +99,9 @@ export const PERMISSION_LABELS: Record<string, string> = {
   "connections:write": "Manage connections",
   "triggers:write": "Manage triggers",
   "settings:read": "View settings",
-  "settings:write": "Change settings and people",
+  "settings:write": "Change installation settings",
   "members:read": "View people and access teams",
+  "members:write": "Add, deactivate and change people",
   "audit:read": "View audit log",
 };
 
@@ -108,11 +109,11 @@ export function permissionLabel(permission: string): string {
   return PERMISSION_LABELS[permission] ?? permission;
 }
 
-/** Permission groups for the custom role editor, so 16 checkboxes read as four choices. */
+/** Permission groups for the custom role editor, so the checkboxes read as three choices. */
 export const PERMISSION_GROUPS = [
   { label: "Agents and runs", permissions: ["agents:read", "agents:write", "executions:read", "executions:create", "executions:cancel", "approvals:decide", "triggers:write"] },
   { label: "Models, harnesses and connections", permissions: ["harnesses:read", "providers:read", "providers:write", "connections:read", "connections:write"] },
-  { label: "Administration", permissions: ["settings:read", "settings:write", "members:read", "audit:read"] },
+  { label: "Administration", permissions: ["settings:read", "settings:write", "members:read", "members:write", "audit:read"] },
 ] as const;
 
 /** Where each Access area lives; links between the areas use these. */

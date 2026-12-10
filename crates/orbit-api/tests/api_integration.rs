@@ -13262,6 +13262,7 @@ async fn d2_fixture(app: &TestApp) -> D2Fixture {
                 "settings:read".into(),
                 "settings:write".into(),
                 "members:read".into(),
+                "members:write".into(),
             ],
         )
         .await
@@ -18801,6 +18802,108 @@ async fn team_memberships_are_limited_to_the_callers_teams() {
         sees_bob_in_team_a(&body),
         "a member sees their team: {body}"
     );
+}
+
+/// A built-in Admin manages people (members:write) without holding settings:write, and
+/// still cannot touch Owners or hand out the Owner role.
+#[tokio::test]
+async fn built_in_admins_manage_people_but_not_owners() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let admin = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("admin-{}@test.local", Uuid::now_v7()),
+            "Admin",
+            UserRole::Admin,
+        )
+        .await
+        .unwrap();
+    let admin_token = token_for(&app.store, app.org_id, admin.id, "admin").await;
+    let admin_token = admin_token.as_str();
+
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/users",
+            admin_token,
+            json!({ "email": format!("p-{}@example.test", Uuid::now_v7()), "role": "operator" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let person = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = send(
+        &app.router,
+        auth_patch(
+            &format!("/api/v1/users/{person}"),
+            admin_token,
+            json!({ "role": "viewer" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    for action in ["deactivate", "reactivate"] {
+        let (status, body) = send(
+            &app.router,
+            auth_post(
+                &format!("/api/v1/users/{person}/{action}"),
+                admin_token,
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{action}: {body}");
+    }
+
+    // Owners stay out of reach: no granting Owner, no deactivating one.
+    let (status, _) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/users",
+            admin_token,
+            json!({ "email": format!("o-{}@example.test", Uuid::now_v7()), "role": "owner" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let owner = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("owner-{}@test.local", Uuid::now_v7()),
+            "Other owner",
+            UserRole::Owner,
+        )
+        .await
+        .unwrap();
+    let (status, _) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/users/{}/deactivate", owner.id),
+            admin_token,
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Installation settings still need settings:write.
+    let (status, _) = send(
+        &app.router,
+        auth_json(
+            "PUT",
+            "/api/v1/settings/harness",
+            admin_token,
+            json!({ "default": null }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 /// People: an admin adds a person before their first sign-in, deactivates and reactivates
