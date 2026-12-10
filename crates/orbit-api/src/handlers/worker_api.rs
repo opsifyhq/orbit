@@ -1659,6 +1659,8 @@ pub async fn store_memory(
 pub struct EnvMapping {
     pub env_var: String,
     #[serde(default)]
+    pub value: Option<String>,
+    #[serde(default)]
     pub connection_id: Option<uuid::Uuid>,
     #[serde(default)]
     pub secret_key: Option<String>,
@@ -1780,6 +1782,9 @@ async fn resolve_mapped_value(
     mapping: &EnvMapping,
 ) -> Result<String, ApiError> {
     let env_var = &mapping.env_var;
+    if let Some(value) = &mapping.value {
+        return Ok(value.clone());
+    }
     let reference = if let Some(connection_id) = mapping.connection_id {
         let connection = match store.get_connection(org_id, connection_id).await {
             Ok(connection) => connection,

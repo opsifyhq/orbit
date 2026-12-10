@@ -62,10 +62,12 @@ Docker driver. **Worker CPU/memory belong here, not in the agent definition.**
 
 ## Environments
 
-Reusable environment mappings are sets of environment variables for worker processes. Each
-value comes from a connection's credential or a stored secret, so no value is typed in
-plain text. Manage them under **Environments** in the Infrastructure group of the sidebar
-(`/environments`; the old `/environment-mappings` address redirects there).
+Reusable environment mappings are sets of environment variables for worker processes. A
+value comes from a connection's credential, a stored secret, or a literal value. Literal
+values are write-only: responses expose `hasValue`, never the value, and leaving the field
+blank while editing keeps the stored value. Manage them under **Environments** in the
+Infrastructure group of the sidebar (`/environments`; the old `/environment-mappings`
+address redirects there).
 
 The list works like the other registries: search by name, variable or connection, a filter
 **All / In use / Unused / Needs attention** with counts, which worker profiles use each one,
@@ -77,8 +79,10 @@ it never starts without the variable.
 **New environment** opens Environment Studio, one section at a time: **Details** (name and
 optional description), **Variables** and **Access control**. For each variable choose **Add
 variable**, enter the **Variable name** (for example `GITLAB_TOKEN`) and a source: either
-**Connection** (pick a connection; the name is suggested from it) or **Secret** (the key of
-a stored secret). An environment needs at least one variable, and names must be unique.
+**Connection** (pick a connection; the name is suggested from it), **Secret** (the key of
+a stored secret) or **Value** (a literal value). An environment needs at least one variable,
+and names must be unique. Use a secret for credentials; a literal value is stored in the
+environment mapping and is only hidden from API responses.
 
 Each environment has a page with its variables and sources, the worker profiles that use
 it with **Attach to a worker**, **Edit**, and **Duplicate** and **Delete** under ⋯.

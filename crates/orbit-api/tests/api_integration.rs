@@ -12874,19 +12874,20 @@ async fn env_mappings_hold_references_only() {
     assert_eq!(body["error"]["details"][0]["path"], "envMappings");
     assert!(!body.to_string().contains("sk-canary"));
 
-    // Reusable mappings: same rule.
+    // Reusable mappings may hold a literal value, but responses only expose hasValue.
     let (status, body) = send(
         &app.router,
         post(
             "/api/v1/env-mappings",
             json!({
                 "name": format!("reusable-{}", Uuid::now_v7()),
-                "mappings": [{ "envVar": "X", "secretKey": "k", "value": "sk-canary-reusable" }],
+                "mappings": [{ "envVar": "X", "value": "sk-canary-reusable" }],
             }),
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["mappings"][0]["hasValue"], true, "{body}");
     assert!(!body.to_string().contains("sk-canary"));
 
     // Rows stored by an older version with a stray `value` key are not echoed back.
@@ -12905,7 +12906,7 @@ async fn env_mappings_hold_references_only() {
     assert!(!listed.to_string().contains("sk-canary"));
     assert_eq!(
         serde_json::to_value(&legacy).unwrap()["mappings"],
-        json!([{ "envVar": "X", "secretKey": "k" }])
+        json!([{ "envVar": "X", "secretKey": "k", "hasValue": true }])
     );
 }
 
