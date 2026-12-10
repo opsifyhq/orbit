@@ -917,7 +917,7 @@ export function AgentForm({
                     <option
                       key={item.kind}
                       value={item.kind}
-                      disabled={item.implementationStatus !== "available" && item.kind !== harness?.type}
+                      disabled={item.implementationStatus === "planned" && item.kind !== harness?.type}
                     >
                       {item.name}
                       {item.implementationStatus !== "available" ? ` (${item.implementationStatus})` : ""}

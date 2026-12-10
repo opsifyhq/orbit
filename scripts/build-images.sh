@@ -20,7 +20,7 @@ for component in api worker web launcher worker-tools; do
 done
 
 # Harness-specific worker images (depend on the base worker image).
-for component in worker-opencode worker-pi; do
+for component in worker-opencode worker-pi worker-claude; do
   dockerfile="deploy/docker/${component}.Dockerfile"
   image="${REGISTRY}/orbit-${component}:${TAG}"
   echo "--- ${component} -> ${image}"
