@@ -18731,6 +18731,78 @@ async fn private_harness_managed_provider_is_no_match_for_other_users() {
     assert!(!body.to_string().contains("owner-only"));
 }
 
+/// `GET /team-memberships` is an access boundary: owners and admins see every membership,
+/// anyone else only the members of access teams they belong to.
+#[tokio::test]
+async fn team_memberships_are_limited_to_the_callers_teams() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let fx = d2_fixture(&app).await;
+    let bob = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("bob-{}@test.local", Uuid::now_v7()),
+            "Bob",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    app.store
+        .upsert_team_member(fx.team_a, bob.id, "member")
+        .await
+        .unwrap();
+    let sees_bob_in_team_a = |body: &serde_json::Value| {
+        body.as_array().unwrap().iter().any(|m| {
+            m["userId"] == bob.id.to_string().as_str()
+                && m["teamId"] == fx.team_a.to_string().as_str()
+        })
+    };
+
+    let (status, body) = send(
+        &app.router,
+        auth_get("/api/v1/team-memberships", "test-token"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        sees_bob_in_team_a(&body),
+        "owner sees every membership: {body}"
+    );
+
+    let (status, body) = send(
+        &app.router,
+        auth_get("/api/v1/team-memberships", fx.mallory_token.as_str()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        !sees_bob_in_team_a(&body),
+        "outsider must not see Team A: {body}"
+    );
+    assert!(body
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|m| m["teamId"] != fx.team_a.to_string().as_str()));
+
+    app.store
+        .upsert_team_member(fx.team_a, fx.mallory.id, "viewer")
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        auth_get("/api/v1/team-memberships", fx.mallory_token.as_str()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        sees_bob_in_team_a(&body),
+        "a member sees their team: {body}"
+    );
+}
+
 /// People: an admin adds a person before their first sign-in, deactivates and reactivates
 /// them, and the guard rails hold (self, last owner, role ceiling, duplicates).
 #[tokio::test]
