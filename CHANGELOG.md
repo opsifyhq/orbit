@@ -8,6 +8,17 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-10
+
+### Added
+
+- Reusable environment mappings accept a write-only literal **Value** source in addition
+  to a connection or stored secret. Responses expose `hasValue` instead of the value, and
+  editing without typing a new value keeps the stored one.
+- A terminal standalone agent execution has **Follow up**: ask a new question with the
+  previous output in `payload.previousOutput` and resume the harness session when the
+  agent supports it. Team-step executions keep the team-run action.
+
 ## [0.39.0] - 2026-12-09
 
 ### Added
