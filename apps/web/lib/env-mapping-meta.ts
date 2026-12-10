@@ -5,7 +5,7 @@ import type { EnvMappingEntry, EnvMappingRecord } from "./env-mappings.ts";
  * the status of a stored environment. No runtime imports, so `node --test` can load it.
  */
 
-export type Source = "connection" | "secret";
+export type Source = "connection" | "secret" | "value";
 
 export interface VariableRow {
   envVar: string;
@@ -14,6 +14,9 @@ export interface VariableRow {
   secretKey: string;
   /** Carried through untouched so editing never drops a field the form does not show. */
   secretRef?: string | null;
+  /** A literal value, write-only; hasValue means one is already stored. */
+  value: string;
+  hasValue: boolean;
   /** True once the name was typed by hand, so suggestions stop overwriting it. */
   named: boolean;
 }
@@ -23,6 +26,8 @@ export const emptyRow = (): VariableRow => ({
   source: "connection",
   connectionId: "",
   secretKey: "",
+  value: "",
+  hasValue: false,
   named: false,
 });
 
@@ -37,10 +42,12 @@ export function suggestName(connectorSlug: string): string {
 export function toRows(mapping: Pick<EnvMappingRecord, "mappings">): VariableRow[] {
   return mapping.mappings.map((entry) => ({
     envVar: entry.envVar,
-    source: entry.connectionId ? "connection" : "secret",
+    source: entry.connectionId ? "connection" : entry.secretKey || entry.secretRef ? "secret" : "value",
     connectionId: entry.connectionId ?? "",
     secretKey: entry.secretKey ?? "",
     secretRef: entry.secretRef,
+    value: "",
+    hasValue: Boolean(entry.hasValue),
     named: true,
   }));
 }
@@ -55,12 +62,20 @@ export function toEntries(rows: VariableRow[]): EnvMappingEntry[] {
     .map((row) =>
       row.source === "connection"
         ? { envVar: row.envVar.trim(), connectionId: row.connectionId || null, secretKey: null }
-        : {
-            envVar: row.envVar.trim(),
-            connectionId: null,
-            secretKey: row.secretKey.trim() || null,
-            ...(row.secretRef ? { secretRef: row.secretRef } : {}),
-          },
+        : row.source === "secret"
+          ? {
+              envVar: row.envVar.trim(),
+              connectionId: null,
+              secretKey: row.secretKey.trim() || null,
+              ...(row.secretRef ? { secretRef: row.secretRef } : {}),
+            }
+          : {
+              envVar: row.envVar.trim(),
+              connectionId: null,
+              secretKey: null,
+              ...(row.value.trim() ? { value: row.value } : {}),
+              ...(row.hasValue ? { hasValue: true } : {}),
+            },
     );
 }
 
@@ -88,7 +103,13 @@ export function draftIssues(name: string, rows: VariableRow[]): Array<{ section:
   const duplicate = names.find((value, index) => names.indexOf(value) !== index);
   if (duplicate) issues.push({ section: "variables", message: `${duplicate} appears twice.` });
   for (const row of filled) {
-    if (row.source === "connection" ? !row.connectionId : !row.secretKey.trim() && !row.secretRef) {
+    const missingSource =
+      row.source === "connection"
+        ? !row.connectionId
+        : row.source === "secret"
+          ? !row.secretKey.trim() && !row.secretRef
+          : !row.value.trim() && !row.hasValue;
+    if (missingSource) {
       issues.push({ section: "variables", message: `Choose where ${row.envVar.trim()} comes from.` });
     }
   }

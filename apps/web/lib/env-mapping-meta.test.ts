@@ -67,3 +67,17 @@ test("variables from a missing or credential-less connection make it need attent
   assert.equal(variableSummary(mapping), "GITLAB_TOKEN, SLACK_URL and 2 more");
   assert.equal(variableSummary({ mappings: mapping.mappings.slice(0, 3) }), "GITLAB_TOKEN, SLACK_URL, OLD_TOKEN");
 });
+
+test("literal values are write-only and can be kept while editing", () => {
+  const rows = toRows({ mappings: [{ envVar: "MODE", hasValue: true }] });
+  assert.equal(rows[0].source, "value");
+  assert.equal(rows[0].hasValue, true);
+  assert.deepEqual(toEntries(rows), [{ envVar: "MODE", connectionId: null, secretKey: null, hasValue: true }]);
+  rows[0] = { ...rows[0], value: "production" };
+  assert.deepEqual(toEntries(rows), [
+    { envVar: "MODE", connectionId: null, secretKey: null, value: "production", hasValue: true },
+  ]);
+  assert.deepEqual(draftIssues("x", [{ ...emptyRow(), envVar: "MODE", source: "value" }]).map((issue) => issue.message), [
+    "Choose where MODE comes from.",
+  ]);
+});

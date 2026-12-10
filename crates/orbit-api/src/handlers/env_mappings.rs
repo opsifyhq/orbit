@@ -48,7 +48,7 @@ fn validated(body: &EnvMappingRequest) -> Result<(String, String, serde_json::Va
                     issues.push(ValidationIssue::new(
                         "mappings",
                         format!(
-                            "mapping {index}: unknown field '{key}'; mappings reference a connection or secret and cannot hold a value"
+                            "mapping {index}: unknown field '{key}'; use envVar with connectionId, secretKey/secretRef or value"
                         ),
                     ));
                 }
@@ -64,10 +64,11 @@ fn validated(body: &EnvMappingRequest) -> Result<(String, String, serde_json::Va
         let has_connection = item.get("connectionId").and_then(|v| v.as_str()).is_some();
         let has_secret = item.get("secretKey").and_then(|v| v.as_str()).is_some()
             || item.get("secretRef").and_then(|v| v.as_str()).is_some();
-        if !has_connection && !has_secret {
+        let has_value = item.get("value").is_some_and(|value| value.is_string());
+        if !has_connection && !has_secret && !has_value {
             issues.push(ValidationIssue::new(
                 "mappings",
-                format!("mapping {index} needs connectionId or secretKey"),
+                format!("mapping {index} needs connectionId, secretKey or value"),
             ));
         }
     }
@@ -77,8 +78,59 @@ fn validated(body: &EnvMappingRequest) -> Result<(String, String, serde_json::Va
     Ok((
         name,
         body.description.trim().to_string(),
-        body.mappings.clone(),
+        normalize_mappings(&body.mappings),
     ))
+}
+
+/// Drop response-only markers and clear values before they are stored. The raw value is
+/// written only to `env_mappings.mappings`; responses expose `hasValue` instead.
+fn normalize_mappings(mappings: &serde_json::Value) -> serde_json::Value {
+    let mut array = mappings.as_array().cloned().unwrap_or_default();
+    for item in &mut array {
+        if let Some(map) = item.as_object_mut() {
+            map.remove("hasValue");
+            if map.get("value").is_some_and(serde_json::Value::is_null) {
+                map.remove("value");
+            }
+        }
+    }
+    serde_json::Value::Array(array)
+}
+
+/// A value is never returned, so an editor that sends an entry back without a source but
+/// with `hasValue` keeps the value stored for the same variable name.
+fn preserve_values(existing: &serde_json::Value, incoming: &mut serde_json::Value) {
+    let old: std::collections::BTreeMap<String, serde_json::Value> = existing
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let name = item.get("envVar").and_then(|v| v.as_str())?.to_string();
+            Some((name, item.clone()))
+        })
+        .collect();
+    for item in incoming.as_array_mut().into_iter().flatten() {
+        let Some(map) = item.as_object_mut() else {
+            continue;
+        };
+        let has_source = map.get("connectionId").and_then(|v| v.as_str()).is_some()
+            || map.get("secretKey").and_then(|v| v.as_str()).is_some()
+            || map.get("secretRef").and_then(|v| v.as_str()).is_some()
+            || map.get("value").is_some_and(|v| v.is_string());
+        if has_source || map.get("hasValue").and_then(|v| v.as_bool()) != Some(true) {
+            continue;
+        }
+        let Some(name) = map
+            .get("envVar")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if let Some(value) = old.get(&name).and_then(|old| old.get("value")) {
+            map.insert("value".into(), value.clone());
+        }
+    }
 }
 
 /// Every secret and connection a mapping routes into worker env must belong to the
@@ -222,7 +274,8 @@ pub async fn update(
         patch,
         &[],
     )?;
-    let body: EnvMappingRequest = parse_patch(merged)?;
+    let mut body: EnvMappingRequest = parse_patch(merged)?;
+    preserve_values(&existing.mappings, &mut body.mappings);
     let (name, description, mappings) = validated(&body)?;
     validate_references(&state, &auth, &mappings).await?;
     let mapping = state
