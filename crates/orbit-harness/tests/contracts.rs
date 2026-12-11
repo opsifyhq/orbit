@@ -47,7 +47,7 @@ async fn claude_code_adapter_satisfies_contract_and_rejects_bypass() {
     let adapter = registry.require(HarnessKind::ClaudeCode).unwrap();
     assert_adapter_contract(adapter.clone()).await;
     let descriptor = adapter.descriptor();
-    assert_eq!(descriptor.implementation_status.as_str(), "scaffolded");
+    assert_eq!(descriptor.implementation_status.as_str(), "available");
     assert!(!descriptor.capabilities.supports_platform_providers);
     let report = adapter
         .validate_config(&orbit_contracts::HarnessConfig {
@@ -75,7 +75,7 @@ async fn claude_code_adapter_runs_a_headless_stream() {
     std::fs::create_dir_all(&dir).unwrap();
     let binary = dir.join("claude");
     let script = r#"#!/bin/sh
-if [ "$1" = "--version" ]; then echo "2.1.0"; exit 0; fi
+if [ "$1" = "--version" ]; then echo "2.1.337 (Claude Code)"; exit 0; fi
 printf '%s
 ' '{"type":"system","subtype":"init","session_id":"sess-1"}'
 printf '%s

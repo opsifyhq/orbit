@@ -70,7 +70,7 @@ ORBIT is pre-1.0. Minor releases may change the API and the database schema; rea
 
 | Area | Works today | Not yet |
 |---|---|---|
-| Harnesses | Mock, OpenCode (tested with v2.3.0), Pi (tested with v1.5.2) | Claude Code (scaffolded, not certified against the real CLI yet), generic harness |
+| Harnesses | Mock, OpenCode (tested with v2.3.0), Pi (tested with v1.5.2), Claude Code (tested with 2.1.337) | Generic harness |
 | Starting a run | Manual, cron schedule, issue queue of an agent team | Event and webhook triggers (they can be saved but do not fire) |
 | Connectors | GitHub, GitLab and Kubernetes through the tool broker; X post search and posting | Telegram connector invocation, generic webhook, OAuth sign-in flows for connectors |
 | Interoperability | Agents and agent teams published as [A2A](docs/guide/a2a.md) servers (agent cards, `message/send`, streaming) | Push notifications, an outbound A2A client |

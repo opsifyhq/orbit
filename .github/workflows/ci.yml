@@ -124,6 +124,22 @@ jobs:
           for _ in $(seq 1 20); do nc -z 127.0.0.1 4222 && break; sleep 1; done
           cargo test -p orbit-events --test nats_integration -- --ignored --test-threads=1
 
+      # The Claude Code policy tests run the pinned CLI (versions.json) with the real
+      # policy hook and a scripted model, so they need no credentials. They are
+      # #[ignore]d for local runs without the CLI.
+      - name: cargo test (Claude Code policy, pinned CLI)
+        env:
+          ORBIT_CLAUDE_CLI_E2E: "1"
+        run: |
+          version="$(jq -r .claudeCode versions.json)"
+          npm install --prefix "$RUNNER_TEMP/claude-code" --no-audit --no-fund "@anthropic-ai/claude-code@${version}"
+          export ORBIT_CLAUDE_BINARY="$RUNNER_TEMP/claude-code/node_modules/.bin/claude"
+          "$ORBIT_CLAUDE_BINARY" --version
+          cargo build -p orbit-worker
+          export ORBIT_HOOK_BIN="$PWD/target/debug/orbit-worker"
+          cargo test -p orbit-harness --test claude_code_cli -- --ignored
+          cargo test -p orbit-worker claude_code_obeys_this_broker -- --ignored
+
   # ---------------------------------------------------------------- MSRV
   # Cargo.toml declares `rust-version`; CI otherwise builds only the pinned toolchain from
   # rust-toolchain.toml. Type-check every crate and target on the declared minimum so a

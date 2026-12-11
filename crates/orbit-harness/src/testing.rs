@@ -3,6 +3,8 @@
 //! Every registered adapter should pass [`assert_adapter_contract`]. This prevents a new
 //! harness from silently violating cancellation, descriptor or outcome invariants.
 
+pub mod anthropic;
+
 use std::sync::Arc;
 use std::time::Duration;
 
