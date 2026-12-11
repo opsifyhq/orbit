@@ -489,8 +489,9 @@ currently `scaffolded`.
       its approval and follows the decision; an unreachable broker blocks; hostile
       workspace files (settings, hooks, `.mcp.json`) are not used; an ORBIT tool goes
       through the bridge and the hook; a subagent's call is checked; `plan` refuses a
-      write ORBIT allows; web tools follow the worker profile; and what the adapter
-      assumes about hook failures still holds for the CLI;
+      write ORBIT allows; web tools follow the worker profile; a run without
+      credentials says what to configure; and what the adapter assumes about hook
+      failures still holds for the CLI;
     - `services/worker/src/broker.rs` (`claude_code_obeys_this_broker_at_every_autonomy_level`):
       the same CLI against the worker's real `/policy` at levels 1 to 4, with approvals
       that are granted, rejected and expired, and with a tool ORBIT does not know, with
@@ -505,9 +506,15 @@ currently `scaffolded`.
   - reported input tokens include cached input (`cache_creation_input_tokens` and
     `cache_read_input_tokens`): Claude Code caches almost all of its input, and without
     them a run reports a handful of tokens;
-  - models: the adapter uses the credentials Claude Code finds itself (its login in the
-    worker's home, or `ANTHROPIC_API_KEY` in the worker's environment). Platform
-    providers are not supported (`supports_platform_providers: false`).
+  - credentials: Claude Code uses its own. In a worker that is an
+    [environment mapping](../guide/worker-profiles.md) in the worker profile that sets
+    `ANTHROPIC_API_KEY` (an Anthropic API key) or `CLAUDE_CODE_OAUTH_TOKEN` (from
+    `claude setup-token`) from a stored secret; only variables set that way reach the
+    CLI, not the worker's own environment. A login in the worker's home also works, but
+    the launcher mounts no auth secret for Claude Code. A run without credentials fails
+    with that advice. The real-model run used a login; a key from the environment was
+    exercised with the scripted model only. Platform providers are not supported
+    (`supports_platform_providers: false`).
 - `generic` — `planned`: registered as a descriptor only (`planned.rs`) and fails closed.
 
 ## Process supervision, workspace and environment

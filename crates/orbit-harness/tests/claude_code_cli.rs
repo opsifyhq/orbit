@@ -411,6 +411,37 @@ async fn a_tool_waits_for_the_decision_on_its_approval() {
     }
 }
 
+/// A worker without Claude Code credentials: the run fails and says what to configure,
+/// not Claude Code's "Please run /login".
+#[tokio::test]
+#[ignore = "requires the pinned Claude Code CLI and ORBIT_HOOK_BIN"]
+async fn a_run_without_credentials_says_what_to_configure() {
+    if !enabled() {
+        return;
+    }
+    let root = scratch("no-credentials");
+    let model = ScriptedModel::start(vec![write_step(&root, "made.txt")]);
+    let result = run(&model, None, &root, |request| {
+        request.extra_env.remove("ANTHROPIC_API_KEY");
+    })
+    .await;
+    assert_eq!(result.outcome.status, ExecutionStatus::Failed);
+    let error = result
+        .outcome
+        .error
+        .map(|error| error.message)
+        .unwrap_or_default();
+    assert!(
+        error.contains("ANTHROPIC_API_KEY") && error.contains("CLAUDE_CODE_OAUTH_TOKEN"),
+        "unexpected error: {error}"
+    );
+    assert!(
+        model.requests().is_empty(),
+        "the model was asked without credentials"
+    );
+    assert!(!root.join("made.txt").exists());
+}
+
 /// The hook cannot decide (no broker answers): the tool is blocked, not left to Claude
 /// Code's own permission mode.
 #[tokio::test]

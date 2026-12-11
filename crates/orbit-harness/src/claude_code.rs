@@ -400,6 +400,17 @@ impl ClaudeSettings {
     }
 }
 
+/// Claude Code without credentials answers "Not logged in · Please run /login", which
+/// nobody can do in a worker. Say what to configure instead.
+fn missing_credentials_message(message: &str) -> Option<String> {
+    message.contains("Not logged in").then(|| {
+        "Claude Code has no credentials in this worker. Give the worker profile an \
+         environment mapping that sets ANTHROPIC_API_KEY (an Anthropic API key) or \
+         CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) from a stored secret."
+            .to_string()
+    })
+}
+
 pub struct ClaudeCodeHarnessAdapter;
 
 impl ClaudeCodeHarnessAdapter {
@@ -892,6 +903,7 @@ fn map_event(value: &Value, usage: &mut Usage, text: &mut String) -> Option<Harn
                         (!errors.is_empty()).then_some(errors)
                     })
                     .unwrap_or_else(|| "Claude Code reported an error".to_string());
+                let reported = missing_credentials_message(&reported).unwrap_or(reported);
                 return Some(HarnessEvent::new(
                     orbit_contracts::HarnessEventKind::Error,
                     LogLevel::Error,
@@ -1183,6 +1195,20 @@ mod tests {
         assert_eq!(usage.input_tokens, Some(10));
         assert_eq!(usage.output_tokens, Some(4));
         assert_eq!(text, "Final");
+        let logged_out = json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": true,
+            "result": "Not logged in · Please run /login"
+        });
+        let event = map_event(&logged_out, &mut Usage::default(), &mut String::new()).unwrap();
+        assert_eq!(event.kind, orbit_contracts::HarnessEventKind::Error);
+        assert!(
+            event.message.contains("ANTHROPIC_API_KEY") && !event.message.contains("/login"),
+            "{}",
+            event.message
+        );
+        assert!(missing_credentials_message("rate limit exceeded").is_none());
         let error = json!({ "type": "result", "is_error": true, "result": "blocked" });
         let event = map_event(&error, &mut usage, &mut text).unwrap();
         assert_eq!(event.kind, orbit_contracts::HarnessEventKind::Error);
