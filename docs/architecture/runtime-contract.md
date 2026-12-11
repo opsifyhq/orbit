@@ -438,12 +438,17 @@ currently `scaffolded`.
     What the modes stand for is the agent's autonomy: levels 1 and 2 behave like `plan`
     (reads run, writes and commands are denied, nothing to approve); level 3 like
     `default`, where the prompt is a durable ORBIT approval; level 4 with approval mode
-    `auto` runs writes and commands without asking, which is ORBIT's own "auto": it is
-    evaluated by the broker, not by Claude's server-side classifier, so it works without
-    Anthropic's service and is audited. A tool ORBIT does not know is a write and follows
-    the same rules. The reason `acceptEdits` and `auto` are not passed on: with a hook
-    that gives no answer, 2.1.337 lets an edit run in `acceptEdits`, and `auto` asks the
-    classifier;
+    `auto` is ORBIT's own "auto": it is evaluated by the broker, not by Claude's
+    server-side classifier, so it works without Anthropic's service and is audited. In
+    that mode a tool ORBIT knows by name (`Write`, `Edit`, `NotebookEdit`, `Bash`,
+    `WebFetch`, `WebSearch`, `Monitor`) runs without asking. A tool it does not know (in
+    2.1.337 for example `Workflow`, `CronCreate`, `SendMessage`, or one a newer CLI adds)
+    is a write and still needs an approval, until an allow
+    [tool policy](../guide/tool-policies.md) names it. Below level 4 an allow rule changes
+    nothing. This applies to Claude Code runs only; OpenCode and Pi keep the behaviour
+    they were verified with. The reason `acceptEdits` and `auto` are not passed on to the
+    CLI: with a hook that gives no answer, 2.1.337 lets an edit run in `acceptEdits`, and
+    `auto` asks the classifier;
   - **the hook fails closed.** Claude Code blocks a tool on a `deny` decision or on hook
     exit code 2; any other failing exit, a hook that cannot start and a hook cancelled
     at its timeout are non-blocking errors, after which the call continues under the
@@ -485,8 +490,9 @@ currently `scaffolded`.
       write ORBIT allows; web tools follow the worker profile; and what the adapter
       assumes about hook failures still holds for the CLI;
     - `services/worker/src/broker.rs` (`claude_code_obeys_this_broker_at_every_autonomy_level`):
-      the same CLI against the worker's real `/policy` at levels 1 to 4, with an
-      approval that is granted and one that is rejected;
+      the same CLI against the worker's real `/policy` at levels 1 to 4, with approvals
+      that are granted, rejected and expired, and with a tool ORBIT does not know, with
+      and without an allow rule;
     - `services/worker/tests/claude_hook.rs`: the hook binary against a stand-in broker.
 
     Not recorded yet: a run against a real model

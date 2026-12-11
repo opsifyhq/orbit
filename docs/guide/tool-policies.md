@@ -90,7 +90,7 @@ from the ORBIT MCP server. A workspace tool with the same name is checked as a n
 |---|---|
 | `read` | `read`, `grep`, `glob`, `list`, `ls`, `find`, the dispatchers `task`, `subagent`, `agent` and `codemode`, and the harness-internal `todowrite`, `todoread`, `question`, `skill`, `toolsearch`, `listagents` |
 | `external_side_effect` | `bash`, `shell`, `webfetch`, `websearch`, `monitor` |
-| `write` | `edit`, `write`, `patch`, `multiedit`, `apply_patch` and **any unknown tool** |
+| `write` | `edit`, `write`, `patch`, `multiedit`, `apply_patch`, `notebookedit` and **any unknown tool** |
 
 The platform decision comes from `evaluate_capability` with the agent's autonomy level and
 approval mode, so `allow` rules cannot bypass approval at the lower autonomy levels or with
@@ -105,7 +105,15 @@ the same way: its script calls tools through Pi's tool pipeline, and each of tho
 checked on its own. Claude Code keeps MCP tools, ORBIT's own included, behind its
 `ToolSearch` tool, which only loads tool definitions, so that is a `read` too. Names are
 matched without regard to case; every other Claude Code tool (`Workflow`, `CronCreate`,
-`NotebookEdit` and so on) is unknown and therefore a `write`.
+`SendMessage` and so on) is unknown and therefore a `write`.
+
+**Unknown tools in a Claude Code run.** At level 4 with approval mode `auto` a write
+normally runs without an approval. In a Claude Code run that holds only for the tools in
+the table: a tool ORBIT does not know by name still needs an approval, with the reason
+"ORBIT does not know this tool". An `allow` rule that matches the tool removes that
+approval. So a tool that a newer Claude Code version adds does not run unasked until an
+administrator has listed it. OpenCode and Pi runs are unchanged: there an unknown tool is
+a write and follows the autonomy level and approval mode.
 
 **Approval binding.** Every `/policy` response carries `argumentsHash`
 (SHA-256 of the tool name plus canonical JSON arguments, keys sorted), and the approval
