@@ -155,13 +155,9 @@ async fn main() -> anyhow::Result<()> {
         image_pull_secret: std::env::var("ORBIT_LAUNCHER_IMAGE_PULL_SECRET")
             .ok()
             .filter(|value| !value.trim().is_empty()),
-        image_aliases: std::env::var("ORBIT_LAUNCHER_IMAGE_ALIASES")
-            .unwrap_or_default()
-            .split(',')
-            .filter_map(|pair| pair.trim().split_once('='))
-            .map(|(from, to)| (from.trim().to_string(), to.trim().to_string()))
-            .filter(|(from, to)| !from.is_empty() && !to.is_empty())
-            .collect(),
+        image_aliases: parse_image_aliases(
+            &std::env::var("ORBIT_LAUNCHER_IMAGE_ALIASES").unwrap_or_default(),
+        ),
         auth_secrets: orbit_domain::AuthSecretPolicy::from_env(),
         docker_sandbox: orbit_domain::DockerSandbox::from_env(),
         tools_image: std::env::var("ORBIT_LAUNCHER_TOOLS_IMAGE")
@@ -333,6 +329,17 @@ async fn docker_image_exists(state: &AppState, image: &str) -> bool {
         .await
         .map(|status| status.success())
         .unwrap_or(false)
+}
+
+/// Parse `ORBIT_LAUNCHER_IMAGE_ALIASES` (`from=to,from=to`). An empty `to` strips the
+/// prefix, so `ghcr.io/opsifyhq/orbit/=` maps published names to local builds such as
+/// `orbit-worker:dev`.
+fn parse_image_aliases(raw: &str) -> Vec<(String, String)> {
+    raw.split(',')
+        .filter_map(|pair| pair.trim().split_once('='))
+        .map(|(from, to)| (from.trim().to_string(), to.trim().to_string()))
+        .filter(|(from, _)| !from.is_empty())
+        .collect()
 }
 
 /// Docker treats an IP and a DNS name for the same registry as different repositories.
@@ -1466,6 +1473,23 @@ async fn logs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_aliases_accept_an_empty_target() {
+        assert_eq!(
+            parse_image_aliases(
+                " ghcr.io/opsifyhq/orbit/= , 192.168.1.201:5000/=registry.mdk.local:5000/,=x,junk"
+            ),
+            vec![
+                ("ghcr.io/opsifyhq/orbit/".to_string(), String::new()),
+                (
+                    "192.168.1.201:5000/".to_string(),
+                    "registry.mdk.local:5000/".to_string()
+                ),
+            ]
+        );
+        assert!(parse_image_aliases("").is_empty());
+    }
 
     fn dns_label_safe(name: &str) -> bool {
         name.len() <= 63

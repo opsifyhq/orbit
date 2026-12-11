@@ -36,6 +36,7 @@ import { deleteOutput, testOutput, updateOutput } from "@/lib/outputs";
 import { useAgentTeams, useAllAgents, useOutputs } from "@/lib/queries";
 import { formatDateTime, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
+import { useResourceTitle } from "@/components/shell/use-resource-title";
 
 export default function OutputPage() {
   const params = useParams<{ id: string }>();
@@ -47,6 +48,7 @@ export default function OutputPage() {
   const agents = useAllAgents();
   const teams = useAgentTeams();
   const output = outputs.data?.find((item) => item.id === outputId);
+  useResourceTitle(output?.name, "Outputs");
 
   const test = useMutation({
     mutationFn: () => testOutput(outputId),

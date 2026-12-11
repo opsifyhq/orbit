@@ -14,7 +14,7 @@ use orbit_domain::{
 use orbit_security::{AuthContext, Permission};
 use orbit_store::{AgentTeam, TeamRun};
 
-use crate::dto::{TeamRunListQuery, TeamRunPage};
+use crate::dto::{TeamRunListQuery, TeamRunPage, TeamScopedRunListQuery};
 use crate::error::ApiError;
 use crate::paging::{Page, PageQuery};
 use crate::state::AppState;
@@ -35,8 +35,10 @@ pub struct TeamStepInput {
     pub model: Option<TeamModelOverride>,
 }
 
+/// Unknown fields are refused (#E14): a client that posted the GET shape (fields under
+/// `spec`) used to get a misleading "at least one step is required".
 #[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateTeamRequest {
     pub name: String,
     #[serde(default)]
@@ -116,7 +118,11 @@ pub struct CreateTeamRunRequest {
     /// execution's level is already L3+, and never raises the level.
     #[serde(default)]
     pub auto_approve: bool,
-    /// Override the agent's stored harness for this run.
+    /// Harness for this run (overrides the team's harness). `harnessOverride` is
+    /// accepted as a legacy alias, like on agent executions.
+    #[serde(default)]
+    pub harness: Option<String>,
+    /// Legacy alias of `harness`; `harness` wins when both are sent.
     #[serde(default)]
     pub harness_override: Option<String>,
     /// Client-generated key for this run. The `Idempotency-Key` header takes precedence.
@@ -278,10 +284,24 @@ async fn validate_native_primary(
     state: &AppState,
     org_id: Uuid,
     mode: &str,
+    team_harness: Option<&str>,
     steps: &[TeamStepInput],
     issues: &mut Vec<ValidationIssue>,
 ) {
     if mode != "native" {
+        return;
+    }
+    // Agents no longer carry a harness (ADR 0012), so the team's own harness decides first.
+    if let Some(harness) = team_harness
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if harness != HarnessKind::OpenCode.as_str() {
+            issues.push(ValidationIssue::new(
+                "harness",
+                "native Agent Teams currently run on OpenCode; choose OpenCode or use pipeline mode",
+            ));
+        }
         return;
     }
     let Some(primary) = steps.first() else {
@@ -561,18 +581,11 @@ async fn validate_team_request(
     for (index, trigger) in body.triggers.iter().enumerate() {
         match trigger {
             TriggerSpec::Schedule { cron, timezone, .. } => {
-                if cron.parse::<croner::Cron>().is_err() {
-                    issues.push(ValidationIssue::new(
-                        format!("triggers[{index}].cron"),
-                        "invalid cron expression (standard 5-field cron)",
-                    ));
-                }
-                if let Err(error) = orbit_domain::parse_timezone(timezone.as_deref()) {
-                    issues.push(ValidationIssue::new(
-                        format!("triggers[{index}].timezone"),
-                        error.to_string(),
-                    ));
-                }
+                issues.extend(orbit_domain::schedule_issues(
+                    cron,
+                    timezone.as_deref(),
+                    &format!("triggers[{index}]."),
+                ));
             }
             TriggerSpec::Manual => {}
             _ => issues.push(ValidationIssue::new(
@@ -686,7 +699,15 @@ async fn validate_team_request(
             ));
         }
     }
-    validate_native_primary(state, auth.org_id, &body.mode, &body.steps, &mut issues).await;
+    validate_native_primary(
+        state,
+        auth.org_id,
+        &body.mode,
+        body.harness.as_deref(),
+        &body.steps,
+        &mut issues,
+    )
+    .await;
     let (elevations, autonomy) = validate_team_autonomy(
         state,
         auth,
@@ -887,13 +908,42 @@ fn merge_team_patch(
     };
     merged.insert("name".into(), serde_json::json!(stored.name));
     merged.insert("description".into(), serde_json::json!(stored.description));
+    let patched: std::collections::HashSet<String> = patch.keys().cloned().collect();
     for (key, value) in patch {
         merged.insert(key, value);
     }
-    let body = serde_json::from_value(serde_json::Value::Object(merged)).map_err(|error| {
-        ApiError::validation(vec![ValidationIssue::new("body", error.to_string())])
-    })?;
-    Ok((body, expected_updated_at))
+    // The request refuses unknown fields. One the client sent is an error; one that only
+    // the stored definition carries (written by an older release) is dropped.
+    loop {
+        match serde_path_to_error::deserialize::<_, CreateTeamRequest>(serde_json::Value::Object(
+            merged.clone(),
+        )) {
+            Ok(body) => return Ok((body, expected_updated_at)),
+            Err(error) => {
+                let message = error.inner().to_string();
+                if let Some(field) = unknown_field(&message) {
+                    if !patched.contains(field) && merged.remove(field).is_some() {
+                        continue;
+                    }
+                }
+                let path = error.path().to_string();
+                let path = if path == "." {
+                    "body".to_string()
+                } else {
+                    path
+                };
+                return Err(ApiError::validation(vec![ValidationIssue::new(
+                    path, message,
+                )]));
+            }
+        }
+    }
+}
+
+/// The field named by serde's "unknown field `x`, expected …" message.
+fn unknown_field(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix("unknown field `")?;
+    rest.split('`').next()
 }
 
 /// Top-level team fields whose stored value changed, for the audit entry.
@@ -1099,8 +1149,8 @@ pub async fn rerun_run(
         Ok::<_, ApiError>(first)
     }
     .await;
-    let first = match started {
-        Ok(first) => first,
+    match started {
+        Ok(_) => {}
         Err(error) => {
             if let Ok(cancelled) = state
                 .store
@@ -1125,13 +1175,9 @@ pub async fn rerun_run(
         serde_json::json!({ "rerunOf": original.id, "teamId": original.team_id }),
     )
     .await;
-    Ok((
-        StatusCode::CREATED,
-        Json(TeamRunDetail {
-            run,
-            steps: first.steps,
-        }),
-    ))
+    // Listed again so the steps carry `agentName`, like `GET /team-runs/{id}`.
+    let steps = state.store.list_team_steps(run.id).await?;
+    Ok((StatusCode::CREATED, Json(TeamRunDetail { run, steps })))
 }
 
 #[utoipa::path(
@@ -1242,8 +1288,10 @@ pub async fn create_run(
     if !definition.repositories.is_empty() && payload.get("repositories").is_none() {
         payload["repositories"] = serde_json::json!(definition.repositories);
     }
-    if let Some(harness_override) = &body.harness_override {
-        payload["harnessOverride"] = serde_json::json!(harness_override);
+    // Stored under the run payload's historical `harnessOverride` key, where step
+    // creation reads it.
+    if let Some(harness) = body.harness.as_ref().or(body.harness_override.as_ref()) {
+        payload["harnessOverride"] = serde_json::json!(harness);
     }
     let input = serde_json::json!({
         "task": task,
@@ -1298,8 +1346,8 @@ pub async fn create_run(
         Ok::<_, ApiError>(first)
     }
     .await;
-    let first = match started {
-        Ok(first) => first,
+    match started {
+        Ok(_) => {}
         Err(error) => {
             // The run exists and a workflow may have started some of its parallel first
             // steps: end it before reporting the error, so a client that retries does not
@@ -1318,13 +1366,9 @@ pub async fn create_run(
             return Err(error);
         }
     };
-    Ok((
-        StatusCode::CREATED,
-        Json(TeamRunDetail {
-            run,
-            steps: first.steps,
-        }),
-    ))
+    // Listed again so the steps carry `agentName`, like `GET /team-runs/{id}`.
+    let steps = state.store.list_team_steps(run.id).await?;
+    Ok((StatusCode::CREATED, Json(TeamRunDetail { run, steps })))
 }
 
 /// The response for a start request whose idempotency key already names a run.
@@ -1373,6 +1417,34 @@ pub async fn list_runs(
         next_cursor,
         total,
     }))
+}
+
+/// The runs of one team, newest first. Same page as `GET /api/v1/team-runs?teamId=`.
+#[utoipa::path(
+    get, path = "/api/v1/agent-teams/{team_id}/runs", tag = "agent-teams",
+    params(("team_id" = Uuid, Path), TeamScopedRunListQuery),
+    responses((status = 200, body = TeamRunPage))
+)]
+pub async fn list_team_runs(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(team_id): Path<Uuid>,
+    Query(query): Query<TeamScopedRunListQuery>,
+) -> Result<Json<TeamRunPage>, ApiError> {
+    auth.require(Permission::HarnessesRead)?;
+    require_team_view(&state, &auth, team_id).await?;
+    list_runs(
+        State(state),
+        Extension(auth),
+        Query(TeamRunListQuery {
+            archived: query.archived,
+            team_id: Some(team_id),
+            limit: query.limit,
+            cursor: query.cursor,
+            q: query.q,
+        }),
+    )
+    .await
 }
 
 #[utoipa::path(get, path = "/api/v1/team-runs/{run_id}", tag = "agent-teams", responses((status = 200, body = TeamRunDetail)))]

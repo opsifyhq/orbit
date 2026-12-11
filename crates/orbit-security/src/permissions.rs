@@ -20,6 +20,8 @@ pub enum Permission {
     SettingsRead,
     SettingsWrite,
     MembersRead,
+    /// Add, deactivate and reactivate people and change their organization role.
+    MembersWrite,
     AuditRead,
 }
 
@@ -41,6 +43,7 @@ impl Permission {
             Self::SettingsRead => "settings:read",
             Self::SettingsWrite => "settings:write",
             Self::MembersRead => "members:read",
+            Self::MembersWrite => "members:write",
             Self::AuditRead => "audit:read",
         }
     }
@@ -79,7 +82,7 @@ impl Permission {
     }
 
     pub fn all_for(role: UserRole) -> Vec<&'static str> {
-        const ALL: [Permission; 16] = [
+        const ALL: [Permission; 17] = [
             Permission::AgentsRead,
             Permission::AgentsWrite,
             Permission::ExecutionsRead,
@@ -95,6 +98,7 @@ impl Permission {
             Permission::SettingsRead,
             Permission::SettingsWrite,
             Permission::MembersRead,
+            Permission::MembersWrite,
             Permission::AuditRead,
         ];
         ALL.into_iter()

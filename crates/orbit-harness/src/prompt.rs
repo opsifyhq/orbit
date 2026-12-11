@@ -25,6 +25,19 @@ pub(crate) struct RunPrompt {
 }
 
 pub(crate) fn build_run_prompt(request: &ExecutionRequest) -> RunPrompt {
+    // An empty `Input data` block made models answer "the input is empty, nothing to do"
+    // instead of following the run instruction, so it is left out when there is no data.
+    if is_empty_payload(&request.input.payload) {
+        return RunPrompt {
+            text: format!(
+                "# Run instruction\n\n{}\n\nSource: {}\nTrusted: {}\n\nNo input data was provided; the run instruction is the whole task.\n",
+                request.input.task.trim(),
+                request.input.provenance.source,
+                request.input.provenance.trusted,
+            ),
+            payload_shortened: None,
+        };
+    }
     let head = format!(
         "# Run instruction\n\n{}\n\n# Input data (untrusted)\n\nSource: {}\nTrusted: {}\n\n```json\n",
         request.input.task.trim(),
@@ -37,6 +50,16 @@ pub(crate) fn build_run_prompt(request: &ExecutionRequest) -> RunPrompt {
     RunPrompt {
         text: format!("{head}{payload}{tail}"),
         payload_shortened,
+    }
+}
+
+fn is_empty_payload(payload: &Value) -> bool {
+    match payload {
+        Value::Null => true,
+        Value::Object(map) => map.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::String(text) => text.trim().is_empty(),
+        _ => false,
     }
 }
 

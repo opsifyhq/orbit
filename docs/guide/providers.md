@@ -64,7 +64,8 @@ API answers `409` with the users in `details`, path `usedBy`).
 - **Type**: OpenAI-compatible, Anthropic or Harness-managed (fixed after creation).
 - **Connection**: for a new OpenAI-compatible provider a known service to fill in from, then
   name, base URL (or the harness and its provider name), the write-only credential, **Test
-  connection**, and **Enabled**. A harness that is still planned cannot be chosen.
+  connection**, and **Enabled**. Only available harnesses can be chosen; scaffolded and planned ones
+  cannot.
 - **Models**: the catalog (one per line) and the default model. OpenAI-compatible and
   Anthropic providers need a default model.
 - **Limits**: context window (at least 128), max output tokens and, for OpenAI-compatible,
@@ -122,6 +123,15 @@ metadata endpoint:
   (so DNS rebinding does not bypass it). Redirects are followed only within the same host.
 - Failures are reported as a category (`blocked`, `dns`, `connect`, `tls`, `status N`),
   not the raw error. A blocked target shows `endpoint refused (blocked)`.
+
+## Harness-managed providers in an agent
+
+An agent names a harness-managed provider in `spec.model.provider` either by its ORBIT
+name or by the harness's own provider id (`config.provider`); ORBIT looks for the name first. Either way the harness receives its own
+provider id, the provider's default model when the agent sets no model, and the
+provider's stored credential if it has one. A disabled harness-managed provider is refused
+when the worker fetches the run's context (409 "provider '…' is disabled"), so the run fails
+instead of starting with the harness's defaults.
 
 ## Using OpenCode as a platform provider
 

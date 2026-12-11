@@ -30,6 +30,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cleanDescription } from "@/lib/presentation";
 import { useSkillVersions } from "@/lib/changes";
 import { queryKeys, useSkill } from "@/lib/queries";
+import { ACCESS_LABEL } from "@/lib/agent-list";
 import { parseSkill } from "@/lib/skill-md";
 import { deleteSkill } from "@/lib/skills";
 import { useSkillUsage, type SkillUser } from "@/lib/skill-usage";
@@ -310,9 +311,18 @@ export default function SkillPage() {
               <DescriptionList
                 items={[
                   { label: "Slug", value: data.slug, mono: true },
-                  { label: "Folder", value: `.pi/skills/${data.slug}`, mono: true },
+                  {
+                    label: "Folders",
+                    value: (
+                      <span className="block space-y-0.5">
+                        <span className="block">.opencode/skills/{data.slug}</span>
+                        <span className="block">.pi/skills/{data.slug}</span>
+                      </span>
+                    ),
+                    mono: true,
+                  },
                   { label: "Version", value: data.version },
-                  { label: "Visibility", value: titleCase(data.visibility) },
+                  { label: "Visibility", value: ACCESS_LABEL[data.visibility] ?? titleCase(data.visibility) },
                   { label: "Created", value: formatDateTime(data.createdAt) },
                   { label: "Updated", value: formatDateTime(data.updatedAt) },
                 ]}

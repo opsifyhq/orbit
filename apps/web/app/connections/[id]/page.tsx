@@ -34,6 +34,7 @@ import { queryKeys, unwrap, useConnectors } from "@/lib/queries";
 import { formatDateTime, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 import { deleteFailureMessage } from "@/lib/delete-impact";
+import { useResourceTitle } from "@/components/shell/use-resource-title";
 
 function configValue(value: unknown): string {
   if (value === null || value === undefined || value === "") return "—";
@@ -48,6 +49,7 @@ export default function ConnectionPage() {
   const confirm = useConfirm();
   const connection = useConnection(connectionId);
   const connectors = useConnectors();
+  useResourceTitle(connection.data?.name, "Connections");
 
   const test = useMutation({
     mutationFn: () =>
@@ -91,7 +93,7 @@ export default function ConnectionPage() {
         description={connection.error ? errorMessage(connection.error) : "It may have been removed, or you cannot see it."}
         action={
           <Button asChild>
-            <Link href="/connections">Back to connectors</Link>
+            <Link href="/connections">Back to connections</Link>
           </Button>
         }
       />
@@ -108,7 +110,7 @@ export default function ConnectionPage() {
   async function confirmRemove() {
     const ok = await confirm({
       title: `Remove connection ${data.name}?`,
-      description: "Its stored credential is deleted. This cannot be undone. A connection that agents, agent teams, environment mappings or worker profiles still use is not removed; you are told which ones.",
+      description: "Its stored credential is deleted. This cannot be undone. A connection that agents, agent teams, environments or worker profiles still use is not removed; you are told which ones.",
       confirmLabel: "Remove connection",
       destructive: true,
     });
@@ -118,7 +120,7 @@ export default function ConnectionPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        back={{ href: "/connections", label: "Connectors" }}
+        back={{ href: "/connections", label: "Connections" }}
         title={data.name}
         description={connector?.description ? `${data.connectorName}: ${connector.description}` : data.connectorName}
         meta={
@@ -323,7 +325,7 @@ function UsedByCard({ connectionId }: { connectionId: string }) {
             </p>
           </>
         ) : (
-          <p className="text-muted-foreground">Not used by any agent, agent team, environment mapping or worker profile.</p>
+          <p className="text-muted-foreground">Not used by any agent, agent team, environment or worker profile.</p>
         )}
       </CardContent>
     </Card>

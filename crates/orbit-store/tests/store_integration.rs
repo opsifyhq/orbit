@@ -1502,6 +1502,27 @@ async fn custom_roles_round_trip() {
         .unwrap();
     assert_eq!(updated.permissions.len(), 2);
 
+    // A rename carries the people who hold the role along with it.
+    store
+        .update_custom_role(org, role.id, "Release lead", &["agents:read".to_string()])
+        .await
+        .unwrap();
+    assert_eq!(
+        store.get_user(org, user).await.unwrap().role,
+        "Release lead"
+    );
+    let other = store
+        .create_custom_role(org, "Auditor", &["audit:read".to_string()])
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .update_custom_role(org, other.id, "Release lead", &["audit:read".to_string()])
+            .await,
+        Err(orbit_store::StoreError::Conflict(_))
+    ));
+    store.delete_custom_role(org, other.id).await.unwrap();
+
     store.delete_custom_role(org, role.id).await.unwrap();
     assert!(store.list_custom_roles(org).await.unwrap().is_empty());
 }

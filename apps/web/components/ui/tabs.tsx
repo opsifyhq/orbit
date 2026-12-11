@@ -3,6 +3,7 @@
 import * as React from "react";
 import * as TabsPrimitive from "@radix-ui/react-tabs";
 import { cn } from "@/lib/utils";
+import { mergeRefs, useScrollAffordance } from "./use-scroll-affordance";
 
 const Tabs = TabsPrimitive.Root;
 
@@ -10,18 +11,23 @@ const Tabs = TabsPrimitive.Root;
 const TabsList = React.forwardRef<
   React.ElementRef<typeof TabsPrimitive.List>,
   React.ComponentPropsWithoutRef<typeof TabsPrimitive.List>
->(({ className, ...props }, ref) => (
-  <TabsPrimitive.List
-    ref={ref}
-    className={cn(
-      "no-scrollbar flex w-full items-center gap-5 overflow-x-auto border-b text-muted-foreground",
-      // On narrow screens the strip scrolls; fade the edge so a clipped tab reads as "more".
-      "max-sm:[mask-image:linear-gradient(to_right,#000_calc(100%-28px),transparent)] max-sm:pr-7",
-      className,
-    )}
-    {...props}
-  />
-));
+>(({ className, style, ...props }, ref) => {
+  // When the strip overflows it scrolls: the edge hiding tabs fades and the active tab
+  // stays in view.
+  const strip = useScrollAffordance<HTMLDivElement>();
+  const setRef = React.useMemo(() => mergeRefs(ref, strip.ref), [ref, strip.ref]);
+  return (
+    <TabsPrimitive.List
+      ref={setRef}
+      style={{ ...strip.style, ...style }}
+      className={cn(
+        "no-scrollbar relative flex w-full items-center gap-5 overflow-x-auto border-b text-muted-foreground",
+        className,
+      )}
+      {...props}
+    />
+  );
+});
 TabsList.displayName = TabsPrimitive.List.displayName;
 
 const TabsTrigger = React.forwardRef<

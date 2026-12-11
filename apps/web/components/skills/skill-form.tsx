@@ -38,25 +38,28 @@ import {
   slugify,
 } from "@/lib/skill-md";
 import type { Skill } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, plural } from "@/lib/utils";
 
-type SectionId = "identity" | "instructions" | "files" | "tools" | "sharing";
+type SectionId = "identity" | "instructions" | "files" | "tools" | "access-control";
 
 const SECTION_TITLES: Record<SectionId, string> = {
   identity: "Identity",
   instructions: "Instructions",
   files: "Bundled files",
   tools: "Required tools",
-  sharing: "Access control",
+  "access-control": "Access control",
 };
-const SECTION_ORDER: SectionId[] = ["identity", "instructions", "files", "tools", "sharing"];
-const isSectionId = (value: string): value is SectionId => (SECTION_ORDER as string[]).includes(value);
+const SECTION_ORDER: SectionId[] = ["identity", "instructions", "files", "tools", "access-control"];
+/** Hashes from before the sections were named after their titles still open them. */
+const SECTION_ALIASES: Record<string, SectionId> = { sharing: "access-control" };
+const sectionFromHash = (value: string): SectionId | null =>
+  (SECTION_ORDER as string[]).includes(value) ? (value as SectionId) : (SECTION_ALIASES[value] ?? null);
 
-const DEFAULT_BODY = `# Instructions
+/** Shown as a placeholder only: an untouched form has no instructions yet. */
+const BODY_PLACEHOLDER = `# Instructions
 
 Describe, step by step, how the agent should do this task. Mention any bundled files by
-their path, for example scripts/run.sh.
-`;
+their path, for example scripts/run.sh.`;
 
 export interface SkillInput {
   name: string;
@@ -85,7 +88,7 @@ interface Draft {
 }
 
 function draftFrom(skill?: Skill): Draft {
-  if (!skill) return { name: "", slug: "", description: "", body: DEFAULT_BODY, extra: "", files: [], requiredTools: [] };
+  if (!skill) return { name: "", slug: "", description: "", body: "", extra: "", files: [], requiredTools: [] };
   const doc = parseSkill(skill.content);
   const files = skill.files && typeof skill.files === "object" && !Array.isArray(skill.files)
     ? Object.entries(skill.files as Record<string, unknown>).map(([path, content]) => ({
@@ -165,6 +168,7 @@ export function SkillForm({
   onSubmit,
   cancelHref,
   serverIssues = [],
+  onPropose,
 }: {
   skill?: Skill;
   submitLabel: string;
@@ -173,6 +177,8 @@ export function SkillForm({
   cancelHref: string;
   /** Validation details from the last failed save (`path` + `message`). */
   serverIssues?: Array<{ path: string; message: string }>;
+  /** Offers "Propose for review" next to Save: the change waits for a reviewer instead. */
+  onPropose?: ResourceSubmit<SkillInput>;
 }) {
   const editing = Boolean(skill);
   const [draft, setDraft] = useState<Draft>(() => draftFrom(skill));
@@ -231,8 +237,12 @@ export function SkillForm({
 
   // ------------------------------------------------------------------ validation
   const issues: Issue[] = [];
-  if (!draft.name.trim()) issues.push({ section: "identity", message: "Enter a name." });
-  if (draft.name.trim().length > 120) issues.push({ section: "identity", message: "Keep the name to 120 characters." });
+  const nameProblem = !draft.name.trim()
+    ? "Enter a name."
+    : draft.name.trim().length > 120
+      ? "Keep the name to 120 characters."
+      : null;
+  if (nameProblem) issues.push({ section: "identity", message: nameProblem });
   if (!editing) {
     const problem = slugError(draft.slug);
     if (problem) issues.push({ section: "identity", message: problem });
@@ -254,7 +264,7 @@ export function SkillForm({
       : path === "content"
         ? "instructions"
         : path.startsWith("sharing")
-          ? "sharing"
+          ? "access-control"
           : path.startsWith("requiredTools")
             ? "tools"
             : "identity";
@@ -264,6 +274,7 @@ export function SkillForm({
   useEffect(() => {
     if (serverIssues.length) setShowIssues(true);
   }, [serverIssues]);
+  const nameError = showIssues && nameProblem ? nameProblem : undefined;
   const issueCount = (id: SectionId) => (showIssues ? issues.filter((issue) => issue.section === id).length : 0);
 
   // ------------------------------------------------------------------ sections
@@ -271,8 +282,8 @@ export function SkillForm({
   const [focusRequest, setFocusRequest] = useState(0);
   useEffect(() => {
     const sync = () => {
-      const fromHash = window.location.hash.replace(/^#/, "");
-      if (isSectionId(fromHash)) setActive(fromHash);
+      const fromHash = sectionFromHash(window.location.hash.replace(/^#/, ""));
+      if (fromHash) setActive(fromHash);
     };
     sync();
     window.addEventListener("hashchange", sync);
@@ -290,7 +301,7 @@ export function SkillForm({
     window.history.replaceState(null, "", `#${id}`);
   }
 
-  async function submit() {
+  async function submit(target: ResourceSubmit<SkillInput> = onSubmit) {
     const local = issues.filter((issue) => !serverIssues.some((server) => server.message === issue.message));
     if (local.length) {
       setShowIssues(true);
@@ -300,7 +311,7 @@ export function SkillForm({
     }
     const extra = draft.extra.split(/\r?\n/).filter((line, i, all) => line.trim() !== "" || (i > 0 && i < all.length - 1));
     const commitAccess = async (id?: string) => (await accessRef.current?.save(id)) ?? true;
-    await onSubmit(
+    await target(
       {
         name: draft.name.trim(),
         slug: draft.slug.trim(),
@@ -314,7 +325,6 @@ export function SkillForm({
   }
 
   // ------------------------------------------------------------------ summaries
-  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
   const summary: Record<SectionId, { value: string; missing?: boolean }> = {
     identity: {
       value: draft.name.trim() ? (draft.description.trim() ? draft.name.trim() : `${draft.name.trim()} · no description`) : "Name not set",
@@ -326,7 +336,7 @@ export function SkillForm({
     },
     files: { value: draft.files.length ? plural(draft.files.length, "file") : "None" },
     tools: { value: draft.requiredTools.length ? draft.requiredTools.join(", ") : "None" },
-    sharing: { value: editing ? "Who can see and use it" : "After the first save" },
+    "access-control": { value: editing ? "Who can see and use it" : "Saved with the skill" },
   };
 
   const navSections: NavSection<SectionId>[] = SECTION_ORDER.map((id) => ({
@@ -360,6 +370,19 @@ export function SkillForm({
   const renamed = stored && stored.name && stored.name !== draft.slug;
   const describedDifferently = stored && stored.description && stored.description !== draft.description.replace(/\s+/g, " ").trim();
 
+  const proposeButton = (className?: string) =>
+    onPropose ? (
+      <Button
+        type="button"
+        variant="outline"
+        onClick={() => void submit(onPropose)}
+        disabled={submitting}
+        className={className}
+      >
+        Propose<span className="hidden sm:inline">&nbsp;for review</span>
+      </Button>
+    ) : null;
+
   return (
     <div className="pb-24 lg:pb-0">
       {/* Phones and tablets: the sections as a scrollable row of steps. */}
@@ -377,6 +400,7 @@ export function SkillForm({
             <Button onClick={() => void submit()} loading={submitting} size="lg" className="w-full">
               {submitLabel}
             </Button>
+            {proposeButton("w-full")}
             <Button asChild variant="ghost" className="w-full">
               <Link href={cancelHref}>Cancel</Link>
             </Button>
@@ -387,7 +411,7 @@ export function SkillForm({
           <FormSection id="identity" active={active} go={go} description="How people and agents recognise the skill.">
             {sectionIssues("identity")}
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Name" htmlFor="skill-name" hint="Shown in lists and pickers.">
+              <Field label="Name" htmlFor="skill-name" hint="Shown in lists and pickers." error={nameError}>
                 <Input
                   id="skill-name"
                   value={draft.name}
@@ -424,9 +448,14 @@ export function SkillForm({
               </Field>
             </div>
             <Field
-              label="Description"
+              label={
+                <>
+                  Description
+                  <span className="ml-1.5 font-normal text-muted-foreground">Recommended</span>
+                </>
+              }
               htmlFor="skill-description"
-              hint="Agents read this to decide when to load the skill. Say what it does and when to use it."
+              hint="Not required, but agents read it to decide when to load the skill. Say what it does and when to use it."
             >
               <Textarea
                 id="skill-description"
@@ -480,6 +509,7 @@ export function SkillForm({
                 className="min-h-[320px] font-mono text-base md:text-xs leading-relaxed"
                 spellCheck={false}
                 value={draft.body}
+                placeholder={BODY_PLACEHOLDER}
                 onChange={(event) => set("body", event.target.value)}
               />
             ) : (
@@ -620,16 +650,18 @@ export function SkillForm({
           </FormSection>
 
           {/* Kept mounted while hidden so its pending edits are still saved with the skill. */}
-          <div className={cn(active !== "sharing" && "hidden")}>
-            <Card id="section-sharing" className="scroll-mt-20" aria-labelledby="section-sharing-title">
+          <div className={cn(active !== "access-control" && "hidden")}>
+            <Card id="section-access-control" className="scroll-mt-20" aria-labelledby="section-access-control-title">
               <CardHeader>
-                <h2 id="section-sharing-title" className="text-[15px] font-semibold leading-6">
-                  {SECTION_TITLES.sharing}
+                <h2 id="section-access-control-title" className="text-[15px] font-semibold leading-6">
+                  {SECTION_TITLES["access-control"]}
                 </h2>
-                <p className="text-[13px] text-muted-foreground">Who can see this skill and attach it to agents.</p>
+                <p className="text-[13px] text-muted-foreground">
+                  Who can see this skill and attach it to agents. Saved together with the skill.
+                </p>
               </CardHeader>
               <CardContent className="space-y-5">
-                {sectionIssues("sharing")}
+                {sectionIssues("access-control")}
                 <ResourceAccessFields
                   ref={accessRef}
                   resource="skills"
@@ -653,9 +685,12 @@ export function SkillForm({
           <Button asChild variant="ghost">
             <Link href={cancelHref}>Cancel</Link>
           </Button>
-          <Button onClick={() => void submit()} loading={submitting} size="lg">
-            {submitLabel}
-          </Button>
+          <div className="flex items-center gap-2">
+            {proposeButton()}
+            <Button onClick={() => void submit()} loading={submitting} size="lg">
+              {submitLabel}
+            </Button>
+          </div>
         </div>
       </div>
     </div>

@@ -5,6 +5,7 @@ import { api } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { unwrap } from "@/lib/queries";
 import type { components } from "@orbit/api-client";
+import { plural } from "./plural.ts";
 
 type Usage = components["schemas"]["ConnectionUsage"];
 type User = components["schemas"]["ConnectionUser"];
@@ -63,7 +64,6 @@ export function useConnectionUsage() {
   };
 }
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 const KIND_WORD: Record<string, string> = {
   agent: "agent",

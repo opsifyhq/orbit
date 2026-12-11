@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Megaphone, Plus } from "lucide-react";
 
@@ -68,6 +68,13 @@ function lastDeliveryText(output: OutputView): string {
 
 export default function OutputsPage() {
   const outputs = useOutputs();
+  // Start work links here with returnTo=work after saving its draft: keep the way back.
+  // Read after mount, as the agent create page does, so no Suspense boundary is needed.
+  const [returnToWork, setReturnToWork] = useState(false);
+  useEffect(() => {
+    setReturnToWork(new URLSearchParams(window.location.search).get("returnTo") === "work");
+  }, []);
+  const newHref = returnToWork ? "/outputs/new?returnTo=work" : "/outputs/new";
   const agents = useAllAgents();
   const teams = useAgentTeams();
   const [search, setSearch] = useState("");
@@ -123,11 +130,12 @@ export default function OutputsPage() {
   return (
     <div className="space-y-6">
       <PageHeader
+        back={returnToWork ? { href: "/work", label: "Start work" } : undefined}
         title="Outputs"
-        description="Post to Slack, Mattermost, Telegram or a webhook when a run finishes, so people hear about results without watching ORBIT."
+        description="Send results to Slack, Mattermost, Telegram, email, an S3 bucket or a webhook when a run finishes, so people hear about them without watching ORBIT."
         actions={
           <Button asChild>
-            <Link href="/outputs/new">
+            <Link href={newHref}>
               <Plus /> New output
             </Link>
           </Button>
@@ -231,7 +239,7 @@ export default function OutputsPage() {
             search
               ? "Try a shorter term, or clear the filter to see every output."
               : all.length === 0
-                ? "Add an output to hear in Slack, Mattermost, Telegram or a webhook when an agent or team run succeeds, fails or is cancelled."
+                ? "Add an output to send results to Slack, Mattermost, Telegram, email, an S3 bucket or a webhook when an agent or team run succeeds, fails or is cancelled."
                 : "Outputs with another status are one tap away in the filter."
           }
           action={
@@ -241,7 +249,7 @@ export default function OutputsPage() {
               </Button>
             ) : all.length === 0 ? (
               <Button asChild variant="outline">
-                <Link href="/outputs/new">
+                <Link href={newHref}>
                   <Plus /> New output
                 </Link>
               </Button>

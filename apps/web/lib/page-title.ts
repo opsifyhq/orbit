@@ -20,3 +20,13 @@ export function pageTitle(pathname: string, sectionLabel: string): string {
   if (noun && parts.length === 3 && parts[2] === "edit") return `Edit ${noun}`;
   return sectionLabel;
 }
+
+/**
+ * The full document title for a page about one object ("Nightly triage · Agents · ORBIT"),
+ * so two detail tabs can be told apart. Falls back to the section title while the name is
+ * not known yet.
+ */
+export function resourcePageTitle(name: string | null | undefined, sectionLabel: string): string {
+  const clean = name?.trim();
+  return clean ? `${clean} · ${sectionLabel} · ORBIT` : `${sectionLabel} · ORBIT`;
+}

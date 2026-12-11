@@ -4173,6 +4173,9 @@ async fn operator_cannot_bind_unviewable_provider() {
 
         // Update of an agent the operator owns.
         let own = create_demo_agent(&f.app.store, f.app.org_id, f.operator.id).await;
+        // `create_demo_agent` records the creator only; the Default team owns the agent,
+        // and since 0082 the operator is a member who can see but not manage it.
+        make_private(&f.app.store, f.app.org_id, "agents", own, f.operator.id).await;
         let (status, body) = send(
             &f.app.router,
             auth_patch(
@@ -4183,6 +4186,7 @@ async fn operator_cannot_bind_unviewable_provider() {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{management}: {body}");
+        assert_eq!(body["error"]["details"][0]["path"], "spec.model.provider");
 
         // Execute preflight: an agent that already names the provider (stored before the
         // fix, or written directly) cannot be run by the operator.
@@ -13287,6 +13291,7 @@ async fn d2_fixture(app: &TestApp) -> D2Fixture {
                 "settings:read".into(),
                 "settings:write".into(),
                 "members:read".into(),
+                "members:write".into(),
             ],
         )
         .await
@@ -15680,16 +15685,18 @@ async fn zero_limits_reject_creates_with_402() {
 }
 
 #[tokio::test]
-async fn execution_limit_guard_is_inactive_without_a_limit() {
+async fn execution_limit_lock_is_inactive_without_a_limit() {
     let Some(mut app) = test_app(true).await else {
         return;
     };
-    // Without a configured limit the guard is a no-op: no advisory lock and no count.
-    let guard = app.state.execution_limit_guard().await.unwrap();
-    assert!(matches!(
-        &guard,
-        orbit_api::state::ExecutionLimit::Unrestricted
-    ));
+    // `create_execution_with_limit` takes this lock. Without a configured limit it is a
+    // no-op: no advisory lock and no count.
+    let guard = app
+        .state
+        .license_limit_lock("executions_per_day")
+        .await
+        .unwrap();
+    assert!(guard.is_none());
     drop(guard);
 
     // Leave room for the executions other tests have already created in this database.
@@ -15701,11 +15708,44 @@ async fn execution_limit_guard_is_inactive_without_a_limit() {
     // Leave slack for executions created concurrently by other tests in the shared DB.
     app.state.license =
         LicenseHandle::from_status(licensed(&[], json!({ "executionsPerDay": used + 1000 })));
-    let guard = app.state.execution_limit_guard().await.unwrap();
-    assert!(matches!(
-        &guard,
-        orbit_api::state::ExecutionLimit::Enforced(_)
-    ));
+    let guard = app
+        .state
+        .license_limit_lock("executions_per_day")
+        .await
+        .unwrap();
+    assert!(guard.is_some());
+    drop(guard);
+
+    // Under the limit, `create_execution_with_limit` counts under the lock and creates.
+    let agent = app.store.get_agent(app.org_id, app.agent_id).await.unwrap();
+    let version = app
+        .store
+        .get_current_version(app.org_id, &agent)
+        .await
+        .unwrap();
+    let execution = app
+        .state
+        .create_execution_with_limit(orbit_store::executions::NewExecution {
+            org_id: app.org_id,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: orbit_domain::HarnessKind::Mock,
+            trigger_source: orbit_domain::TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: json!({ "task": "within the license limit" }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 30,
+            requested_by: None,
+            idempotency_key: None,
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(execution.agent_id, agent.id);
 }
 
 #[tokio::test]
@@ -18250,4 +18290,782 @@ async fn connection_usage_matches_the_delete_check() {
     assert_eq!(tools("github"), true);
     assert_eq!(tools("telegram"), false);
     assert_eq!(tools("webhook"), false);
+}
+
+/// A harness-managed provider can be named by its ORBIT name or by the harness's own
+/// provider id (what Agent Studio stores). Either way the harness receives its own id,
+/// the provider's default model and credential.
+#[tokio::test]
+async fn harness_managed_provider_resolves_to_the_harness_provider_id() {
+    let Some(f) = provider_fixture().await else {
+        return;
+    };
+    let name = format!("Zen account {}", Uuid::now_v7());
+    let key = format!("zen-{}", Uuid::now_v7());
+    let reference = format!("provider/{}", Uuid::now_v7());
+    f.app
+        .store
+        .put_secret(
+            Some(f.app.org_id),
+            &reference,
+            &orbit_security::SecretValue::new("zen-secret"),
+            "test",
+        )
+        .await
+        .unwrap();
+    f.app
+        .store
+        .create_provider(
+            f.app.org_id,
+            &name,
+            "harness_managed",
+            &json!({ "harness": "opencode", "provider": key, "model": "free-model" }),
+            Some(&reference),
+            true,
+        )
+        .await
+        .unwrap();
+    let issued = orbit_security::issue_worker_token();
+    let token = f
+        .app
+        .store
+        .create_worker_token(f.app.org_id, None, "zen", &issued.prefix, &issued.hash, &[])
+        .await
+        .unwrap();
+    for named in [name.as_str(), key.as_str()] {
+        let definition: orbit_domain::AgentDefinition =
+            serde_json::from_value(provider_definition("harness", named)).unwrap();
+        let (agent, _) = f
+            .app
+            .store
+            .create_agent(f.app.org_id, Some(f.owner.id), &definition)
+            .await
+            .unwrap();
+        let execution = queued_execution(&f, agent.id, Some(f.owner.id), json!({}), token.id).await;
+        let (status, body) = send(
+            &f.app.router,
+            worker_request(
+                "GET",
+                &format!("/api/v1/worker/executions/{execution}/context"),
+                &issued.token,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{named}: {body}");
+        assert_eq!(
+            body["model"]["selection"]["provider"],
+            key.as_str(),
+            "{named}"
+        );
+        assert_eq!(body["model"]["selection"]["model"], "free-model", "{named}");
+        assert_eq!(
+            body["model"]["credential"]["value"], "zen-secret",
+            "{named}"
+        );
+    }
+}
+
+/// E14: the team request refuses unknown fields. Posting the GET shape (fields nested
+/// under `spec`) names the stray field instead of "at least one step is required"; a
+/// PATCH with an unknown field is refused too.
+#[tokio::test]
+async fn team_requests_refuse_unknown_fields() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": "GET shape", "spec": { "mode": "pipeline",
+                    "steps": [{ "agentId": app.agent_id }] } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let message = body["error"]["details"][0]["message"].as_str().unwrap();
+    assert!(message.contains("unknown field `spec`"), "{body}");
+
+    let (status, team) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": "Known fields", "mode": "pipeline",
+                    "steps": [{ "agentId": app.agent_id }] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap();
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/agent-teams/{team_id}"),
+            json!({ "stepz": [] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/agent-teams/{team_id}"),
+            json!({ "description": "still patchable" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["description"], "still patchable");
+}
+
+/// E16 + S-D29: a team's runs are listed under the team, steps carry the agent name, and
+/// a run accepts `harness` like an agent execution (`harnessOverride` stays an alias).
+#[tokio::test]
+async fn team_runs_are_listed_per_team_and_accept_harness() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (_, agent) = send(
+        &app.router,
+        get(&format!("/api/v1/agents/{}", app.agent_id)),
+    )
+    .await;
+    let agent_name = agent["name"].as_str().unwrap().to_string();
+    let (status, team) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": "Listed runs", "mode": "pipeline",
+                    "steps": [{ "agentId": app.agent_id }] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap();
+
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team_id}/runs"),
+            json!({ "task": "bad harness", "harness": "nope" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "harness");
+
+    let (status, detail) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team_id}/runs"),
+            json!({ "task": "listed", "harness": "mock" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{detail}");
+    assert_eq!(detail["steps"][0]["agentName"], agent_name.as_str());
+    let run_id = detail["run"]["id"].as_str().unwrap();
+
+    let (status, page) = send(
+        &app.router,
+        get(&format!("/api/v1/agent-teams/{team_id}/runs")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let ids: Vec<&str> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|run| run["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&run_id), "{page}");
+    assert!(page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|run| run["teamId"] == team_id));
+    let (_, same) = send(
+        &app.router,
+        get(&format!("/api/v1/team-runs?teamId={team_id}")),
+    )
+    .await;
+    assert_eq!(same["total"], page["total"]);
+
+    let (status, _) = send(
+        &app.router,
+        get(&format!("/api/v1/agent-teams/{}/runs", Uuid::now_v7())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, run) = send(&app.router, get(&format!("/api/v1/team-runs/{run_id}"))).await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["steps"][0]["agentName"], agent_name.as_str());
+}
+
+/// E18: a decided approval names the decider by email, in the decision response and the
+/// list.
+#[tokio::test]
+async fn decided_approvals_carry_the_decider_email() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let _serial = APPROVAL_SETTINGS_LOCK.lock().await;
+    reset_approval_policy(&app).await;
+    let (status, execution) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agents/{}/executions", app.agent_id),
+            json!({ "task": "decider email" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{execution}");
+    let execution_id = Uuid::parse_str(execution["id"].as_str().unwrap()).unwrap();
+    let approval = app
+        .store
+        .create_approval(
+            app.org_id,
+            execution_id,
+            json!({ "capability": "issues.comment", "effect": "write" }),
+            None,
+        )
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/approvals/{}/approve", approval.id),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["decidedByEmail"], "api@test.local", "{body}");
+    let (_, list) = send(
+        &app.router,
+        get(&format!(
+            "/api/v1/approvals?status=decided&executionId={execution_id}"
+        )),
+    )
+    .await;
+    let listed = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == approval.id.to_string())
+        .expect("listed");
+    assert_eq!(listed["decidedByEmail"], "api@test.local");
+}
+
+/// S-D31: the default harness and trigger harnesses must be available and enabled (the
+/// rule the execution preflight applies).
+#[tokio::test]
+async fn default_and_trigger_harnesses_must_be_runnable() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    app.store
+        .upsert_harness_descriptor(
+            &HarnessRegistry::builtin()
+                .descriptors()
+                .into_iter()
+                .find(|d| d.kind == orbit_domain::HarnessKind::Generic)
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        put(
+            "/api/v1/settings/harness",
+            json!({ "defaultHarness": "generic" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "defaultHarness");
+    let (status, body) = send(
+        &app.router,
+        put(
+            "/api/v1/settings/harness",
+            json!({ "defaultHarness": "nope" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body["error"]["details"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("unknown harness 'nope'"));
+
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/triggers",
+            json!({ "agentId": app.agent_id, "kind": "manual", "harness": "generic",
+                    "config": {} }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "harness");
+}
+
+/// U48: harness health comes from live worker heartbeats.
+#[tokio::test]
+async fn harness_health_follows_live_workers() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let health = |body: &Value, kind: &str| {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|harness| harness["kind"] == kind)
+            .map(|harness| harness["health"].clone())
+            .expect("harness listed")
+    };
+    let (status, body) = send(&app.router, get("/api/v1/harnesses")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(health(&body, "mock")["status"], "no_workers", "{body}");
+    assert!(!body.to_string().contains("Phase 1"));
+
+    let token = worker_token(&app.store, app.org_id, "health").await;
+    let (status, _) = send(
+        &app.router,
+        worker_request(
+            "POST",
+            "/api/v1/worker/heartbeat",
+            &token,
+            Some(json!({ "workerId": format!("health-{}", Uuid::now_v7()),
+                         "harnesses": ["mock"], "target": "docker" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = send(&app.router, get("/api/v1/harnesses")).await;
+    let mock = health(&body, "mock");
+    assert_eq!(mock["status"], "healthy", "{body}");
+    assert!(mock["reportedAt"].is_string());
+}
+
+/// Agents no longer carry a harness, so a native team is judged by its own harness.
+#[tokio::test]
+async fn native_teams_are_judged_by_the_team_harness() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": "Native on Pi", "mode": "native", "harness": "pi",
+                    "steps": [{ "agentId": app.agent_id }] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "harness", "{body}");
+
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": "Native on OpenCode", "mode": "native", "harness": "opencode",
+                    "steps": [{ "agentId": app.agent_id }] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+/// Matching a harness-managed provider by its harness id must not let someone else's private
+/// provider fail (or credential) a run that merely names the same harness provider.
+#[tokio::test]
+async fn private_harness_managed_provider_is_no_match_for_other_users() {
+    let Some(f) = provider_fixture().await else {
+        return;
+    };
+    let key = format!("shared-{}", Uuid::now_v7());
+    let reference = format!("provider/{}", Uuid::now_v7());
+    f.app
+        .store
+        .put_secret(
+            Some(f.app.org_id),
+            &reference,
+            &orbit_security::SecretValue::new("owner-only"),
+            "test",
+        )
+        .await
+        .unwrap();
+    let provider = f
+        .app
+        .store
+        .create_provider(
+            f.app.org_id,
+            &format!("Owner's {key}"),
+            "harness_managed",
+            &json!({ "harness": "opencode", "provider": key }),
+            Some(&reference),
+            true,
+        )
+        .await
+        .unwrap();
+    make_private(
+        &f.app.store,
+        f.app.org_id,
+        "providers",
+        provider.id,
+        f.owner.id,
+    )
+    .await;
+    let issued = orbit_security::issue_worker_token();
+    let token = f
+        .app
+        .store
+        .create_worker_token(
+            f.app.org_id,
+            None,
+            "shared",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    let definition: orbit_domain::AgentDefinition =
+        serde_json::from_value(provider_definition("harness", &key)).unwrap();
+    let (agent, _) = f
+        .app
+        .store
+        .create_agent(f.app.org_id, Some(f.operator.id), &definition)
+        .await
+        .unwrap();
+    let execution = queued_execution(&f, agent.id, Some(f.operator.id), json!({}), token.id).await;
+    let (status, body) = send(
+        &f.app.router,
+        worker_request(
+            "GET",
+            &format!("/api/v1/worker/executions/{execution}/context"),
+            &issued.token,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["model"]["selection"]["provider"], key.as_str());
+    assert!(body["model"]["credential"].is_null(), "{body}");
+    assert!(!body.to_string().contains("owner-only"));
+}
+
+/// `GET /team-memberships` is an access boundary: owners and admins see every membership,
+/// anyone else only the members of access teams they belong to.
+#[tokio::test]
+async fn team_memberships_are_limited_to_the_callers_teams() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let fx = d2_fixture(&app).await;
+    let bob = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("bob-{}@test.local", Uuid::now_v7()),
+            "Bob",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    app.store
+        .upsert_team_member(fx.team_a, bob.id, "member")
+        .await
+        .unwrap();
+    let sees_bob_in_team_a = |body: &serde_json::Value| {
+        body.as_array().unwrap().iter().any(|m| {
+            m["userId"] == bob.id.to_string().as_str()
+                && m["teamId"] == fx.team_a.to_string().as_str()
+        })
+    };
+
+    let (status, body) = send(
+        &app.router,
+        auth_get("/api/v1/team-memberships", "test-token"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        sees_bob_in_team_a(&body),
+        "owner sees every membership: {body}"
+    );
+
+    let (status, body) = send(
+        &app.router,
+        auth_get("/api/v1/team-memberships", fx.mallory_token.as_str()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        !sees_bob_in_team_a(&body),
+        "outsider must not see Team A: {body}"
+    );
+    assert!(body
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|m| m["teamId"] != fx.team_a.to_string().as_str()));
+
+    app.store
+        .upsert_team_member(fx.team_a, fx.mallory.id, "viewer")
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        auth_get("/api/v1/team-memberships", fx.mallory_token.as_str()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        sees_bob_in_team_a(&body),
+        "a member sees their team: {body}"
+    );
+}
+
+/// A built-in Admin manages people (members:write) without holding settings:write, and
+/// still cannot touch Owners or hand out the Owner role.
+#[tokio::test]
+async fn built_in_admins_manage_people_but_not_owners() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let admin = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("admin-{}@test.local", Uuid::now_v7()),
+            "Admin",
+            UserRole::Admin,
+        )
+        .await
+        .unwrap();
+    let admin_token = token_for(&app.store, app.org_id, admin.id, "admin").await;
+    let admin_token = admin_token.as_str();
+
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/users",
+            admin_token,
+            json!({ "email": format!("p-{}@example.test", Uuid::now_v7()), "role": "operator" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let person = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = send(
+        &app.router,
+        auth_patch(
+            &format!("/api/v1/users/{person}"),
+            admin_token,
+            json!({ "role": "viewer" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    for action in ["deactivate", "reactivate"] {
+        let (status, body) = send(
+            &app.router,
+            auth_post(
+                &format!("/api/v1/users/{person}/{action}"),
+                admin_token,
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{action}: {body}");
+    }
+
+    // Owners stay out of reach: no granting Owner, no deactivating one.
+    let (status, _) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/users",
+            admin_token,
+            json!({ "email": format!("o-{}@example.test", Uuid::now_v7()), "role": "owner" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let owner = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("owner-{}@test.local", Uuid::now_v7()),
+            "Other owner",
+            UserRole::Owner,
+        )
+        .await
+        .unwrap();
+    let (status, _) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/users/{}/deactivate", owner.id),
+            admin_token,
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Installation settings still need settings:write.
+    let (status, _) = send(
+        &app.router,
+        auth_json(
+            "PUT",
+            "/api/v1/settings/harness",
+            admin_token,
+            json!({ "default": null }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+/// People: an admin adds a person before their first sign-in, deactivates and reactivates
+/// them, and the guard rails hold (self, last owner, role ceiling, duplicates).
+#[tokio::test]
+async fn people_can_be_added_deactivated_and_reactivated() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let fx = d2_fixture(&app).await;
+    let owner = "test-token";
+    let email = format!("new-{}@Example.test", Uuid::now_v7());
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/users",
+            owner,
+            json!({ "email": email, "role": "operator" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["email"], email.to_lowercase());
+    assert_eq!(body["displayName"], email.to_lowercase());
+    assert_eq!(body["status"], "active");
+    let person = body["id"].as_str().unwrap().to_string();
+
+    // Every new person lands in the Default access team (migration 0082).
+    let (status, memberships) =
+        send(&app.router, auth_get("/api/v1/team-memberships", owner)).await;
+    assert_eq!(status, StatusCode::OK, "{memberships}");
+    assert!(memberships
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["userId"] == person.as_str()));
+
+    // Same email again: conflict. Bad email and unknown fields: 422 with the field.
+    let (status, _) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/users",
+            owner,
+            json!({ "email": email, "role": "viewer" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/users",
+            owner,
+            json!({ "email": "nope", "role": "viewer" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "email");
+
+    // A settings:write holder below Owner cannot add an Owner or an Admin.
+    for role in ["owner", "admin"] {
+        let (status, body) = send(
+            &app.router,
+            auth_post(
+                "/api/v1/users",
+                fx.mallory_token.as_str(),
+                json!({ "email": format!("x-{}@example.test", Uuid::now_v7()), "role": role }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{role}: {body}");
+    }
+
+    // Deactivate: tokens stop working at once; reactivate restores them.
+    let token = token_for(&app.store, app.org_id, person.parse().unwrap(), "p").await;
+    let (status, _) = send(&app.router, auth_get("/api/v1/me", &token)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/users/{person}/deactivate"),
+            owner,
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "disabled");
+    let (status, _) = send(&app.router, auth_get("/api/v1/me", &token)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/users/{person}/reactivate"),
+            owner,
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "active");
+    let (status, _) = send(&app.router, auth_get("/api/v1/me", &token)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Nobody deactivates themselves, and the last active owner stays.
+    let owner_id = app
+        .store
+        .list_users(app.org_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|user| user.role == "owner")
+        .unwrap()
+        .id;
+    let (status, _) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/users/{owner_id}/deactivate"),
+            owner,
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/users/{owner_id}/deactivate"),
+            fx.mallory_token.as_str(),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }

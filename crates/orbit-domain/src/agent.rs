@@ -550,14 +550,12 @@ impl AgentSpec {
                             "task is too long (max 20000 characters)",
                         );
                     }
-                    if let Err(error) = crate::schedule::parse_timezone(timezone.as_deref()) {
-                        report.push(format!("spec.triggers[{idx}].timezone"), error.to_string());
-                    }
-                    if cron.parse::<croner::Cron>().is_err() {
-                        report.push(
-                            format!("spec.triggers[{idx}].cron"),
-                            "invalid cron expression (standard 5-field cron)",
-                        );
+                    for issue in crate::schedule::schedule_issues(
+                        cron,
+                        timezone.as_deref(),
+                        &format!("spec.triggers[{idx}]."),
+                    ) {
+                        report.push(issue.path, issue.message);
                     }
                 }
                 TriggerSpec::Event { subject } => {

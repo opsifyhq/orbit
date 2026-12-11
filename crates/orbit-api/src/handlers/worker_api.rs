@@ -1336,8 +1336,43 @@ async fn resolve_model(
             credential: None,
         };
         if let Some(name) = &provider_name {
-            if let Some(provider) = store.get_provider_by_name(org_id, name).await? {
+            // The name is either an ORBIT provider's name or, as the web app writes it, the
+            // harness's own provider id of a harness-managed provider.
+            let record = match store.get_provider_by_name(org_id, name).await? {
+                Some(provider) => Some(provider),
+                // A provider matched only by its harness id is a convenience: one the
+                // principal may not use is no match, so the run proceeds as before without
+                // its credential instead of failing on someone else's private provider.
+                None => store
+                    .find_harness_managed_provider(org_id, name)
+                    .await?
+                    .filter(|provider| require_principal_can_use(access, provider).is_ok()),
+            };
+            if let Some(provider) = record {
                 require_principal_can_use(access, &provider)?;
+                if provider.kind == ProviderKind::HarnessManaged.as_str() {
+                    if !provider.enabled {
+                        return Err(ApiError::conflict(format!("provider '{name}' is disabled")));
+                    }
+                    // The harness knows its own provider id, not ORBIT's name for it.
+                    let config_text = |key: &str| {
+                        provider
+                            .config
+                            .get(key)
+                            .and_then(|value| value.as_str())
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                            .map(str::to_string)
+                    };
+                    if let ModelSelection::Harness { provider, model } = &mut resolved.selection {
+                        if let Some(key) = config_text("provider") {
+                            *provider = Some(key);
+                        }
+                        if model.is_none() {
+                            *model = config_text("model");
+                        }
+                    }
+                }
                 if let Some(reference) = &provider.secret_ref {
                     let value = store.get_secret_value(reference).await?.ok_or_else(|| {
                         ApiError::conflict(format!(

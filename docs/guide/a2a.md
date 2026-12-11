@@ -76,6 +76,7 @@ Status mapping:
 | succeeded | `completed` |
 | failed / timed_out | `failed` |
 | cancelled | `canceled` |
+| rejected (executions only) | `rejected` |
 
 The final execution or team-run output is returned as a text artifact. `message/stream` and
 `tasks/resubscribe` emit task snapshots as SSE until a terminal state. Push notifications and
@@ -90,4 +91,4 @@ an outbound A2A client remain out of scope (the former is explicitly out of scop
 - A2A never uses a system or nil user and does not bypass autonomy.
 
 See [#424](https://github.com/opsifyhq/orbit/issues/424) for the remaining LiteLLM
-interoperability and streaming work.
+interoperability work.

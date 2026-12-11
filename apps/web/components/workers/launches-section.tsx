@@ -97,7 +97,8 @@ function LaunchRow({
             )}{" "}
             · <span title={`Updated ${relativeTime(item.updatedAt)}`}>started {started}</span>
           </p>
-          <ImageRef image={item.image} />
+          {/* The image recorded at launch time, which may differ from the profile's current one. */}
+          <ImageRef image={item.image} prefix="Launched with" />
           {item.error ? <LaunchError error={item.error} /> : null}
         </div>
         <div className="grid grid-cols-2 gap-2 md:flex md:shrink-0 md:items-center">

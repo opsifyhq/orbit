@@ -100,7 +100,7 @@ pub async fn create_skill(
         "skill.created",
         Some("skill"),
         Some(skill.id),
-        serde_json::json!({ "slug": skill.slug }),
+        serde_json::json!({ "name": skill.name, "slug": skill.slug }),
     )
     .await;
     Ok((StatusCode::CREATED, Json(skill)))
@@ -201,7 +201,7 @@ pub async fn update_skill(
         "skill.updated",
         Some("skill"),
         Some(skill.id),
-        serde_json::json!({ "version": skill.version }),
+        serde_json::json!({ "name": skill.name, "version": skill.version }),
     )
     .await;
     Ok(Json(skill))

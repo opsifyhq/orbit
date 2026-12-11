@@ -1,6 +1,7 @@
 "use client";
 
 import { forwardRef, useEffect, useId, useImperativeHandle, useState } from "react";
+import Link from "next/link";
 import { Lock } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -11,6 +12,7 @@ import { ChoiceCard } from "@/components/ui/choice-card";
 import { Field } from "@/components/ui/field";
 import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ACCESS_ROUTES } from "@/lib/access";
 import { listAccessTeams } from "@/lib/access-teams";
 import { request } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
@@ -21,7 +23,7 @@ type Sharing = { visibility: string; ownerTeamId?: string | null };
 
 const VISIBILITY_OPTIONS = [
   { value: "org", title: "Organization", description: "Everyone in the organization." },
-  { value: "team", title: "Team", description: "Members of the team that owns it." },
+  { value: "team", title: "Team", description: "Members of the access team that owns it." },
   { value: "private", title: "Private", description: "Only you and admins." },
 ] as const;
 
@@ -43,6 +45,8 @@ type ResourceAccessProps = {
   resourceId?: string;
   /** Lets the surrounding form count access edits as unsaved changes. */
   onDirtyChange?: (dirty: boolean) => void;
+  /** Inside a dialog that already titles it: no frame and no heading of its own. */
+  bare?: boolean;
 };
 
 /**
@@ -51,7 +55,7 @@ type ResourceAccessProps = {
  * a parent form commits pending edits only after the resource itself was saved.
  */
 export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAccessProps>(
-  function ResourceAccessFields({ resource, resourceId, onDirtyChange }, ref) {
+  function ResourceAccessFields({ resource, resourceId, onDirtyChange, bare = false }, ref) {
   const queryClient = useQueryClient();
   const labelId = useId();
   const teamFieldId = useId();
@@ -67,8 +71,8 @@ export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAcc
     queryFn: listAccessTeams,
     enabled,
   });
-  // Strict team isolation (Settings → Access policy) makes the owning team decide who can
-  // see a resource, whatever its visibility. Same query key as the settings page.
+  // Strict team isolation (Access → Policy) makes the owning team decide who can see a
+  // resource, whatever its visibility. Shares its cache with the policy page.
   const policy = useQuery({
     queryKey: ["access-settings"],
     queryFn: () => request<{ teamIsolation: boolean }>("/api/v1/settings/access"),
@@ -100,7 +104,7 @@ export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAcc
   async function commit(id = resourceId): Promise<boolean> {
     if (!enabled || !id || !changed || license.isLoading) return true;
     if (visibility === "team" && !teamId) {
-      toast.error("Choose the team that owns this resource");
+      toast.error("Choose the access team that owns this resource");
       return false;
     }
     try {
@@ -146,8 +150,8 @@ export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAcc
   const isolated = Boolean(policy.data?.teamIsolation && ownerTeam);
 
   return (
-    <div className="space-y-3 rounded-lg border p-3 sm:p-4">
-      <div>
+    <div className={bare ? "space-y-3" : "space-y-3 rounded-lg border p-3 sm:p-4"}>
+      <div className={bare ? "sr-only" : undefined}>
         <p id={labelId} className="text-sm font-medium">
           Access
         </p>
@@ -174,12 +178,12 @@ export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAcc
             ))}
           </div>
           <Field
-            label="Owning team"
+            label="Owning access team"
             htmlFor={teamFieldId}
             hint={
               visibility === "team"
-                ? "Members of this team get access."
-                : "Optional. Leads of the owning team can manage it."
+                ? "Members of this access team get access."
+                : "Optional. Managers of the owning access team can manage it."
             }
           >
             <Select
@@ -190,7 +194,7 @@ export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAcc
                 setDraftDirty(true);
               }}
             >
-              <option value="">{visibility === "team" ? "Select a team" : "No owning team"}</option>
+              <option value="">{visibility === "team" ? "Select an access team" : "No owning access team"}</option>
               {(teams.data ?? []).map((team) => (
                 <option key={team.id} value={team.id}>
                   {team.name}
@@ -201,8 +205,11 @@ export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAcc
           {isolated && visibility !== "team" ? (
             <Callout tone="neutral">
               Strict team isolation is on, so only members of {ownerTeam?.name} and admins can see
-              this. Choose No owning team to share it with everyone, or turn isolation off in
-              Settings → Access policy.
+              this. Choose No owning access team to share it with everyone, or turn isolation off in{" "}
+              <Link href={ACCESS_ROUTES.policy} className="font-medium text-foreground underline underline-offset-2">
+                Access → Policy
+              </Link>
+              .
             </Callout>
           ) : null}
           <div className="flex flex-wrap items-center gap-3">
@@ -217,7 +224,7 @@ export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAcc
             </Button>
             <span className="text-[13px] text-muted-foreground">
               {visibility === "team" && !teamId
-                ? "Choose the team that owns it."
+                ? "Choose the access team that owns it."
                 : changed
                   ? "Access is saved separately from the rest of this form."
                   : "Saved."}

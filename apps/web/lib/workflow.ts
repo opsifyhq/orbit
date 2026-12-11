@@ -105,22 +105,7 @@ export function edgesFrom(workflow: Workflow, nodeId: string): WorkflowEdge[] {
   return workflow.edges.filter((edge) => edge.from === nodeId);
 }
 
-/** What a line says, short enough for a label on the canvas. */
-export function conditionLabel(edge: WorkflowEdge): string {
-  if (isStartEdge(edge)) return "";
-  switch (edge.when ?? "success") {
-    case "always":
-      return "always";
-    case "failure":
-      return "failed";
-    case "outcome":
-      return edge.outcome || "outcome?";
-    default:
-      return "done";
-  }
-}
-
-/** The same, as a sentence fragment: "when it reports pass". */
+/** What a line says, as a sentence fragment: "when it reports pass". */
 export function conditionPhrase(edge: WorkflowEdge): string {
   switch (edge.when ?? "success") {
     case "always":

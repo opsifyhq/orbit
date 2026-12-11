@@ -301,7 +301,7 @@ export function ProviderForm({
           .filter(Boolean)
           .join(" · ") || "Endpoint defaults",
     },
-    sharing: { value: editing ? "Who can see and use it" : "After the first save" },
+    sharing: { value: editing ? "Who can see and use it" : "Saved with the provider" },
   };
   const navSections: NavSection<SectionId>[] = order.map((id) => ({
     id,
@@ -502,7 +502,7 @@ export function ProviderForm({
                     label="Harness"
                     htmlFor="provider-harness"
                     error={errorOf("harnessKind")}
-                    hint="Harnesses marked planned cannot be chosen yet."
+                    hint="Only available harnesses can be chosen."
                   >
                     <Select id="provider-harness" value={draft.harnessKind} onChange={(event) => chooseHarness(event.target.value)}>
                       {Object.entries(HARNESS_LABEL).map(([value, label]) => {

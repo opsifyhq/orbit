@@ -27,6 +27,7 @@ export function ProfilesSection({
   profiles,
   launches,
   liveWorkers,
+  activityLoading,
   platformVersion,
   launchPendingFor,
   launchPending,
@@ -46,6 +47,8 @@ export function ProfilesSection({
   launches: WorkerLaunch[];
   /** Live workers by profile id, to count the ones no launch accounts for. */
   liveWorkers: Array<{ live: boolean; profileId?: string | null; workerId: string; lastHeartbeatAt: string }>;
+  /** Launches or live workers have not loaded yet, so whether a profile runs is unknown. */
+  activityLoading: boolean;
   platformVersion: string | undefined;
   launchPendingFor: (profile: WorkerProfile) => boolean;
   launchPending: boolean;
@@ -138,9 +141,9 @@ export function ProfilesSection({
         <>
           {showTools ? (
           <div className="mb-3 flex flex-wrap items-center gap-2">
-            <Select aria-label="Filter profiles by team" value={teamFilter} onChange={(event) => setTeamFilter(event.target.value)} className="w-auto min-w-40">
-              <option value="all">All teams</option>
-              <option value="none">No team</option>
+            <Select aria-label="Access team" value={teamFilter} onChange={(event) => setTeamFilter(event.target.value)} className="w-auto min-w-40">
+              <option value="all">All access teams</option>
+              <option value="none">No access team</option>
               {(accessTeams.data ?? []).map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
             </Select>
             <Select aria-label="Filter profiles by visibility" value={visibilityFilter} onChange={(event) => setVisibilityFilter(event.target.value)} className="w-auto min-w-40">
@@ -217,6 +220,7 @@ export function ProfilesSection({
                 runningCount={
                   launches.filter((item) => item.profileId === profile.id && isActive(item)).length
                 }
+                activityLoading={activityLoading}
                 platformVersion={platformVersion}
                 launching={launchPendingFor(profile)}
                 launchDisabled={launchPending}

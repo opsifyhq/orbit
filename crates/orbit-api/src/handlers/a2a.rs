@@ -445,6 +445,7 @@ async fn send(
                 task: text,
                 payload,
                 auto_approve: false,
+                harness: None,
                 harness_override: None,
                 idempotency_key: Some(idempotency_key),
             }),

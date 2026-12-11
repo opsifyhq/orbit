@@ -29,7 +29,7 @@ export default function NewProviderPage() {
       await queryClient.invalidateQueries({ queryKey: queryKeys.providers });
       const outcome = resourceSaveOutcome({
         mode: "create",
-        saved: "Provider added",
+        saved: "Provider created",
         href: `/models/${created.id}`,
         accessSaved,
       });
@@ -48,10 +48,10 @@ export default function NewProviderPage() {
       <PageHeader
         back={{ href: "/models", label: "Model providers" }}
         title="New model provider"
-        description="Where agents get their models. Providers are separate from harnesses, so agents can mix them freely."
+        description="Where agents get their models. An endpoint provider can serve any harness that speaks its API; a harness-managed provider belongs to the harness that signs in to it."
       />
       <ProviderForm
-        submitLabel="Add provider"
+        submitLabel="Create provider"
         submitting={submitting}
         onSubmit={handleSubmit}
         cancelHref="/models"

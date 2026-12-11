@@ -409,6 +409,11 @@ pub struct Approval {
     pub status: String,
     pub requested_action: serde_json::Value,
     pub decided_by: Option<Uuid>,
+    /// The decider's email (joined from `users`); `null` while pending or if the user
+    /// was removed.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub decided_by_email: Option<String>,
     pub decided_at: Option<DateTime<Utc>>,
     pub comment: Option<String>,
     pub expires_at: Option<DateTime<Utc>>,
@@ -574,6 +579,11 @@ pub struct TeamStep {
     /// `[{ "edge": lineId, "step": sourceStepIndex | null }]`.
     #[schema(value_type = Vec<TeamStepActivation>)]
     pub activated_by: serde_json::Value,
+    /// The step's agent name now (`name` is the workflow step name in workflow runs).
+    /// Filled when steps are listed; `null` if the agent was deleted.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub agent_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]

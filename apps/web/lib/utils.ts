@@ -118,3 +118,5 @@ export function isTerminalStatus(status?: string | null): boolean {
     status ?? "",
   );
 }
+
+export { plural } from "./plural.ts";

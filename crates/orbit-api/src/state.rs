@@ -80,13 +80,6 @@ pub struct AppState {
     pub outbound: orbit_security::OutboundPolicy,
 }
 
-/// Guard held while an execution is counted and inserted. `Unrestricted` is returned when
-/// the installed license has no daily execution limit: no lock is taken and no count runs.
-pub enum ExecutionLimit<'a> {
-    Unrestricted,
-    Enforced(LicenseLimitGuard<'a>),
-}
-
 impl AppState {
     pub fn is_production(&self) -> bool {
         self.environment == "production"
@@ -136,19 +129,6 @@ impl AppState {
     /// while holding `license_limit_lock("agents")`.
     pub async fn enforce_agent_limit(&self) -> Result<(), crate::error::ApiError> {
         self.enforce_limit("agents", self.store.count_agents_installation().await?)
-    }
-
-    /// Guard + installation-wide rolling 24h execution count. Hold until the execution
-    /// is inserted. Without a configured limit this performs no lock and no count.
-    pub async fn execution_limit_guard(
-        &self,
-    ) -> Result<ExecutionLimit<'_>, crate::error::ApiError> {
-        if self.license_status().limit("executions_per_day").is_none() {
-            return Ok(ExecutionLimit::Unrestricted);
-        }
-        let guard = self.store.license_limit_guard("executions_per_day").await?;
-        self.enforce_execution_limit().await?;
-        Ok(ExecutionLimit::Enforced(guard))
     }
 
     async fn enforce_execution_limit(&self) -> Result<(), crate::error::ApiError> {

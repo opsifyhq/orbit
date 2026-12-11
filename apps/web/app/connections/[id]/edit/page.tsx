@@ -41,7 +41,7 @@ export default function EditConnectionPage() {
         description={connection.error ? errorMessage(connection.error) : "It may have been removed, or you cannot see it."}
         action={
           <Button asChild>
-            <Link href="/connections">Back to connectors</Link>
+            <Link href="/connections">Back to connections</Link>
           </Button>
         }
       />

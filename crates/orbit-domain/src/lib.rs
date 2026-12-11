@@ -31,7 +31,9 @@ pub use ids::*;
 pub use names::{name_length_issue, MAX_NAME_CHARS};
 pub use pagination::*;
 pub use required_tools::{required_tools_issues, MAX_REQUIRED_TOOLS, WORKER_TOOL_SLUGS};
-pub use schedule::{next_occurrence, parse_timezone, validate_schedule, ScheduleError};
+pub use schedule::{
+    next_occurrence, parse_timezone, schedule_issues, validate_schedule, ScheduleError,
+};
 pub use tool_policy::*;
 pub use worker_resources::*;
 pub use workflow::*;

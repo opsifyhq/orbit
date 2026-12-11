@@ -62,6 +62,7 @@ export default function EnvironmentsPage() {
     [connections.isSuccess, connections.data],
   );
   const all = useMemo(() => mappings.data ?? [], [mappings.data]);
+  const noEnvironments = mappings.isSuccess && all.length === 0;
   const rows = useMemo(
     () =>
       all.map((mapping) => {
@@ -111,6 +112,8 @@ export default function EnvironmentsPage() {
         }
       />
 
+      {/* With nothing to filter, the empty state stands alone. */}
+      {noEnvironments ? null : (
       <ListToolbar>
         <SearchField value={search} onChange={setSearch} placeholder="Filter by name, variable or connection" label="Filter environments" />
         <Segmented
@@ -124,9 +127,9 @@ export default function EnvironmentsPage() {
           }))}
         />
         <div className="flex flex-wrap gap-2">
-          <Select aria-label="Filter by team" value={teamFilter} onChange={(event) => setTeamFilter(event.target.value)} className="w-auto min-w-40">
-            <option value="all">All teams</option>
-            <option value="none">No team</option>
+          <Select aria-label="Access team" value={teamFilter} onChange={(event) => setTeamFilter(event.target.value)} className="w-auto min-w-40">
+            <option value="all">All access teams</option>
+            <option value="none">No access team</option>
             {(accessTeams.data ?? []).map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
           </Select>
           <Select aria-label="Filter by visibility" value={visibilityFilter} onChange={(event) => setVisibilityFilter(event.target.value)} className="w-auto min-w-40">
@@ -142,6 +145,7 @@ export default function EnvironmentsPage() {
           />
         </div>
       </ListToolbar>
+      )}
 
       <SelectionBar
         count={selected.size}

@@ -105,6 +105,14 @@ reaches it over the Compose network) and exposes Launch/Stop/Logs in Workers:
 docker compose --env-file .env -f deploy/compose/compose.yaml up -d launcher api
 ```
 
+Worker profiles launched from the Compose stack default to the locally built `:dev`
+images (`orbit-worker:dev`, `orbit-worker-opencode:dev`, `orbit-worker-pi:dev`) instead of
+pulling published ones: the API defaults `ORBIT_IMAGE_TAG` to `dev`, and the launcher's
+default `ORBIT_LAUNCHER_IMAGE_ALIASES` strips the published image prefix. Compose builds
+`orbit-worker:dev`; build and tag the OpenCode or Pi worker image as `:dev` before
+launching a profile for those harnesses. Set either variable in `.env` to launch other
+images.
+
 If your registry is reachable under both an IP and a DNS name, Docker treats them as
 different image references. Set `ORBIT_LAUNCHER_IMAGE_ALIASES` (comma-separated
 `from=to` pairs) so the launcher rewrites the image name before starting a container.

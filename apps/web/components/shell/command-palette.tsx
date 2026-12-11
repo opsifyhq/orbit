@@ -3,13 +3,33 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { Bot, CornerDownLeft, Monitor, Moon, Play, Plus, Search, Sun, type LucideIcon } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  BookOpen,
+  Bot,
+  Boxes,
+  Cable,
+  CornerDownLeft,
+  Megaphone,
+  Monitor,
+  Moon,
+  Play,
+  Plus,
+  Search,
+  Sun,
+  Workflow,
+  type LucideIcon,
+} from "lucide-react";
 
 import { DialogOverlay, DialogPortal, useRestoreFocus } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { AgentStatusBadge } from "@/components/ui/status-badge";
 import { NAV_GROUPS } from "@/components/shell/nav";
-import { useAllAgents } from "@/lib/queries";
+import { api } from "@/lib/api";
+import { listOutputs } from "@/lib/outputs";
+import { useAllAgents, unwrap } from "@/lib/queries";
+import { queryKeys } from "@/lib/query-keys";
+import { listAgentTeams } from "@/lib/teams";
 import { confirmNavigation } from "@/lib/navigation-guard";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
@@ -22,6 +42,8 @@ interface Command {
   keywords?: string;
   icon: LucideIcon;
   trailing?: React.ReactNode;
+  /** Listed only when the user has typed a search, not in the opening list. */
+  searchOnly?: boolean;
   run: () => void;
 }
 
@@ -56,6 +78,27 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
   const { setMode } = useTheme();
   const focus = useRestoreFocus();
   const agents = useAllAgents({ status: "current", enabled: open });
+  // The other things people jump to. Same keys as the list pages, so an open palette reuses
+  // their cache; fetched only while the palette is open, and a list the user may not read
+  // (403) just contributes nothing.
+  const lookup = { enabled: open, retry: false, staleTime: 30_000 } as const;
+  const skills = useQuery({
+    ...lookup,
+    queryKey: queryKeys.skills,
+    queryFn: async () => unwrap(await api.GET("/api/v1/skills", { params: { query: { limit: 500 } } })).items,
+  });
+  const connections = useQuery({
+    ...lookup,
+    queryKey: queryKeys.connections,
+    queryFn: async () => unwrap(await api.GET("/api/v1/connections", { params: { query: { limit: 500 } } })).items,
+  });
+  const providers = useQuery({
+    ...lookup,
+    queryKey: queryKeys.providers,
+    queryFn: async () => unwrap(await api.GET("/api/v1/providers", { params: { query: { limit: 500 } } })).items,
+  });
+  const agentTeams = useQuery({ ...lookup, queryKey: queryKeys.agentTeams, queryFn: listAgentTeams });
+  const outputs = useQuery({ ...lookup, queryKey: ["outputs"], queryFn: listOutputs });
 
   React.useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -115,12 +158,69 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
       { id: "theme-dark", group: "Theme", label: "Use dark theme", keywords: "appearance night", icon: Moon, run: () => setMode("dark") },
       { id: "theme-system", group: "Theme", label: "Follow system theme", keywords: "appearance auto", icon: Monitor, run: () => setMode("system") },
     ];
-    return [...actions, ...pages, ...agentCommands, ...theme];
-  }, [agents.data?.items, router, setMode]);
+    // Shown only once something is typed, so the opening list stays short.
+    const resource = (
+      group: string,
+      icon: LucideIcon,
+      items: Array<{ id: string; name: string; keywords?: string | null }> | undefined,
+      href: (id: string) => string,
+    ): Command[] =>
+      (items ?? []).map((item) => ({
+        id: `${group}-${item.id}`,
+        group,
+        label: item.name,
+        keywords: item.keywords ?? undefined,
+        icon,
+        searchOnly: true,
+        run: go(href(item.id)),
+      }));
+    const resources: Command[] = [
+      ...resource(
+        "Agent teams",
+        Workflow,
+        agentTeams.data?.map((team) => ({ id: team.id, name: team.name, keywords: team.description })),
+        (id) => `/agent-teams/${id}`,
+      ),
+      ...resource(
+        "Skills",
+        BookOpen,
+        skills.data?.map((skill) => ({ id: skill.id, name: skill.name, keywords: skill.slug })),
+        (id) => `/skills/${id}`,
+      ),
+      ...resource(
+        "Connections",
+        Cable,
+        connections.data?.map((item) => ({ id: item.id, name: item.name, keywords: item.connectorName })),
+        (id) => `/connections/${id}`,
+      ),
+      ...resource(
+        "Model providers",
+        Boxes,
+        providers.data?.map((item) => ({ id: item.id, name: item.name, keywords: item.kind })),
+        (id) => `/models/${id}`,
+      ),
+      ...resource(
+        "Outputs",
+        Megaphone,
+        outputs.data?.map((item) => ({ id: item.id, name: item.name, keywords: item.kind })),
+        (id) => `/outputs/${id}`,
+      ),
+    ];
+    return [...actions, ...pages, ...agentCommands, ...resources, ...theme];
+  }, [
+    agents.data?.items,
+    agentTeams.data,
+    skills.data,
+    connections.data,
+    providers.data,
+    outputs.data,
+    router,
+    setMode,
+  ]);
 
   const results = React.useMemo(() => {
     const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-    if (!terms.length) return commands.filter((command) => command.group !== "Theme");
+    if (!terms.length) return commands.filter((command) => command.group !== "Theme" && !command.searchOnly);
     return commands.filter((command) => matches(command, terms));
   }, [commands, query]);
 
@@ -181,11 +281,11 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={onKeyDown}
-                placeholder="Search pages, agents and actions"
+                placeholder="Search pages, agents, skills, connections and more"
                 // 16px on phones: iOS zooms the page when a focused field is smaller.
                 className="h-12 w-full bg-transparent text-base outline-none placeholder:text-muted-foreground md:text-[15px]"
                 role="combobox"
-                aria-label="Search pages, agents and actions"
+                aria-label="Search pages, agents, skills, connections and more"
                 aria-autocomplete="list"
                 aria-expanded
                 aria-controls="command-results"
