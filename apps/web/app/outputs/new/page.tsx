@@ -17,6 +17,8 @@ function NewOutput() {
   const params = useSearchParams();
   const queryClient = useQueryClient();
   const [submitting, setSubmitting] = useState(false);
+  // Start work saves its draft and sends people here with returnTo=work; take them back.
+  const returnToWork = params.get("returnTo") === "work";
   const [serverIssues, setServerIssues] = useState<Array<{ path: string; message: string }>>([]);
 
   async function handleSubmit(input: OutputInput) {
@@ -25,7 +27,7 @@ function NewOutput() {
       const created = await createOutput(input);
       await queryClient.invalidateQueries({ queryKey: ["outputs"] });
       toast.success("Output created");
-      router.push(`/outputs/${created.id}`);
+      router.push(returnToWork ? "/work" : `/outputs/${created.id}`);
     } catch (error) {
       setServerIssues(validationDetails(error));
       toast.error(errorMessage(error));
@@ -37,16 +39,16 @@ function NewOutput() {
   return (
     <div className="space-y-6">
       <PageHeader
-        back={{ href: "/outputs", label: "Outputs" }}
+        back={returnToWork ? { href: "/work", label: "Start work" } : { href: "/outputs", label: "Outputs" }}
         title="New output"
-        description="Post to Slack, Mattermost, Telegram or a webhook when a run finishes."
+        description="Send results to Slack, Mattermost, Telegram, email, an S3 bucket or a webhook when a run finishes."
       />
       <OutputForm
         initial={{ agentId: params.get("agent") ?? undefined, teamId: params.get("team") ?? undefined }}
         submitLabel="Create output"
         submitting={submitting}
         onSubmit={handleSubmit}
-        cancelHref="/outputs"
+        cancelHref={returnToWork ? "/work" : "/outputs"}
         serverIssues={serverIssues}
       />
     </div>

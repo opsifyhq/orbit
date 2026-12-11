@@ -172,3 +172,46 @@ async fn concurrent_first_login_resolves_to_the_same_user() {
     let (a, b) = tokio::join!(login(store.clone()), login(store.clone()));
     assert_eq!(a.expect("first").id, b.expect("second").id);
 }
+
+/// Users created after migration 0032 used to stay outside the Default access team, so
+/// with team isolation they could not see Default-owned resources.
+#[tokio::test]
+async fn new_users_join_the_default_access_team() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let org = seed_org(&store).await;
+    let default_team = store
+        .ensure_default_access_team(org)
+        .await
+        .expect("team")
+        .id;
+    let viewer = store
+        .upsert_oidc_user(
+            org,
+            &issuer(),
+            "sub-member",
+            Some("member@test.local"),
+            None,
+            UserRole::Viewer,
+            true,
+        )
+        .await
+        .expect("login");
+    let admin = store
+        .create_user(org, "admin@test.local", "Admin", UserRole::Admin)
+        .await
+        .expect("admin");
+    let roles = |user| {
+        let store = store.clone();
+        async move { store.list_user_team_roles(org, user).await.expect("roles") }
+    };
+    assert_eq!(
+        roles(viewer.id).await,
+        vec![(default_team, "member".to_string())]
+    );
+    assert_eq!(
+        roles(admin.id).await,
+        vec![(default_team, "lead".to_string())]
+    );
+}

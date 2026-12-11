@@ -123,6 +123,8 @@ export default function AgentTeamsPage() {
     });
   }, [all, filter, search, agent, teamFilter, visibilityFilter]);
 
+  const accessFiltered = teamFilter !== "all" || visibilityFilter !== "all";
+
   // Bulk actions only ever touch rows that are on screen.
   const selectedIds = useMemo(
     () => visible.filter((team) => selected.has(team.id)).map((team) => team.id),
@@ -151,6 +153,8 @@ export default function AgentTeamsPage() {
         }
       />
 
+      {/* Filters only help once there is something to filter. */}
+      {teams.isSuccess && all.length === 0 ? null : (
       <ListToolbar>
         <SearchField
           value={search}
@@ -169,9 +173,9 @@ export default function AgentTeamsPage() {
           }))}
         />
         <div className="flex flex-wrap gap-2">
-          <Select aria-label="Filter by team" value={teamFilter} onChange={(event) => setTeamFilter(event.target.value)} className="w-auto min-w-40">
-            <option value="all">All teams</option>
-            <option value="none">No team</option>
+          <Select aria-label="Filter by access team" value={teamFilter} onChange={(event) => setTeamFilter(event.target.value)} className="w-auto min-w-40">
+            <option value="all">Any access team</option>
+            <option value="none">No access team</option>
             {(accessTeams.data ?? []).map((team) => (
               <option key={team.id} value={team.id}>{team.name}</option>
             ))}
@@ -189,6 +193,7 @@ export default function AgentTeamsPage() {
           />
         </div>
       </ListToolbar>
+      )}
 
       <SelectionBar
         count={selectedIds.length}
@@ -280,19 +285,34 @@ export default function AgentTeamsPage() {
               ? `No agent teams match “${search}”`
               : all.length === 0
                 ? "No agent teams yet"
-                : `No teams that ${filter === "source" ? "pick up issues" : "run on demand"}`
+                : filter === "all" || accessFiltered
+                  ? "No agent teams match these filters"
+                  : `No teams that ${filter === "source" ? "pick up issues" : "run on demand"}`
           }
           description={
             search
               ? "Try a shorter term, or clear the filter to see every team."
               : all.length === 0
                 ? "A team pairs a primary agent with helpers, such as a builder, a tester and a reviewer, that take over in turn or work as its subagents."
-                : "Teams that get work the other way are one tap away in the filter."
+                : filter === "all" || accessFiltered
+                  ? "Clear the filters to see every team."
+                  : "Teams that get work the other way are one tap away in the filter."
           }
           action={
             search ? (
               <Button variant="outline" onClick={() => setSearch("")}>
                 Clear filter
+              </Button>
+            ) : all.length > 0 && accessFiltered ? (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setFilter("all");
+                  setTeamFilter("all");
+                  setVisibilityFilter("all");
+                }}
+              >
+                Clear filters
               </Button>
             ) : all.length === 0 ? (
               <Button asChild variant="outline">

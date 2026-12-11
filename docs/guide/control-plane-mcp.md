@@ -37,7 +37,7 @@ ORBIT, as they do for any other run.
 
 ## Create a token
 
-Create an API token under **Settings → API tokens** for the person or service the client
+Create an API token under **Your account → API tokens** (user menu) for the person or service the client
 acts as, and grant only the scopes the mode needs:
 
 | Mode | Scopes |

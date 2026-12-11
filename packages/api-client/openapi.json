@@ -1078,6 +1078,93 @@
       }
     },
     "/api/v1/agent-teams/{team_id}/runs": {
+      "get": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "The runs of one team, newest first. Same page as `GET /api/v1/team-runs?teamId=`.",
+        "operationId": "list_team_runs",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "archived",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Newest first; 1 to 200, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Opaque cursor from the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Case-insensitive substring of the task, team name or run status.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamRunPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      },
       "post": {
         "tags": [
           "agent-teams"
@@ -7218,6 +7305,50 @@
         }
       }
     },
+    "/api/v1/team-memberships": {
+      "get": {
+        "tags": [
+          "teams"
+        ],
+        "summary": "Every access-team membership the caller may see, so People can show each person's\nteams in one request. Owners and admins see all; others see their own teams' members.",
+        "operationId": "memberships",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TeamMember"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/team-runs": {
       "get": {
         "tags": [
@@ -8432,6 +8563,55 @@
             "$ref": "#/components/responses/ErrorResponse"
           }
         }
+      },
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Add a person before they first sign in. With OIDC their first sign-in links to this\naccount by (verified) email; until then they hold a seat, like any active user.",
+        "operationId": "create_user",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateUserRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
       }
     },
     "/api/v1/users/{user_id}": {
@@ -8461,6 +8641,110 @@
           },
           "required": true
         },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/users/{user_id}/deactivate": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Deactivate a person: they can no longer sign in, their API tokens stop working and\nscheduled work that runs as them fails preflight. Nothing they own is deleted.",
+        "operationId": "deactivate_user",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/users/{user_id}/reactivate": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Reactivate a deactivated person. They take a seat again, so the licence limit applies.",
+        "operationId": "reactivate_user",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -10829,6 +11113,13 @@
             ],
             "format": "uuid"
           },
+          "decidedByEmail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The decider's email (joined from `users`); `null` while pending or if the user\nwas removed."
+          },
           "executionId": {
             "type": "string",
             "format": "uuid"
@@ -10909,6 +11200,13 @@
                   "null"
                 ],
                 "format": "uuid"
+              },
+              "decidedByEmail": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The decider's email (joined from `users`); `null` while pending or if the user\nwas removed."
               },
               "executionId": {
                 "type": "string",
@@ -12027,6 +12325,7 @@
       },
       "CreateTeamRequest": {
         "type": "object",
+        "description": "Unknown fields are refused (#E14): a client that posted the GET shape (fields under\n`spec`) used to get a misleading \"at least one step is required\".",
         "required": [
           "name"
         ],
@@ -12180,7 +12479,8 @@
               }
             ]
           }
-        }
+        },
+        "additionalProperties": false
       },
       "CreateTeamRunRequest": {
         "type": "object",
@@ -12189,12 +12489,19 @@
             "type": "boolean",
             "description": "Ask the worker to auto-approve approvals for this run. It only applies when the\nexecution's level is already L3+, and never raises the level."
           },
+          "harness": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Harness for this run (overrides the team's harness). `harnessOverride` is\naccepted as a legacy alias, like on agent executions."
+          },
           "harnessOverride": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Override the agent's stored harness for this run."
+            "description": "Legacy alias of `harness`; `harness` wins when both are sent."
           },
           "idempotencyKey": {
             "type": [
@@ -12249,6 +12556,37 @@
             "description": "A team trigger when set. Exactly one of agentId/teamId is required."
           }
         }
+      },
+      "CreateUserRequest": {
+        "type": "object",
+        "required": [
+          "email",
+          "role"
+        ],
+        "properties": {
+          "displayName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Shown in the app until the person signs in; defaults to the email address."
+          },
+          "email": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "description": "Organization role: a built-in role or a custom role name."
+          },
+          "teams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TeamGrant"
+            },
+            "description": "Access teams to add the person to, besides the Default team every user joins."
+          }
+        },
+        "additionalProperties": false
       },
       "CreateWorkerProfileRequest": {
         "type": "object",
@@ -13315,7 +13653,7 @@
           },
           "status": {
             "type": "string",
-            "description": "`unknown` in Phase 0: harness health is reported by workers in a later phase."
+            "description": "`healthy` while at least one live worker (heartbeat in the last 60 s, valid\ntoken) serves the harness, otherwise `no_workers`."
           }
         }
       },
@@ -14888,6 +15226,13 @@
                         "null"
                       ],
                       "format": "uuid"
+                    },
+                    "decidedByEmail": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "The decider's email (joined from `users`); `null` while pending or if the user\nwas removed."
                     },
                     "executionId": {
                       "type": "string",
@@ -17677,6 +18022,24 @@
           "fixed"
         ]
       },
+      "TeamGrant": {
+        "type": "object",
+        "required": [
+          "teamId",
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "type": "string",
+            "description": "Team role: `lead`, `member` or `viewer`."
+          },
+          "teamId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
       "TeamMember": {
         "type": "object",
         "required": [
@@ -18143,6 +18506,13 @@
           "agentId": {
             "type": "string",
             "format": "uuid"
+          },
+          "agentName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The step's agent name now (`name` is the workflow step name in workflow runs).\nFilled when steps are listed; `null` if the agent was deleted."
           },
           "agentVersionId": {
             "type": "string",

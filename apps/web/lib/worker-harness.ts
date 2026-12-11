@@ -2,18 +2,14 @@
  * Pure helpers for the worker editor's harness/provider relationship. Kept out of the
  * React components so `node --test` can verify that a mismatch is detected and named.
  */
+import { HARNESS_NAMES } from "./harness-names.ts";
+
 export type WorkerProviderLike = {
   name: string;
   kind: string;
   config: unknown;
 };
 
-const HARNESS_LABELS: Record<string, string> = {
-  opencode: "OpenCode",
-  pi: "Pi",
-  mock: "Mock",
-  claude_code: "Claude Code",
-};
 
 const asRecord = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -22,7 +18,7 @@ const asRecord = (value: unknown): Record<string, unknown> =>
 export function harnessLabel(harness: string): string {
   if (!harness) return "a harness";
   return (
-    HARNESS_LABELS[harness] ??
+    HARNESS_NAMES[harness] ??
     harness
       .replace(/[_-]+/g, " ")
       .replace(/\b\w/g, (char) => char.toUpperCase())

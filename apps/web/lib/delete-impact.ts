@@ -1,11 +1,5 @@
 import { ApiError } from "./api-error.ts";
 
-/** What a permanent agent delete would be refused for and what it would remove (#434). */
-export interface DeleteImpact {
-  usedBy: string[];
-  removes: string[];
-}
-
 /**
  * The dependants named by a 409 "still used by" refusal (`details` with path `usedBy`), or an
  * empty list for any other error.

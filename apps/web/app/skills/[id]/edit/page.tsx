@@ -114,6 +114,11 @@ function EditSkillEditor({ skillId }: { skillId: string }) {
       toast.success("Change submitted for review");
       router.push(`/changes/${created.id}`);
     } catch (error) {
+      if (errorMessage(error).startsWith("nothing to propose")) {
+        setProposal(null);
+        toast.info("Nothing changed, so there is nothing to review.");
+        return;
+      }
       setServerIssues(validationDetails(error));
       toast.error(errorMessage(error));
     } finally {
@@ -123,6 +128,8 @@ function EditSkillEditor({ skillId }: { skillId: string }) {
 
   const movedOn = startedFrom.current !== null && skill.data.version > startedFrom.current;
   const reviewed = review.data?.reviewRequiredForMe === true;
+  // With review on, Save itself becomes a proposal; without it, proposing is a choice.
+  const offerProposal = review.isSuccess && !reviewed;
 
   return (
     <div className="space-y-6">
@@ -156,9 +163,15 @@ function EditSkillEditor({ skillId }: { skillId: string }) {
         onSubmit={handleSubmit}
         cancelHref={`/skills/${skillId}`}
         serverIssues={serverIssues}
+        onPropose={!offerProposal ? undefined : async (input, commitAccess) => setProposal({ input, commitAccess })}
       />
       <ProposeDialog
         open={proposal !== null}
+        description={
+          reviewed
+            ? undefined
+            : "The change waits for a reviewer instead of taking effect now. A reviewer sees your reason and a comparison with the current version."
+        }
         onOpenChange={(open) => (open ? null : setProposal(null))}
         submitting={submitting}
         onSubmit={(reason) => void submitProposal(reason)}

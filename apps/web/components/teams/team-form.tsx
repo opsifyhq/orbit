@@ -11,6 +11,7 @@ import {
   type ResourceAccessHandle,
   type ResourceSubmit,
 } from "@/components/resource-access-fields";
+import { APPROVAL_MODE_CHOICES } from "@/components/agents/approval-mode";
 import { ScheduleEditor } from "@/components/schedule-editor";
 import { SkillPicker } from "@/components/skill-picker";
 import {
@@ -45,7 +46,7 @@ import {
 import type { TeamAutonomy, TeamInput, TeamModel, TeamStepInput, TeamTrigger } from "@/lib/teams";
 import { autonomyDraft, teamAutonomyInput, type TeamApprovalChoice } from "@/lib/team-autonomy";
 import type { AgentTeam, TeamRepository, WorkSource } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, plural } from "@/lib/utils";
 
 import {
   agentLabel,
@@ -59,24 +60,50 @@ import {
 import { MODE_HINT, MODE_LABEL, StepNumber, modelLabel, type TeamMode } from "./team-parts";
 import { WorkflowEditor } from "./workflow/workflow-editor";
 
-type SectionId = "goal" | "agents" | "workspace" | "triggers" | "skills" | "access" | "runtime" | "sharing";
+type SectionId =
+  | "goal"
+  | "agents"
+  | "repository"
+  | "triggers"
+  | "skills"
+  | "connections"
+  | "worker"
+  | "access-control";
 
 const SECTION_TITLES: Record<SectionId, string> = {
   goal: "Goal",
   agents: "Agents",
-  workspace: "Repository and work",
+  repository: "Repository and work",
   triggers: "Triggers",
   skills: "Skills",
-  access: "Connections and environment",
-  runtime: "Worker and limits",
-  sharing: "Access control",
+  connections: "Connections and environment",
+  worker: "Worker and limits",
+  "access-control": "Access control",
 };
 
-const SECTION_ORDER: SectionId[] = ["goal", "agents", "workspace", "triggers", "skills", "access", "runtime", "sharing"];
+const SECTION_ORDER: SectionId[] = [
+  "goal",
+  "agents",
+  "repository",
+  "triggers",
+  "skills",
+  "connections",
+  "worker",
+  "access-control",
+];
 
-const isSectionId = (value: string): value is SectionId => (SECTION_ORDER as string[]).includes(value);
+/** Hashes from before the sections were named after their titles still open them. */
+const SECTION_ALIASES: Record<string, SectionId> = {
+  workspace: "repository",
+  access: "connections",
+  runtime: "worker",
+  sharing: "access-control",
+};
 
-const DEFAULT_GOAL =
+const sectionFromHash = (value: string): SectionId | null =>
+  (SECTION_ORDER as string[]).includes(value) ? (value as SectionId) : (SECTION_ALIASES[value] ?? null);
+
+const GOAL_PLACEHOLDER =
   "Pick up the next GitHub issue labelled agent-ready, implement it, test it and request review. Repeat until no ready issues remain.";
 
 /** Everything the form edits. Fields without a control (none, today) still round-trip. */
@@ -109,10 +136,11 @@ interface Draft {
 function draftFrom(team?: AgentTeam): Draft {
   const definition = team?.definition;
   return {
-    name: team?.name ?? "Coding team",
+    name: team?.name ?? "",
     description: team?.description ?? "",
-    instructions: team ? (definition?.instructions ?? "") : DEFAULT_GOAL,
-    mode: definition?.mode ?? (team ? "pipeline" : "native"),
+    instructions: definition?.instructions ?? "",
+    // Pipeline works with any harness; native subagents need an OpenCode primary agent.
+    mode: definition?.mode ?? "pipeline",
     steps: definition?.steps?.length
       ? definition.steps.map((step) => ({ agentId: step.agentId, model: step.model ?? null }))
       : [{ agentId: "" }, { agentId: "" }],
@@ -325,10 +353,12 @@ export function TeamForm({
     if (new Set(chosen).size !== chosen.length)
       issues.push({ section: "agents", message: "Each agent can appear only once." });
   }
-  if (draft.mode === "native" && primary && primary.harness !== "opencode")
-    issues.push({ section: "agents", message: "Native subagents need an OpenCode primary agent. Pick one, or use a pipeline." });
+  // Agents no longer carry a harness: the team's harness decides, then a primary agent's legacy one.
+  const nativeHarness = draft.harness || primary?.harness || "opencode";
+  if (draft.mode === "native" && primary && nativeHarness !== "opencode")
+    issues.push({ section: "agents", message: "Native subagents run on OpenCode. Choose OpenCode as the team's harness, or use a pipeline." });
   if (draft.workSource?.enabled && !draft.workSource.connectionId)
-    issues.push({ section: "workspace", message: "Choose the connection the work source polls." });
+    issues.push({ section: "repository", message: "Choose the connection the work source polls." });
   const [showIssues, setShowIssues] = useState(false);
   const [revealProblem, setRevealProblem] = useState(0);
   const issueCount = (id: SectionId) => (showIssues ? issues.filter((issue) => issue.section === id).length : 0);
@@ -339,8 +369,8 @@ export function TeamForm({
   const [focusRequest, setFocusRequest] = useState(0);
   useEffect(() => {
     const sync = () => {
-      const fromHash = window.location.hash.replace(/^#/, "");
-      if (isSectionId(fromHash)) setActive(fromHash);
+      const fromHash = sectionFromHash(window.location.hash.replace(/^#/, ""));
+      if (fromHash) setActive(fromHash);
     };
     sync();
     window.addEventListener("hashchange", sync);
@@ -372,7 +402,6 @@ export function TeamForm({
   }
 
   // ------------------------------------------------------------------ summaries
-  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
   const filledSteps = draft.steps.filter((step) => step.agentId);
   const source = draft.workSource;
   const profile = (workerProfiles.data ?? []).find((item) => item.id === draft.workerProfileId);
@@ -389,15 +418,15 @@ export function TeamForm({
             : "No agents chosen",
           missing: !filledSteps.length,
         },
-    workspace: {
+    repository: {
       value: source?.enabled
         ? `Picks up ${source.provider === "gitlab" ? "GitLab" : "GitHub"} issues`
         : draft.repositories.length
-          ? plural(draft.repositories.length, "repository").replace("repositorys", "repositories")
+          ? plural(draft.repositories.length, "repository", "repositories")
           : draft.repository.trim() || "Chosen per run",
     },
     skills: { value: draft.skills.length ? plural(draft.skills.length, "skill") : "None" },
-    access: {
+    connections: {
       value:
         draft.connectionIds.length || draft.envMappingIds.length
           ? [
@@ -408,7 +437,7 @@ export function TeamForm({
               .join(" · ")
           : "None",
     },
-    runtime: {
+    worker: {
       value: profile
         ? `${profile.name}${draft.autoLaunch ? ", starts automatically" : ""}`
         : draft.timeout
@@ -420,7 +449,7 @@ export function TeamForm({
         ? `${plural(draft.triggers.length, "schedule")}`
         : "Manual only",
     },
-    sharing: { value: team ? "Who can see and use it" : "After the first save" },
+    "access-control": { value: team ? "Who can see and use it" : "Saved with the team" },
   };
 
   const navSections: NavSection<SectionId>[] = SECTION_ORDER.map((id) => ({
@@ -480,7 +509,12 @@ export function TeamForm({
             {sectionIssues("goal")}
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Name" htmlFor="team-name">
-                <Input id="team-name" value={draft.name} onChange={(event) => set("name", event.target.value)} />
+                <Input
+                  id="team-name"
+                  value={draft.name}
+                  onChange={(event) => set("name", event.target.value)}
+                  placeholder="Coding team"
+                />
               </Field>
               <Field label="Description" htmlFor="team-description" optional>
                 <Input
@@ -501,7 +535,7 @@ export function TeamForm({
                 className="min-h-32"
                 value={draft.instructions}
                 onChange={(event) => set("instructions", event.target.value)}
-                placeholder="Pick up issues labelled agent-ready, fix them in a loop, and stop when none remain."
+                placeholder={GOAL_PLACEHOLDER}
               />
             </Field>
           </FormSection>
@@ -697,12 +731,12 @@ export function TeamForm({
           </FormSection>
 
           <FormSection
-            id="workspace"
+            id="repository"
             active={active}
             go={go}
             description="Where the team works and where its work comes from. A run can choose another repository."
           >
-            {sectionIssues("workspace")}
+            {sectionIssues("repository")}
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Repository" htmlFor="team-repo" optional hint="The checkout for every run, unless the run names another.">
                 <Input
@@ -1063,7 +1097,7 @@ export function TeamForm({
           </FormSection>
 
           <FormSection
-            id="access"
+            id="connections"
             active={active}
             go={go}
             description="Connections and environment variables the team's runs get, in addition to each agent's own."
@@ -1108,7 +1142,7 @@ export function TeamForm({
             </div>
           </FormSection>
 
-          <FormSection id="runtime" active={active} go={go} description="Where the team's runs execute and how long they may take.">
+          <FormSection id="worker" active={active} go={go} description="Where the team's runs execute and how long they may take.">
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Worker profile" htmlFor="team-worker" optional>
                 <Select id="team-worker" value={draft.workerProfileId} onChange={(event) => set("workerProfileId", event.target.value)}>
@@ -1185,13 +1219,15 @@ export function TeamForm({
                   >
                     <Select
                       id="team-autonomy-approval"
-                      value={draft.autonomyApproval}
+                      value={draft.autonomyApproval === "writes" ? "always" : draft.autonomyApproval}
                       onChange={(event) => set("autonomyApproval", event.target.value as Draft["autonomyApproval"])}
                     >
                       <option value="agent">Each agent&apos;s own mode</option>
-                      <option value="always">Always ask</option>
-                      <option value="writes">Ask for writes</option>
-                      <option value="auto">Follow the level (level 4 writes without asking)</option>
+                      {APPROVAL_MODE_CHOICES.map((choice) => (
+                        <option key={choice.value} value={choice.value}>
+                          {choice.label}
+                        </option>
+                      ))}
                     </Select>
                   </Field>
                 </>
@@ -1207,9 +1243,9 @@ export function TeamForm({
           </FormSection>
 
           {/* Kept mounted while other sections are open, so access edits survive until Save. */}
-          <Card id="section-sharing" className="scroll-mt-20" hidden={active !== "sharing"}>
+          <Card id="section-access-control" className="scroll-mt-20" hidden={active !== "access-control"}>
             <CardHeader>
-              <h2 className="text-[15px] font-semibold leading-6">{SECTION_TITLES.sharing}</h2>
+              <h2 className="text-[15px] font-semibold leading-6">{SECTION_TITLES["access-control"]}</h2>
               <p className="text-[13px] text-muted-foreground">Who can see, run and change this team. Saved together with the team.</p>
             </CardHeader>
             <CardContent className="space-y-5">
@@ -1220,8 +1256,8 @@ export function TeamForm({
                 onDirtyChange={setAccessDirty}
               />
               <div className="flex items-center justify-between gap-3 border-t pt-4">
-                <Button type="button" variant="ghost" onClick={() => go("runtime")}>
-                  <ChevronLeft /> {SECTION_TITLES.runtime}
+                <Button type="button" variant="ghost" onClick={() => go("worker")}>
+                  <ChevronLeft /> {SECTION_TITLES.worker}
                 </Button>
               </div>
             </CardContent>

@@ -276,6 +276,35 @@ impl Store {
         .ok_or_else(|| StoreError::NotFound("user".into()))
     }
 
+    /// Activate or deactivate a user (`active` / `disabled`). A disabled user is refused at
+    /// sign-in, on every API request and when a background run would act as them.
+    pub async fn set_user_status(
+        &self,
+        org_id: Uuid,
+        user_id: Uuid,
+        status: &str,
+    ) -> StoreResult<User> {
+        sqlx::query_as::<_, User>(
+            "UPDATE users SET status = $3, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING *",
+        )
+        .bind(org_id)
+        .bind(user_id)
+        .bind(status)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| StoreError::NotFound("user".into()))
+    }
+
+    /// Active owners of an organisation; deactivating or demoting the last one is refused.
+    pub async fn count_active_owners(&self, org_id: Uuid) -> StoreResult<i64> {
+        Ok(sqlx::query_scalar(
+            "SELECT COUNT(*) FROM users WHERE org_id = $1 AND role = 'owner' AND status = 'active'",
+        )
+        .bind(org_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     // ----------------------------------------------------------------- api tokens
 
     #[allow(clippy::too_many_arguments)]

@@ -47,7 +47,7 @@ Expected:
 Then:
 8. **Activate** → status `Active`.
 9. **Run agent** → task “Summarize the current ORBIT deployment.” → choose harness **Mock** (required
-   when the agent has no harness and no organization default is set) → **Run agent**.
+   when the agent has no harness and no installation default is set) → **Run agent**.
 10. Execution page opens; status moves `queued → dispatched/running → succeeded`.
 11. Timeline streams events (dispatch, harness session, logs, output).
 12. Output is shown first once the run finishes (Text/JSON switch); Details shows tokens and
@@ -100,7 +100,7 @@ Then:
    type on the meta line and Save is pinned above the tab bar.
 
 ### Connections
-5. **Connectors** list: same layout as Agents (search, **All / Connected / Check failed / Not
+5. **Connections** list: same layout as Agents (search, **All / Connected / Check failed / Not
    checked** filter, status column, row checkboxes with **Change access**, count). **Connect**
    on a catalogue card opens Connection Studio at `/connections/new?connector=<slug>` on the
    Account section.
@@ -258,9 +258,11 @@ approvals UI is still being finished.
 
 | Step | Expected |
 |---|---|
-| `/settings` → OIDC / SSO | Save issuer/client/scopes; reload shows stored values; restart applies them |
+| `/settings` → Sign-in | Says whether OIDC sign-in is active; save issuer/client/scopes; reload shows stored values; a restart of the API (in OIDC mode) applies them |
 | Theme (account menu at the bottom of the sidebar, or `⌘K` → “theme”) | Light / Dark / System; switches instantly; persists across reloads; no flash on load |
-| `/settings` tabs | Account, API tokens, Single sign-on, Members and roles, Platform, Audit log; the open tab is in the URL hash |
+| `/settings` tabs | Sign-in, Policies, License and installation, Audit log; the open tab is in the URL hash (`#sign-in`, `#policies`, `#installation`, `#audit`) |
+| Old Settings links | `/settings#account` and `/settings#tokens` open `/account`; `/settings#members` opens `/access` |
+| User menu → **Your account** | `/account` shows account details, your API tokens (create, copy once, revoke) and **Sign out** |
 | Execution detail | Timeline with **Story / Everything** and **Follow**; type chips, tool/action text and effect filters with URL state (`?events=tools&tool=github_issues_list`), hidden count and clear, expandable `tool × N` groups (errors/approvals expanded); filters keep applying to live events and do not reorder them; Details rail with trigger, harness, duration, tokens and IDs; Input and Output each switch between Text and JSON and can be copied |
 
 ## Flow 15 — Outputs (3 min)
@@ -280,7 +282,7 @@ approvals UI is still being finished.
 | A URL that points at `http://169.254.169.254/` | Refused; Destination shows the server's reason (cloud-metadata addresses are always blocked) |
 | An organisation-wide output as a non-admin | Refused: only an owner or admin may manage it |
 
-## Flow 16 — Access teams, sharing and roles (5 min)
+## Flow 16 — Access: people, teams, roles and policy (8 min)
 
 Needs a licence with `teams`, `resource_permissions` and `custom_roles` (see
 [licensing.md](licensing.md), “Local test license”). Without one the checks below show the
@@ -288,19 +290,30 @@ licence messages instead.
 
 | Step | Expected |
 |---|---|
-| `/teams` without a licence | A notice “More teams need a license”; the Default team exists |
-| `/teams` with a licence → New team | Name and slug; the team appears in the list |
-| Add a member | Choose a user and a role: Lead (manages), Member (uses) or Viewer (sees) |
+| Sidebar → Admin | **Access**, **Settings**, **Documentation**; Access has tabs People, Access teams, Roles, Policy |
+| `/access` (People) | Everyone in the organization with org role, access teams and team role, status and seat usage; search filters by name or email |
+| People as an Admin or Operator | Read-only: no Add person, no role menus, no Deactivate |
+| **Add person** (owner) | Email, optional display name, org role, optional access teams; the person appears as Active and counts a seat; a known email is refused |
+| Change a role to or from Owner/Admin | A confirmation first; other role changes apply at once with **Undo** in the toast |
+| **Deactivate** a person | Status Deactivated; their API token gets `403` "user is disabled"; you cannot deactivate yourself or the last active owner; **Reactivate** restores them |
+| `/access/people/{id}` | Org role and what it means; access teams with team role (change, remove, add); resources owned by or shared with their teams |
+| `/teams` and `/teams/{id}` | Redirect to `/access/teams` and `/access/teams/{id}` |
+| `/access/teams` without a licence | A notice “More teams need a license”; the Default team exists |
+| `/access/teams` with a licence → New team | Name and slug; the team appears in the list |
+| Add a member | Choose a user and a team role: Manager (manages), Contributor (uses) or Read-only (sees); change it in place later; members synced from an IdP group are marked |
+| Team → **Add resources** | Chosen resources get this access team as owner |
 | **Agents** list → tick rows → **Change access** | Dialog “Change access for N selected”: owner, team and visibility (private, team, organisation) |
 | Open the same agent as a member of another team | The agent is not listed and its URL shows “not found”, not “no access” |
-| Settings → **Members and roles** → new custom role | Permissions are picked from the catalogue; you cannot add one you do not hold |
+| `/access/roles` → new custom role | Built-in roles are explained; permissions are picked from grouped lists; you cannot add one you do not hold |
+| `/access/policy` | Strict team isolation asks for confirmation with its impact; sign-in group mappings (group → org role, group → access team) save and say a restart applies them |
 | Change a user's role | The audit log shows `user.role_changed`; you cannot change your own role |
+| Settings → Audit log → **Access teams** filter | Shows `access_team.*` entries; people changes show as `user.created`, `user.deactivated`, `user.reactivated` |
 
 ## Flow 17 — Harnesses and the in-app handbook (3 min)
 
 | Step | Expected |
 |---|---|
-| `/harnesses` | Harnesses grouped as Available (mock, OpenCode, Pi) and Planned (Claude Code, generic); a “Workers reporting in” section lists which harnesses each connected worker offers |
+| `/harnesses` | Harnesses grouped as Available (mock, OpenCode, Pi), Scaffolded (Claude Code) and Planned (generic); health on each card comes from live worker heartbeats; a “Workers” section counts the live workers and the harnesses they offer, with **Open Workers** |
 | `/documentation` | The handbook opens without network access, with the sidebar from `docs/navigation.yaml` |
 | Open a page and use a link between pages | Navigates inside the handbook; no page is missing from the sidebar |
 

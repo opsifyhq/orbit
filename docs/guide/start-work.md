@@ -55,8 +55,8 @@ remove the schedule later, edit the agent's Triggers in Agent Studio.
 
 A schedule fires only while the agent is **Active**, and skips a tick when the agent is
 already at its concurrent-run limit. After five consecutive failures to start a run, ORBIT
-disables the trigger. A schedule runs on the agent's own harness or the organization
-default harness, so set one under **Settings → Platform → Default harness**
+disables the trigger. A schedule runs on the agent's own harness or the installation
+default harness, so set one under **Settings → Policies → Default harness**
 ([Settings](settings.md)) if the agent has none; Start work refuses to create the schedule
 otherwise.
 
@@ -66,9 +66,9 @@ For a run you start now, open **Where**:
 
 - **Placement**: **Anywhere**, **Local**, **Docker** or **Kubernetes**. This says which
   kind of worker may take the run. "Anywhere" leaves the agent's own placement in charge.
-- **Harness**: **Agent default** (the agent's own harness, or the organization default),
-  or a specific harness. A harness that is not available is disabled, and so is any
-  harness other than the one an agent already has.
+- **Harness**: **Agent default** (the agent's own harness, or the installation default),
+  or a specific harness. A harness that is not available is disabled. A harness stored on
+  an older agent is its default, not a lock: the harness you pick here wins for this run.
 
 Below the harness, the page tells you whether a matching worker is online. If none is, it
 lists the worker profiles for that harness, or offers **Create profile**. When you start
@@ -106,7 +106,7 @@ attention.
   `harness` (`harnessOverride` is an older name), `placement` and `idempotencyKey`. A
   placement other than `auto`, `local`, `docker` or `kubernetes` is a validation error.
 - `POST /api/v1/agent-teams/{team_id}/runs`: body `task`, `payload`, `autoApprove`,
-  `harnessOverride`.
+  `harness` (`harnessOverride` is accepted as an alias) and `idempotencyKey`.
 - `PATCH /api/v1/agents/{agent_id}` with `expectedVersion`: how a schedule is added.
 - `POST /api/v1/worker-profiles`, `.../{id}/enable` and `.../{id}/launch`: used for the
   automatic worker.

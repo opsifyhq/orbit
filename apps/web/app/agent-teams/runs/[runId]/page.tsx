@@ -25,19 +25,16 @@ import { useConfirm } from "@/components/ui/confirm";
 import { queryKeys, useAgentTeam, useAllAgents, useMe, useTeamRun } from "@/lib/queries";
 import { canStopTeamRun } from "@/lib/run-controls";
 import { cancelTeamRun, rerunTeamRun } from "@/lib/teams";
-import { cn, formatDateTime, relativeTime } from "@/lib/utils";
+import { cn, formatDateTime, formatDuration, relativeTime } from "@/lib/utils";
 
 const DONE_STEP = new Set(["succeeded", "completed"]);
 
+/** How long something took (or has been running), in the app's one duration format. */
 function duration(start?: string | null, end?: string | null): string | null {
   if (!start) return null;
   const ms = (end ? new Date(end).getTime() : Date.now()) - new Date(start).getTime();
   if (!Number.isFinite(ms) || ms < 0) return null;
-  const seconds = Math.round(ms / 1000);
-  if (seconds < 60) return `${seconds} s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} min ${seconds % 60} s`;
-  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+  return formatDuration(start, end);
 }
 
 /** One team run: progress, each step and its execution. Refreshes until the run ends. */

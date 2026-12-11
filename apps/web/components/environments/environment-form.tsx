@@ -180,7 +180,7 @@ export function EnvironmentForm({
         : "None yet",
       missing: !names.length,
     },
-    sharing: { value: editing ? "Who can see and use it" : "After the first save" },
+    sharing: { value: editing ? "Who can see and use it" : "Saved with the environment" },
   };
   const navSections: NavSection<SectionId>[] = SECTION_ORDER.map((id) => ({
     id,

@@ -150,9 +150,9 @@ export function WorkerEditor({
   const envMappingsFailed = Boolean(editing) && profileEnvMappings.isError;
   const envMappingsBlocked = envMappingsLoading || envMappingsFailed;
   const envMappingsReason = envMappingsLoading
-    ? "Attached environment mappings are still loading."
+    ? "Attached environments are still loading."
     : envMappingsFailed
-      ? `Attached environment mappings could not be loaded: ${errorMessage(profileEnvMappings.error)}. Saving is disabled so they are not detached.`
+      ? `Attached environments could not be loaded: ${errorMessage(profileEnvMappings.error)}. Saving is disabled so they are not detached.`
       : null;
 
   const activeProfileLaunches = launches.filter(
@@ -191,6 +191,13 @@ export function WorkerEditor({
     const sync = () => {
       const fromHash = window.location.hash.replace(/^#/, "");
       if (isSectionId(fromHash)) {
+        if (leaving.current) {
+          // A hash typed into the address bar left a second editor entry behind this one.
+          // Going back again could leave the page, so drop the hash and close here.
+          window.history.replaceState(null, "", window.location.pathname + window.location.search);
+          onClose();
+          return;
+        }
         setActive(fromHash);
         return;
       }
@@ -342,7 +349,7 @@ export function WorkerEditor({
   async function requestSave() {
     if (nothingToSave || save.isPending) return;
     if (envMappingsBlocked) {
-      toast.error(envMappingsReason ?? "Attached environment mappings are unavailable.");
+      toast.error(envMappingsReason ?? "Attached environments are unavailable.");
       return;
     }
     if (issues.length) {
@@ -458,7 +465,7 @@ export function WorkerEditor({
 
         <div className="min-w-0 max-w-3xl space-y-5">
           {envMappingsReason ? (
-            <Callout tone={envMappingsFailed ? "danger" : "neutral"} title="Environment mappings are not ready">
+            <Callout tone={envMappingsFailed ? "danger" : "neutral"} title="Environments are not ready">
               {envMappingsReason}
             </Callout>
           ) : null}

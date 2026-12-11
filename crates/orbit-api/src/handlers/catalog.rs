@@ -30,6 +30,8 @@ pub async fn list_harnesses(
 ) -> Result<Json<Page<HarnessView>>, ApiError> {
     auth.require(Permission::HarnessesRead)?;
     let rows = state.store.list_harnesses(auth.org_id).await?;
+    let heartbeats = state.store.list_worker_heartbeats(auth.org_id).await?;
+    let now = chrono::Utc::now();
     let items = rows
         .into_iter()
         .map(|row| {
@@ -52,20 +54,51 @@ pub async fn list_harnesses(
                 capabilities: row.capabilities,
                 descriptor,
                 config: row.config,
-                health: HarnessHealthView {
-                    status: "unknown".into(),
-                    message: Some(
-                        "Harness health is reported by workers (Phase 1). Run `orbit-worker` and \
-                         check /readyz."
-                            .into(),
-                    ),
-                    reported_at: None,
-                },
+                health: harness_health(kind, &heartbeats, now),
                 updated_at: row.updated_at,
             }
         })
         .collect();
     Ok(Json(Page::from_vec(items, &query, 100)?))
+}
+
+/// A worker counts as live for this long after its last heartbeat (as on the Workers
+/// page).
+const LIVE_WORKER_SECS: i64 = 60;
+
+/// Harness health from worker heartbeats: `healthy` while at least one live worker with
+/// a valid token serves the harness, otherwise `no_workers`.
+fn harness_health(
+    kind: HarnessKind,
+    heartbeats: &[orbit_store::workers::WorkerHeartbeat],
+    now: chrono::DateTime<chrono::Utc>,
+) -> HarnessHealthView {
+    let live: Vec<&orbit_store::workers::WorkerHeartbeat> = heartbeats
+        .iter()
+        .filter(|worker| (now - worker.last_heartbeat_at).num_seconds() < LIVE_WORKER_SECS)
+        .filter(|worker| worker.token_revoked_at.is_none())
+        .filter(|worker| worker.token_expires_at.is_none_or(|expires| expires > now))
+        .filter(|worker| worker.harnesses.iter().any(|name| name == kind.as_str()))
+        .collect();
+    match live.iter().map(|worker| worker.last_heartbeat_at).max() {
+        Some(reported_at) => HarnessHealthView {
+            status: "healthy".into(),
+            message: Some(match live.len() {
+                1 => "1 live worker serves this harness.".to_string(),
+                count => format!("{count} live workers serve this harness."),
+            }),
+            reported_at: Some(reported_at),
+        },
+        None => HarnessHealthView {
+            status: "no_workers".into(),
+            message: Some(
+                "No live worker serves this harness. Start a worker or launch a worker \
+                 profile for it."
+                    .into(),
+            ),
+            reported_at: None,
+        },
+    }
 }
 
 /// A stored harness row with no adapter in this build's registry. Without an adapter it
@@ -330,7 +363,7 @@ pub async fn update_provider(
         "provider.updated",
         Some("provider"),
         Some(provider.id),
-        serde_json::json!({ "credentialRotated": secret_ref.is_some() }),
+        serde_json::json!({ "name": provider.name, "credentialRotated": secret_ref.is_some() }),
     )
     .await;
     Ok(Json(ProviderView::from_record(provider)))
@@ -814,6 +847,7 @@ pub async fn create_connection(
         Some("connection"),
         Some(connection.id),
         serde_json::json!({
+            "name": row.connection.name,
             "connector": body.connector_slug,
             "hasCredential": secret_ref.is_some(),
         }),
@@ -911,7 +945,7 @@ pub async fn update_connection(
         "connection.updated",
         Some("connection"),
         Some(updated.id),
-        serde_json::json!({ "credentialRotated": secret_ref.is_some() }),
+        serde_json::json!({ "name": row.connection.name, "credentialRotated": secret_ref.is_some() }),
     )
     .await;
     Ok(Json(ConnectionView::from(row)))

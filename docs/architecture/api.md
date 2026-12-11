@@ -102,6 +102,12 @@ keeping headers such as `Allow`. Successful responses, SSE streams, `HEAD` respo
 Swagger UI (`/docs`) are never rewritten. Settings updates (`PUT /api/v1/settings/*`) are
 validated with field-level `details` and recorded in the audit log.
 
+A JSON body that does not match the request type (a missing field, a wrong type, or an
+unknown field where the request type refuses unknown fields) is a 422 whose `details` entry names where decoding failed, for example path
+`spec.connectors[0]`, with serde's reason as the message (``unknown field `foo` ``,
+`invalid type: …`). A missing top-level field has path `body` and is named in the message
+(``missing field `name` ``).
+
 Text input shares two rules. A resource name is at most 120 characters (`name must be at
 most 120 characters`); custom role names stay at 80. Text cannot contain NUL, which PostgreSQL
 cannot store: a `\u0000` in a JSON body (`details` path `body`) or a `%00` in the path or
@@ -121,17 +127,27 @@ query string (path `path` or `query`) is a 422.
 | **Account** | |
 | `GET /api/v1/me` | current user, organization, role, permissions |
 | `GET /api/v1/organizations/current` | current organization |
-| `GET /api/v1/users`, `PATCH /api/v1/users/{id}` | organization members / change a member's role |
+| `GET /api/v1/users`, `PATCH /api/v1/users/{id}` | organization members / change a member's role (`user.role_changed`) |
+| `POST /api/v1/users` | add a person before their first sign-in: `email`, `displayName`, `role`, `teams` (`members:write`; takes a seat; `409` for a known email; `user.created`) |
+| `POST /api/v1/users/{id}/deactivate`, `POST /api/v1/users/{id}/reactivate` | stop or restore a person's access; nothing is deleted, reactivation takes a seat (`members:write`; `user.deactivated`, `user.reactivated`) |
 | `GET/POST /api/v1/api-tokens`, `DELETE /api/v1/api-tokens/{id}` | list / create / revoke user API tokens |
 | `GET /api/v1/dashboard/summary` | dashboard counters and recent activity |
-| `GET /api/v1/audit-logs` | audit trail |
+| `GET /api/v1/audit-logs` | audit trail; access-team changes are `access_team.created/updated/deleted/member_changed` (older entries keep `team.*`, which Agent Teams also use) |
 | **Agents** | |
 | `GET/POST /api/v1/agents` | list (filter, search) / create agent and version 1 |
+| `GET /api/v1/agents/counts` | how many agents each status filter of the list shows, under the same search, team and visibility filters |
 | `GET/PATCH/DELETE /api/v1/agents/{id}` | read / new version or metadata / archive |
-| `POST /api/v1/agents/bulk/{archive,delete}` | bulk archive / permanent delete (1–500 deduped ids, `dryRun`, per-id failures) |
+| `POST /api/v1/agents/bulk/{activate,archive,delete}` | bulk activate / archive / permanent delete (1–500 deduped ids, `dryRun`, per-id failures) |
+| `GET /api/v1/agents/{id}/delete-impact` | what a permanent delete would be refused for (`usedBy`) and what it would remove (`removes`) |
 | `POST /api/v1/agents/{id}/activate` | draft, paused or archived → active (restores an archived agent) |
 | `POST /api/v1/agents/{id}/pause` | active → paused |
+| `POST /api/v1/agents/{id}/a2a` | publish (`{"enabled": true}`) or unpublish the agent as an A2A server; returns `enabled` and `cardUrl` ([A2A](../guide/a2a.md)) |
 | `GET /api/v1/agents/{id}/versions` | immutable version history |
+| `GET /api/v1/agents/{id}/versions/compare` | diff two versions (`from`, optional `to`, default the current version) |
+| `POST /api/v1/agents/{id}/versions/{version}/restore` | make an earlier version the newest one (403 `review_required` when change review applies) |
+| `POST /api/v1/agents/{id}/proposals` | propose a change ([change review](../guide/change-review.md)) |
+| `GET /api/v1/change-proposals`, `GET /api/v1/change-proposals/{id}` | list (`status`, `resourceType`, `resourceId`, cursor) / read a proposal with its diff |
+| `POST /api/v1/change-proposals/{id}/{approve,reject,withdraw}` | decide or withdraw a proposal |
 | `GET /api/v1/agents/{id}/export` | YAML export (`orbit.io/v1`) |
 | `GET/POST /api/v1/agents/{id}/runtime`, `POST …/runtime/stop` | read / start / stop the agent's continuous runtime |
 | **Executions and approvals** | |
@@ -148,14 +164,18 @@ query string (path `path` or `query`) is a 422.
 | **Agent teams** | |
 | `GET/POST /api/v1/agent-teams` | list / create an agent team |
 | `GET/PATCH/DELETE /api/v1/agent-teams/{id}` | read / update / delete a team |
-| `POST /api/v1/agent-teams/{id}/runs` | start a team run |
+| `POST /api/v1/agent-teams/{id}/a2a` | publish or unpublish the team as an A2A server |
+| `GET/POST /api/v1/agent-teams/{id}/runs` | runs of one team / start a team run (`harness`, alias `harnessOverride`) |
 | `GET/POST /api/v1/agent-teams/{id}/queue` | list / enqueue work items |
 | `POST /api/v1/agent-teams/{id}/queue/{item_id}/{run,retry,requeue,cancel}` | queue item actions |
 | `GET /api/v1/team-runs` | paged team runs (`archived`, `teamId`, `q`, `limit`, `cursor`) |
 | `GET /api/v1/team-runs/{id}` | one team run with its steps |
 | `POST /api/v1/team-runs/{id}/cancel` | cancel a running team run and request cancellation of its executions |
+| `POST /api/v1/team-runs/{id}/rerun` | start a new run from a terminal run's input and definition snapshot (201); 409 while the run is active |
 | **Build** | |
 | `GET/POST /api/v1/skills`, `GET/PATCH/DELETE /api/v1/skills/{id}` | skills |
+| `GET /api/v1/skills/{id}/versions`, `GET …/versions/{version}`, `GET …/versions/compare` | skill version history / one version / diff two versions (`from`, optional `to`) |
+| `POST /api/v1/skills/{id}/versions/{version}/restore`, `POST /api/v1/skills/{id}/proposals` | restore an earlier version / propose a change |
 | `POST /api/v1/skills/bulk/delete` | bulk permanent delete (1–500 deduped ids, `dryRun`, per-id failures); skills have no archive state (ADR 0013) |
 | `GET/POST /api/v1/tool-policies`, `PATCH/DELETE /api/v1/tool-policies/{id}` | tool policies |
 | `GET/POST /api/v1/triggers`, `PATCH/DELETE /api/v1/triggers/{id}` | triggers (only `manual` and `schedule` fire today) |
@@ -168,11 +188,13 @@ query string (path `path` or `query`) is a 422.
 | `POST /api/v1/providers/{id}/test`, `POST /api/v1/providers/probe` | connectivity check of a saved provider (records the result; `?saveModels=false` leaves the model list alone) / of a configuration before saving |
 | `GET /api/v1/connectors` | connector registry and manifests |
 | `GET/POST /api/v1/connections`, `PATCH/DELETE /api/v1/connections/{id}` | connections |
+| `GET /api/v1/connections/usage` | what uses each visible connection (agents, agent teams, environment mappings, worker profiles); others are counted in `hidden` |
 | `POST /api/v1/connections/{id}/test` | check a connection; `supported: false` when the connector has no probe |
 | `GET/POST /api/v1/outputs`, `PATCH/DELETE /api/v1/outputs/{id}`, `POST …/test`, `GET …/deliveries` | outputs (webhook, Slack, Mattermost, Telegram) |
 | `GET/POST /api/v1/env-mappings`, `PATCH/DELETE /api/v1/env-mappings/{id}` | environment mappings |
 | **Infrastructure** | |
 | `GET /api/v1/workers` | live worker heartbeats |
+| `GET /api/v1/worker-tools` | the worker tool catalogue and whether the installer's allowlist (`ORBIT_WORKER_TOOLS`) allows each tool |
 | `GET/POST /api/v1/worker-profiles`, `GET/PATCH/DELETE /api/v1/worker-profiles/{id}` | worker profiles |
 | `POST /api/v1/worker-profiles/{id}/{enable,disable,token,launch}` | profile lifecycle |
 | `POST /api/v1/worker-profiles/{id}/bootstrap` | generated Docker, Compose or Kubernetes manifests; issues one additional worker token for the profile and leaves existing tokens alone |
@@ -185,10 +207,15 @@ query string (path `path` or `query`) is a 422.
 | `GET/POST /api/v1/roles`, `PATCH/DELETE /api/v1/roles/{id}` | custom roles (licensed) |
 | `GET/POST /api/v1/teams`, `PATCH/DELETE /api/v1/teams/{id}` | access teams (licensed) |
 | `GET /api/v1/teams/{id}/resources` | team access overview: summary and a page of visible resources (licensed) |
-| `GET/POST /api/v1/teams/{id}/members`, `DELETE …/members/{user_id}` | access team members |
+| `GET/POST /api/v1/teams/{id}/members`, `DELETE …/members/{user_id}` | access team members (`access_team.member_changed`) |
+| `GET /api/v1/team-memberships` | every access-team membership the caller may see (owners and admins: all; others: their own teams' members) |
 | `GET/PATCH /api/v1/sharing/{resource}/{id}`, `PATCH /api/v1/sharing/{resource}/bulk` | owner and visibility of a resource (licensed) |
-| `GET/PUT /api/v1/settings/{oidc,harness,approvals,access}` | organization settings (PUT merges; absent fields are kept) |
+| `GET/PUT /api/v1/settings/{oidc,harness,approvals,access}` | settings (PUT merges; absent fields are kept); the default harness is one installation-wide setting |
+| `GET/PUT /api/v1/settings/change-review` | change review policy: readable by anyone who can read agents, changed by owners |
 | `GET /api/v1/license` | installed license, features and limits |
+| **A2A** (JSON-RPC, outside `/api/v1`; see [A2A](../guide/a2a.md)) | |
+| `GET /a2a/{agents,teams}/{id}/.well-known/agent-card.json` | agent card of a published agent or team (also under `…/{id}/invoke/`) |
+| `POST /a2a/{agents,teams}/{id}`, `POST …/{id}/invoke` | A2A JSON-RPC endpoint (`message/send`, `message/stream`, `tasks/*`) |
 
 Every execution and team-run list accepts `?archived=true|false|all`; the default view
 hides archived terminal records.

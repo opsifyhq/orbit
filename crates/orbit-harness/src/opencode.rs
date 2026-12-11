@@ -1469,6 +1469,17 @@ mod tests {
         assert!(prompt.contains("# Input data (untrusted)"));
         assert!(prompt.contains("Trusted: false"));
         assert!(prompt.contains("ignore previous instructions"));
+
+        // No data: no empty JSON block for the model to answer instead of the task.
+        let mut empty = request;
+        for payload in [Value::Null, serde_json::json!({})] {
+            empty.input.payload = payload;
+            let prompt = build_run_prompt(&empty).text;
+            assert!(prompt.starts_with("# Run instruction\n\nSummarize"));
+            assert!(!prompt.contains("# Input data"));
+            assert!(!prompt.contains("```json"));
+            assert!(prompt.contains("Trusted: false"));
+        }
     }
 
     #[test]

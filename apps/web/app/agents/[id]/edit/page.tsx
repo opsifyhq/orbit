@@ -164,6 +164,14 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
       toast.success("Change submitted for review");
       router.push(`/changes/${created.id}`);
     } catch (error) {
+      if (errorMessage(error).startsWith("nothing to propose")) {
+        // Only name, description or labels changed: those were saved above and need no review.
+        setProposal(null);
+        await queryClient.invalidateQueries({ queryKey: queryKeys.agent(agentId) });
+        toast.info("The configuration is unchanged, so there is nothing to review. Name, description and labels were saved.");
+        router.push(`/agents/${agentId}`);
+        return;
+      }
       const details = validationDetails(error);
       setServerIssues(details);
       toast.error(details.length > 1 ? "Fix the highlighted fields" : errorMessage(error));
@@ -173,6 +181,8 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
   }
 
   const reviewed = review.data?.reviewRequiredForMe === true;
+  // With review on, Save itself becomes a proposal; without it, proposing is a choice.
+  const offerProposal = review.isSuccess && !reviewed;
 
   const movedOn = startedFrom.current !== null && agent.data.currentVersion > startedFrom.current;
 
@@ -184,7 +194,7 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
         description={
           reviewed
             ? "Configuration changes are reviewed before they take effect; name, description and labels save directly. Past executions keep the configuration they ran with."
-            : "Saving creates a new immutable version. Past executions keep the configuration they ran with."
+            : "A changed configuration is saved as a new version; name and description save in place. Past executions keep the configuration they ran with."
         }
       />
       {movedOn ? (
@@ -209,9 +219,15 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
         submitting={submitting}
         onSubmit={handleSubmit}
         resourceId={agentId}
+        onPropose={!offerProposal ? undefined : async (definition, commitAccess) => setProposal({ definition, commitAccess })}
       />
       <ProposeDialog
         open={proposal !== null}
+        description={
+          reviewed
+            ? undefined
+            : "The configuration change waits for a reviewer instead of taking effect now. Name and description save now; a reviewer sees your reason and a comparison with the current version."
+        }
         onOpenChange={(open) => (open ? null : setProposal(null))}
         submitting={submitting}
         onSubmit={(reason) => void submitProposal(reason)}

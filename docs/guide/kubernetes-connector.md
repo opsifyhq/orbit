@@ -8,8 +8,8 @@ port-forward.
 
 ## Connection
 
-Add a **Kubernetes** connection under **Connectors → New connection** (see
-[Connectors](connections.md)). The connection form has an **Authentication** dropdown:
+Add a **Kubernetes** connection under **Connections → New connection** (see
+[Connections](connections.md)). The connection form has an **Authentication** dropdown:
 
 - `service_account` (preferred): paste a reader ServiceAccount token as the credential and
   set `apiServer` (in-cluster: `https://kubernetes.default.svc`).

@@ -42,13 +42,12 @@ export const ROW_LINK =
   "truncate text-sm font-semibold after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring";
 
 /**
- * `wrap` lets the controls flow onto a second line when the row is too narrow for them,
- * instead of clipping a filter. Use it when a toolbar has more than a search and a filter.
+ * Search first, then filters. From `md` the controls share a row and wrap onto the next
+ * one when there is no room, so a filter is never clipped and the page never scrolls
+ * sideways. `wrap` is accepted for older callers; wrapping is now always on.
  */
-export function ListToolbar({ children, wrap = false }: { children: ReactNode; wrap?: boolean }) {
-  return (
-    <div className={cn("flex flex-col gap-3 md:flex-row md:items-center", wrap && "md:flex-wrap")}>{children}</div>
-  );
+export function ListToolbar({ children }: { children: ReactNode; wrap?: boolean }) {
+  return <div className="flex min-w-0 flex-col gap-3 md:flex-row md:flex-wrap md:items-center">{children}</div>;
 }
 
 export function SearchField({
@@ -63,11 +62,13 @@ export function SearchField({
   label: string;
 }) {
   return (
-    <div className="relative md:w-80">
+    // Grows into spare room on the row (up to 28rem) so placeholders are not cut short;
+    // when the filters do not fit beside it they wrap to the next line.
+    <div className="relative min-w-0 md:max-w-md md:flex-[1_1_22rem]">
       <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
       <Input
         type="search"
-        className="pl-9 pr-9 [&::-webkit-search-cancel-button]:hidden"
+        className={cn("pl-9 [&::-webkit-search-cancel-button]:hidden", value ? "pr-9" : "pr-3")}
         placeholder={placeholder}
         aria-label={label}
         value={value}

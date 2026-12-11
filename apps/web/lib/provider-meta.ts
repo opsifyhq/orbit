@@ -1,3 +1,4 @@
+import { HARNESS_NAMES } from "./harness-names.ts";
 import { mergeProviderConfig } from "./provider-config.ts";
 
 /**
@@ -44,11 +45,10 @@ export function isOrbitManagedProvider(kind: string): boolean {
   return kind !== "harness_managed";
 }
 
-export const HARNESS_LABEL: Record<string, string> = {
-  opencode: "OpenCode",
-  claude_code: "Claude Code",
-  pi: "Pi",
-};
+/** The harnesses that can own a provider, in menu order, with their product names. */
+export const HARNESS_LABEL: Record<string, string> = Object.fromEntries(
+  ["opencode", "claude_code", "pi"].map((slug) => [slug, HARNESS_NAMES[slug]]),
+);
 
 export const ANTHROPIC_BASE_URL = "https://api.anthropic.com/v1";
 
@@ -363,7 +363,7 @@ export const PROVIDER_STATUS: Record<
   reachable: { label: "Reachable", tone: "success", shape: "solid" },
   failing: { label: "Test failed", tone: "danger", shape: "cross" },
   untested: { label: "Not tested", tone: "neutral", shape: "dashed" },
-  harness: { label: "Enabled", tone: "neutral", shape: "ring" },
+  harness: { label: "Enabled", tone: "neutral", shape: "solid" },
   disabled: { label: "Disabled", tone: "neutral", shape: "slash" },
 };
 
@@ -430,4 +430,4 @@ export function endpointLabel(provider: Pick<ProviderLike, "kind" | "config">): 
 /** A test's round trip, never the nonsensical "0 ms" a local endpoint rounds down to. */
 export const latencyLabel = (ms: number | undefined) => (ms && ms > 0 ? `${ms} ms` : "under 1 ms");
 
-export const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+export { plural } from "./plural.ts";

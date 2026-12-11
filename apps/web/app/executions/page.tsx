@@ -17,7 +17,8 @@ import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ExecutionListHeader, ExecutionRow } from "@/components/executions/execution-row";
 import { ExecutionStatusBadge } from "@/components/ui/status-badge";
-import { useAgentTeams, usePagedExecutions, useTeamRuns } from "@/lib/queries";
+import { useAgentTeams, useAllAgents, usePagedExecutions, useTeamRuns } from "@/lib/queries";
+import { plural } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
 /**
@@ -82,6 +83,18 @@ function Executions() {
   const archiveParam = searchParams.get("view");
   const archived: ArchiveFilter =
     archiveParam === "archived" || archiveParam === "all" ? archiveParam : "active";
+  const agentId = searchParams.get("agent") ?? "";
+  const agents = useAllAgents();
+  const agentOptions = useMemo(() => {
+    const items = (agents.data?.items ?? [])
+      .map((agent) => ({ id: agent.id, name: agent.name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    // A linked agent that is not in the list (archived, or still loading) stays selectable.
+    if (agentId && !items.some((item) => item.id === agentId)) {
+      items.unshift({ id: agentId, name: agents.isLoading ? "Loading agent" : "Another agent" });
+    }
+    return items;
+  }, [agents.data, agents.isLoading, agentId]);
 
   function setParam(key: string, value: string, fallback: string) {
     const next = new URLSearchParams(searchParams.toString());
@@ -94,6 +107,7 @@ function Executions() {
   const paged = usePagedExecutions({
     status: STATUSES.find((item) => item.value === status)?.statuses,
     limit: 50,
+    agentId: agentId || undefined,
     archived: archived === "all" ? undefined : archived === "archived",
   });
   const executions = paged.first;
@@ -163,7 +177,7 @@ function Executions() {
     );
   }, [teamRuns.data, teams.data]);
 
-  const filtered = status !== "all" || archived !== "active";
+  const filtered = status !== "all" || archived !== "active" || Boolean(agentId);
   const shown = paged.items.length;
   const total = paged.total;
 
@@ -188,18 +202,35 @@ function Executions() {
           onChange={(value) => setParam("status", value, "all")}
           options={STATUSES.map(({ value, label }) => ({ value, label }))}
         />
-        <label className="flex shrink-0 items-center gap-2 text-[13px] text-muted-foreground">
-          Show
-          <Select
-            className="w-auto"
-            value={archived}
-            onChange={(event) => setParam("view", event.target.value, "active")}
-          >
-            <option value="active">Current</option>
-            <option value="archived">Archived</option>
-            <option value="all">Current and archived</option>
-          </Select>
-        </label>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <label className="flex min-w-0 items-center gap-2 text-[13px] text-muted-foreground">
+            Agent
+            <Select
+              className="w-auto max-w-[14rem]"
+              value={agentId}
+              onChange={(event) => setParam("agent", event.target.value, "")}
+            >
+              <option value="">All agents</option>
+              {agentOptions.map((agent) => (
+                <option key={agent.id} value={agent.id}>
+                  {agent.name}
+                </option>
+              ))}
+            </Select>
+          </label>
+          <label className="flex shrink-0 items-center gap-2 text-[13px] text-muted-foreground">
+            Show
+            <Select
+              className="w-auto"
+              value={archived}
+              onChange={(event) => setParam("view", event.target.value, "active")}
+            >
+              <option value="active">Current</option>
+              <option value="archived">Archived</option>
+              <option value="all">Current and archived</option>
+            </Select>
+          </label>
+        </div>
       </div>
 
       {executions.isLoading ? (
@@ -267,8 +298,7 @@ function Executions() {
                       </>
                     )}
                     <span className="ml-auto shrink-0 text-muted-foreground">
-                      {group.items.length} {group.kind === "team" ? "step" : "run"}
-                      {group.items.length === 1 ? "" : "s"}
+                      {plural(group.items.length, group.kind === "team" ? "step" : "run")}
                     </span>
                   </button>
                   {open
@@ -284,7 +314,7 @@ function Executions() {
             <p className="tabular text-[13px] text-muted-foreground" role="status">
               {paged.hasMore
                 ? `Showing the latest ${shown} of ${total}.`
-                : `${total} execution${total === 1 ? "" : "s"}.`}
+                : `${plural(total, "execution")}.`}
             </p>
             {paged.hasMore ? (
               <Button variant="outline" size="sm" onClick={() => void paged.loadMore()} loading={paged.loadingMore}>
@@ -304,7 +334,9 @@ function Executions() {
           title={filtered ? "No executions match these filters" : "No executions yet"}
           description={
             filtered
-              ? "Nothing has this status in the selected view."
+              ? agentId
+                ? "Nothing matches this agent and status in the selected view."
+                : "Nothing has this status in the selected view."
               : "Start work with an agent or add a trigger. Each execution appears here with a live timeline."
           }
           action={

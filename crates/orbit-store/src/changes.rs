@@ -511,24 +511,6 @@ impl Store {
         Ok((approved, skill))
     }
 
-    /// Remove the proposals of a deleted agent or skill.
-    pub async fn delete_change_proposals_for(
-        &self,
-        org_id: Uuid,
-        resource_type: &str,
-        resource_id: Uuid,
-    ) -> StoreResult<u64> {
-        Ok(sqlx::query(
-            "DELETE FROM change_proposals WHERE org_id = $1 AND resource_type = $2 AND resource_id = $3",
-        )
-        .bind(org_id)
-        .bind(resource_type)
-        .bind(resource_id)
-        .execute(&self.pool)
-        .await?
-        .rows_affected())
-    }
-
     // ---- policy --------------------------------------------------------------------
 
     pub async fn get_change_review_policy(&self, org_id: Uuid) -> StoreResult<ChangeReviewPolicy> {

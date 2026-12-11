@@ -16,9 +16,9 @@ happens in these cases:
 
 - The agent's autonomy level is 3 (Prepare) and the call is a write or an external side
   effect (approval mode "Follow the autonomy level").
-- The approval mode is "Ask for approval every time" or "Ask before external side
-  effects", at level 3 or above. Both ask for every write and external side effect today;
-  see [Agents](agents.md#autonomy).
+- The approval mode is "Ask for approval for every write and side effect" (`always`, or
+  the older `writes`, which behaves the same), at level 3 or above; see
+  [Agents](agents.md#autonomy).
 - A [tool policy](tool-policies.md) rule with action `require_approval` matches the call.
   A rule can make a decision stricter, never weaker.
 

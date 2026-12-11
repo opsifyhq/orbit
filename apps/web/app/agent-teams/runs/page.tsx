@@ -63,7 +63,7 @@ export default function TeamRunsPage() {
           value={filter}
           onChange={setFilter}
           options={[
-            { value: "active", label: "Active" },
+            { value: "active", label: "Not archived" },
             { value: "archived", label: "Archived" },
             { value: "all", label: "All" },
           ]}

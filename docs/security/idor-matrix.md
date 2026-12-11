@@ -30,6 +30,7 @@ Enforced by `crates/orbit-api/src/access.rs` (`AccessScope`). Invisible resource
 | Approvals | via execution → agent | — | decision inherits execution | — |
 | Dashboard summary | agent/execution/approval/connection/trigger counts, recent executions and usage filtered in SQL (`ResourceAccess`, joined via agent) | — | — | pending approvals via execution → agent; pending changes via agent or skill visibility |
 | Access teams | member list | member | lead/owner/admin | — |
+| Team memberships (`GET /api/v1/team-memberships`) | `members:read`; owners/admins get every membership in the org, others only rows of teams they belong to | — | — | — |
 | Team access overview (`GET /api/v1/teams/{team_id}/resources`) | caller must be a member/viewer of that team or org owner/admin; rows filtered by the same `AccessScope` predicate as resource lists, then restricted to resources owned by that team or with no owning team and `org` visibility | `404` for non-members and other orgs | membership changes remain lead/owner/admin; the overview only reports the caller's effective level | `view`/`use`/`manage` derived from `can_view`/`can_use`/`can_manage` |
 | Agent Team queue | team **view** | team **view** | team **use** (enqueue/run/retry/requeue/cancel) | — |
 | Bulk sharing (`PATCH /api/v1/sharing/{resource}/bulk`) | — | — | `settings:write` + `resource_permissions` licence + `require_manage` per id; the target team must be one the caller belongs to (owner/admin may pick any); 1–500 ids; failures are reported per id | — |

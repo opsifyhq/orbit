@@ -74,9 +74,10 @@ output before trusting a green result.
 A harness adapter is only called "available" after these tests have passed against the
 real CLI. The OpenCode adapter is tested against OpenCode v2.3.0 and the Pi adapter
 against Pi v1.5.2 (see [the runtime contract](../architecture/runtime-contract.md)).
-Claude Code is scaffolded: its real-CLI tests exist but have not been recorded as passing
-against the pinned version, so it is not called available. The generic adapter is
-registered as planned and fails closed.
+The Claude Code adapter is scaffolded: its contract and process tests pass and its
+real-CLI tests exist, but they have not been recorded as passing against the pinned
+version, so it is not called available. The generic adapter is registered as planned and
+fails closed.
 
 The Claude Code policy hook itself (`orbit-worker claude-hook`) is covered without a
 model by `services/worker/tests/claude_hook.rs`, which runs the binary against a stand-in

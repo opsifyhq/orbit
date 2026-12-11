@@ -24,7 +24,7 @@ pub fn generic() -> DescriptorOnlyAdapter {
     DescriptorOnlyAdapter::new(HarnessDescriptor {
         kind: HarnessKind::Generic,
         name: "Generic harness".into(),
-        description: "Bring-your-own harness speaking the ORBIT harness protocol (Phase 3+). \
+        description: "Bring-your-own harness speaking the ORBIT harness protocol. \
              Requires an explicit protocol endpoint in harness config."
             .into(),
         capabilities: HarnessCapabilities {
@@ -32,12 +32,14 @@ pub fn generic() -> DescriptorOnlyAdapter {
             supports_resume: false,
             supports_streaming: true,
             supports_cancel: true,
-            supports_instances: true,
+            // Nothing runs yet, so no long-running instances (AGENTS.md: advertise
+            // `long_running` only with an implemented, contract-tested `start_instance`).
+            supports_instances: false,
             supports_tool_events: true,
             supports_usage_reporting: false,
             harness_managed_providers: false,
             supports_platform_providers: true,
-            execution_modes: vec![ExecutionMode::OnDemand, ExecutionMode::LongRunning],
+            execution_modes: vec![ExecutionMode::OnDemand],
             max_timeout_seconds: 86_400,
             max_memory_mb: 32_768,
         },

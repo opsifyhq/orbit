@@ -351,6 +351,27 @@ fn apply_message_end(error: &mut Option<String>, value: &Value) {
     }
 }
 
+/// Pi reports missing provider credentials as "No API key found for <provider>", followed
+/// by CLI advice (`/login`, paths into its `node_modules`) that an ORBIT operator cannot
+/// act on. Replace it with what to change in ORBIT.
+fn missing_credentials_message(message: &str) -> Option<String> {
+    const MARKER: &str = "No API key found for ";
+    let rest = &message[message.find(MARKER)? + MARKER.len()..];
+    let provider: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect();
+    let provider = if provider.is_empty() {
+        "the selected provider".to_string()
+    } else {
+        format!("provider '{provider}'")
+    };
+    Some(format!(
+        "Pi has no credentials for {provider}. Give the worker Pi credentials (worker profile \
+         auth secret) or choose a model provider this harness can use."
+    ))
+}
+
 /// Default Pi session storage is outside the execution workspace because that directory is
 /// removed after every run. The agent id keeps sessions isolated and resumable across runs.
 fn default_session_dir(workspace: &Path, agent_id: uuid::Uuid) -> Result<PathBuf, HarnessError> {
@@ -802,7 +823,7 @@ impl PiHarnessAdapter {
         let failed = |message: String| {
             ExecutionOutcome::failed(HarnessError::new(
                 HarnessErrorKind::ExecutionFailed,
-                message,
+                missing_credentials_message(&message).unwrap_or(message),
             ))
         };
         Ok(match finished.ending {
@@ -1032,6 +1053,20 @@ mod tests {
         assert_eq!(text.trim(), "hello");
         assert_eq!(usage.input_tokens, Some(10));
         assert_eq!(usage.output_tokens, Some(4));
+    }
+
+    #[test]
+    fn missing_api_key_is_rewritten_into_an_actionable_message() {
+        let raw = "pi exited with 1: No API key found for anthropic.\n\nUse /login or set an \
+                   API key environment variable. See /usr/lib/node_modules/@pi/docs/providers.md";
+        let message = missing_credentials_message(raw).expect("rewritten");
+        assert_eq!(
+            message,
+            "Pi has no credentials for provider 'anthropic'. Give the worker Pi credentials \
+             (worker profile auth secret) or choose a model provider this harness can use."
+        );
+        assert!(!message.contains("/login") && !message.contains("node_modules"));
+        assert!(missing_credentials_message("rate limit exceeded").is_none());
     }
 
     #[test]
