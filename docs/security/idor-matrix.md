@@ -73,6 +73,11 @@ settings permission.
 - Worker `GET /worker/approvals/{id}/wait` returns `404` unless the approval belongs to the
   `executionId` in the query. `POST /worker/approvals` clamps `waitSeconds` to 1 s..24 h and
   allows at most 50 pending approvals per execution (`429`).
+- Worker `POST /worker/runtimes/{id}/instance/{lease,renew,release}` look the runtime up
+  in the worker token's organization (`404` otherwise) and, for a profile-bound worker,
+  require the runtime's agent to be inside the profile's agent scope and team (`403`).
+  Renew and release act only for the holder (worker id and token) with the current
+  fencing token, so one worker cannot extend or drop another's lease.
 - Env-mapping secret refs are validated on create/update (`422`, same message for unknown
   and foreign refs, never including values) and resolved with
   `Store::get_secret_value_for_org`. The unscoped `get_secret_value` remains only for

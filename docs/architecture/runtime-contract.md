@@ -159,17 +159,60 @@ empty workspace), and runs beyond `ORBIT_INSTANCE_MAX` instances.
   older than `ORBIT_INSTANCE_MAX_LIFETIME_SECONDS`.
 - **Workspace.** `<workspace root>/instances/<runtime id>`, kept between turns and removed
   with the instance.
-- **Stopping.** After `ORBIT_INSTANCE_IDLE_SECONDS` without a turn, and at worker
-  shutdown. Retry and backoff after a failed turn stay in the control plane's runtime
-  loop.
+- **Stopping.** After `ORBIT_INSTANCE_IDLE_SECONDS` without a turn, at worker shutdown,
+  and when the worker no longer holds the runtime's instance lease (below). Retry and
+  backoff after a failed turn stay in the control plane's runtime loop.
+
+### The instance lease
+
+One worker at a time hosts a runtime's instance. The lease lives on the runtime row in
+PostgreSQL; the messages are in `orbit_contracts` (`InstanceLeaseGrant`,
+`InstanceLeaseRenewal`, `InstanceLeaseStatus`, `InstanceLeaseRelease`) and travel over
+the worker API (`POST /api/v1/worker/runtimes/{id}/instance/{lease,renew,release}`).
+
+- **Holder.** The worker id together with the worker token that authenticated the
+  request. A profile-bound worker can only ask for runtimes of agents its profile covers;
+  a runtime of another organization does not exist for it (`404`).
+- **Grant.** `lease` succeeds when nobody holds the lease, when the holder's lease lapsed,
+  or when the same holder asks again (a restarted worker has lost its instance). It is
+  refused with `409` when another worker holds it or the runtime is not `running`; the
+  worker then runs the execution on demand, as it does for every other reason an
+  instance is not used.
+- **Fencing token.** Every grant increases the runtime's `fence` by one, and it is never
+  reset. `renew` and `release` only act for the current holder with the current fence.
+  A worker that was paused or partitioned past its lease, after which another grant
+  followed, is told `held: false` and cannot disturb the new holder's lease.
+- **Renewal.** The lease lasts `INSTANCE_LEASE_SECONDS` (90). The worker renews it at
+  least every 30 seconds, reporting the instance's state, and once more before every
+  turn. `held: false` (also `403`, `404` and `409`) is final for that grant: the worker
+  stops the instance and removes its workspace, once no run is on it. That is also how a stopped or deleted
+  runtime's instance ends, within one renewal interval instead of at the idle timeout.
+- **Control plane unreachable.** The worker keeps the instance while the lease it was
+  last granted is still valid by its own clock, and stops it once that time has passed,
+  because another worker may hold the lease by then.
+- **Release.** After stopping an instance (idle, shutdown, lease lost) the worker gives
+  the lease back, so another worker need not wait for it to lapse.
+- **A run in progress.** Losing the lease never takes an instance away from a run that
+  is setting up or in a turn on it: the worker starts no further run on the instance
+  and stops it at the first renewal pass after the run has left it. Pressing Stop on a
+  runtime cancels its execution, so the instance follows shortly after.
+- **What the token does not cover.** Tool calls and execution reports do not carry the
+  fence, so a turn that outlives its lease is not rejected by the control plane. It
+  stays exclusive through the execution claim: another worker's instance only starts
+  with the runtime's next execution, which the control plane creates after this one
+  ended.
+- **Visibility.** `GET /api/v1/agents/{id}/runtime` returns `instance`
+  (`workerId`, `state`, `since`, `leaseUntil`) while a worker holds a valid lease on a
+  running runtime; the agent page shows it. The fence and the token are not exposed.
 
 Not done yet (#88):
 
-- No control-plane lease or fencing. Two workers that both enable instances can each hold
-  one for the same runtime, with separate workspaces. Enable it on one worker only.
-- A stopped or deleted runtime's instance stays until the idle timeout.
 - A rotated model credential reaches the instance only when it is replaced.
-- Instances are not visible in the API or UI, and there is no restart endpoint.
+- There is no restart endpoint, and no `starting`/`degraded` runtime status: the
+  runtime's `instance.state` is what the holder last reported.
+- The session lives in the holder's workspace. After a takeover the new holder starts
+  an instance with the previous `session_ref`, which only helps where the harness can
+  resume it from there.
 - No real harness: OpenCode and Pi instance adapters are not implemented. The worker
   starts a broker only for those two, so forwarding a turn's tool calls is tested on the
   endpoint itself, not yet through a harness. What the runner writes into a workspace

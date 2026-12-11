@@ -170,14 +170,14 @@ async fn main() -> anyhow::Result<()> {
             None
         }
         Some(settings) => {
-            tracing::warn!(
-                ?settings,
-                "hosting long-running harness instances; there is no control-plane lease yet, \
-                 so run a single worker for continuous runtimes"
-            );
-            Some(instances::InstanceSupervisor::new(
+            tracing::info!(?settings, "hosting long-running harness instances");
+            Some(instances::InstanceSupervisor::with_leases(
                 settings,
                 std::path::Path::new(&config.workspace_root),
+                Arc::new(client::ClientLeases {
+                    client: client.clone(),
+                    worker_id: config.worker_id.clone(),
+                }),
             ))
         }
         None => None,

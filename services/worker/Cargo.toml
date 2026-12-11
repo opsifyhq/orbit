@@ -12,6 +12,7 @@ name = "orbit-worker"
 path = "src/main.rs"
 
 [dependencies]
+async-trait.workspace = true
 orbit-contracts.workspace = true
 orbit-domain.workspace = true
 orbit-harness.workspace = true

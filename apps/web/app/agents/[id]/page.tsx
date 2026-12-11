@@ -92,6 +92,7 @@ export default function AgentDetailPage() {
         lastExecutionId?: string | null;
         lastError?: string | null;
         consecutiveFailures?: number;
+        instance?: { workerId: string; state: string; since: string } | null;
       } | null>(`/api/v1/agents/${agentId}/runtime`).catch((error) => {
         // No runtime is the normal case (404); anything else must not look like it.
         if (errorStatus(error) === 404) return null;
@@ -375,6 +376,9 @@ export default function AgentDetailPage() {
             ? ` · ${runtime.data.consecutiveFailures} consecutive failed ${runtime.data.consecutiveFailures === 1 ? "run" : "runs"}, retrying with backoff`
             : ""}. This runtime creates
           the next execution when the previous one finishes and resumes its session.
+          {runtime.data.instance
+            ? ` A harness instance is kept alive on worker ${runtime.data.instance.workerId} (${runtime.data.instance.state}, since ${relativeTime(runtime.data.instance.since)}).`
+            : ""}
         </Callout>
       ) : null}
 

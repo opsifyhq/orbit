@@ -671,6 +671,68 @@ impl InstanceState {
     }
 }
 
+impl std::str::FromStr for InstanceState {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        [
+            Self::Starting,
+            Self::Idle,
+            Self::Busy,
+            Self::Degraded,
+            Self::Stopping,
+            Self::Stopped,
+            Self::Failed,
+        ]
+        .into_iter()
+        .find(|state| state.as_str() == value)
+        .ok_or(())
+    }
+}
+
+/// How long an instance lease lasts without a renewal. The holder renews well inside
+/// it; after it lapses another worker may take the runtime's instance.
+pub const INSTANCE_LEASE_SECONDS: u64 = 90;
+
+/// The control plane's answer to a worker that asked to host a runtime's instance.
+///
+/// One worker at a time holds the lease of a continuous runtime. `fence` is the lease's
+/// fencing token: it grows by one with every grant, and the control plane accepts a
+/// renewal or release only with the current one. A worker that lost the lease (it was
+/// partitioned, paused or restarted, and another grant followed) therefore cannot renew
+/// it and must stop its instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceLeaseGrant {
+    pub fence: i64,
+    /// Seconds until the lease lapses unless renewed.
+    pub lease_seconds: u64,
+}
+
+/// A holder's periodic renewal, carrying what it knows about its instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceLeaseRenewal {
+    pub fence: i64,
+    pub state: InstanceState,
+}
+
+/// The answer to a renewal. `held: false` is final for that fence: the runtime was
+/// stopped, or the lease went to another grant. The worker stops the instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceLeaseStatus {
+    pub held: bool,
+    pub lease_seconds: u64,
+}
+
+/// Gives the lease back when the holder stops its instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceLeaseRelease {
+    pub fence: i64,
+}
+
 /// Point-in-time view of an instance. Contains no credentials, environment or prompts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1024,5 +1086,43 @@ mod instance_contract_tests {
         let error = turn.ensure_matches(Uuid::now_v7()).unwrap_err();
         assert_eq!(error.kind, HarnessErrorKind::InvalidConfig);
         assert!(!error.retryable);
+    }
+}
+
+#[cfg(test)]
+mod instance_lease_tests {
+    use super::*;
+
+    #[test]
+    fn instance_states_round_trip_through_their_names() {
+        for state in [
+            InstanceState::Starting,
+            InstanceState::Idle,
+            InstanceState::Busy,
+            InstanceState::Degraded,
+            InstanceState::Stopping,
+            InstanceState::Stopped,
+            InstanceState::Failed,
+        ] {
+            assert_eq!(state.as_str().parse::<InstanceState>(), Ok(state));
+            assert_eq!(
+                serde_json::to_value(state).unwrap(),
+                serde_json::json!(state.as_str())
+            );
+        }
+        assert!("running".parse::<InstanceState>().is_err());
+    }
+
+    #[test]
+    fn lease_messages_use_camel_case() {
+        let grant = serde_json::to_value(InstanceLeaseGrant {
+            fence: 3,
+            lease_seconds: INSTANCE_LEASE_SECONDS,
+        })
+        .unwrap();
+        assert_eq!(grant, serde_json::json!({ "fence": 3, "leaseSeconds": 90 }));
+        let renewal: InstanceLeaseRenewal =
+            serde_json::from_value(serde_json::json!({ "fence": 3, "state": "idle" })).unwrap();
+        assert_eq!(renewal.state, InstanceState::Idle);
     }
 }

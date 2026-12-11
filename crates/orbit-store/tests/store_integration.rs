@@ -6312,3 +6312,210 @@ async fn provider_test_result_is_kept_until_the_tested_target_changes() {
     assert!(cleared.last_test_at.is_none());
     assert!(cleared.last_test_error.is_none());
 }
+
+/// #88: one worker at a time holds a running runtime's instance, and only the current
+/// grant (worker, token, fence) can renew or release it.
+#[tokio::test]
+async fn runtime_instance_lease_is_exclusive_and_fenced() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, _) = store
+        .create_agent(org, Some(user), &definition("Leased runtime"))
+        .await
+        .unwrap();
+    let runtime = store
+        .create_agent_runtime(org, agent.id, "watch", "mock", 60, Some(user))
+        .await
+        .unwrap();
+    assert_eq!(runtime.instance_fence, 0);
+    assert!(runtime.current_instance(chrono::Utc::now()).is_none());
+    let (token_a, token_b) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+
+    let first = store
+        .acquire_runtime_instance(org, runtime.id, token_a, "worker-a", 90)
+        .await
+        .unwrap()
+        .expect("free lease is granted");
+    assert_eq!(first.instance_fence, 1);
+    let shown = first.current_instance(chrono::Utc::now()).unwrap();
+    assert_eq!(shown.worker_id, "worker-a");
+    assert_eq!(shown.state, "starting");
+
+    // Another worker, and the same worker id under another token, are refused.
+    for (token, worker) in [(token_b, "worker-b"), (token_b, "worker-a")] {
+        assert!(store
+            .acquire_runtime_instance(org, runtime.id, token, worker, 90)
+            .await
+            .unwrap()
+            .is_none());
+    }
+    // Another organization cannot touch it.
+    let (other_org, _) = seed_org(&store).await;
+    assert!(store
+        .acquire_runtime_instance(other_org, runtime.id, token_a, "worker-a", 90)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(!store
+        .renew_runtime_instance(other_org, runtime.id, token_a, "worker-a", 1, "idle", 90)
+        .await
+        .unwrap());
+
+    // Only the holder with the current fence renews.
+    assert!(store
+        .renew_runtime_instance(org, runtime.id, token_a, "worker-a", 1, "idle", 90)
+        .await
+        .unwrap());
+    for (token, worker, fence) in [
+        (token_b, "worker-a", 1),
+        (token_a, "worker-b", 1),
+        (token_a, "worker-a", 0),
+        (token_a, "worker-a", 2),
+    ] {
+        assert!(
+            !store
+                .renew_runtime_instance(org, runtime.id, token, worker, fence, "busy", 90)
+                .await
+                .unwrap(),
+            "{worker} fence {fence}"
+        );
+    }
+    let row = store
+        .get_agent_runtime_by_id(org, runtime.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.instance_state.as_deref(), Some("idle"));
+    // Lease bookkeeping never moves the runtime's own clock or status.
+    assert_eq!(row.updated_at, runtime.updated_at);
+    assert_eq!(row.next_run_at, runtime.next_run_at);
+    assert_eq!(row.status, "running");
+
+    // The same worker asking again (it restarted) gets a new fence; the old one is dead.
+    let again = store
+        .acquire_runtime_instance(org, runtime.id, token_a, "worker-a", 90)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.instance_fence, 2);
+    assert!(!store
+        .renew_runtime_instance(org, runtime.id, token_a, "worker-a", 1, "idle", 90)
+        .await
+        .unwrap());
+    assert!(
+        !store
+            .release_runtime_instance(org, runtime.id, token_a, "worker-a", 1)
+            .await
+            .unwrap(),
+        "a stale fence releases nothing"
+    );
+
+    // A lapsed lease can be taken over, and the previous holder is fenced off.
+    sqlx::query(
+        "UPDATE agent_runtimes SET instance_lease_until = now() - interval '1 second' WHERE id = $1",
+    )
+    .bind(runtime.id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let lapsed = store
+        .get_agent_runtime_by_id(org, runtime.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        lapsed.current_instance(chrono::Utc::now()).is_none(),
+        "a lapsed lease is not shown"
+    );
+    let taken = store
+        .acquire_runtime_instance(org, runtime.id, token_b, "worker-b", 90)
+        .await
+        .unwrap()
+        .expect("lapsed lease is taken over");
+    assert_eq!(taken.instance_fence, 3);
+    assert!(!store
+        .renew_runtime_instance(org, runtime.id, token_a, "worker-a", 2, "idle", 90)
+        .await
+        .unwrap());
+
+    // Release frees it and keeps the fence, so fences never repeat.
+    assert!(store
+        .release_runtime_instance(org, runtime.id, token_b, "worker-b", 3)
+        .await
+        .unwrap());
+    let freed = store
+        .acquire_runtime_instance(org, runtime.id, token_a, "worker-a", 90)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(freed.instance_fence, 4);
+
+    // A runtime that is no longer running grants and renews nothing.
+    store
+        .request_agent_runtime_stop(runtime.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!store
+        .renew_runtime_instance(org, runtime.id, token_a, "worker-a", 4, "idle", 90)
+        .await
+        .unwrap());
+    assert!(store
+        .acquire_runtime_instance(org, runtime.id, token_a, "worker-a", 90)
+        .await
+        .unwrap()
+        .is_none());
+    let stopping = store
+        .get_agent_runtime_by_id(org, runtime.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stopping.current_instance(chrono::Utc::now()).is_none());
+    // The holder can still give it back.
+    assert!(store
+        .release_runtime_instance(org, runtime.id, token_a, "worker-a", 4)
+        .await
+        .unwrap());
+}
+
+/// Two workers asking at the same moment: exactly one is granted.
+#[tokio::test]
+async fn concurrent_instance_lease_requests_grant_one() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, _) = store
+        .create_agent(org, Some(user), &definition("Contended runtime"))
+        .await
+        .unwrap();
+    let runtime = store
+        .create_agent_runtime(org, agent.id, "watch", "mock", 60, Some(user))
+        .await
+        .unwrap();
+    let attempts = (0..8).map(|index| {
+        let store = store.clone();
+        tokio::spawn(async move {
+            store
+                .acquire_runtime_instance(
+                    org,
+                    runtime.id,
+                    uuid::Uuid::now_v7(),
+                    &format!("worker-{index}"),
+                    90,
+                )
+                .await
+                .unwrap()
+                .is_some()
+        })
+    });
+    let mut granted = 0;
+    for attempt in attempts {
+        if attempt.await.unwrap() {
+            granted += 1;
+        }
+    }
+    assert_eq!(granted, 1);
+}

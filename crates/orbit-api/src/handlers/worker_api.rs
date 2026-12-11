@@ -1246,19 +1246,26 @@ async fn ensure_execution(
         None if execution.worker_id.is_none() => return Err(ApiError::not_found("execution")),
         None => {}
     }
+    ensure_agent_in_profile(state, auth, execution.agent_id).await?;
+    Ok(execution)
+}
+
+/// A profile-bound worker only works for the agents its profile covers.
+async fn ensure_agent_in_profile(
+    state: &AppState,
+    auth: &WorkerAuth,
+    agent_id: Uuid,
+) -> Result<(), ApiError> {
     if let Some(profile) = active_profile(state, auth).await? {
         if profile.agent_scope == "selected"
             && !profile.agent_ids.is_empty()
-            && !profile.agent_ids.contains(&execution.agent_id)
+            && !profile.agent_ids.contains(&agent_id)
         {
             return Err(ApiError::forbidden(
                 "execution agent is outside this worker profile",
             ));
         }
-        let agent = state
-            .store
-            .get_agent(auth.org_id, execution.agent_id)
-            .await?;
+        let agent = state.store.get_agent(auth.org_id, agent_id).await?;
         let visible = agent.visibility == "org"
             || (profile.owner_team_id.is_some() && agent.owner_team_id == profile.owner_team_id);
         if !visible {
@@ -1267,7 +1274,146 @@ async fn ensure_execution(
             ));
         }
     }
-    Ok(execution)
+    Ok(())
+}
+
+// ---- Long-running instance lease (#88) -------------------------------------------
+//
+// One worker at a time hosts a continuous runtime's harness instance. The lease lives
+// on the runtime row; `fence` is its fencing token (see `orbit_contracts`).
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceLeaseRequest {
+    pub worker_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceRenewRequest {
+    pub worker_id: String,
+    #[serde(flatten)]
+    pub renewal: orbit_contracts::InstanceLeaseRenewal,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceReleaseRequest {
+    pub worker_id: String,
+    #[serde(flatten)]
+    pub release: orbit_contracts::InstanceLeaseRelease,
+}
+
+fn lease_worker_id(worker_id: &str) -> Result<&str, ApiError> {
+    let worker_id = worker_id.trim();
+    if worker_id.is_empty() || worker_id.len() > 200 {
+        return Err(ApiError::validation(vec![
+            orbit_domain::ValidationIssue::new("workerId", "must be 1 to 200 characters"),
+        ]));
+    }
+    Ok(worker_id)
+}
+
+/// The runtime a worker asks about: in its organization and, for a profile-bound
+/// worker, for an agent its profile covers. Anything else does not exist for it.
+async fn worker_runtime(
+    state: &AppState,
+    auth: &WorkerAuth,
+    runtime_id: Uuid,
+) -> Result<orbit_store::agent_runtimes::AgentRuntime, ApiError> {
+    let runtime = state
+        .store
+        .get_agent_runtime_by_id(auth.org_id, runtime_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("agent runtime"))?;
+    ensure_agent_in_profile(state, auth, runtime.agent_id).await?;
+    Ok(runtime)
+}
+
+/// Ask to host the runtime's instance. 409 when another worker holds it or the runtime
+/// is not running: the worker then runs the execution on demand.
+pub async fn acquire_instance(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(runtime_id): Path<Uuid>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<InstanceLeaseRequest>,
+) -> Result<Json<orbit_contracts::InstanceLeaseGrant>, ApiError> {
+    let worker_id = lease_worker_id(&body.worker_id)?;
+    let runtime = worker_runtime(&state, &auth, runtime_id).await?;
+    let granted = state
+        .store
+        .acquire_runtime_instance(
+            auth.org_id,
+            runtime.id,
+            auth.token_id,
+            worker_id,
+            orbit_contracts::INSTANCE_LEASE_SECONDS as i64,
+        )
+        .await?
+        .ok_or_else(|| {
+            ApiError::conflict(if runtime.status == "running" {
+                "another worker holds this runtime's instance"
+            } else {
+                "the runtime is not running"
+            })
+        })?;
+    tracing::info!(%runtime_id, worker = %worker_id, fence = granted.instance_fence,
+        "runtime instance lease granted");
+    Ok(Json(orbit_contracts::InstanceLeaseGrant {
+        fence: granted.instance_fence,
+        lease_seconds: orbit_contracts::INSTANCE_LEASE_SECONDS,
+    }))
+}
+
+/// Renew the lease and report the instance's state. `held: false` tells the worker to
+/// stop its instance: the runtime stopped, or the lease went to a later grant.
+pub async fn renew_instance(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(runtime_id): Path<Uuid>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<InstanceRenewRequest>,
+) -> Result<Json<orbit_contracts::InstanceLeaseStatus>, ApiError> {
+    let worker_id = lease_worker_id(&body.worker_id)?;
+    let runtime = worker_runtime(&state, &auth, runtime_id).await?;
+    let held = state
+        .store
+        .renew_runtime_instance(
+            auth.org_id,
+            runtime.id,
+            auth.token_id,
+            worker_id,
+            body.renewal.fence,
+            body.renewal.state.as_str(),
+            orbit_contracts::INSTANCE_LEASE_SECONDS as i64,
+        )
+        .await?;
+    Ok(Json(orbit_contracts::InstanceLeaseStatus {
+        held,
+        lease_seconds: orbit_contracts::INSTANCE_LEASE_SECONDS,
+    }))
+}
+
+/// Give the lease back after stopping the instance. Idempotent; a stale fence releases
+/// nothing.
+pub async fn release_instance(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(runtime_id): Path<Uuid>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<InstanceReleaseRequest>,
+) -> Result<StatusCode, ApiError> {
+    let worker_id = lease_worker_id(&body.worker_id)?;
+    let runtime = worker_runtime(&state, &auth, runtime_id).await?;
+    state
+        .store
+        .release_runtime_instance(
+            auth.org_id,
+            runtime.id,
+            auth.token_id,
+            worker_id,
+            body.release.fence,
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn publish_event(

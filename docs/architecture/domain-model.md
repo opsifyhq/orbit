@@ -103,7 +103,8 @@ The `agent_instances` table exists (`agent_version_id`, `harness_id`, `state`,
 (#452). `HarnessAdapter::start_instance` defines a long-running instance (see the harness
 adapter contract). Only the mock adapter implements it, and a worker hosts instances only
 with `ORBIT_WORKER_INSTANCES=true`; they live in worker memory and are not recorded in
-this table. Continuous operation is modelled by `AgentRuntime`.
+this table. Which worker holds a runtime's instance is recorded on the `AgentRuntime`
+row. Continuous operation is modelled by `AgentRuntime`.
 
 ### AgentRuntime
 The continuous "keep running" mode of an agent, controlled with
@@ -117,6 +118,7 @@ process: it is a row that makes the API start one normal execution after another
 | `interval_seconds` | delay between runs, default 60, minimum 5 |
 | `next_run_at`, `last_execution_id`, `last_heartbeat_at` | scheduling and liveness |
 | `consecutive_failures`, `failed_execution_id`, `last_error` | failure accounting |
+| `instance_worker_id`, `instance_token_id`, `instance_fence`, `instance_lease_until`, `instance_state`, `instance_acquired_at` | the lease of the runtime's long-running harness instance: holder (worker id and worker token), fencing token, expiry and last reported state. The API returns it as `instance` while the lease is valid. See [the instance lease](runtime-contract.md#the-instance-lease) |
 
 At most one `running` or `stopping` runtime exists per agent and organization. A loop in
 `orbit-api` visits every `running` runtime every 5 seconds. When the last execution is

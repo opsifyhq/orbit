@@ -2423,6 +2423,7 @@ export interface components {
             harnessKind: string;
             /** Format: uuid */
             id: string;
+            instance?: components["schemas"]["RuntimeInstance"] | null;
             /** Format: int32 */
             intervalSeconds: number;
             lastError?: string | null;
@@ -4845,6 +4846,23 @@ export interface components {
         RunDefaults: {
             /** @description Pre-filled task for manual runs. Never used as system instructions. */
             task?: string | null;
+        };
+        /** @description A runtime's instance as its holder last reported it. */
+        RuntimeInstance: {
+            /**
+             * Format: date-time
+             * @description The worker must report again before this time to keep the instance.
+             */
+            leaseUntil: string;
+            /**
+             * Format: date-time
+             * @description When this worker took the instance.
+             */
+            since: string;
+            /** @description `starting`, `idle`, `busy`, `degraded`, `stopping`, `stopped` or `failed`. */
+            state: string;
+            /** @description The worker hosting the instance. */
+            workerId: string;
         };
         ShareRequest: {
             /** Format: uuid */
