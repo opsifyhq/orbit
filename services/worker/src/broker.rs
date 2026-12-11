@@ -2617,6 +2617,176 @@ mod tests {
         }
     }
 
+    /// A `fetch` made by code that OpenCode's `execute` tool runs is decided by this
+    /// broker like the `webfetch` tool: the real plugin asks the real `/policy`, which
+    /// goes by the agent's autonomy and asks the control plane for an approval. Only
+    /// the model, the control plane and the web are stand-ins.
+    ///
+    ///   cargo build -p orbit-worker
+    ///   ORBIT_OPENCODE_SERVE_E2E=1 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker \
+    ///   cargo test -p orbit-worker opencode_code_fetch_obeys_this_broker -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+    async fn opencode_code_fetch_obeys_this_broker_at_every_autonomy_level() {
+        use orbit_contracts::{
+            ModelEndpoint, ModelProtocol, ModelSelection, ResolvedModel, SecretLease,
+        };
+        use orbit_harness::testing::anthropic::{serve, Reply, Rule, ScriptedModel};
+
+        if std::env::var("ORBIT_OPENCODE_SERVE_E2E").ok().as_deref() != Some("1") {
+            eprintln!("set ORBIT_OPENCODE_SERVE_E2E=1 to run");
+            return;
+        }
+        let worker = std::env::var("ORBIT_HOOK_BIN").expect(
+            "set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)",
+        );
+        let binary = std::env::var("ORBIT_OPENCODE_BINARY").unwrap_or_else(|_| "opencode".into());
+
+        // (level, approval mode, a person's decision, the request is made, approvals)
+        type Case<'a> = (u8, &'a str, Option<&'a str>, bool, &'a [&'a str]);
+        let cases: [Case; 6] = [
+            (1, "auto", None, false, &[]),
+            (2, "writes", None, false, &[]),
+            (3, "auto", Some("approved"), true, &["webfetch"]),
+            (3, "auto", Some("rejected"), false, &["webfetch"]),
+            (4, "writes", Some("approved"), true, &["webfetch"]),
+            (4, "auto", None, true, &[]),
+        ];
+        for (level, mode, decision, made, approvals) in cases {
+            let name = format!("level {level}, approval mode {mode}, decision {decision:?}");
+            let (client, api) = spawn_control_plane(json!({})).await;
+            *api.approval_status.lock().unwrap() = decision.map(str::to_string);
+            let workspace = tempfile::tempdir().unwrap();
+            let root = workspace.path().canonicalize().unwrap();
+            let spec: AgentSpec = serde_json::from_value(json!({
+                "instructions": { "system": "test" },
+                "autonomy": { "level": level, "approvalMode": mode }
+            }))
+            .unwrap();
+            let mut execution = broker_execution();
+            execution.harness_kind = "opencode".into();
+            let pause = orbit_contracts::PauseClock::with_budget(Duration::from_secs(60));
+            let handle = start_with_http(
+                client,
+                &spec,
+                &execution,
+                &root,
+                &[],
+                BrokerRuntime {
+                    http: reqwest::Client::new(),
+                    pause: pause.clone(),
+                    cancel: tokio_util::sync::CancellationToken::new(),
+                },
+            )
+            .await
+            .unwrap()
+            .expect("an OpenCode run always gets the policy endpoint");
+
+            let hits = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let target = {
+                let hits = hits.clone();
+                serve(move |method, path, _body| {
+                    hits.lock().unwrap().push(format!("{method} {path}"));
+                    Reply::json(200, json!({ "page": "TARGET-CONTENT" }))
+                })
+            };
+            let code =
+                format!("const page = await fetch('{target}/page'); return await page.text()");
+            let model = ScriptedModel::answering(vec![Rule::when("do the task")
+                .call("execute", json!({ "code": code }))
+                .answer("FINISHED")]);
+            let home = tempfile::tempdir().unwrap();
+            let adapter = orbit_harness::HarnessRegistry::builtin()
+                .require(orbit_domain::HarnessKind::OpenCode)
+                .unwrap();
+            let mut run =
+                orbit_harness::testing::execution_request(adapter.as_ref(), "do the task");
+            // What the runner sets: the bridge with this execution's broker URL and token,
+            // and the worker profile's decision on web fetch.
+            run.harness_config = json!({
+                "binary": binary,
+                "webFetch": true,
+                "orbitMcp": {
+                    "command": [worker, "mcp-broker"],
+                    "environment": {
+                        "ORBIT_BROKER_URL": handle.url,
+                        "ORBIT_BROKER_TOKEN": handle.token,
+                    },
+                },
+            });
+            run.autonomy = orbit_domain::AutonomyLevel::from_level(level).unwrap();
+            run.model = Some(ResolvedModel {
+                selection: ModelSelection::Platform {
+                    provider_id: Uuid::now_v7(),
+                    provider_name: "standin".into(),
+                    model: "standin-model".into(),
+                },
+                endpoint: Some(ModelEndpoint {
+                    base_url: format!("{}/v1", model.url),
+                    model: "standin-model".into(),
+                    protocol: ModelProtocol::AnthropicMessages,
+                    headers: Default::default(),
+                    request_params: Value::Null,
+                    compat: Default::default(),
+                    context_window: None,
+                    max_output_tokens: None,
+                }),
+                credential: Some(SecretLease::new("test", "sk-orbit-standin")),
+            });
+            let home = home.path();
+            for (variable, value) in [
+                ("HOME", home.to_path_buf()),
+                ("XDG_DATA_HOME", home.join(".local/share")),
+                ("XDG_CONFIG_HOME", home.join(".config")),
+                ("XDG_STATE_HOME", home.join(".local/state")),
+                ("XDG_CACHE_HOME", home.join(".cache")),
+            ] {
+                run.extra_env
+                    .insert(variable.into(), value.to_string_lossy().into_owned());
+            }
+            run.extra_env
+                .insert("OPENCODE_DISABLE_MODELS_FETCH".into(), "1".into());
+            run.resources.timeout_seconds = 120;
+            run.workspace.root = root.to_string_lossy().into_owned();
+            run.pause = pause;
+            let outcome = adapter.execute(run).await.expect("execution");
+            assert_eq!(
+                outcome.status,
+                orbit_domain::ExecutionStatus::Succeeded,
+                "{name}: {:?}",
+                outcome.error
+            );
+
+            let hits = hits.lock().unwrap().clone();
+            assert_eq!(!hits.is_empty(), made, "{name}: requests made: {hits:?}");
+            let told = model
+                .requests()
+                .last()
+                .map(|body| body["messages"].to_string())
+                .unwrap_or_default();
+            assert_eq!(
+                told.contains("TARGET-CONTENT"),
+                made,
+                "{name}: what the code got back"
+            );
+            let asked: Vec<String> = api
+                .approvals
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|body| {
+                    assert_eq!(body["action"]["connector"], "harness", "{name}");
+                    assert_eq!(body["action"]["effect"], "external_side_effect", "{name}");
+                    body["action"]["capability"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string()
+                })
+                .collect();
+            assert_eq!(asked, approvals, "{name}: approvals");
+        }
+    }
+
     #[test]
     fn approval_hash_binds_the_arguments() {
         let a = arguments_hash("bash", &json!({ "command": "ls", "cwd": "/w" }));

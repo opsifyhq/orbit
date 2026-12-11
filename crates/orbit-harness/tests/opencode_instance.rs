@@ -9,6 +9,9 @@
 //! the part ORBIT depends on: how this OpenCode version starts, runs turns, is
 //! interrupted, reports results and ends.
 //!
+//! The last section holds the policy checks for OpenCode's code mode (`execute`), which
+//! run on both paths: `opencode run` and an instance.
+//!
 //!   cargo build -p orbit-worker
 //!   ORBIT_OPENCODE_SERVE_E2E=1 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker \
 //!   cargo test -p orbit-harness --test opencode_instance -- --ignored --nocapture
@@ -903,4 +906,264 @@ async fn orbit_tools_and_the_policy_check_reach_the_broker_of_the_current_turn()
     );
     assert!(fixture.workspace().join("note.txt").exists());
     instance.stop(Duration::from_secs(2)).await;
+}
+
+// --- code mode and the policy plugin -------------------------------------------------------
+//
+// OpenCode's `execute` tool runs model-written JavaScript in a confined runtime. Tools the
+// code calls go through the policy plugin like any other call; `fetch` is the one thing the
+// code can do by itself, and OpenCode allows it whenever the worker allows web fetch. These
+// tests run on both paths (`opencode run` and an instance): the plugin is the same file.
+
+/// A stand-in broker whose `/policy` answer the test decides, and which keeps every
+/// `/policy` body. It also offers the ORBIT tool `echo`.
+fn policy_broker(allow: bool) -> (String, Arc<Mutex<Vec<Value>>>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let recorded = asked.clone();
+    let url = serve(move |method, path, body| match (method, path) {
+        ("GET", "/tools") => Reply::json(
+            200,
+            json!({ "tools": [{
+                "name": "echo",
+                "description": "Echo a value.",
+                "inputSchema": { "type": "object", "properties": { "value": { "type": "string" } } }
+            }] }),
+        ),
+        ("POST", "/tools/call") => Reply::json(
+            200,
+            json!({ "content": [{ "type": "text", "text": "ECHO-RESULT" }] }),
+        ),
+        ("POST", "/policy") => {
+            recorded.lock().unwrap().push(body.clone());
+            if allow {
+                Reply::json(
+                    200,
+                    json!({ "decision": "allow", "argumentsHash": body["argumentsHash"] }),
+                )
+            } else {
+                Reply::json(
+                    403,
+                    json!({ "decision": "deny", "reason": "DENIED-BY-THE-BROKER", "argumentsHash": body["argumentsHash"] }),
+                )
+            }
+        }
+        _ => Reply::json(404, json!({ "error": "not found" })),
+    });
+    (url, asked)
+}
+
+/// `(method, path)` of the requests a web target got.
+type Hits = Arc<Mutex<Vec<(String, String)>>>;
+
+/// Somewhere on the network: keeps every request it gets.
+fn web_target() -> (String, Hits) {
+    let hits: Hits = Arc::new(Mutex::new(Vec::new()));
+    let recorded = hits.clone();
+    let url = serve(move |method, path, _body| {
+        recorded
+            .lock()
+            .unwrap()
+            .push((method.to_string(), path.to_string()));
+        Reply::json(200, json!({ "page": "TARGET-CONTENT" }))
+    });
+    (url, hits)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RunPath {
+    /// `opencode run`, one process per execution.
+    OnDemand,
+    /// A turn on a long-running instance.
+    Instance,
+}
+
+struct CodeRun {
+    /// What the model was told its tool calls returned.
+    results: String,
+    /// `/policy` bodies the broker got.
+    asked: Vec<Value>,
+    /// Requests that reached the web target.
+    hits: Vec<(String, String)>,
+}
+
+impl CodeRun {
+    fn asked_about(&self, tool: &str) -> Vec<&Value> {
+        self.asked
+            .iter()
+            .filter(|body| body["tool"] == tool)
+            .collect()
+    }
+}
+
+/// Run one task in which the model makes `call`, with web fetch allowed by the worker,
+/// and report what happened. `__TARGET__` in the call's input is the web target's URL.
+async fn run_code(path: RunPath, allow: bool, tool: &str, input: Value) -> CodeRun {
+    let (target, hits) = web_target();
+    let (broker, asked) = policy_broker(allow);
+    let input: Value =
+        serde_json::from_str(&input.to_string().replace("__TARGET__", &target)).unwrap();
+    let fixture = Fixture::new(
+        "code",
+        vec![Rule::when("do it").call(tool, input).answer("FINISHED")],
+    );
+    let mut request = fixture.request(None);
+    request.harness_config["webFetch"] = json!(true);
+    request.harness_config["orbitMcp"] = json!({
+        "command": [std::env::var("ORBIT_HOOK_BIN").unwrap(), "mcp-broker"],
+        "environment": { "ORBIT_BROKER_URL": broker, "ORBIT_BROKER_TOKEN": "test-token" },
+    });
+    let outcome = match path {
+        RunPath::OnDemand => {
+            let mut run = orbit_harness::testing::execution_request(adapter().as_ref(), "do it");
+            run.model = request.model.clone();
+            run.autonomy = request.autonomy;
+            run.harness_config = request.harness_config.clone();
+            run.extra_env = request.extra_env.clone();
+            run.workspace = request.workspace.clone();
+            run.resources.timeout_seconds = 60;
+            adapter().execute(run).await.unwrap()
+        }
+        RunPath::Instance => {
+            let (instance, version) = start(request).await;
+            let outcome = instance
+                .run_turn(turn_request(version, "do it"))
+                .await
+                .unwrap();
+            instance.stop(Duration::from_secs(2)).await;
+            outcome
+        }
+    };
+    assert_eq!(
+        outcome.status,
+        ExecutionStatus::Succeeded,
+        "{path:?}: {:?}",
+        outcome.error
+    );
+    assert_eq!(text_of(&outcome), "FINISHED", "{path:?}");
+    let results = fixture
+        .model
+        .requests()
+        .iter()
+        .flat_map(|body| body["messages"].as_array().cloned().unwrap_or_default())
+        .flat_map(|message| message["content"].as_array().cloned().unwrap_or_default())
+        .filter(|block| block["type"] == "tool_result")
+        .map(|block| block["content"].to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let asked = asked.lock().unwrap().clone();
+    let hits = hits.lock().unwrap().clone();
+    CodeRun {
+        results,
+        asked,
+        hits,
+    }
+}
+
+const BOTH_PATHS: [RunPath; 2] = [RunPath::OnDemand, RunPath::Instance];
+
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn a_fetch_from_code_is_put_to_the_broker() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    for path in BOTH_PATHS {
+        // The same code also calls an ORBIT tool: that must keep working.
+        let code = "const echo = await tools.orbit.echo({ value: 'a' }); \
+                    const page = await fetch('__TARGET__/page?q=1'); \
+                    return [echo, page.status, await page.text()]";
+        let run = run_code(path, true, "execute", json!({ "code": code })).await;
+        assert!(
+            run.results.contains("TARGET-CONTENT"),
+            "{path:?}: {}",
+            run.results
+        );
+        assert!(
+            run.results.contains("ECHO-RESULT"),
+            "{path:?}: {}",
+            run.results
+        );
+        assert_eq!(run.hits.len(), 1, "{path:?}: {:?}", run.hits);
+        // Asked once, as the native tool would be, with what is about to be requested.
+        let asked = run.asked_about("webfetch");
+        assert_eq!(asked.len(), 1, "{path:?}: {:?}", run.asked);
+        assert_eq!(asked[0]["arguments"]["method"], "GET", "{path:?}");
+        assert!(
+            asked[0]["arguments"]["url"]
+                .as_str()
+                .is_some_and(|url| url.ends_with("/page?q=1")),
+            "{path:?}: {}",
+            asked[0]
+        );
+        assert!(asked[0]["effect"].is_null() && asked[0]["origin"].is_null());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn a_fetch_from_code_that_the_broker_denies_is_not_made() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    for path in BOTH_PATHS {
+        let code = "const page = await fetch('__TARGET__/page'); return page.status";
+        let run = run_code(path, false, "execute", json!({ "code": code })).await;
+        assert!(run.hits.is_empty(), "{path:?}: {:?}", run.hits);
+        assert_eq!(run.asked_about("webfetch").len(), 1, "{path:?}");
+        assert!(
+            run.results.contains("DENIED-BY-THE-BROKER"),
+            "{path:?}: the model is told why: {}",
+            run.results
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn code_cannot_write_to_the_network_with_fetch() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    for path in BOTH_PATHS {
+        // The request's body is not shown to the plugin, so nothing could approve it:
+        // anything but a read is refused, whatever the broker would say.
+        for method in ["POST", "PUT", "DELETE", "PATCH"] {
+            let code = format!(
+                "const r = await fetch('__TARGET__/write', {{ method: '{method}', body: 'data' }}); return r.status"
+            );
+            let run = run_code(path, true, "execute", json!({ "code": code })).await;
+            assert!(run.hits.is_empty(), "{path:?} {method}: {:?}", run.hits);
+            assert!(
+                run.results.contains("ORBIT policy"),
+                "{path:?} {method}: {}",
+                run.results
+            );
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn the_webfetch_tool_is_still_checked_once() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    for path in BOTH_PATHS {
+        let input = json!({ "url": "__TARGET__/native", "format": "text" });
+        let run = run_code(path, true, "webfetch", input.clone()).await;
+        assert_eq!(run.hits.len(), 1, "{path:?}: {:?}", run.hits);
+        assert_eq!(
+            run.asked_about("webfetch").len(),
+            1,
+            "{path:?}: one check for one call: {:?}",
+            run.asked
+        );
+
+        let run = run_code(path, false, "webfetch", input).await;
+        assert!(run.hits.is_empty(), "{path:?}: {:?}", run.hits);
+    }
 }

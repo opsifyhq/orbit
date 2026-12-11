@@ -102,7 +102,9 @@ classified as `read` so native Agent Teams can start subagents at Observe/Recomm
 subagent's own `bash`/`edit`/`write` calls are evaluated separately by the same hook and
 remain subject to autonomy, approval mode and tool policies. Pi's `codemode` is treated
 the same way: its script calls tools through Pi's tool pipeline, and each of those calls is
-checked on its own. Claude Code keeps MCP tools, ORBIT's own included, behind its
+checked on its own. OpenCode's `execute` tool also runs a script; the tools it calls are
+checked on their own, and a `fetch` it makes is checked as a `webfetch` call with the
+URL and method as arguments (only `GET` and `HEAD` are possible from a script). Claude Code keeps MCP tools, ORBIT's own included, behind its
 `ToolSearch` tool, which only loads tool definitions, so that is a `read` too. Names are
 matched without regard to case; every other Claude Code tool (`Workflow`, `CronCreate`,
 `SendMessage` and so on) is unknown and therefore a `write`.

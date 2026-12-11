@@ -143,6 +143,7 @@ jobs:
       # The OpenCode long-running instance (#88) runs the pinned release (versions.json,
       # checked against its checksum) as `opencode serve` with a scripted model and the
       # real tool bridge, so it needs no credentials. The suite refuses another version.
+      # The same suite holds the policy checks for OpenCode's code mode on both paths.
       - name: cargo test (OpenCode instance, pinned release)
         env:
           ORBIT_OPENCODE_SERVE_E2E: "1"
@@ -161,6 +162,7 @@ jobs:
           export ORBIT_HOOK_BIN="$PWD/target/debug/orbit-worker"
           cargo test -p orbit-harness --test opencode_instance -- --ignored
           cargo test -p orbit-worker opencode_turns_reach -- --ignored
+          cargo test -p orbit-worker opencode_code_fetch_obeys_this_broker -- --ignored
 
   # ---------------------------------------------------------------- MSRV
   # Cargo.toml declares `rust-version`; CI otherwise builds only the pinned toolchain from
