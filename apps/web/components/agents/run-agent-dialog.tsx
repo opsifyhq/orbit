@@ -30,6 +30,11 @@ export function RunAgentDialog({
   disabled,
   defaultTask,
   agentHarness,
+  previousOutput,
+  sessionRef,
+  followUp,
+  triggerLabel,
+  triggerVariant,
 }: {
   agentId: string;
   agentName: string;
@@ -37,13 +42,24 @@ export function RunAgentDialog({
   defaultTask?: string;
   /** The harness stored on the agent, if it has one (older agents do). */
   agentHarness?: string | null;
+  /** Output of the run this dialog follows up on. */
+  previousOutput?: unknown;
+  /** Resume the harness session of the run this dialog follows up on. */
+  sessionRef?: string | null;
+  followUp?: boolean;
+  triggerLabel?: string;
+  triggerVariant?: "default" | "outline";
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [task, setTask] = useState(
-    defaultTask?.trim() || "Follow your configured instructions.",
+    defaultTask ?? "Follow your configured instructions.",
   );
-  const [payloadText, setPayloadText] = useState("{}");
+  const [payloadText, setPayloadText] = useState(() =>
+    previousOutput === undefined
+      ? "{}"
+      : JSON.stringify({ previousOutput }, null, 2),
+  );
   const [idempotencyKey, setIdempotencyKey] = useState(() => randomId());
   const [submitting, setSubmitting] = useState(false);
   const [harness, setHarness] = useState("");
@@ -78,6 +94,7 @@ export function RunAgentDialog({
             payload,
             idempotencyKey,
             harness: harness || undefined,
+            sessionRef: sessionRef || undefined,
           },
           headers: { "idempotency-key": idempotencyKey },
         }),
@@ -101,16 +118,17 @@ export function RunAgentDialog({
       }}
     >
       <DialogTrigger asChild>
-        <Button disabled={disabled}>
-          <Play /> Run agent
+        <Button disabled={disabled} variant={triggerVariant}>
+          <Play /> {triggerLabel ?? (followUp ? "Follow up" : "Run agent")}
         </Button>
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Run {agentName}</DialogTitle>
+          <DialogTitle>{followUp ? `Follow up on ${agentName}` : `Run ${agentName}`}</DialogTitle>
           <DialogDescription>
-            The run is queued and picked up by a worker. Your task is sent alongside the
-            agent&apos;s system instructions, not in place of them.
+            {followUp
+              ? "Ask a new question using the previous output as context. The harness session is resumed when it supports resume."
+              : "The run is queued and picked up by a worker. Your task is sent alongside the agent's system instructions, not in place of them."}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
@@ -191,7 +209,7 @@ export function RunAgentDialog({
             Cancel
           </Button>
           <Button onClick={run} loading={submitting} disabled={mustChooseHarness}>
-            <Play /> Run agent
+            <Play /> {followUp ? "Start follow-up" : "Run agent"}
           </Button>
         </DialogFooter>
       </DialogContent>

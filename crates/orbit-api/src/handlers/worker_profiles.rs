@@ -145,8 +145,9 @@ pub(crate) fn merge_profile_env(
     }
 }
 
-/// Inline mappings carry references, never values: unknown keys are rejected so a value
-/// cannot be stored (and later returned) under an extra key.
+/// Inline profile mappings carry references, never values. Literal values belong in a
+/// reusable environment mapping; keeping this path reference-only also means a profile
+/// response can be saved back without dropping a hidden value.
 pub(crate) fn validate_inline_env_mappings(value: &serde_json::Value) -> Result<(), ApiError> {
     let items = match value {
         serde_json::Value::Null => return Ok(()),
@@ -170,11 +171,18 @@ pub(crate) fn validate_inline_env_mappings(value: &serde_json::Value) -> Result<
             continue;
         };
         for (key, field) in map {
-            if !orbit_store::INLINE_ENV_MAPPING_KEYS.contains(&key.as_str()) {
+            if key == "value" || key == "hasValue" {
                 issues.push(ValidationIssue::new(
                     "envMappings",
                     format!(
-                        "mapping {index}: unknown field '{key}'; mappings reference a connection or secret and cannot hold a value"
+                        "mapping {index}: inline profile mappings cannot hold a value; use a reusable environment mapping"
+                    ),
+                ));
+            } else if !orbit_store::INLINE_ENV_MAPPING_KEYS.contains(&key.as_str()) {
+                issues.push(ValidationIssue::new(
+                    "envMappings",
+                    format!(
+                        "mapping {index}: unknown field '{key}'; mappings reference a connection or secret"
                     ),
                 ));
             } else if !(field.is_null() || field.is_string()) {

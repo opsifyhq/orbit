@@ -15,7 +15,7 @@ Guidelines:
 | Breaking change (API, spec, chart values) | major (or a documented minor while pre-1.0) | announced in the changelog/ADR first |
 
 - Release only from `main` with green CI; never from a branch.
-- One tag ships **all six images** plus the chart and binaries. If any image is missing,
+- One tag ships **every image** plus the chart and binaries. If any image is missing,
   the release is incomplete (this is why `launcher`/harness images must be in the tag run).
   CI enforces it: the chart and the GitHub release are published only after every image
   job succeeded, and pull requests already build the harness images.
@@ -100,7 +100,7 @@ The tag triggers the **CI** workflow. On a `v*` tag it:
    SHA. The `v` prefix is dropped: there is no `vX.Y.Z` image tag, and no branch-name or
    pull-request tag is produced on a tag run. A manual run with `push_images=true`
    instead pushes the branch name and the commit SHA.
-3. Builds `orbit-worker-opencode` and `orbit-worker-pi` from the freshly pushed base
+3. Builds `orbit-worker-opencode`, `orbit-worker-pi` and `orbit-worker-claude` from the freshly pushed base
    worker image (using the commit SHA tag as `WORKER_BASE`), with the same tags.
 4. Builds the `orbit-worker` binary for `x86_64` and attaches it to the GitHub release.
 5. Publishes the Helm chart package (`orbit-X.Y.Z.tgz`) as a release asset.
@@ -115,6 +115,7 @@ docker pull ghcr.io/opsifyhq/orbit/orbit-worker:X.Y.Z
 docker pull ghcr.io/opsifyhq/orbit/orbit-web:X.Y.Z
 docker pull ghcr.io/opsifyhq/orbit/orbit-worker-opencode:X.Y.Z
 docker pull ghcr.io/opsifyhq/orbit/orbit-worker-pi:X.Y.Z
+docker pull ghcr.io/opsifyhq/orbit/orbit-worker-claude:X.Y.Z
 docker pull ghcr.io/opsifyhq/orbit/orbit-launcher:X.Y.Z
 ```
 

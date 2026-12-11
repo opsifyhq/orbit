@@ -88,8 +88,9 @@ export default function HarnessesPage() {
       />
 
       <Callout tone="info" title="Implementation status is explicit">
-        Only adapters marked available are safe to run agents on. Scaffolded and planned adapters
-        can be referenced by agents but will not execute tasks.
+        Available adapters are certified. Scaffolded adapters are implemented but not yet
+        certified against the real CLI, so run them only for testing. Planned adapters cannot
+        execute tasks.
       </Callout>
 
       {harnesses.isLoading ? (

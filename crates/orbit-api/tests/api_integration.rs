@@ -8997,6 +8997,34 @@ async fn agent_writes_reject_connector_bindings_without_connections() {
 }
 
 #[tokio::test]
+async fn scaffolded_harnesses_can_start_test_executions() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let mut definition = definition();
+    definition["spec"]["harness"] = json!({
+        "type": "claude_code",
+        "executionMode": "on_demand",
+        "placement": "auto",
+        "config": {}
+    });
+    definition["metadata"]["name"] = json!("Claude scaffold test");
+    let (status, agent) = send(&app.router, post("/api/v1/agents", definition)).await;
+    assert_eq!(status, StatusCode::CREATED, "{agent}");
+    let agent_id = agent["id"].as_str().unwrap();
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agents/{agent_id}/executions"),
+            json!({ "task": "say hello" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["harnessKind"], "claude_code");
+}
+
+#[tokio::test]
 async fn rerun_applies_the_execute_preflight() {
     let Some(app) = test_app(true).await else {
         return;
@@ -9076,8 +9104,8 @@ async fn rerun_applies_the_execute_preflight() {
     let planned = HarnessRegistry::builtin()
         .descriptors()
         .into_iter()
-        .find(|descriptor| descriptor.kind == orbit_domain::HarnessKind::ClaudeCode)
-        .expect("claude code descriptor");
+        .find(|descriptor| descriptor.kind == orbit_domain::HarnessKind::Generic)
+        .expect("generic descriptor");
     assert_ne!(planned.implementation_status.as_str(), "available");
     app.store.upsert_harness_descriptor(&planned).await.unwrap();
     let plain = bound_agent(&app, bob.id, None, None).await;
@@ -9094,7 +9122,7 @@ async fn rerun_applies_the_execute_preflight() {
             agent_id: plain,
             agent_version_id: version.id,
             agent_name: &agent_row.name,
-            harness_kind: orbit_domain::HarnessKind::ClaudeCode,
+            harness_kind: orbit_domain::HarnessKind::Generic,
             trigger_source: orbit_domain::TriggerSource::Manual,
             placement: "auto",
             trigger_id: None,
@@ -12878,19 +12906,20 @@ async fn env_mappings_hold_references_only() {
     assert_eq!(body["error"]["details"][0]["path"], "envMappings");
     assert!(!body.to_string().contains("sk-canary"));
 
-    // Reusable mappings: same rule.
+    // Reusable mappings may hold a literal value, but responses only expose hasValue.
     let (status, body) = send(
         &app.router,
         post(
             "/api/v1/env-mappings",
             json!({
                 "name": format!("reusable-{}", Uuid::now_v7()),
-                "mappings": [{ "envVar": "X", "secretKey": "k", "value": "sk-canary-reusable" }],
+                "mappings": [{ "envVar": "X", "value": "sk-canary-reusable" }],
             }),
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["mappings"][0]["hasValue"], true, "{body}");
     assert!(!body.to_string().contains("sk-canary"));
 
     // Rows stored by an older version with a stray `value` key are not echoed back.
@@ -12909,7 +12938,7 @@ async fn env_mappings_hold_references_only() {
     assert!(!listed.to_string().contains("sk-canary"));
     assert_eq!(
         serde_json::to_value(&legacy).unwrap()["mappings"],
-        json!([{ "envVar": "X", "secretKey": "k" }])
+        json!([{ "envVar": "X", "secretKey": "k", "hasValue": true }])
     );
 }
 

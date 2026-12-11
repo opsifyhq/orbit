@@ -43,6 +43,14 @@ export function VariableSource({
       </span>
     );
   }
+  if (entry.hasValue || entry.value) {
+    return (
+      <span className="flex min-w-0 items-center gap-2 text-[13px] text-muted-foreground">
+        <KeyRound className="h-3.5 w-3.5 shrink-0" />
+        <span className="whitespace-nowrap">Stored value</span>
+      </span>
+    );
+  }
   return (
     <span className="flex min-w-0 items-center gap-2 text-[13px] text-muted-foreground">
       <KeyRound className="h-3.5 w-3.5 shrink-0" />

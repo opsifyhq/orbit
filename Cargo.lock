@@ -670,9 +670,9 @@ dependencies = [
 
 [[package]]
 name = "email-encoding"
-version = "0.4.3"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f690ae2169f2ceb3f45b28b6fcd8fa16839f2f5c8818546774b9425f5f71004"
+checksum = "3a39e1f97267413d1585683852a5abb1dd99046e53ad175512f193565a1edc2b"
 dependencies = [
  "base64 0.23.1",
  "memchr",
@@ -1373,9 +1373,9 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "lettre"
-version = "0.11.25"
+version = "0.11.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15000d8223b52e56d577590183331413c0ef732ebdd9c9b6aebce15824aba899"
+checksum = "35263186e88019728d6587ceb8f70b0ce8fd1b9eb53de5b0707fbf9aecff237e"
 dependencies = [
  "base64 0.23.1",
  "email-encoding",
@@ -1616,7 +1616,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "orbit-api"
-version = "0.39.0"
+version = "0.41.1"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -1662,7 +1662,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-api-server"
-version = "0.39.0"
+version = "0.41.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1680,7 +1680,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-contracts"
-version = "0.39.0"
+version = "0.41.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1696,7 +1696,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-domain"
-version = "0.39.0"
+version = "0.41.1"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -1715,7 +1715,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-events"
-version = "0.39.0"
+version = "0.41.1"
 dependencies = [
  "async-nats",
  "async-stream",
@@ -1732,7 +1732,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-exchange"
-version = "0.39.0"
+version = "0.41.1"
 dependencies = [
  "base64 0.23.1",
  "orbit-security",
@@ -1747,7 +1747,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-harness"
-version = "0.39.0"
+version = "0.41.1"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1766,7 +1766,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-kubernetes"
-version = "0.39.0"
+version = "0.41.1"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -1780,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-launcher"
-version = "0.39.0"
+version = "0.41.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1796,7 +1796,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-license-cli"
-version = "0.39.0"
+version = "0.41.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1808,7 +1808,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-mcp"
-version = "0.39.0"
+version = "0.41.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1822,7 +1822,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-s3"
-version = "0.39.0"
+version = "0.41.1"
 dependencies = [
  "chrono",
  "hex",
@@ -1839,7 +1839,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-security"
-version = "0.39.0"
+version = "0.41.1"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -1863,7 +1863,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-store"
-version = "0.39.0"
+version = "0.41.1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -1884,7 +1884,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-worker"
-version = "0.39.0"
+version = "0.41.1"
 dependencies = [
  "anyhow",
  "axum",

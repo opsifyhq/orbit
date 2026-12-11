@@ -16,14 +16,23 @@ import type { WorkerFormApi } from "./worker-form";
 const FALLBACK_HARNESSES = ["opencode", "pi", "mock"];
 
 /**
- * The harnesses a worker can run: the registry's available, enabled adapters. A profile
+ * The harnesses a worker can run: available or scaffolded, enabled adapters. A profile
  * on a harness that is no longer offered keeps it, so editing never changes it silently.
  */
 function harnessOptions(harnesses: HarnessView[] | undefined, current: string): Array<{ kind: string; label: string }> {
   const offered = harnesses
     ? harnesses
-        .filter((harness) => harness.implementationStatus === "available" && harness.enabled)
-        .map((harness) => ({ kind: harness.kind, label: brandName(harness.kind) }))
+        .filter(
+          (harness) =>
+            harness.implementationStatus !== "planned" && harness.enabled,
+        )
+        .map((harness) => ({
+          kind: harness.kind,
+          label:
+            harness.implementationStatus === "available"
+              ? brandName(harness.kind)
+              : `${brandName(harness.kind)} (${harness.implementationStatus})`,
+        }))
     : FALLBACK_HARNESSES.map((kind) => ({ kind, label: brandName(kind) }));
   if (current && !offered.some((option) => option.kind === current)) {
     offered.push({ kind: current, label: `${brandName(current)} (not available)` });

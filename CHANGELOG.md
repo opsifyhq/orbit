@@ -8,6 +8,39 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.41.1] - 2026-12-11
+
+### Fixed
+
+- Scaffolded harnesses can now start executions for real-harness testing; only disabled
+  and planned harnesses remain blocked. Claude Code stays marked scaffolded until its
+  policy/approval/resume matrix passes.
+
+## [0.41.0] - 2026-12-10
+
+### Added
+
+- Add `orbit-worker-claude`, pinned to Claude Code 2.1.337, and let Agent Studio and
+  worker profiles select scaffolded harnesses (with their status shown) so Claude Code can
+  be tested end to end. The adapter remains scaffolded until the real-harness policy and
+  resume matrix passes.
+
+### Security
+
+- Update `lettre` to 0.11.26 for the RUSTSEC-2026-0665 through 0669 SMTP and header
+  injection advisories.
+
+## [0.40.0] - 2026-12-10
+
+### Added
+
+- Reusable environment mappings accept a write-only literal **Value** source in addition
+  to a connection or stored secret. Responses expose `hasValue` instead of the value, and
+  editing without typing a new value keeps the stored one.
+- A terminal standalone agent execution has **Follow up**: ask a new question with the
+  previous output in `payload.previousOutput` and resume the harness session when the
+  agent supports it. Team-step executions keep the team-run action.
+
 ## [0.39.0] - 2026-12-09
 
 ### Added

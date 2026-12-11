@@ -400,8 +400,9 @@ currently `scaffolded`.
   - every native tool reaches the worker broker `/policy` through
     `orbit-worker claude-hook`; broker errors deny the tool, and the adapter rejects
     `bypassPermissions`;
-  - contract and process tests pass; a real-harness smoke test and a pinned Claude Code
-    worker image remain before this can be marked available (#41).
+  - ships as `deploy/docker/worker-claude.Dockerfile` with Claude Code **2.1.337**;
+  - contract and process tests pass; a real-harness smoke test and the
+    allow/deny/approval/resume matrix remain before this can be marked available (#41).
 - `generic` — `planned`: registered as a descriptor only (`planned.rs`) and fails closed.
 
 ## Process supervision, workspace and environment
@@ -511,7 +512,9 @@ What is enforced for native tools today:
     (`.opencode/tool[s]/orbit.*`, `orbit_*.*`) that OpenCode would name `orbit_...`.
     Workspace plugins (`.opencode/plugins/`) can register tools of any name and run code
     when OpenCode loads them; ORBIT does not inspect them.
-- Claude Code is `scaffolded`: its `PreToolUse` hook and stream mapping are implemented, but no pinned real-harness smoke test or default worker image exists yet.
+- Claude Code is `scaffolded`: its `PreToolUse` hook, stream mapping and worker image are
+  implemented, but the pinned real-harness policy/approval/resume matrix has not passed
+  yet. Scaffolded harnesses can run for testing; planned harnesses cannot.
 
 **Autonomy baseline for native tools (enforced by the adapter, independent of the
 broker).** Adapters derive a native-tool baseline from `request.autonomy` and never rely

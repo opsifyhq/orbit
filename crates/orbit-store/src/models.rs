@@ -622,8 +622,16 @@ pub struct EnvVarState {
     pub has_value: bool,
 }
 
-/// Keys an inline env mapping may carry: references to secrets/connections, no values.
-pub const INLINE_ENV_MAPPING_KEYS: [&str; 4] = ["envVar", "connectionId", "secretKey", "secretRef"];
+/// Keys an inline env mapping may carry. `value` is stored but never serialized back;
+/// `hasValue` is a response-only marker that lets an edit preserve a stored value.
+pub const INLINE_ENV_MAPPING_KEYS: [&str; 6] = [
+    "envVar",
+    "connectionId",
+    "secretKey",
+    "secretRef",
+    "value",
+    "hasValue",
+];
 
 fn serialize_env_redacted<S: serde::Serializer>(
     env: &serde_json::Value,
@@ -661,12 +669,26 @@ fn serialize_env_mappings_refs<S: serde::Serializer>(
             items
                 .iter()
                 .map(|item| match item {
-                    serde_json::Value::Object(map) => serde_json::Value::Object(
-                        map.iter()
-                            .filter(|(key, _)| INLINE_ENV_MAPPING_KEYS.contains(&key.as_str()))
+                    serde_json::Value::Object(map) => {
+                        let has_value = map
+                            .get("value")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|value| !value.is_empty());
+                        let mut clean: serde_json::Map<String, serde_json::Value> = map
+                            .iter()
+                            .filter(|(key, _)| {
+                                matches!(
+                                    key.as_str(),
+                                    "envVar" | "connectionId" | "secretKey" | "secretRef"
+                                )
+                            })
                             .map(|(key, value)| (key.clone(), value.clone()))
-                            .collect(),
-                    ),
+                            .collect();
+                        if has_value {
+                            clean.insert("hasValue".into(), serde_json::Value::Bool(true));
+                        }
+                        serde_json::Value::Object(clean)
+                    }
                     other => other.clone(),
                 })
                 .collect(),
@@ -920,7 +942,7 @@ mod redaction_tests {
         );
         assert_eq!(
             json["envMappings"],
-            serde_json::json!([{ "envVar": "A", "secretKey": "k" }])
+            serde_json::json!([{ "envVar": "A", "secretKey": "k", "hasValue": true }])
         );
         assert!(!json.to_string().contains("sk-"));
         // The raw field is untouched for the launcher payload.

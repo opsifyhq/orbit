@@ -445,6 +445,18 @@ jobs:
           cache-from: type=gha,scope=check-worker-pi
           cache-to: type=gha,mode=min,scope=check-worker-pi
 
+      - name: Build Claude Code worker image (no push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/docker/worker-claude.Dockerfile
+          push: false
+          platforms: linux/amd64
+          build-args: |
+            WORKER_BASE=localhost:5000/orbit-worker:check
+          cache-from: type=gha,scope=check-worker-claude
+          cache-to: type=gha,mode=min,scope=check-worker-claude
+
       # Verifies every pinned tool checksum in versions.json (`workerTools`).
       - name: Build worker tools image (no push)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -585,6 +597,9 @@ jobs:
           - name: worker-pi
             dockerfile: deploy/docker/worker-pi.Dockerfile
             image: orbit-worker-pi
+          - name: worker-claude
+            dockerfile: deploy/docker/worker-claude.Dockerfile
+            image: orbit-worker-claude
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -646,6 +661,7 @@ jobs:
           - orbit-launcher
           - orbit-worker-opencode
           - orbit-worker-pi
+          - orbit-worker-claude
           - orbit-worker-tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

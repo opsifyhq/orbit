@@ -30,6 +30,7 @@ pub fn default_image(harness: HarnessKind) -> String {
     let name = match harness {
         HarnessKind::Pi => "orbit-worker-pi",
         HarnessKind::OpenCode => "orbit-worker-opencode",
+        HarnessKind::ClaudeCode => "orbit-worker-claude",
         _ => "orbit-worker",
     };
     format!("{}/{name}", image_prefix())

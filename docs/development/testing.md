@@ -131,7 +131,7 @@ tags:
 | Image vulnerability scan | Pushes with `push_images` and release tags: Trivy blocks the release on fixable CRITICAL OS/library findings, reports HIGH findings without blocking, and uploads a CycloneDX SBOM per image. Exceptions in `.trivyignore` must name the upstream blocker and be removed after the upgrade |
 
 Container images, the Helm chart and the worker binary are published only from `v*`
-tags after the Rust, MSRV and web jobs pass, and the chart and the GitHub release only after all six images were pushed and passed the
+tags after the Rust, MSRV and web jobs pass, and the chart and the GitHub release only after every image was pushed and passed the
 Trivy scan; see [releasing.md](releasing.md).
 
 ## What to run for a change

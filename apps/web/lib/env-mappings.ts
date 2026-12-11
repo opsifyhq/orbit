@@ -11,6 +11,9 @@ export interface EnvMappingEntry {
   connectionId?: string | null;
   secretKey?: string | null;
   secretRef?: string | null;
+  /** Write-only literal value; responses replace it with hasValue. */
+  value?: string | null;
+  hasValue?: boolean;
 }
 
 export interface EnvMappingRecord {

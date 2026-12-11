@@ -163,7 +163,8 @@ export function EnvironmentForm({
 
   // ------------------------------------------------------------------ summaries
   const fromConnections = rows.filter((row) => row.envVar.trim() && row.source === "connection").length;
-  const fromSecrets = names.length - fromConnections;
+  const fromValues = rows.filter((row) => row.envVar.trim() && row.source === "value").length;
+  const fromSecrets = names.length - fromConnections - fromValues;
   const summary: Record<SectionId, { value: string; missing?: boolean }> = {
     details: { value: name.trim() || "Name not set", missing: !name.trim() },
     variables: {
@@ -172,6 +173,7 @@ export function EnvironmentForm({
             `${names.length} ${names.length === 1 ? "variable" : "variables"}`,
             fromConnections ? `${fromConnections} from connections` : null,
             fromSecrets ? `${fromSecrets} from secrets` : null,
+            fromValues ? `${fromValues} stored values` : null,
           ]
             .filter(Boolean)
             .join(" · ")
@@ -259,7 +261,7 @@ export function EnvironmentForm({
 
           {section(
             "variables",
-            "Each variable takes its value from a connection's credential or a stored secret when a worker starts. A variable set directly on a worker profile wins over these.",
+            "Each variable takes its value from a connection, a stored secret or a literal value. Literal values are write-only: they are not returned after saving. A variable set directly on a worker profile still wins over these.",
             <>
               <ul className="space-y-2">
                 {rows.map((row, index) => {
@@ -267,7 +269,13 @@ export function EnvironmentForm({
                   const error = nameError(row, names);
                   const chosen = connectionById.get(row.connectionId);
                   const missingSource =
-                    showIssues && trimmed && (row.source === "connection" ? !row.connectionId : !row.secretKey.trim() && !row.secretRef);
+                    showIssues &&
+                    trimmed &&
+                    (row.source === "connection"
+                      ? !row.connectionId
+                      : row.source === "secret"
+                        ? !row.secretKey.trim() && !row.secretRef
+                        : !row.value.trim() && !row.hasValue);
                   return (
                     <li key={index} className="rounded-lg border bg-subtle/60 p-3">
                       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto]">
@@ -295,6 +303,7 @@ export function EnvironmentForm({
                               options={[
                                 { value: "connection", label: "Connection" },
                                 { value: "secret", label: "Secret" },
+                                { value: "value", label: "Value" },
                               ]}
                               className="self-start"
                             />
@@ -315,7 +324,7 @@ export function EnvironmentForm({
                                   </option>
                                 ))}
                               </Select>
-                            ) : (
+                            ) : row.source === "secret" ? (
                               <Input
                                 aria-labelledby={`env-${index}-source`}
                                 aria-invalid={missingSource ? true : undefined}
@@ -324,6 +333,17 @@ export function EnvironmentForm({
                                 placeholder="Key of the stored secret"
                                 spellCheck={false}
                                 onChange={(event) => updateRow(index, { secretKey: event.target.value })}
+                              />
+                            ) : (
+                              <Input
+                                aria-labelledby={`env-${index}-source`}
+                                aria-invalid={missingSource ? true : undefined}
+                                type="password"
+                                autoComplete="off"
+                                value={row.value}
+                                placeholder={row.hasValue ? "Stored value — leave blank to keep" : "Value"}
+                                spellCheck={false}
+                                onChange={(event) => updateRow(index, { value: event.target.value })}
                               />
                             )}
                           </div>
