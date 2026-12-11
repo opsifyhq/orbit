@@ -429,6 +429,41 @@ async fn team_loop_queries_use_partial_indexes() {
         .await
         .unwrap();
 
+    // The plans below can settle on either running-only index, so pin all three
+    // definitions from migration 0065: dropping or widening one must still fail here.
+    for (table, name, expected) in [
+        (
+            "team_runs",
+            "team_runs_running_idx",
+            "(id) WHERE (status = 'running'::text)",
+        ),
+        (
+            "team_queue_items",
+            "team_queue_items_running_run_idx",
+            "(team_run_id) WHERE (status = 'running'::text)",
+        ),
+        (
+            "team_queue_items",
+            "team_queue_items_running_unlinked_idx",
+            "(updated_at) WHERE ((status = 'running'::text) AND (team_run_id IS NULL))",
+        ),
+    ] {
+        let indexdef: Option<String> = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() \
+             AND tablename = $1 AND indexname = $2",
+        )
+        .bind(table)
+        .bind(name)
+        .fetch_optional(store.pool())
+        .await
+        .unwrap();
+        let indexdef = indexdef.unwrap_or_else(|| panic!("migration 0065 must create {name}"));
+        assert!(
+            indexdef.ends_with(expected),
+            "{name} must be {expected}, got: {indexdef}"
+        );
+    }
+
     async fn explain(store: &Store, sql: &'static str) -> String {
         sqlx::query_scalar::<_, String>(sql)
             .fetch_all(store.pool())
