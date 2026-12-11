@@ -56,6 +56,8 @@ impl Store {
         })
     }
 
+    /// Update a custom role. People hold a role by name, so a rename moves everyone who
+    /// holds the old name to the new one in the same transaction; nobody is locked out.
     pub async fn update_custom_role(
         &self,
         org_id: Uuid,
@@ -63,7 +65,18 @@ impl Store {
         name: &str,
         permissions: &[String],
     ) -> StoreResult<CustomRole> {
-        sqlx::query_as::<_, CustomRole>(
+        let mut tx = self.pool.begin().await?;
+        let previous: Option<String> = sqlx::query_scalar(
+            "SELECT name FROM custom_roles WHERE org_id = $1 AND id = $2 FOR UPDATE",
+        )
+        .bind(org_id)
+        .bind(role_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(previous) = previous else {
+            return Err(StoreError::NotFound("role".into()));
+        };
+        let role = sqlx::query_as::<_, CustomRole>(
             r#"
             UPDATE custom_roles
             SET name = $3, permissions = $4, updated_at = now()
@@ -75,9 +88,31 @@ impl Store {
         .bind(role_id)
         .bind(name)
         .bind(permissions)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| StoreError::NotFound("role".into()))
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| {
+            if error
+                .as_database_error()
+                .map(|db| db.is_unique_violation())
+                .unwrap_or(false)
+            {
+                StoreError::Conflict(format!("role '{name}' already exists"))
+            } else {
+                error.into()
+            }
+        })?;
+        if previous != name {
+            sqlx::query(
+                "UPDATE users SET role = $3, updated_at = now() WHERE org_id = $1 AND role = $2",
+            )
+            .bind(org_id)
+            .bind(&previous)
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(role)
     }
 
     pub async fn delete_custom_role(&self, org_id: Uuid, role_id: Uuid) -> StoreResult<()> {

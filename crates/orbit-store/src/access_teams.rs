@@ -153,6 +153,22 @@ impl Store {
         .await?)
     }
 
+    /// Every membership in the organisation's access teams, for the People view. The caller
+    /// filters by the teams it may see.
+    pub async fn list_org_team_members(&self, org_id: Uuid) -> StoreResult<Vec<TeamMember>> {
+        Ok(sqlx::query_as::<_, TeamMember>(
+            r#"
+            SELECT m.* FROM team_members m
+            JOIN access_teams t ON t.id = m.team_id
+            WHERE t.org_id = $1
+            ORDER BY m.created_at ASC
+            "#,
+        )
+        .bind(org_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     pub async fn upsert_team_member(
         &self,
         team_id: Uuid,

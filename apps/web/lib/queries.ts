@@ -97,7 +97,8 @@ export interface LicenseOverview {
     trial: boolean;
     error?: string | null;
   };
-  usage: { seats: number; agents: number; workers: number; executionsToday: number };
+  /** Only returned to Owners and Admins. */
+  usage?: { seats: number; agents: number; workers: number; executionsToday: number };
   warnings: string[];
 }
 

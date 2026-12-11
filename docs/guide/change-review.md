@@ -30,7 +30,7 @@ them.
 
 ## Change review
 
-Owners choose a policy in **Settings → Platform → Change review**:
+Owners choose a policy in **Settings → Policies → Change review**:
 
 | Require review for | Effect |
 |---|---|

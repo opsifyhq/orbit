@@ -127,10 +127,12 @@ query string (path `path` or `query`) is a 422.
 | **Account** | |
 | `GET /api/v1/me` | current user, organization, role, permissions |
 | `GET /api/v1/organizations/current` | current organization |
-| `GET /api/v1/users`, `PATCH /api/v1/users/{id}` | organization members / change a member's role |
+| `GET /api/v1/users`, `PATCH /api/v1/users/{id}` | organization members / change a member's role (`user.role_changed`) |
+| `POST /api/v1/users` | add a person before their first sign-in: `email`, `displayName`, `role`, `teams` (`members:write`; takes a seat; `409` for a known email; `user.created`) |
+| `POST /api/v1/users/{id}/deactivate`, `POST /api/v1/users/{id}/reactivate` | stop or restore a person's access; nothing is deleted, reactivation takes a seat (`members:write`; `user.deactivated`, `user.reactivated`) |
 | `GET/POST /api/v1/api-tokens`, `DELETE /api/v1/api-tokens/{id}` | list / create / revoke user API tokens |
 | `GET /api/v1/dashboard/summary` | dashboard counters and recent activity |
-| `GET /api/v1/audit-logs` | audit trail |
+| `GET /api/v1/audit-logs` | audit trail; access-team changes are `access_team.created/updated/deleted/member_changed` (older entries keep `team.*`, which Agent Teams also use) |
 | **Agents** | |
 | `GET/POST /api/v1/agents` | list (filter, search) / create agent and version 1 |
 | `GET /api/v1/agents/counts` | how many agents each status filter of the list shows, under the same search, team and visibility filters |
@@ -205,7 +207,8 @@ query string (path `path` or `query`) is a 422.
 | `GET/POST /api/v1/roles`, `PATCH/DELETE /api/v1/roles/{id}` | custom roles (licensed) |
 | `GET/POST /api/v1/teams`, `PATCH/DELETE /api/v1/teams/{id}` | access teams (licensed) |
 | `GET /api/v1/teams/{id}/resources` | team access overview: summary and a page of visible resources (licensed) |
-| `GET/POST /api/v1/teams/{id}/members`, `DELETE …/members/{user_id}` | access team members |
+| `GET/POST /api/v1/teams/{id}/members`, `DELETE …/members/{user_id}` | access team members (`access_team.member_changed`) |
+| `GET /api/v1/team-memberships` | every access-team membership the caller may see (owners and admins: all; others: their own teams' members) |
 | `GET/PATCH /api/v1/sharing/{resource}/{id}`, `PATCH /api/v1/sharing/{resource}/bulk` | owner and visibility of a resource (licensed) |
 | `GET/PUT /api/v1/settings/{oidc,harness,approvals,access}` | settings (PUT merges; absent fields are kept); the default harness is one installation-wide setting |
 | `GET/PUT /api/v1/settings/change-review` | change review policy: readable by anyone who can read agents, changed by owners |

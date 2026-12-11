@@ -5,7 +5,7 @@ import * as React from "react";
 const FADE = 28;
 
 /** Selector for the chosen item inside a strip: a `Segmented` radio or a Radix tab. */
-const ACTIVE = '[aria-checked="true"], [data-state="active"]';
+const ACTIVE = '[aria-checked="true"], [data-state="active"], [aria-current="page"]';
 
 /**
  * A horizontally scrolling strip (segmented control, tab bar) that shows when it hides
@@ -61,7 +61,7 @@ export function useScrollAffordance<T extends HTMLElement>() {
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ["aria-checked", "data-state"],
+      attributeFilter: ["aria-checked", "data-state", "aria-current"],
     });
     node.addEventListener("scroll", measure, { passive: true });
     return () => {

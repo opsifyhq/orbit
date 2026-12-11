@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Check, ChevronsUpDown, LogOut, Monitor, Moon, Settings, Sun } from "lucide-react";
+import { Check, ChevronsUpDown, LogOut, Monitor, Moon, Sun, UserRound } from "lucide-react";
 
 import {
   DropdownMenu,
@@ -14,7 +14,8 @@ import {
 import { useTheme, type ThemeMode } from "@/lib/theme";
 import { useMe } from "@/lib/queries";
 import { signOut } from "@/lib/session";
-import { cn, titleCase } from "@/lib/utils";
+import { cn } from "@/lib/utils";
+import { orgRoleLabel } from "@/lib/access";
 
 export function useCurrentUser() {
   const me = useMe();
@@ -57,7 +58,7 @@ function MenuBody() {
       <div className="px-2.5 pb-2 pt-1.5">
         <p className="truncate text-sm font-medium">{user.name}</p>
         <p className="truncate text-xs text-muted-foreground">
-          {[user.email, user.role ? titleCase(user.role) : null].filter(Boolean).join(" · ")}
+          {[user.email, user.role ? orgRoleLabel(user.role) : null].filter(Boolean).join(" · ")}
         </p>
       </div>
       <DropdownMenuSeparator />
@@ -79,8 +80,8 @@ function MenuBody() {
       ))}
       <DropdownMenuSeparator />
       <DropdownMenuItem asChild>
-        <Link href="/settings">
-          <Settings /> Settings
+        <Link href="/account">
+          <UserRound /> Your account
         </Link>
       </DropdownMenuItem>
       <DropdownMenuItem onSelect={signOut}>
@@ -100,7 +101,7 @@ export function UserMenu() {
         <span className="min-w-0 flex-1 leading-tight">
           <span className="block truncate text-[13px] font-medium text-ink-foreground">{user.name}</span>
           <span className="block truncate text-xs text-ink-muted">
-            {user.role ? titleCase(user.role) : "Account"}
+            {user.role ? orgRoleLabel(user.role) : "Account"}
           </span>
         </span>
         <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />

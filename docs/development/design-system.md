@@ -79,6 +79,7 @@ numbers that sit in columns or update in place.
 | `Status`, `StatusGlyph` | `ui/status.tsx` | The orbit glyph. Use `ExecutionStatusBadge` / `AgentStatusBadge` from `ui/status-badge.tsx` |
 | `Segmented` | `ui/segmented.tsx` | One-of-many filter or view switch (radiogroup, arrow keys). Not for navigation between pages |
 | `Tabs` | `ui/tabs.tsx` | Underlined; for sections of one object |
+| `LinkTabs` | `ui/link-tabs.tsx` | Same look as `Tabs`, but each tab is a page (route), so it can be linked, opened in a new tab and kept across reloads; the current one has `aria-current`. Use for page-level sections such as Access (People, Access teams, Roles, Policy) |
 | `Input`, `Textarea`, `Select` | `ui/*.tsx` | Share `controlClass`. `Select` is the native element on purpose |
 | `Checkbox`, `CheckboxField` | `ui/checkbox.tsx` | Native checkbox; `CheckboxField` is the titled, fully clickable row |
 | `Switch` | `ui/switch.tsx` | For settings that apply immediately |
@@ -247,6 +248,11 @@ Infrastructure and Admin start folded (remembered per browser), and the group th
 the current page is always open. The phone tab bar carries four daily
 destinations and "More", which lists every page. `⌘K` / `Ctrl+K` opens the command
 palette (pages, actions, and agents, agent teams, skills, connections, model providers and outputs by name).
+
+The Admin group holds **Access** (people, access teams, roles and the access policy),
+**Settings** (installation-only: sign-in, policies, licence, audit log) and
+**Documentation**. Things about the signed-in person are in the user menu at the bottom of
+the sidebar: **Your account** (`/account`: details, API tokens, sign out) and the theme.
 
 Adding a page: add it to `NAV_GROUPS` with `keywords` for the palette. Do not add a
 sixth group without removing one.

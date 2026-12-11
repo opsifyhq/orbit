@@ -3,6 +3,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
+import { LearnMore } from "@/components/settings/shared";
 import { Card } from "@/components/ui/card";
 import { CheckboxField } from "@/components/ui/checkbox";
 import { Field } from "@/components/ui/field";
@@ -46,7 +47,13 @@ export function ChangeReviewSettings() {
   return (
     <Section
       title="Change review"
-      description="Whether changes to agent configurations and skills need approval before they take effect. Approvers need the permission to decide approvals."
+      description={
+        <>
+          Whether changes to agent configurations and skills need approval before they take
+          effect. Approvers need the permission to decide approvals.{" "}
+          <LearnMore doc="guide/change-review" />
+        </>
+      }
     >
       {review.isLoading ? (
         <Skeleton className="h-32 rounded-xl" />

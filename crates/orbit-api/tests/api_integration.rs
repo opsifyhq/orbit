@@ -13262,6 +13262,7 @@ async fn d2_fixture(app: &TestApp) -> D2Fixture {
                 "settings:read".into(),
                 "settings:write".into(),
                 "members:read".into(),
+                "members:write".into(),
             ],
         )
         .await
@@ -18729,4 +18730,313 @@ async fn private_harness_managed_provider_is_no_match_for_other_users() {
     assert_eq!(body["model"]["selection"]["provider"], key.as_str());
     assert!(body["model"]["credential"].is_null(), "{body}");
     assert!(!body.to_string().contains("owner-only"));
+}
+
+/// `GET /team-memberships` is an access boundary: owners and admins see every membership,
+/// anyone else only the members of access teams they belong to.
+#[tokio::test]
+async fn team_memberships_are_limited_to_the_callers_teams() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let fx = d2_fixture(&app).await;
+    let bob = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("bob-{}@test.local", Uuid::now_v7()),
+            "Bob",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    app.store
+        .upsert_team_member(fx.team_a, bob.id, "member")
+        .await
+        .unwrap();
+    let sees_bob_in_team_a = |body: &serde_json::Value| {
+        body.as_array().unwrap().iter().any(|m| {
+            m["userId"] == bob.id.to_string().as_str()
+                && m["teamId"] == fx.team_a.to_string().as_str()
+        })
+    };
+
+    let (status, body) = send(
+        &app.router,
+        auth_get("/api/v1/team-memberships", "test-token"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        sees_bob_in_team_a(&body),
+        "owner sees every membership: {body}"
+    );
+
+    let (status, body) = send(
+        &app.router,
+        auth_get("/api/v1/team-memberships", fx.mallory_token.as_str()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        !sees_bob_in_team_a(&body),
+        "outsider must not see Team A: {body}"
+    );
+    assert!(body
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|m| m["teamId"] != fx.team_a.to_string().as_str()));
+
+    app.store
+        .upsert_team_member(fx.team_a, fx.mallory.id, "viewer")
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        auth_get("/api/v1/team-memberships", fx.mallory_token.as_str()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        sees_bob_in_team_a(&body),
+        "a member sees their team: {body}"
+    );
+}
+
+/// A built-in Admin manages people (members:write) without holding settings:write, and
+/// still cannot touch Owners or hand out the Owner role.
+#[tokio::test]
+async fn built_in_admins_manage_people_but_not_owners() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let admin = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("admin-{}@test.local", Uuid::now_v7()),
+            "Admin",
+            UserRole::Admin,
+        )
+        .await
+        .unwrap();
+    let admin_token = token_for(&app.store, app.org_id, admin.id, "admin").await;
+    let admin_token = admin_token.as_str();
+
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/users",
+            admin_token,
+            json!({ "email": format!("p-{}@example.test", Uuid::now_v7()), "role": "operator" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let person = body["id"].as_str().unwrap().to_string();
+
+    let (status, body) = send(
+        &app.router,
+        auth_patch(
+            &format!("/api/v1/users/{person}"),
+            admin_token,
+            json!({ "role": "viewer" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    for action in ["deactivate", "reactivate"] {
+        let (status, body) = send(
+            &app.router,
+            auth_post(
+                &format!("/api/v1/users/{person}/{action}"),
+                admin_token,
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{action}: {body}");
+    }
+
+    // Owners stay out of reach: no granting Owner, no deactivating one.
+    let (status, _) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/users",
+            admin_token,
+            json!({ "email": format!("o-{}@example.test", Uuid::now_v7()), "role": "owner" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let owner = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("owner-{}@test.local", Uuid::now_v7()),
+            "Other owner",
+            UserRole::Owner,
+        )
+        .await
+        .unwrap();
+    let (status, _) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/users/{}/deactivate", owner.id),
+            admin_token,
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Installation settings still need settings:write.
+    let (status, _) = send(
+        &app.router,
+        auth_json(
+            "PUT",
+            "/api/v1/settings/harness",
+            admin_token,
+            json!({ "default": null }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+/// People: an admin adds a person before their first sign-in, deactivates and reactivates
+/// them, and the guard rails hold (self, last owner, role ceiling, duplicates).
+#[tokio::test]
+async fn people_can_be_added_deactivated_and_reactivated() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let fx = d2_fixture(&app).await;
+    let owner = "test-token";
+    let email = format!("new-{}@Example.test", Uuid::now_v7());
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/users",
+            owner,
+            json!({ "email": email, "role": "operator" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["email"], email.to_lowercase());
+    assert_eq!(body["displayName"], email.to_lowercase());
+    assert_eq!(body["status"], "active");
+    let person = body["id"].as_str().unwrap().to_string();
+
+    // Every new person lands in the Default access team (migration 0082).
+    let (status, memberships) =
+        send(&app.router, auth_get("/api/v1/team-memberships", owner)).await;
+    assert_eq!(status, StatusCode::OK, "{memberships}");
+    assert!(memberships
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["userId"] == person.as_str()));
+
+    // Same email again: conflict. Bad email and unknown fields: 422 with the field.
+    let (status, _) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/users",
+            owner,
+            json!({ "email": email, "role": "viewer" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/users",
+            owner,
+            json!({ "email": "nope", "role": "viewer" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "email");
+
+    // A settings:write holder below Owner cannot add an Owner or an Admin.
+    for role in ["owner", "admin"] {
+        let (status, body) = send(
+            &app.router,
+            auth_post(
+                "/api/v1/users",
+                fx.mallory_token.as_str(),
+                json!({ "email": format!("x-{}@example.test", Uuid::now_v7()), "role": role }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{role}: {body}");
+    }
+
+    // Deactivate: tokens stop working at once; reactivate restores them.
+    let token = token_for(&app.store, app.org_id, person.parse().unwrap(), "p").await;
+    let (status, _) = send(&app.router, auth_get("/api/v1/me", &token)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/users/{person}/deactivate"),
+            owner,
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "disabled");
+    let (status, _) = send(&app.router, auth_get("/api/v1/me", &token)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/users/{person}/reactivate"),
+            owner,
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "active");
+    let (status, _) = send(&app.router, auth_get("/api/v1/me", &token)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Nobody deactivates themselves, and the last active owner stays.
+    let owner_id = app
+        .store
+        .list_users(app.org_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|user| user.role == "owner")
+        .unwrap()
+        .id;
+    let (status, _) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/users/{owner_id}/deactivate"),
+            owner,
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/users/{owner_id}/deactivate"),
+            fx.mallory_token.as_str(),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }

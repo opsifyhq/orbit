@@ -15,7 +15,7 @@ Harnesses are grouped by their implementation status, which comes from the adapt
 | **Scaffolded** | Implemented, with contract and process tests passing, but not yet certified against the real CLI; ORBIT does not run it | Claude Code |
 | **Planned** | Registered so it can be named; execution fails closed | generic |
 
-Only available harnesses can be chosen as the [default harness](settings.md#platform), for
+Only available harnesses can be chosen as the [default harness](settings.md#policies), for
 a run in [Start work](start-work.md) or for a harness-managed
 [provider](providers.md). The tested versions are listed in the
 [runtime contract](../architecture/runtime-contract.md).
@@ -41,7 +41,7 @@ start workers for a harness ([Workers and profiles](worker-profiles.md)).
 The harness is chosen per run, not stored as the agent's identity. See
 [Agents](agents.md#harness-and-placement) for the order: the harness sent with the run,
 then a trigger's or an older agent version's harness, then the installation default from
-**Settings → Platform → Default harness**.
+**Settings → Policies → Default harness**.
 
 ## API
 
