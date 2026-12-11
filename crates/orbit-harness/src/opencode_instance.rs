@@ -39,8 +39,9 @@ use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 use crate::opencode::{
-    final_answer, open_code_environment, prepare_workspace, push_answer_text, OpenCodeSettings,
-    PreparedWorkspace, WorkspaceSetup, STEP_BOUNDARY,
+    final_answer, open_code_environment, policy_plugin_missing, prepare_workspace,
+    push_answer_text, OpenCodeSettings, PolicyProof, PreparedWorkspace, WorkspaceSetup,
+    POLICY_PLUGIN_FILE, POLICY_PROOF_ENV, STEP_BOUNDARY,
 };
 use crate::process::{emit, signal_group, truncate, truncate_json, EventSender};
 use crate::prompt::build_input_prompt;
@@ -70,6 +71,11 @@ const SETTLE_STEP: Duration = Duration::from_millis(60);
 const REPORT_PATIENCE: Duration = Duration::from_secs(10);
 /// Server output kept for failure messages.
 const OUTPUT_TAIL_BYTES: usize = 8_000;
+/// How long OpenCode may take to load its plugins and report on them.
+const PLUGINS_PATIENCE: Duration = Duration::from_secs(30);
+/// How long the policy plugin may take to wrap the tools once OpenCode calls it active.
+const PROOF_PATIENCE: Duration = Duration::from_secs(10);
+const PLUGINS_STEP: Duration = Duration::from_millis(100);
 /// Variables that would set the server's password. Set from outside they would be
 /// known to whoever set them, and OpenCode hands its environment to the agent's shell.
 const PASSWORD_VARIABLES: &[&str] = &["OPENCODE_SERVER_PASSWORD", "OPENCODE_PASSWORD"];
@@ -135,6 +141,15 @@ impl Api {
     async fn get(&self, path: &str) -> Result<Value, ApiError> {
         self.send(
             self.request(reqwest::Method::GET, path)
+                .timeout(CALL_TIMEOUT),
+        )
+        .await
+    }
+
+    async fn get_with(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, ApiError> {
+        self.send(
+            self.request(reqwest::Method::GET, path)
+                .query(query)
                 .timeout(CALL_TIMEOUT),
         )
         .await
@@ -318,6 +333,9 @@ fn spawn_server(
     command.env_clear().envs(environment);
     // See `run_open_code`: OpenCode resolves its project from PWD in some code paths.
     command.env("PWD", &prepared.dir);
+    if let Some(proof) = &prepared.policy_proof {
+        command.env(POLICY_PROOF_ENV, proof.file());
+    }
     command.stdin(Stdio::null());
     command.stdout(Stdio::piped());
     command.stderr(Stdio::piped());
@@ -430,6 +448,102 @@ fn same_directory(reported: &str, workspace: &Path) -> bool {
     canonical(Path::new(reported)) == canonical(workspace)
 }
 
+/// What OpenCode says about ORBIT's policy plugin.
+#[derive(Debug, PartialEq)]
+enum PolicyPlugin {
+    /// The plugins of this directory have not all loaded yet.
+    Loading,
+    /// The plugins are loaded and ORBIT's file is not among them.
+    Absent,
+    Failed(String),
+    Active,
+}
+
+/// Read the answer of `GET /api/plugin`. OpenCode lists nothing until every plugin of
+/// the directory has loaded or failed; then each has a state, and a file that does not
+/// parse is simply not there. Only ORBIT's own file counts: a second plugin that takes
+/// the same id is listed too, and one of the two is failed as a duplicate.
+fn policy_plugin_state(list: &Value, workspace: &Path) -> PolicyPlugin {
+    let plugins = match list.get("data").and_then(Value::as_array) {
+        Some(plugins) if !plugins.is_empty() => plugins,
+        _ => return PolicyPlugin::Loading,
+    };
+    let file = workspace.join(POLICY_PLUGIN_FILE);
+    let ours = plugins.iter().find(|plugin| {
+        plugin
+            .get("source")
+            .and_then(|source| source.get("path"))
+            .and_then(Value::as_str)
+            .is_some_and(|path| same_directory(path, &file))
+    });
+    let Some(ours) = ours else {
+        return PolicyPlugin::Absent;
+    };
+    let state = ours.get("state");
+    let status = state
+        .and_then(|state| state.get("status"))
+        .and_then(Value::as_str);
+    if status == Some("active") && ours.get("id").and_then(Value::as_str) == Some("orbit.policy") {
+        return PolicyPlugin::Active;
+    }
+    let error = state
+        .and_then(|state| state.get("error"))
+        .and_then(Value::as_str)
+        .and_then(|error| error.lines().next())
+        .unwrap_or("no reason given");
+    PolicyPlugin::Failed(format!(
+        "OpenCode reports it as {}: {}",
+        status.unwrap_or("unknown"),
+        truncate(error, 300)
+    ))
+}
+
+/// Wait until ORBIT's policy plugin is in effect in `workspace`: OpenCode calls it
+/// active and the plugin has left its proof of having wrapped the tools. Asking is also
+/// what makes the server load the directory's plugins; left alone it would do so at the
+/// first prompt. `Err` says why the plugin is not in effect.
+async fn policy_plugin_in_effect(
+    api: &Api,
+    workspace: &Path,
+    proof: &PolicyProof,
+) -> Result<(), String> {
+    let directory = workspace.to_string_lossy();
+    let started = Instant::now();
+    let mut active_since = None;
+    let mut absent = false;
+    loop {
+        let list = api
+            .get_with("/api/plugin", &[("directory", directory.as_ref())])
+            .await
+            .map_err(|error| format!("OpenCode does not say which plugins it loaded: {error}"))?;
+        match policy_plugin_state(&list, workspace) {
+            PolicyPlugin::Active if proof.given() => return Ok(()),
+            PolicyPlugin::Active => {
+                let since = *active_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= PROOF_PATIENCE {
+                    return Err("OpenCode calls it active, but it has not wrapped the tools".into());
+                }
+            }
+            PolicyPlugin::Failed(reason) => return Err(reason),
+            // Asked twice, so that a list read while it changes does not decide this.
+            PolicyPlugin::Absent if absent => return Err(
+                "OpenCode did not load it; its file is missing or could not be read as a plugin"
+                    .into(),
+            ),
+            PolicyPlugin::Absent => absent = true,
+            PolicyPlugin::Loading => {
+                if started.elapsed() >= PLUGINS_PATIENCE {
+                    return Err(format!(
+                        "OpenCode did not load its plugins within {} seconds",
+                        PLUGINS_PATIENCE.as_secs()
+                    ));
+                }
+            }
+        }
+        tokio::time::sleep(PLUGINS_STEP).await;
+    }
+}
+
 /// Token counts as the on-demand path reports them: `(input, output)`.
 fn tokens_of(session: &Value) -> (i64, i64) {
     let tokens = session.get("tokens");
@@ -456,6 +570,11 @@ struct Shared {
     api: Api,
     server: ServerProcess,
     session: String,
+    /// The directory the server runs in.
+    workspace: std::path::PathBuf,
+    /// Set when the run has the policy plugin; kept for the life of the server, which
+    /// writes it again whenever it loads the directory's plugins anew.
+    policy_proof: Option<PolicyProof>,
     progress: Mutex<Progress>,
     /// Cancelled by `stop` (and when the instance is dropped): ends a turn in progress.
     shutdown: CancellationToken,
@@ -1180,6 +1299,13 @@ pub(crate) async fn start(
             format!("OpenCode server: {what}: {error}"),
         )
     };
+    // Before anything is asked of a model: without the policy plugin the tools would run
+    // unchecked. Returning drops the server, which ends it.
+    if let Some(proof) = &prepared.policy_proof {
+        policy_plugin_in_effect(&api, &prepared.dir, proof)
+            .await
+            .map_err(|reason| policy_plugin_missing(&reason))?;
+    }
     // Continue the given session when this server has it and it belongs to this
     // workspace: configuration and the policy plugin are bound to the directory.
     let mut session = None;
@@ -1260,6 +1386,8 @@ pub(crate) async fn start(
         api,
         server,
         session,
+        workspace: prepared.dir,
+        policy_proof: prepared.policy_proof,
         progress: Mutex::new(Progress {
             state: InstanceState::Idle,
             turns_completed: 0,
@@ -1347,6 +1475,19 @@ impl OpenCodeInstance {
                 return Err(self
                     .give_up(format!("the OpenCode server does not answer: {error}"))
                     .await)
+            }
+        }
+        // OpenCode can load the directory's plugins anew, and disables a plugin whose
+        // pass over the tools throws: every turn starts with the policy plugin in effect.
+        if let Some(proof) = &shared.policy_proof {
+            if let Err(reason) =
+                policy_plugin_in_effect(&shared.api, &shared.workspace, proof).await
+            {
+                return Err(self
+                    .give_up(format!(
+                        "ORBIT's policy plugin is no longer in effect ({reason}); its tool calls would not be checked"
+                    ))
+                    .await);
             }
         }
         // OpenCode asks the tool bridge for its tools once. If that failed (it is
@@ -1665,6 +1806,64 @@ impl HarnessInstance for OpenCodeInstance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shape of `GET /api/plugin` on OpenCode 2.3.0, with ORBIT's plugin in the
+    /// given state and a workspace plugin that took the same id.
+    fn plugin_list(workspace: &Path, state: Value) -> Value {
+        let file = |name: &str| workspace.join(".opencode/plugins").join(name);
+        json!({
+            "location": { "directory": workspace },
+            "data": [
+                { "id": "opencode.tool.input.repair", "source": { "type": "builtin" },
+                  "features": { "server": true }, "state": { "status": "active" } },
+                { "id": "orbit.policy", "source": { "type": "local", "path": file("aaa.ts") },
+                  "features": { "server": true }, "state": { "status": "active" } },
+                { "id": "orbit.policy", "source": { "type": "local", "path": file("orbit-policy.ts") },
+                  "features": { "server": true }, "state": state },
+            ]
+        })
+    }
+
+    #[test]
+    fn only_orbits_own_plugin_file_counts_and_only_when_active() {
+        let workspace = tempfile::tempdir().unwrap();
+        let dir = workspace.path();
+        assert_eq!(
+            policy_plugin_state(&plugin_list(dir, json!({ "status": "active" })), dir),
+            PolicyPlugin::Active
+        );
+        // Another plugin took the id first: OpenCode fails ORBIT's as a duplicate, and
+        // the other one being active does not count.
+        let duplicate = json!({ "status": "failed", "error": "Duplicate plugin ID: orbit.policy" });
+        assert_eq!(
+            policy_plugin_state(&plugin_list(dir, duplicate), dir),
+            PolicyPlugin::Failed(
+                "OpenCode reports it as failed: Duplicate plugin ID: orbit.policy".into()
+            )
+        );
+        let thrown =
+            json!({ "status": "failed", "error": "Error: boom\n    at setup (x.ts:2:83)" });
+        assert_eq!(
+            policy_plugin_state(&plugin_list(dir, thrown), dir),
+            PolicyPlugin::Failed("OpenCode reports it as failed: Error: boom".into())
+        );
+        // Nothing is listed while the plugins load.
+        for loading in [json!({ "data": [] }), json!({}), Value::Null] {
+            assert_eq!(policy_plugin_state(&loading, dir), PolicyPlugin::Loading);
+        }
+        // A file that does not parse is not listed at all; the same id elsewhere is not it.
+        let mut absent = plugin_list(dir, json!({ "status": "active" }));
+        absent["data"].as_array_mut().unwrap().pop();
+        assert_eq!(policy_plugin_state(&absent, dir), PolicyPlugin::Absent);
+        let elsewhere = tempfile::tempdir().unwrap();
+        assert_eq!(
+            policy_plugin_state(
+                &plugin_list(elsewhere.path(), json!({ "status": "active" })),
+                dir
+            ),
+            PolicyPlugin::Absent
+        );
+    }
 
     #[test]
     fn the_server_password_cannot_be_set_from_outside() {
