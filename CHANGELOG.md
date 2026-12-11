@@ -8,6 +8,14 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.41.1] - 2026-12-11
+
+### Fixed
+
+- Scaffolded harnesses can now start executions for real-harness testing; only disabled
+  and planned harnesses remain blocked. Claude Code stays marked scaffolded until its
+  policy/approval/resume matrix passes.
+
 ## [0.41.0] - 2026-12-10
 
 ### Added
