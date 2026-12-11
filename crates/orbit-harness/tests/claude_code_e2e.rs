@@ -17,7 +17,8 @@
 //! The tests are ignored by default so `cargo test --workspace` never spends model
 //! credits. `claude_code_cli.rs` covers the policy paths with a scripted model and needs
 //! no credentials; these two show that a real model's answers, usage and session are
-//! reported. Until both pass against the pinned version, the adapter stays `scaffolded`.
+//! reported. Both must pass against the version pinned in `versions.json` before that
+//! version is recorded as tested in `docs/architecture/runtime-contract.md`.
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};

@@ -83,8 +83,8 @@ streamed; that is what the real-model tests are for.
 A harness adapter is only called "available" after its tests have passed against the
 real CLI. The OpenCode adapter is tested against OpenCode v2.3.0 and the Pi adapter
 against Pi v1.5.2 (see [the runtime contract](../architecture/runtime-contract.md)).
-The Claude Code adapter is scaffolded: its policy tests pass against Claude Code 2.1.337,
-but a run against a real model has not been recorded yet, so it is not called available.
+The Claude Code adapter is tested against Claude Code 2.1.337: the policy tests with a
+scripted model, and the real-model tests on macOS arm64 with the CLI's own login.
 The generic adapter is registered as planned and fails closed.
 
 The Claude Code policy hook itself (`orbit-worker claude-hook`) is also covered without

@@ -408,8 +408,7 @@ impl ClaudeCodeHarnessAdapter {
             kind: HarnessKind::ClaudeCode,
             name: "Claude Code".into(),
             description: "Claude Code headless CLI with an ORBIT-enforced PreToolUse policy hook. \
-                 Scaffolded: policy, approval and resume tests pass against the pinned CLI with a \
-                 scripted model; a run against a real model has not been recorded yet."
+                 Tested against Claude Code 2.1.337; uses the CLI's own login or API key."
                 .into(),
             capabilities: HarnessCapabilities {
                 supports_sessions: true,
@@ -425,7 +424,7 @@ impl ClaudeCodeHarnessAdapter {
                 max_timeout_seconds: 86_400,
                 max_memory_mb: 16_384,
             },
-            implementation_status: ImplementationStatus::Scaffolded,
+            implementation_status: ImplementationStatus::Available,
             config_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -845,8 +844,20 @@ fn map_event(value: &Value, usage: &mut Usage, text: &mut String) -> Option<Harn
             found
         }
         "result" => {
-            if let Some(input) = value.pointer("/usage/input_tokens").and_then(Value::as_i64) {
-                usage.input_tokens = Some(usage.input_tokens.unwrap_or(0) + input);
+            // Claude Code caches almost all of its input, and the API reports cached
+            // input apart from `input_tokens` (a real run reported 2 input tokens for a
+            // prompt of thousands). All three are input the model read.
+            let input: Vec<i64> = [
+                "/usage/input_tokens",
+                "/usage/cache_creation_input_tokens",
+                "/usage/cache_read_input_tokens",
+            ]
+            .iter()
+            .filter_map(|field| value.pointer(field).and_then(Value::as_i64))
+            .collect();
+            if !input.is_empty() {
+                usage.input_tokens =
+                    Some(usage.input_tokens.unwrap_or(0) + input.iter().sum::<i64>());
             }
             if let Some(output) = value
                 .pointer("/usage/output_tokens")
@@ -1160,9 +1171,15 @@ mod tests {
             "type": "result",
             "session_id": "s1",
             "result": "Final",
-            "usage": { "input_tokens": 10, "output_tokens": 4 }
+            "usage": {
+                "input_tokens": 2,
+                "cache_creation_input_tokens": 5,
+                "cache_read_input_tokens": 3,
+                "output_tokens": 4
+            }
         });
         map_event(&result, &mut usage, &mut text);
+        // Cached input is input too.
         assert_eq!(usage.input_tokens, Some(10));
         assert_eq!(usage.output_tokens, Some(4));
         assert_eq!(text, "Final");

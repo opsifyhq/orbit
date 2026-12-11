@@ -391,8 +391,8 @@ currently `scaffolded`.
     is selected (`supports_platform_providers=true`)
   - writes the execution-scoped `.pi/mcp.json` broker bridge and accepts `--skill` paths
   - ships as its own worker image (`deploy/docker/worker-pi.Dockerfile`)
-- `claude_code` — **scaffolded**: tested against the pinned real CLI with a scripted
-  model; one run against a real model is still to be recorded (see "Tested" below):
+- `claude_code` — tested against the real Claude Code CLI **2.1.337**, with a scripted
+  model for the policy paths and with a real model (see "Tested" below):
   - headless `claude -p --output-format stream-json`, session capture/resume, bounded
     prompt, cancellation/timeout through the shared supervisor;
   - **nothing the run depends on is read from the workspace**, which is untrusted. The
@@ -478,8 +478,8 @@ currently `scaffolded`.
     conversation found with session ID …");
   - ships as `deploy/docker/worker-claude.Dockerfile` with Claude Code **2.1.337**
     (pinned as `claudeCode` in `versions.json`);
-  - **Tested** against Claude Code 2.1.337 (macOS arm64 locally; CI runs the same tests
-    on Linux x64 with the version from `versions.json`). The real CLI, the real
+  - **Tested** against Claude Code 2.1.337 (macOS arm64 locally; a CI step runs the
+    scripted-model tests on Linux x64 with the version from `versions.json`). The real CLI, the real
     `orbit-worker claude-hook` and the real `orbit-worker mcp-broker` run; the model is a
     scripted stand-in (`orbit_harness::testing::anthropic`), so the tests need no
     credentials and decide exactly which tool the CLI is asked to run:
@@ -497,9 +497,17 @@ currently `scaffolded`.
       and without an allow rule;
     - `services/worker/tests/claude_hook.rs`: the hook binary against a stand-in broker.
 
-    Not recorded yet: a run against a real model
-    (`crates/orbit-harness/tests/claude_code_e2e.rs`). It needs a Claude Code login or
-    an API key. Until it has passed, the adapter stays `scaffolded` (#41).
+    - `crates/orbit-harness/tests/claude_code_e2e.rs`, against a real model (Claude
+      Code 2.1.337 on macOS arm64, signed in with the CLI's own login): a run answers,
+      streams output, reports usage and a session, and a second run resumes it; a `Bash`
+      call the policy denies does not run and a `Write` call it allows does, in one run.
+      These need credentials and spend model usage, so they are not part of CI;
+  - reported input tokens include cached input (`cache_creation_input_tokens` and
+    `cache_read_input_tokens`): Claude Code caches almost all of its input, and without
+    them a run reports a handful of tokens;
+  - models: the adapter uses the credentials Claude Code finds itself (its login in the
+    worker's home, or `ANTHROPIC_API_KEY` in the worker's environment). Platform
+    providers are not supported (`supports_platform_providers: false`).
 - `generic` — `planned`: registered as a descriptor only (`planned.rs`) and fails closed.
 
 ## Process supervision, workspace and environment
@@ -609,9 +617,8 @@ What is enforced for native tools today:
     (`.opencode/tool[s]/orbit.*`, `orbit_*.*`) that OpenCode would name `orbit_...`.
     Workspace plugins (`.opencode/plugins/`) can register tools of any name and run code
     when OpenCode loads them; ORBIT does not inspect them.
-- Claude Code is `scaffolded`: its policy, approval, workspace and resume tests pass
-  against the pinned real CLI with a scripted model; a run against a real model has not
-  been recorded yet. Scaffolded harnesses can run for testing; planned harnesses cannot.
+- Claude Code is `available` (tested with 2.1.337, see above). No built-in harness is
+  scaffolded; a scaffolded harness could run for testing, a planned one cannot.
 
 **Autonomy baseline for native tools (enforced by the adapter, independent of the
 broker).** Adapters derive a native-tool baseline from `request.autonomy` and never rely

@@ -313,7 +313,7 @@ licence messages instead.
 
 | Step | Expected |
 |---|---|
-| `/harnesses` | Harnesses grouped as Available (mock, OpenCode, Pi), Scaffolded (Claude Code) and Planned (generic); health on each card comes from live worker heartbeats; a “Workers” section counts the live workers and the harnesses they offer, with **Open Workers** |
+| `/harnesses` | Harnesses grouped as Available (mock, OpenCode, Pi, Claude Code) and Planned (generic); no harness is scaffolded at the moment; health on each card comes from live worker heartbeats; a “Workers” section counts the live workers and the harnesses they offer, with **Open Workers** |
 | `/documentation` | The handbook opens without network access, with the sidebar from `docs/navigation.yaml` |
 | Open a page and use a link between pages | Navigates inside the handbook; no page is missing from the sidebar |
 

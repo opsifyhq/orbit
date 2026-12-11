@@ -29,7 +29,7 @@ crates/orbit-store/    PostgreSQL repositories + SQL migrations
 crates/orbit-events/   Event bus (memory + NATS JetStream)
 crates/orbit-kubernetes/ Kubernetes connector client (inspection and controlled recovery for agents)
 crates/orbit-security/ Auth abstractions, permissions, secret encryption
-crates/orbit-harness/  Harness registry + adapters (mock, opencode and pi available)
+crates/orbit-harness/  Harness registry + adapters (mock, opencode, pi and claude_code available)
 crates/orbit-api/      HTTP router, handlers, OpenAPI, SSE
 deploy/                Compose, Docker files, Helm chart, seed data
 scripts/               Image build/push, deploy, version bump/check, OpenAPI and dev-worker scripts
@@ -95,10 +95,8 @@ helm template orbit deploy/helm/orbit -f deploy/helm/orbit/values.yaml
 5. **Durable state lives in PostgreSQL.** The event bus is an accelerator, not the source
    of truth. Any bus loss must be recoverable by polling/replay.
 6. **Honesty about integrations.** An adapter is only "available" after integration tests
-   against the real harness. `mock`, `opencode` and `pi` are available; Claude Code is
-   scaffolded (#41: its policy tests pass against the pinned CLI with a scripted model; a
-   run against a real model is still to be recorded) and
-   generic is planned. Keep `ImplementationStatus` accurate.
+   against the real harness. `mock`, `opencode`, `pi` and `claude_code` (#41, tested with Claude Code
+   2.1.337) are available; generic is planned. Keep `ImplementationStatus` accurate.
 7. **Migrations are append-only.** Never edit an applied migration; add a new one.
 8. **UI must be responsive and mobile-first.** No desktop-only tables as the primary
    mobile experience.
@@ -111,7 +109,7 @@ helm template orbit deploy/helm/orbit -f deploy/helm/orbit/values.yaml
 |---|---|---|
 | 0 | Foundation, contracts, DB, API, worker, docs, containers, Helm | Complete (deployed and smoke-tested on microk8s at http://orbit.mdk.local) |
 | 1 | Agent CRUD/Studio, OpenCode adapter verified, executions | OpenCode v2.3.0 + Pi v1.5.2 verified; platform-provider mapping done |
-| 2 | Connectors invocation, Telegram/GitLab, webhooks, approvals, Claude Code | GitHub, GitLab and Kubernetes run through the tool broker with approvals; GitHub writes need live verification; X `posts.search` hydrates run context and `posts.create` posts through the broker (#265); Telegram **output delivery** works (#268), but Telegram connector tools are not implemented; webhook outputs deliver, while the generic webhook connector is manifest-only; inbound webhooks not started; Claude Code adapter and policy hook pass their policy, approval and resume tests against the pinned CLI 2.1.337 with a scripted model (#41); a run against a real model is not recorded yet, so it stays scaffolded |
+| 2 | Connectors invocation, Telegram/GitLab, webhooks, approvals, Claude Code | GitHub, GitLab and Kubernetes run through the tool broker with approvals; GitHub writes need live verification; X `posts.search` hydrates run context and `posts.create` posts through the broker (#265); Telegram **output delivery** works (#268), but Telegram connector tools are not implemented; webhook outputs deliver, while the generic webhook connector is manifest-only; inbound webhooks not started; Claude Code adapter and policy hook verified against Claude Code 2.1.337 (#41: policy, approval and resume with a scripted model; a real-model run on macOS arm64) |
 | 3 | Long-running agents, Pi, memory, scheduling hardening | Pi + skills + worker profiles + memory + scheduling hardening + K8s Jobs mode done |
 | 4 | Enterprise RBAC, shared connections, quotas, marketplace | Custom roles, access teams, sharing and offline licensing done; shared connections, quotas and marketplace not started |
 
