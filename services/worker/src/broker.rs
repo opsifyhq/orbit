@@ -1301,6 +1301,15 @@ fn unknown_tools_need_approval(harness_kind: &str) -> bool {
     harness_kind == "claude_code"
 }
 
+/// Whether a rule says which tools it is about: a tool matcher that is more than
+/// wildcards.
+fn names_tools(rule: &ToolPolicyRule) -> bool {
+    rule.matcher.tool.as_deref().is_some_and(|tool| {
+        tool.chars()
+            .any(|c| !matches!(c, '*' | '?') && !c.is_whitespace())
+    })
+}
+
 /// Stable hash of a native tool call (tool name plus canonicalised arguments: sorted
 /// object keys, compact JSON). Approvals are bound to it.
 fn arguments_hash(tool: &str, arguments: &Value) -> String {
@@ -1324,11 +1333,13 @@ fn verify_presented_hash(presented: Option<&str>, expected: &str) -> Result<(), 
 /// `evaluate_capability` (so level changes apply automatically), then tool-policy rules.
 /// The platform decision is also the default when no rule matches, so an autonomous
 /// (L4/Auto) agent can use its native tools without a blanket allow rule. Rules can only
-/// tighten that decision (deny / require approval), never weaken it.
+/// tighten the platform decision (deny / require approval), never weaken it.
 ///
 /// With `ask_for_unknown` (see [`unknown_tools_need_approval`]) a tool ORBIT does not
-/// know by name defaults to an approval where the platform would allow it; an allow
-/// rule resolves that default, and never lifts the platform decision itself.
+/// know by name defaults to an approval where the platform would allow it. Only an
+/// allow rule that names tools (`matcher.tool`, not a bare wildcard) resolves that
+/// default: an "allow everything" or effect-only rule would list every tool a future
+/// CLI adds. No rule lifts the platform decision itself.
 fn evaluate_native_call(
     autonomy: AutonomyLevel,
     approval_mode: ApprovalMode,
@@ -1359,6 +1370,20 @@ fn evaluate_native_call(
     } else {
         platform
     };
+    let asks_by_default = unknown && platform == PolicyDecision::Allow;
+    let named: Vec<ToolPolicyRule>;
+    let rules = if asks_by_default {
+        named = rules
+            .iter()
+            .filter(|rule| {
+                rule.action != orbit_domain::ToolPolicyAction::Allow || names_tools(rule)
+            })
+            .cloned()
+            .collect();
+        named.as_slice()
+    } else {
+        rules
+    };
     let mut outcome = evaluate_tool_call(platform, default, rules, &call);
     if unknown
         && platform == PolicyDecision::Allow
@@ -1374,7 +1399,9 @@ fn evaluate_native_call(
 /// Policy decision for native harness tools (Claude Code `PreToolUse`, OpenCode hooks).
 /// Effects are derived server-side. With no matching rule the platform autonomy decision
 /// applies, so reads run at every level and writes/side effects follow the autonomy level
-/// and approval mode. Rules can only make the decision stricter.
+/// and approval mode. Rules can only make the platform decision stricter. In a Claude
+/// Code run a tool ORBIT does not know asks for an approval by default, which an allow
+/// rule naming the tool resolves (see [`evaluate_native_call`]).
 async fn policy_check(
     State(state): State<Arc<BrokerState>>,
     headers: HeaderMap,
@@ -2387,12 +2414,30 @@ mod tests {
                 PolicyDecision::RequireApproval,
                 "{tool} at level 4"
             );
-            // ...unless an administrator listed it; a rule for another tool does not count.
+            // ...unless an administrator listed it; a rule for another tool does not
+            // count, and neither does one that names no tool: "allow everything" would
+            // list every tool a future CLI adds.
             assert_eq!(
                 decide_claude(4, ApprovalMode::Auto, &allow_tool(tool), &call(tool)),
                 PolicyDecision::Allow,
                 "{tool} with an allow rule"
             );
+            let mut prefix = allow_tool(tool);
+            prefix[0].matcher.tool = Some(format!("{}*", &tool[..4]));
+            assert_eq!(
+                decide_claude(4, ApprovalMode::Auto, &prefix, &call(tool)),
+                PolicyDecision::Allow,
+                "{tool} with an allow rule for a name pattern"
+            );
+            let mut by_effect = allow_all();
+            by_effect[0].matcher.effect = Some(CapabilityEffect::Write);
+            for rules in [allow_all(), allow_tool("*"), allow_tool(" ** "), by_effect] {
+                assert_eq!(
+                    decide_claude(4, ApprovalMode::Auto, &rules, &call(tool)),
+                    PolicyDecision::RequireApproval,
+                    "{tool} with an allow rule that names no tool"
+                );
+            }
             assert_eq!(
                 decide_claude(4, ApprovalMode::Auto, &allow_tool("Other"), &call(tool)),
                 PolicyDecision::RequireApproval,

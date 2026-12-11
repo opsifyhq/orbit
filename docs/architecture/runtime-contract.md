@@ -444,7 +444,8 @@ currently `scaffolded`.
     `WebFetch`, `WebSearch`, `Monitor`) runs without asking. A tool it does not know (in
     2.1.337 for example `Workflow`, `CronCreate`, `SendMessage`, or one a newer CLI adds)
     is a write and still needs an approval, until an allow
-    [tool policy](../guide/tool-policies.md) names it. Below level 4 an allow rule changes
+    [tool policy](../guide/tool-policies.md) names it (a rule without a tool name does
+    not count). Below level 4 an allow rule changes
     nothing. This applies to Claude Code runs only; OpenCode and Pi keep the behaviour
     they were verified with. The reason `acceptEdits` and `auto` are not passed on to the
     CLI: with a hook that gives no answer, 2.1.337 lets an edit run in `acceptEdits`, and
@@ -457,8 +458,9 @@ currently `scaffolded`.
     or expired approval, an error status, an unreadable answer) and exits with 2 when it
     cannot decide at all (broker unreachable, missing broker URL or token, unreadable or
     unfinished hook input). For what the hook process cannot answer itself, its entry
-    sets `onFailure: "block"`. Claude Code honours that from 2.1.295, so the adapter
-    refuses an older CLI (`unavailable`). The hook waits up to 30 minutes for an
+    sets `onFailure: "block"`. Claude Code honours that from 2.1.295. The adapter
+    refuses a CLI older than 2.1.337 (`unavailable`): the command line it passes was
+    checked on that version only. The hook waits up to 30 minutes for an
     approval; its `timeout` (seconds) is one minute longer, so the hook's own deny comes
     first;
   - the worker profile's `allowWebSearch` / `allowWebFetch` apply: a web tool that is

@@ -110,9 +110,11 @@ matched without regard to case; every other Claude Code tool (`Workflow`, `CronC
 **Unknown tools in a Claude Code run.** At level 4 with approval mode `auto` a write
 normally runs without an approval. In a Claude Code run that holds only for the tools in
 the table: a tool ORBIT does not know by name still needs an approval, with the reason
-"ORBIT does not know this tool". An `allow` rule that matches the tool removes that
-approval. So a tool that a newer Claude Code version adds does not run unasked until an
-administrator has listed it. OpenCode and Pi runs are unchanged: there an unknown tool is
+"ORBIT does not know this tool". An `allow` rule removes that approval only when its
+tool matcher names the tool (`CronList`, `Cron*`); a rule without a tool matcher, or with
+`*`, does not count here. So a tool that a newer Claude Code version adds does not run
+unasked until an administrator has listed it, also when an "allow everything" rule
+exists. OpenCode and Pi runs are unchanged: there an unknown tool is
 a write and follows the autonomy level and approval mode.
 
 **Approval binding.** Every `/policy` response carries `argumentsHash`

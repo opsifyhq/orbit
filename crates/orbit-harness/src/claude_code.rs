@@ -42,10 +42,13 @@ const DEFAULT_PERMISSION_MODE: &str = "default";
 /// own wait, so the hook denies on its own timeout first; `onFailure: "block"` covers
 /// the case where Claude Code cancels it anyway.
 const POLICY_HOOK_TIMEOUT_SECONDS: u64 = 60 * 30 + 60;
-/// The first Claude Code release that honours `onFailure: "block"` on a command hook.
-/// An older CLI lets a tool call go ahead when the policy hook fails to start, crashes
-/// or times out, so the adapter refuses to run on it.
-const MIN_CLI_VERSION: (u64, u64, u64) = (2, 1, 295);
+/// The oldest Claude Code release the adapter runs on: the version its command line and
+/// policy behaviour were tested with. `onFailure: "block"` on a command hook needs
+/// 2.1.295 (an older CLI lets a tool call go ahead when the policy hook fails to start,
+/// crashes or times out), and the flags the adapter passes (`--setting-sources ""`,
+/// `--permission-prompts none`, `--system-prompt-snapshot off`) were checked on 2.1.337
+/// only, so an older CLI is refused instead of failing or running unprotected.
+const MIN_CLI_VERSION: (u64, u64, u64) = (2, 1, 337);
 const MAX_EXTRA_ARGS: usize = 32;
 /// Permission modes an agent may configure. `bypassPermissions` is refused.
 const PERMISSION_MODES: &[&str] = &["default", "plan", "acceptEdits", "auto", "dontAsk"];
@@ -1186,10 +1189,17 @@ mod tests {
         assert_eq!(parse_cli_version("claude 3.0.0-beta.1"), Some((3, 0, 0)));
         assert_eq!(parse_cli_version("Claude Code"), None);
         assert_eq!(parse_cli_version("2.1"), None);
-        for supported in ["2.1.295", "2.1.337 (Claude Code)", "2.2.0", "3.0.1"] {
+        for supported in ["2.1.337", "2.1.337 (Claude Code)", "2.2.0", "3.0.1"] {
             require_supported_cli(supported).unwrap();
         }
-        for refused in ["2.1.294 (Claude Code)", "2.0.999", "1.9.9", "", "unknown"] {
+        for refused in [
+            "2.1.336 (Claude Code)",
+            "2.1.295",
+            "2.0.999",
+            "1.9.9",
+            "",
+            "unknown",
+        ] {
             let error = require_supported_cli(refused).unwrap_err();
             assert_eq!(error.kind, HarnessErrorKind::Unavailable, "{refused}");
         }
