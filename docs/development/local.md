@@ -2,7 +2,7 @@
 
 ## Prerequisites
 - Docker (Compose v2) and make
-- Rust 1.100.0 (pinned via `rust-toolchain.toml`, installed automatically by rustup; MSRV 1.94). Docker images use `rust:1.100-bookworm`; bump both together
+- Rust 1.100.1 (pinned via `rust-toolchain.toml`, installed automatically by rustup; MSRV 1.94). Docker images use `rust:1.100-bookworm`; bump both together
 - Node.js >= 20 and pnpm 12 (the version is pinned by `packageManager` in the root
   `package.json`; `corepack enable` installs it)
 

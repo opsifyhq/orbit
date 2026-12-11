@@ -15615,9 +15615,6 @@ async fn license_usage_counts_every_organization() {
     let Some(app) = test_app_with_license(true, Some(licensed(&["teams"], generous))).await else {
         return;
     };
-    let (status, before) = send(&app.router, get("/api/v1/license")).await;
-    assert_eq!(status, StatusCode::OK, "{before}");
-
     let slug = format!("license-org-{}", Uuid::now_v7());
     let org = app
         .store
@@ -15633,22 +15630,53 @@ async fn license_usage_counts_every_organization() {
         .await
         .unwrap();
     let definition: orbit_domain::AgentDefinition = serde_json::from_value(definition()).unwrap();
-    let (agent, _) = app
-        .store
+    app.store
         .create_agent(org.id, None, &definition)
         .await
         .unwrap();
-    let _ = agent;
 
-    let (status, after) = send(&app.router, get("/api/v1/license")).await;
-    assert_eq!(status, StatusCode::OK, "{after}");
+    // The tests share one database and run in parallel, so the installation-wide totals
+    // move while this test runs and a before/after comparison fails whenever another
+    // test archives an agent or removes a user in between. Only this test touches these
+    // two organizations, so their own counts are stable: a total that spans
+    // organizations is at least their sum, and a count scoped to the caller's
+    // organization would fall short of it.
+    let pool = app.store.pool();
+    let mut seats = 0;
+    let mut agents = 0;
+    for org_id in [app.org_id, org.id] {
+        let org_seats: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM users WHERE org_id = $1 AND status = 'active'",
+        )
+        .bind(org_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let org_agents: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agents WHERE org_id = $1 AND status <> 'archived'",
+        )
+        .bind(org_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(
+            org_seats >= 1 && org_agents >= 1,
+            "each organization needs a seat and an agent for the sum to prove anything: \
+             {org_seats} seats, {org_agents} agents"
+        );
+        seats += org_seats;
+        agents += org_agents;
+    }
+
+    let (status, body) = send(&app.router, get("/api/v1/license")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     assert!(
-        after["usage"]["seats"].as_i64().unwrap() > before["usage"]["seats"].as_i64().unwrap(),
-        "seats must aggregate all orgs: {before} -> {after}"
+        body["usage"]["seats"].as_i64().unwrap() >= seats,
+        "seats must aggregate all orgs (these two hold {seats}): {body}"
     );
     assert!(
-        after["usage"]["agents"].as_i64().unwrap() > before["usage"]["agents"].as_i64().unwrap(),
-        "agents must aggregate all orgs: {before} -> {after}"
+        body["usage"]["agents"].as_i64().unwrap() >= agents,
+        "agents must aggregate all orgs (these two hold {agents}): {body}"
     );
 }
 
