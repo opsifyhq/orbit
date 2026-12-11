@@ -758,9 +758,12 @@ What is enforced for native tools today:
     Workspace plugins (`.opencode/plugins/`) can register tools of any name and run code
     when OpenCode loads them; ORBIT does not inspect them.
 - OpenCode's `execute` tool (code mode) runs model-written JavaScript in a confined
-  runtime: no file system, process or module access (checked on 2.3.0; of the modules
-  tried only `crypto` loads). The `execute` call itself is not put to `/policy` and has
-  no effect of its own. What its code can reach is checked:
+  runtime: no file system, process or timers, and of the modules tried only `crypto`
+  loads. The `execute` call itself is not put to `/policy` and has no effect of its
+  own. On 2.3.0 its code can reach OpenCode's own `tools.opencode.*`, ORBIT's
+  `tools.orbit.*`, an empty `browser` namespace and `fetch`; a test pins that list, so a
+  release that adds to it fails the suite until the addition is reviewed. Each is
+  checked:
   - tools called from the code (`tools.orbit.*`, OpenCode's own) run through the same
     wrapped tools as a direct call, so they reach `/policy` or the broker's
     `/tools/call`;
@@ -771,17 +774,17 @@ What is enforced for native tools today:
     `webfetch` with `{ url, method }`: denied at L1/L2, an approval at L3, and so on,
     exactly as the `webfetch` tool. The request's body is not shown to a plugin, so no
     approval could cover what is sent: any method but `GET` and `HEAD` is refused
-    outright. With web fetch off, OpenCode refuses the `fetch` before the plugin is
-    asked.
+    outright. With web fetch off (the default), OpenCode refuses the `fetch` and the
+    broker is not asked. An approval that takes longer than a few seconds while the
+    code waits has not been tried.
   Tested on 2.3.0 on both paths (`opencode run` and an instance) in
   `crates/orbit-harness/tests/opencode_instance.rs`, and against the real broker at
   every autonomy level in `opencode_code_fetch_obeys_this_broker_at_every_autonomy_level`
   (`services/worker/src/broker.rs`).
 - Known limit, OpenCode 2.3.0: a plugin whose setup fails is skipped and the run goes
-  on without it. ORBIT does not detect that its policy plugin did not load. The plugin
-  registers the `fetch` check before anything else in its setup, and the pinned suite
-  fails when either check is missing, but a run on a build where the plugin cannot
-  load would be unchecked.
+  on without it. ORBIT does not detect that its policy plugin did not load, so a run
+  on a build where the plugin cannot load (for example one without a hook it uses)
+  would be unchecked. The pinned suite fails in that case; nothing at run time does.
 - Claude Code is `available` (tested with 2.1.337, see above). No built-in harness is
   scaffolded; a scaffolded harness could run for testing, a planned one cannot.
 

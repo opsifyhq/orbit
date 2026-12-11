@@ -995,9 +995,20 @@ impl CodeRun {
     }
 }
 
-/// Run one task in which the model makes `call`, with web fetch allowed by the worker,
-/// and report what happened. `__TARGET__` in the call's input is the web target's URL.
+/// Run one task in which the model makes this tool call, with web fetch allowed by the
+/// worker, and report what happened. `__TARGET__` in the call's input is the web
+/// target's URL.
 async fn run_code(path: RunPath, allow: bool, tool: &str, input: Value) -> CodeRun {
+    run_code_with(path, allow, true, tool, input).await
+}
+
+async fn run_code_with(
+    path: RunPath,
+    allow: bool,
+    web_fetch: bool,
+    tool: &str,
+    input: Value,
+) -> CodeRun {
     let (target, hits) = web_target();
     let (broker, asked) = policy_broker(allow);
     let input: Value =
@@ -1007,7 +1018,7 @@ async fn run_code(path: RunPath, allow: bool, tool: &str, input: Value) -> CodeR
         vec![Rule::when("do it").call(tool, input).answer("FINISHED")],
     );
     let mut request = fixture.request(None);
-    request.harness_config["webFetch"] = json!(true);
+    request.harness_config["webFetch"] = json!(web_fetch);
     request.harness_config["orbitMcp"] = json!({
         "command": [std::env::var("ORBIT_HOOK_BIN").unwrap(), "mcp-broker"],
         "environment": { "ORBIT_BROKER_URL": broker, "ORBIT_BROKER_TOKEN": "test-token" },
@@ -1165,5 +1176,106 @@ async fn the_webfetch_tool_is_still_checked_once() {
 
         let run = run_code(path, false, "webfetch", input).await;
         assert!(run.hits.is_empty(), "{path:?}: {:?}", run.hits);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn without_web_fetch_code_cannot_fetch_at_all() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    for path in BOTH_PATHS {
+        // The worker's default. OpenCode refuses the request itself; the broker is not
+        // even asked, and saying yes would not change it.
+        for method in ["GET", "POST"] {
+            let code = format!(
+                "const r = await fetch('__TARGET__/page', {{ method: '{method}' }}); return r.status"
+            );
+            let run = run_code_with(path, true, false, "execute", json!({ "code": code })).await;
+            assert!(run.hits.is_empty(), "{path:?} {method}: {:?}", run.hits);
+            assert!(
+                run.asked_about("webfetch").is_empty(),
+                "{path:?} {method}: {:?}",
+                run.asked
+            );
+            assert!(
+                run.results.contains("Permission denied"),
+                "{path:?} {method}: {}",
+                run.results
+            );
+        }
+    }
+}
+
+/// What code mode can reach on this version, so that a release which adds to it does not
+/// pass unnoticed: every entry here was looked at for how ORBIT's policy reaches it.
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn the_code_mode_catalog_is_the_one_that_was_reviewed() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    for path in BOTH_PATHS {
+        let code = "const names = (o) => Object.keys(o ?? {}).sort().join(','); \
+                    const found = await search({ query: '' }); \
+                    return ['namespaces=' + names(tools), 'browser=' + names(tools.browser), \
+                            'tools=' + found.items.map((i) => i.path).sort().join(','), 'more=' + found.remaining, \
+                            'globals=' + [typeof fetch, typeof require, typeof process, typeof Bun, typeof eval, \
+                                          typeof setTimeout, typeof WebSocket, typeof XMLHttpRequest].join(',')].join(' | ')";
+        let run = run_code(path, true, "execute", json!({ "code": code })).await;
+        // Three namespaces: OpenCode's own tools (each of them wrapped by the plugin, see
+        // below), ORBIT's MCP tools (checked by the broker when they run) and `browser`,
+        // which holds nothing here. Of the globals only `fetch` reaches outside; `require`
+        // loads no module that does.
+        let reviewed = "namespaces=browser,opencode,orbit | browser= | \
+            tools=tools.opencode.list_mcp_resources,tools.opencode.models,tools.opencode.read_mcp_resource,\
+            tools.opencode.session_move,tools.opencode.session_rename,tools.opencode.worktree_create,\
+            tools.opencode.worktree_list,tools.opencode.worktree_remove,tools.orbit.echo | more=0 | \
+            globals=function,function,undefined,undefined,undefined,undefined,undefined,undefined";
+        assert!(
+            run.results.contains(reviewed),
+            "{path:?}: code mode offers something that was not reviewed: {}",
+            run.results
+        );
+        let modules = "const out = []; \
+                       for (const name of ['fs', 'node:fs', 'child_process', 'http', 'https', 'net', 'os', 'bun', 'path', 'worker_threads']) { \
+                         try { require(name); out.push(name) } catch (e) {} \
+                       } \
+                       return 'loaded=' + out.join(',') + ';'";
+        let run = run_code(path, true, "execute", json!({ "code": modules })).await;
+        assert!(
+            run.results.contains("loaded=;"),
+            "{path:?}: {}",
+            run.results
+        );
+        // An inner call of one of OpenCode's own tools is checked like a direct call.
+        let inner = run_code(
+            path,
+            true,
+            "execute",
+            json!({ "code": "return await tools.opencode.models({})" }),
+        )
+        .await;
+        assert_eq!(
+            inner.asked_about("opencode_models").len(),
+            1,
+            "{path:?}: {:?}",
+            inner.asked
+        );
+        let denied = run_code(
+            path,
+            false,
+            "execute",
+            json!({ "code": "return await tools.opencode.models({})" }),
+        )
+        .await;
+        assert!(
+            denied.results.contains("DENIED-BY-THE-BROKER"),
+            "{path:?}: {}",
+            denied.results
+        );
     }
 }

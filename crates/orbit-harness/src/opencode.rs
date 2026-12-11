@@ -501,7 +501,7 @@ async function checkCodeFetch(request: any): Promise<void> {
 export default Plugin.define({
   id: "orbit.policy",
   async setup(ctx) {
-    // First: a setup that fails leaves OpenCode running without this plugin.
+    // Both checks or none: OpenCode skips a plugin whose setup fails and runs on.
     await ctx.permission.hook("evaluate", checkCodeFetch)
     const tools = await ctx.tool.list()
     await ctx.tool.transform((editor) => {
@@ -1567,11 +1567,8 @@ mod tests {
         assert!(source.contains("checkPolicy(tool.id, input)"));
         assert!(source.contains("origin: originOf(tool)"));
         // Code mode's `fetch` is not a tool call: it is checked where OpenCode asks its
-        // own permission, before the tool list is read (a failed setup is skipped).
-        let hook = source
-            .find(r#"ctx.permission.hook("evaluate", checkCodeFetch)"#)
-            .expect("fetch from code is checked");
-        assert!(hook < source.find("ctx.tool.list()").unwrap());
+        // own permission.
+        assert!(source.contains(r#"ctx.permission.hook("evaluate", checkCodeFetch)"#));
         assert!(source.contains(r#"checkPolicy("webfetch", input)"#));
     }
 
