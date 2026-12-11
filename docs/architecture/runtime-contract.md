@@ -310,8 +310,9 @@ How it works, and what the tests found on this version:
   a broker) is retried at the next turn (tested). Tested through the worker's router:
   two turns of one instance reach two different brokers, and the policy plugin's
   `/policy` call reaches the broker of the turn that is running. As on demand, the
-  plugin is asked for OpenCode's own tools; what code inside `execute` does besides
-  calling ORBIT tools is not put to it on this version.
+  plugin is asked for OpenCode's own tools, also when code run by `execute` calls them;
+  a `fetch` made by that code is not put to it. OpenCode refuses such a `fetch` when
+  the worker does not allow web fetch, and lets it through unchecked when it does.
 - **A replaced instance reuses the workspace.** ORBIT's own keys in `opencode.json`
   (`permission`, `tools`, `mcp`, `provider`, `websearch`) are written afresh at every
   start, and the ORBIT section of `AGENTS.md` is replaced, not appended.
