@@ -363,23 +363,19 @@ async fn team_loop_queries_use_partial_indexes() {
         .await
         .unwrap();
 
-    // Terminal history that the loops must not scan through.
+    // Terminal history that the loops must not scan through. Each finished queue item
+    // stays linked to its run, as in production: with unlinked history the unique
+    // (team_run_id) index holds as few rows as the running-only one, the two cost the
+    // same, and the planner's choice between them changes from run to run.
     sqlx::query(
         r#"
-        INSERT INTO team_runs (id, org_id, team_id, status)
-        SELECT gen_random_uuid(), $1, $2, 'succeeded' FROM generate_series(1, 2000)
-        "#,
-    )
-    .bind(org)
-    .bind(team.id)
-    .execute(store.pool())
-    .await
-    .unwrap();
-    sqlx::query(
-        r#"
-        INSERT INTO team_queue_items (id, org_id, team_id, external_key, status)
-        SELECT gen_random_uuid(), $1, $2, 'history-' || g, 'succeeded'
-        FROM generate_series(1, 2000) g
+        WITH history AS (
+            INSERT INTO team_runs (id, org_id, team_id, status)
+            SELECT gen_random_uuid(), $1, $2, 'succeeded' FROM generate_series(1, 2000)
+            RETURNING id
+        )
+        INSERT INTO team_queue_items (id, org_id, team_id, external_key, status, team_run_id)
+        SELECT gen_random_uuid(), $1, $2, 'history-' || id, 'succeeded', id FROM history
         "#,
     )
     .bind(org)
@@ -4945,48 +4941,50 @@ async fn installation_wide_execution_count_uses_created_at_index() {
     tx.rollback().await.unwrap();
 }
 
+/// `/metrics` counts in-flight executions through the partial index of migration 0066,
+/// so the cost does not grow with finished executions (#398). On a small, shared test
+/// table several indexes cost the same and the planner's choice changes from run to run
+/// (it picked `executions_placement_idx` in CI, even after an ANALYZE, #447), so this
+/// test pins what makes the plan possible instead of the plan: the index definition and
+/// the query predicate the planner must match.
 #[tokio::test]
-async fn in_flight_metrics_count_uses_the_partial_index() {
+async fn in_flight_index_matches_the_metrics_count_query() {
     let Some(store) = test_store().await else {
+        eprintln!("skipping: ORBIT_TEST_DATABASE_URL not set");
         return;
     };
-    let pool = store.pool();
-    // The partial index is created by a migration; a freshly migrated shared test
-    // database may have no stats for it yet, and the planner then picks the full
-    // (placement, status) index instead. Refresh before asserting the plan (#447).
-    sqlx::query("ANALYZE executions")
-        .execute(pool)
-        .await
-        .unwrap();
-    // Disable sequential scans for this plan only (a tiny test table favours them) to
-    // prove the partial index serves the exact query /metrics runs (#398).
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::query("SET LOCAL enable_seqscan = off")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    // A constant query text, so wrapping it is safe.
-    let lines: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "EXPLAIN {}",
-        orbit_store::metrics::IN_FLIGHT_COUNT_SQL
-    )))
-    .fetch_all(&mut *tx)
+    let indexdef: Option<String> = sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() \
+         AND tablename = 'executions' AND indexname = 'executions_in_flight_status_idx'",
+    )
+    .fetch_optional(store.pool())
     .await
     .unwrap();
-    let plan = lines.join("\n");
-    // Any index whose predicate is the in-flight statuses keeps the cost independent of
-    // finished executions; on a tiny table the planner sometimes picks the older
-    // executions_agent_active_idx (same predicate, migration 0051) over the new one.
+    let indexdef = indexdef.expect("migration 0066 must create executions_in_flight_status_idx");
+    // PostgreSQL stores `status IN (...)` as `status = ANY (ARRAY[...])`.
+    let stored = orbit_store::metrics::IN_FLIGHT_STATUSES
+        .iter()
+        .map(|status| format!("'{status}'::text"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let expected = format!("(status) WHERE (status = ANY (ARRAY[{stored}]))");
     assert!(
-        plan.contains("executions_in_flight_status_idx")
-            || plan.contains("executions_agent_active_idx"),
-        "expected a partial in-flight index, got: {plan}"
+        indexdef.ends_with(&expected),
+        "executions_in_flight_status_idx must be {expected}, got: {indexdef}"
     );
+
+    // The query must name the same statuses as literals: a bound array cannot be proven
+    // against the index predicate, and the count would fall back to a full index.
+    let listed = orbit_store::metrics::IN_FLIGHT_STATUSES
+        .iter()
+        .map(|status| format!("'{status}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let predicate = format!("WHERE status IN ({listed})");
     assert!(
-        !plan.contains("executions_status_idx") && !plan.contains("Seq Scan"),
-        "the full (org_id, status) index or the table must not be scanned: {plan}"
+        orbit_store::metrics::IN_FLIGHT_COUNT_SQL.contains(&predicate),
+        "the in-flight count must keep `{predicate}` to match the partial index"
     );
-    tx.rollback().await.unwrap();
 }
 
 /// The default list total and the retention job's archive step read only unarchived rows
