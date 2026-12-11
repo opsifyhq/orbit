@@ -199,52 +199,175 @@ impl ScriptedModel {
                 ),
                 None => (json!({ "type": "text", "text": "DONE" }), "end_turn"),
             };
-            let usage = json!({ "input_tokens": 11, "output_tokens": 7, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0 });
-            let message = json!({
-                "id": "msg_standin", "type": "message", "role": "assistant",
-                "model": body["model"], "content": [content.clone()],
-                "stop_reason": stop, "stop_sequence": null, "usage": usage,
-            });
-            if body["stream"] != true {
-                return Reply::json(200, message);
+            message_reply(body, content, stop)
+        });
+        Self { url, requests }
+    }
+}
+
+/// The Messages API answer with one content block, streamed when the request asks for a
+/// stream. Reports 11 input and 7 output tokens.
+fn message_reply(body: &Value, content: Value, stop: &str) -> Reply {
+    let usage = json!({ "input_tokens": 11, "output_tokens": 7, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0 });
+    let message = json!({
+        "id": "msg_standin", "type": "message", "role": "assistant",
+        "model": body["model"], "content": [content.clone()],
+        "stop_reason": stop, "stop_sequence": null, "usage": usage,
+    });
+    if body["stream"] != true {
+        return Reply::json(200, message);
+    }
+    let mut start = message.clone();
+    start["content"] = json!([]);
+    start["stop_reason"] = Value::Null;
+    let (block_start, delta) = if stop == "tool_use" {
+        let mut block = content.clone();
+        block["input"] = json!({});
+        (
+            block,
+            json!({ "type": "input_json_delta", "partial_json": content["input"].to_string() }),
+        )
+    } else {
+        (
+            json!({ "type": "text", "text": "" }),
+            json!({ "type": "text_delta", "text": content["text"] }),
+        )
+    };
+    let events = [
+        json!({ "type": "message_start", "message": start }),
+        json!({ "type": "content_block_start", "index": 0, "content_block": block_start }),
+        json!({ "type": "content_block_delta", "index": 0, "delta": delta }),
+        json!({ "type": "content_block_stop", "index": 0 }),
+        json!({ "type": "message_delta", "delta": { "stop_reason": stop, "stop_sequence": null }, "usage": { "output_tokens": 7 } }),
+        json!({ "type": "message_stop" }),
+    ];
+    let body = events
+        .iter()
+        .map(|event| {
+            format!(
+                "event: {}\ndata: {event}\n\n",
+                event["type"].as_str().unwrap()
+            )
+        })
+        .collect::<String>();
+    Reply {
+        status: 200,
+        content_type: "text/event-stream",
+        body,
+    }
+}
+
+/// How [`ScriptedModel::answering`] answers a user message that contains `when`.
+#[derive(Clone)]
+pub struct Rule {
+    when: String,
+    delay: std::time::Duration,
+    calls: Vec<(String, Value)>,
+    answer: String,
+}
+
+impl Rule {
+    /// Applies to a user message that contains `text`. Answers `DONE` at once.
+    pub fn when(text: &str) -> Self {
+        Self {
+            when: text.to_string(),
+            delay: std::time::Duration::ZERO,
+            calls: Vec::new(),
+            answer: "DONE".to_string(),
+        }
+    }
+
+    /// Wait this long before every answer to the message, like a model that is thinking.
+    pub fn after(mut self, delay: std::time::Duration) -> Self {
+        self.delay = delay;
+        self
+    }
+
+    /// Make this tool call first; several calls are made one after the other.
+    pub fn call(mut self, tool: &str, input: Value) -> Self {
+        self.calls.push((tool.to_string(), input));
+        self
+    }
+
+    /// The final answer to the message.
+    pub fn answer(mut self, text: &str) -> Self {
+        self.answer = text.to_string();
+        self
+    }
+}
+
+/// The text of a user message that a person (or ORBIT) wrote, as opposed to one that
+/// only carries tool results.
+fn user_text(message: &Value) -> Option<String> {
+    if message["role"] != "user" {
+        return None;
+    }
+    let text = match &message["content"] {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|block| block["type"] == "text")
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
+impl ScriptedModel {
+    /// A model for a conversation with many turns, as a long-running harness instance
+    /// has: the answer follows the latest user message. The first rule whose text the
+    /// message contains decides; without one the answer is `DONE`.
+    pub fn answering(rules: Vec<Rule>) -> Self {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let recorded = requests.clone();
+        let url = serve(move |method, path, body| {
+            if method != "POST" || !path.starts_with("/v1/messages") {
+                return Reply::json(
+                    404,
+                    json!({ "type": "error", "error": { "type": "not_found_error", "message": "not served" } }),
+                );
             }
-            let mut start = message.clone();
-            start["content"] = json!([]);
-            start["stop_reason"] = Value::Null;
-            let (block_start, delta) = if stop == "tool_use" {
-                let mut block = content.clone();
-                block["input"] = json!({});
-                (
-                    block,
-                    json!({ "type": "input_json_delta", "partial_json": content["input"].to_string() }),
-                )
-            } else {
-                (
-                    json!({ "type": "text", "text": "" }),
-                    json!({ "type": "text_delta", "text": content["text"] }),
-                )
-            };
-            let events = [
-                json!({ "type": "message_start", "message": start }),
-                json!({ "type": "content_block_start", "index": 0, "content_block": block_start }),
-                json!({ "type": "content_block_delta", "index": 0, "delta": delta }),
-                json!({ "type": "content_block_stop", "index": 0 }),
-                json!({ "type": "message_delta", "delta": { "stop_reason": stop, "stop_sequence": null }, "usage": { "output_tokens": 7 } }),
-                json!({ "type": "message_stop" }),
-            ];
-            let body = events
+            if path.contains("count_tokens") {
+                return Reply::json(200, json!({ "input_tokens": 10 }));
+            }
+            recorded.lock().unwrap().push(body.clone());
+
+            let empty = Vec::new();
+            let messages = body["messages"].as_array().unwrap_or(&empty);
+            let latest = messages
                 .iter()
-                .map(|event| {
-                    format!(
-                        "event: {}\ndata: {event}\n\n",
-                        event["type"].as_str().unwrap()
-                    )
-                })
-                .collect::<String>();
-            Reply {
-                status: 200,
-                content_type: "text/event-stream",
-                body,
+                .enumerate()
+                .rev()
+                .find_map(|(index, message)| user_text(message).map(|text| (index, text)));
+            let Some((index, text)) = latest else {
+                return message_reply(body, json!({ "type": "text", "text": "DONE" }), "end_turn");
+            };
+            let Some(rule) = rules.iter().find(|rule| text.contains(&rule.when)) else {
+                return message_reply(body, json!({ "type": "text", "text": "DONE" }), "end_turn");
+            };
+            let results = messages[index..]
+                .iter()
+                .filter(|message| message["role"] == "user")
+                .flat_map(|message| message["content"].as_array().cloned().unwrap_or_default())
+                .filter(|block| block["type"] == "tool_result")
+                .count();
+            let has_tools = body["tools"]
+                .as_array()
+                .is_some_and(|tools| !tools.is_empty());
+            std::thread::sleep(rule.delay);
+            match rule.calls.get(results).filter(|_| has_tools) {
+                Some((tool, input)) => message_reply(
+                    body,
+                    json!({ "type": "tool_use", "id": format!("toolu_{:04}", messages.len()), "name": tool, "input": input }),
+                    "tool_use",
+                ),
+                None => message_reply(
+                    body,
+                    json!({ "type": "text", "text": rule.answer }),
+                    "end_turn",
+                ),
             }
         });
         Self { url, requests }

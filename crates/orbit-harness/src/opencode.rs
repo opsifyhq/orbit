@@ -27,6 +27,10 @@ use orbit_domain::{
 /// maps OpenCode's NDJSON event stream to ORBIT harness events. Tested against
 /// OpenCode **v2.3.0** (see `tests/opencode_e2e.rs`).
 ///
+/// For a continuous runtime it can also keep one `opencode serve` process and session
+/// alive between turns (`start_instance`, see `opencode_instance.rs` and
+/// `tests/opencode_instance.rs`).
+///
 /// Authentication is harness-managed: the worker image/container must provide an
 /// OpenCode auth store (mounted Secret in Kubernetes) or provider credentials in its
 /// environment. ORBIT never forwards raw provider secrets in prompts or CLI arguments.
@@ -185,19 +189,19 @@ impl OpenCodeHarnessAdapter {
             kind: HarnessKind::OpenCode,
             name: "OpenCode".into(),
             description:
-                "OpenCode CLI harness with sessions, streaming NDJSON events, tool calls and harness-managed providers. Tested against OpenCode v2.3.0."
+                "OpenCode CLI harness with sessions, streaming NDJSON events, tool calls and harness-managed providers. Runs on demand, or as a long-running instance (`opencode serve`) for a continuous runtime. Tested against OpenCode v2.3.0."
                     .into(),
             capabilities: HarnessCapabilities {
                 supports_sessions: true,
                 supports_resume: true,
                 supports_streaming: true,
                 supports_cancel: true,
-                supports_instances: false,
+                supports_instances: true,
                 supports_tool_events: true,
                 supports_usage_reporting: true,
                 harness_managed_providers: true,
                 supports_platform_providers: true,
-                execution_modes: vec![ExecutionMode::OnDemand],
+                execution_modes: vec![ExecutionMode::OnDemand, ExecutionMode::LongRunning],
                 max_timeout_seconds: 86_400,
                 max_memory_mb: 16_384,
             },
@@ -611,17 +615,40 @@ fn write_open_code_provider_config(
     Ok(environment)
 }
 
-fn write_agent_instructions(workspace: &Path, request: &ExecutionRequest) -> std::io::Result<()> {
-    let instructions: &InstructionsBlock = &request.instructions;
+/// Starts the section ORBIT writes into `AGENTS.md`.
+const ORBIT_INSTRUCTIONS_HEADING: &str = "# ORBIT agent: ";
+/// Separates repository guidance from ORBIT's section.
+const ORBIT_INSTRUCTIONS_SEPARATOR: &str = "\n\n---\n\n";
+
+/// `AGENTS.md` without a section ORBIT wrote into it earlier. A long-running instance's
+/// workspace outlives the instance, so the file may already hold the instructions of the
+/// agent version that ran there before; those must not stay above the new ones.
+fn without_orbit_instructions(existing: &str) -> &str {
+    if existing.starts_with(ORBIT_INSTRUCTIONS_HEADING) {
+        return "";
+    }
+    let marker = format!("{ORBIT_INSTRUCTIONS_SEPARATOR}{ORBIT_INSTRUCTIONS_HEADING}");
+    match existing.find(&marker) {
+        Some(at) => &existing[..at],
+        None => existing,
+    }
+}
+
+fn write_agent_instructions(
+    workspace: &Path,
+    agent_name: &str,
+    instructions: &InstructionsBlock,
+) -> std::io::Result<()> {
     let existing = crate::paths::read_workspace_file(workspace, "AGENTS.md").unwrap_or_default();
+    let existing = without_orbit_instructions(&existing);
     let mut content = String::new();
     if !existing.trim().is_empty() {
         // Do not discard repository-local agent guidance when an execution runs in a
         // cloned repository. Put the trusted ORBIT instructions after it so they win.
         content.push_str(existing.trim_end());
-        content.push_str("\n\n---\n\n");
+        content.push_str(ORBIT_INSTRUCTIONS_SEPARATOR);
     }
-    content.push_str(&format!("# ORBIT agent: {}\n\n", request.agent_name));
+    content.push_str(&format!("{ORBIT_INSTRUCTIONS_HEADING}{agent_name}\n\n"));
     content.push_str("## Trusted system instructions\n\n");
     content.push_str(&instructions.system);
     content.push_str("\n\n## Skill scripts\n\n");
@@ -656,7 +683,7 @@ fn write_agent_instructions(workspace: &Path, request: &ExecutionRequest) -> std
 }
 
 /// Separates assistant text written before a tool call from what follows it.
-const STEP_BOUNDARY: char = '\u{1}';
+pub(crate) const STEP_BOUNDARY: char = '\u{1}';
 
 /// Assistant text kept for the result. Past this, the oldest text is dropped: the answer
 /// (and a workflow step's `OUTCOME:` line) comes last, so the newest text is what counts.
@@ -665,7 +692,7 @@ const MAX_ANSWER_TEXT_BYTES: usize = 200_000;
 /// Marks a result whose earlier assistant text was dropped by [`push_answer_text`].
 const EARLIER_TEXT_DROPPED: &str = "… [earlier assistant text truncated]\n";
 
-fn push_answer_text(text: &mut String, body: &str) {
+pub(crate) fn push_answer_text(text: &mut String, body: &str) {
     text.push_str(body);
     text.push('\n');
     if text.len() <= MAX_ANSWER_TEXT_BYTES {
@@ -683,7 +710,7 @@ fn push_answer_text(text: &mut String, body: &str) {
 
 /// The agent's answer: the text after its last tool call. If the run ended on a tool
 /// call, fall back to the last thing it said, so a result is never silently empty.
-fn final_answer(text: &str) -> String {
+pub(crate) fn final_answer(text: &str) -> String {
     text.rsplit(STEP_BOUNDARY)
         .map(str::trim)
         .find(|segment| !segment.is_empty())
@@ -797,6 +824,205 @@ fn map_open_code_event(
     }
 }
 
+/// The parts of `opencode.json` that ORBIT writes. An instance's workspace is kept when
+/// the instance is replaced (a new agent version, another autonomy level), so what the
+/// previous one wrote is removed first: a tool hidden for a lower autonomy level must
+/// not stay hidden, and a permission granted for a higher one must not stay granted.
+/// A repository's own configuration is not at stake: an agent that checks out a
+/// repository does not run on an instance.
+const ORBIT_OWNED_CONFIG_KEYS: &[&str] = &["permission", "tools", "mcp", "provider", "websearch"];
+
+fn reset_orbit_owned_config(workspace: &Path) -> std::io::Result<()> {
+    let mut config = read_open_code_config(workspace);
+    let Some(root) = config.as_object_mut() else {
+        return Ok(());
+    };
+    let before = root.len();
+    for key in ORBIT_OWNED_CONFIG_KEYS {
+        root.remove(*key);
+    }
+    if root.len() == before {
+        return Ok(());
+    }
+    write_open_code_config(workspace, &config)
+}
+
+/// Take the `question` tool away. It waits for a person to answer, and during a turn on
+/// an instance nobody can.
+fn hide_question_tool(workspace: &Path) -> std::io::Result<()> {
+    let mut config = read_open_code_config(workspace);
+    let root = config.as_object_mut().unwrap();
+    let tools = root.entry("tools").or_insert_with(|| json!({}));
+    if let Some(map) = tools.as_object_mut() {
+        map.insert("question".into(), json!(false));
+    }
+    let permission = root.entry("permission").or_insert_with(|| json!({}));
+    if let Some(map) = permission.as_object_mut() {
+        map.insert("question".into(), json!("deny"));
+    }
+    write_open_code_config(workspace, &config)
+}
+
+/// What the workspace setup needs from a run or an instance.
+pub(crate) struct WorkspaceSetup<'a> {
+    pub root: &'a str,
+    pub agent_name: &'a str,
+    pub instructions: &'a InstructionsBlock,
+    pub model: Option<&'a orbit_contracts::ResolvedModel>,
+    pub subagent_models: &'a [orbit_contracts::ResolvedModel],
+    pub autonomy: AutonomyLevel,
+    /// The workspace belongs to a long-running instance: it may hold what an earlier
+    /// instance wrote, and nobody can answer a question during its turns.
+    pub long_running: bool,
+}
+
+pub(crate) struct PreparedWorkspace {
+    /// The directory OpenCode runs in.
+    pub dir: PathBuf,
+    /// Environment the provider configuration refers to (`{env:NAME}`); the values are
+    /// credentials and never reach a file.
+    pub provider_environment: Vec<(String, String)>,
+}
+
+/// Write what OpenCode reads from its working directory: the agent's instructions, the
+/// tool permissions for the autonomy level, the ORBIT tool bridge with the policy plugin,
+/// and the platform's model providers. An on-demand run and a long-running instance
+/// share it, so both run under the same policy.
+pub(crate) async fn prepare_workspace(
+    settings: &OpenCodeSettings,
+    setup: &WorkspaceSetup<'_>,
+) -> Result<PreparedWorkspace, HarnessError> {
+    let workspace_root = PathBuf::from(setup.root);
+    // `workspaceSubdir` is agent-author input: confine it to the execution workspace.
+    let workspace = match &settings.workspace_subdir {
+        Some(sub) if !sub.trim().is_empty() => {
+            crate::paths::resolve_confined_dir(&workspace_root, sub).await?
+        }
+        _ => {
+            tokio::fs::create_dir_all(&workspace_root)
+                .await
+                .map_err(|e| {
+                    HarnessError::new(
+                        HarnessErrorKind::Internal,
+                        format!(
+                            "could not create workspace {}: {e}",
+                            workspace_root.display()
+                        ),
+                    )
+                })?;
+            workspace_root
+        }
+    };
+    if setup.long_running {
+        reset_orbit_owned_config(&workspace).map_err(|error| {
+            HarnessError::new(
+                HarnessErrorKind::Internal,
+                format!("could not reset opencode.json: {error}"),
+            )
+        })?;
+    }
+    if let Err(err) = write_agent_instructions(&workspace, setup.agent_name, setup.instructions) {
+        return Err(HarnessError::new(
+            HarnessErrorKind::Internal,
+            format!("could not write AGENTS.md: {err}"),
+        ));
+    }
+
+    write_open_code_tool_permissions(
+        &workspace,
+        settings.web_search(),
+        settings.web_fetch(),
+        &settings.native_tool_permissions,
+        setup.autonomy,
+    )
+    .map_err(|error| {
+        HarnessError::new(
+            HarnessErrorKind::Internal,
+            format!("could not write OpenCode tool permissions: {error}"),
+        )
+    })?;
+    if let Some(bridge) = &settings.orbit_mcp {
+        let claimed = workspace_tools_in_orbit_namespace(&workspace);
+        if !claimed.is_empty() {
+            return Err(HarnessError::new(
+                HarnessErrorKind::InvalidConfig,
+                format!(
+                    "the workspace defines OpenCode tools named like ORBIT's own tools ({}); rename them so their names do not start with \"orbit\"",
+                    claimed.join(", ")
+                ),
+            ));
+        }
+        write_open_code_mcp_config(&workspace, bridge).map_err(|error| {
+            HarnessError::new(
+                HarnessErrorKind::Internal,
+                format!("could not write opencode.json: {error}"),
+            )
+        })?;
+        write_open_code_policy_plugin(&workspace).map_err(|error| {
+            HarnessError::new(
+                HarnessErrorKind::Internal,
+                format!("could not write OpenCode policy plugin: {error}"),
+            )
+        })?;
+    }
+    let mut provider_environment = Vec::new();
+    for (index, model) in setup
+        .model
+        .into_iter()
+        .chain(setup.subagent_models.iter())
+        .enumerate()
+    {
+        provider_environment.extend(
+            write_open_code_provider_config(&workspace, model, index).map_err(|error| {
+                HarnessError::new(
+                    HarnessErrorKind::Internal,
+                    format!("could not write provider config: {error}"),
+                )
+            })?,
+        );
+    }
+    if setup.long_running {
+        hide_question_tool(&workspace).map_err(|error| {
+            HarnessError::new(
+                HarnessErrorKind::Internal,
+                format!("could not write opencode.json: {error}"),
+            )
+        })?;
+    }
+    Ok(PreparedWorkspace {
+        dir: workspace,
+        provider_environment,
+    })
+}
+
+/// The environment of the OpenCode process: the worker's allowed variables, the agent's
+/// own, the tool bridge's and the provider credentials.
+pub(crate) fn open_code_environment(
+    settings: &OpenCodeSettings,
+    extra_env: &std::collections::BTreeMap<String, String>,
+    provider_environment: &[(String, String)],
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let mut explicit_env = extra_env
+        .iter()
+        .map(|(name, value)| (name.into(), value.into()))
+        .collect::<Vec<(std::ffi::OsString, std::ffi::OsString)>>();
+    // Worker-profile connection mappings, resolved by the control plane.
+    if let Some(bridge) = &settings.orbit_mcp {
+        explicit_env.extend(
+            bridge
+                .environment
+                .iter()
+                .map(|(name, value)| (name.into(), value.into())),
+        );
+    }
+    explicit_env.extend(
+        provider_environment
+            .iter()
+            .map(|(name, value)| (name.into(), value.into())),
+    );
+    child_environment(std::env::vars_os(), explicit_env)
+}
+
 impl OpenCodeHarnessAdapter {
     async fn run_open_code(
         &self,
@@ -804,97 +1030,22 @@ impl OpenCodeHarnessAdapter {
         settings: OpenCodeSettings,
         session_ref: Option<String>,
     ) -> Result<(ExecutionOutcome, Option<String>, Usage), HarnessError> {
-        let workspace_root = PathBuf::from(&request.workspace.root);
-        // `workspaceSubdir` is agent-author input: confine it to the execution workspace.
-        let workspace = match &settings.workspace_subdir {
-            Some(sub) if !sub.trim().is_empty() => {
-                crate::paths::resolve_confined_dir(&workspace_root, sub).await?
-            }
-            _ => {
-                tokio::fs::create_dir_all(&workspace_root)
-                    .await
-                    .map_err(|e| {
-                        HarnessError::new(
-                            HarnessErrorKind::Internal,
-                            format!(
-                                "could not create workspace {}: {e}",
-                                workspace_root.display()
-                            ),
-                        )
-                    })?;
-                workspace_root
-            }
-        };
-        if let Err(err) = write_agent_instructions(&workspace, &request) {
-            return Err(HarnessError::new(
-                HarnessErrorKind::Internal,
-                format!("could not write AGENTS.md: {err}"),
-            ));
-        }
-
-        write_open_code_tool_permissions(
-            &workspace,
-            settings.web_search(),
-            settings.web_fetch(),
-            &settings.native_tool_permissions,
-            request.autonomy,
+        let PreparedWorkspace {
+            dir: workspace,
+            provider_environment,
+        } = prepare_workspace(
+            &settings,
+            &WorkspaceSetup {
+                root: &request.workspace.root,
+                agent_name: &request.agent_name,
+                instructions: &request.instructions,
+                model: request.model.as_ref(),
+                subagent_models: &request.subagent_models,
+                autonomy: request.autonomy,
+                long_running: false,
+            },
         )
-        .map_err(|error| {
-            HarnessError::new(
-                HarnessErrorKind::Internal,
-                format!("could not write OpenCode tool permissions: {error}"),
-            )
-        })?;
-        if let Some(bridge) = &settings.orbit_mcp {
-            let claimed = workspace_tools_in_orbit_namespace(&workspace);
-            if !claimed.is_empty() {
-                return Err(HarnessError::new(
-                    HarnessErrorKind::InvalidConfig,
-                    format!(
-                        "the workspace defines OpenCode tools named like ORBIT's own tools ({}); rename them so their names do not start with \"orbit\"",
-                        claimed.join(", ")
-                    ),
-                ));
-            }
-            write_open_code_mcp_config(&workspace, bridge).map_err(|error| {
-                HarnessError::new(
-                    HarnessErrorKind::Internal,
-                    format!("could not write opencode.json: {error}"),
-                )
-            })?;
-            write_open_code_policy_plugin(&workspace).map_err(|error| {
-                HarnessError::new(
-                    HarnessErrorKind::Internal,
-                    format!("could not write OpenCode policy plugin: {error}"),
-                )
-            })?;
-        }
-        let mut provider_environment = Vec::new();
-        let mut provider_environment_index = 0;
-        if let Some(model) = &request.model {
-            provider_environment.extend(
-                write_open_code_provider_config(&workspace, model, provider_environment_index)
-                    .map_err(|error| {
-                        HarnessError::new(
-                            HarnessErrorKind::Internal,
-                            format!("could not write provider config: {error}"),
-                        )
-                    })?,
-            );
-            provider_environment_index += 1;
-        }
-        for model in &request.subagent_models {
-            provider_environment.extend(
-                write_open_code_provider_config(&workspace, model, provider_environment_index)
-                    .map_err(|error| {
-                        HarnessError::new(
-                            HarnessErrorKind::Internal,
-                            format!("could not write subagent provider config: {error}"),
-                        )
-                    })?,
-            );
-            provider_environment_index += 1;
-        }
+        .await?;
         let model = settings.model_selector(request.model.as_ref());
         let prompt = build_run_prompt(&request);
         validate_prompt_arg(&prompt.text)?;
@@ -919,28 +1070,11 @@ impl OpenCodeHarnessAdapter {
         let mut command = Command::new(settings.binary());
         command.args(&args);
         command.current_dir(&workspace);
-        let mut explicit_env = request
-            .extra_env
-            .iter()
-            .map(|(name, value)| (name.into(), value.into()))
-            .collect::<Vec<_>>();
-        // Worker-profile connection mappings, resolved by the control plane.
-        if let Some(bridge) = &settings.orbit_mcp {
-            explicit_env.extend(
-                bridge
-                    .environment
-                    .iter()
-                    .map(|(name, value)| (name.into(), value.into())),
-            );
-        }
-        explicit_env.extend(
-            provider_environment
-                .iter()
-                .map(|(name, value)| (name.into(), value.into())),
-        );
-        command
-            .env_clear()
-            .envs(child_environment(std::env::vars_os(), explicit_env));
+        command.env_clear().envs(open_code_environment(
+            &settings,
+            &request.extra_env,
+            &provider_environment,
+        ));
         // OpenCode resolves its project/workspace from PWD in some code paths; the
         // worker's PWD points at the ORBIT repository, so explicitly set it to the
         // per-execution workspace. This also keeps shell tools inside the sandbox.
@@ -1139,6 +1273,13 @@ impl HarnessAdapter for OpenCodeHarnessAdapter {
             }
             Err(err) => Ok(HarnessHealth::degraded(err.message)),
         }
+    }
+
+    async fn start_instance(
+        &self,
+        request: orbit_contracts::InstanceRequest,
+    ) -> Result<Box<dyn orbit_contracts::HarnessInstance>, HarnessError> {
+        crate::opencode_instance::start(self, request).await
     }
 
     async fn execute(&self, request: ExecutionRequest) -> Result<ExecutionOutcome, HarnessError> {

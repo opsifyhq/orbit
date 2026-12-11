@@ -458,7 +458,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_WORKER_SHUTDOWN_GRACE_SECONDS` | `15` | Time to report running work after SIGTERM |
 | `ORBIT_WORKSPACE_ROOT` | `/tmp/orbit-workspaces` | Scratch directory |
 | `ORBIT_EXECUTION_DRIVER` | `process` | `process` or `docker` (a container per execution) |
-| `ORBIT_WORKER_INSTANCES` | `false` | `true` keeps one long-running harness instance per continuous runtime (`process` driver, long-lived workers, mock harness only). Several workers may enable it: a lease in the control plane lets one of them hold a runtime's instance at a time. See [the runtime contract](../architecture/runtime-contract.md#the-instance-lease) |
+| `ORBIT_WORKER_INSTANCES` | `false` | `true` keeps one long-running harness instance per continuous runtime (`process` driver, long-lived workers; the mock harness and OpenCode). Several workers may enable it: a lease in the control plane lets one of them hold a runtime's instance at a time. See [the runtime contract](../architecture/runtime-contract.md#the-instance-lease) |
 | `ORBIT_INSTANCE_IDLE_SECONDS`, `ORBIT_INSTANCE_MAX_LIFETIME_SECONDS`, `ORBIT_INSTANCE_MAX` | `900`, `86400`, `4` | Stop an idle instance (minimum 10), replace an old one at its next turn (minimum 60), and the most instances per worker; further runtimes run on demand |
 | `ORBIT_EXECUTION_IMAGE`, `ORBIT_EXECUTION_IMAGE_<HARNESS>` | unset | Image for the docker driver; the per-harness form (for example `ORBIT_EXECUTION_IMAGE_OPENCODE`) wins |
 | `ORBIT_DOCKER_BIN` | `docker` | Docker CLI used by the docker driver |

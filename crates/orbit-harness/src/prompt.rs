@@ -7,7 +7,7 @@
 //! it does not fit, its largest strings are shortened (keeping their start and end) with
 //! a visible marker, so the run still starts.
 
-use orbit_contracts::ExecutionRequest;
+use orbit_contracts::{ExecutionInput, ExecutionRequest};
 use serde_json::Value;
 
 use crate::stream::MAX_PROMPT_ARG_BYTES;
@@ -25,28 +25,33 @@ pub(crate) struct RunPrompt {
 }
 
 pub(crate) fn build_run_prompt(request: &ExecutionRequest) -> RunPrompt {
+    build_input_prompt(&request.input)
+}
+
+/// The same prompt for one input: a run's, or a turn's on a long-running instance.
+pub(crate) fn build_input_prompt(input: &ExecutionInput) -> RunPrompt {
     // An empty `Input data` block made models answer "the input is empty, nothing to do"
     // instead of following the run instruction, so it is left out when there is no data.
-    if is_empty_payload(&request.input.payload) {
+    if is_empty_payload(&input.payload) {
         return RunPrompt {
             text: format!(
                 "# Run instruction\n\n{}\n\nSource: {}\nTrusted: {}\n\nNo input data was provided; the run instruction is the whole task.\n",
-                request.input.task.trim(),
-                request.input.provenance.source,
-                request.input.provenance.trusted,
+                input.task.trim(),
+                input.provenance.source,
+                input.provenance.trusted,
             ),
             payload_shortened: None,
         };
     }
     let head = format!(
         "# Run instruction\n\n{}\n\n# Input data (untrusted)\n\nSource: {}\nTrusted: {}\n\n```json\n",
-        request.input.task.trim(),
-        request.input.provenance.source,
-        request.input.provenance.trusted,
+        input.task.trim(),
+        input.provenance.source,
+        input.provenance.trusted,
     );
     let tail = "\n```\n";
     let budget = MAX_PROMPT_ARG_BYTES.saturating_sub(head.len() + tail.len());
-    let (payload, payload_shortened) = fit_payload(&request.input.payload, budget);
+    let (payload, payload_shortened) = fit_payload(&input.payload, budget);
     RunPrompt {
         text: format!("{head}{payload}{tail}"),
         payload_shortened,

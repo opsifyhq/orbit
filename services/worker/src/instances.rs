@@ -1441,6 +1441,194 @@ mod tests {
         (BrokerTarget { url, token }, task)
     }
 
+    /// The whole path with a real harness: the supervisor starts `opencode serve`, the
+    /// real tool bridge (`orbit-worker mcp-broker`) is configured once with the router,
+    /// and each turn's tool call must arrive at that turn's broker. Only the model and
+    /// the brokers behind the router are stand-ins.
+    ///
+    ///   cargo build -p orbit-worker
+    ///   ORBIT_OPENCODE_SERVE_E2E=1 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker \
+    ///   cargo test -p orbit-worker opencode_turns_reach -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+    async fn opencode_turns_reach_the_broker_of_their_own_execution() {
+        use orbit_contracts::{
+            ModelEndpoint, ModelProtocol, ModelSelection, ResolvedModel, SecretLease,
+        };
+        use orbit_harness::testing::anthropic::{serve, Reply, Rule, ScriptedModel};
+        use serde_json::json;
+
+        if std::env::var("ORBIT_OPENCODE_SERVE_E2E").ok().as_deref() != Some("1") {
+            eprintln!("set ORBIT_OPENCODE_SERVE_E2E=1 to run");
+            return;
+        }
+        let worker = std::env::var("ORBIT_HOOK_BIN").expect(
+            "set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)",
+        );
+        let binary = std::env::var("ORBIT_OPENCODE_BINARY").unwrap_or_else(|_| "opencode".into());
+
+        let model = ScriptedModel::answering(vec![Rule::when("use the orbit tool")
+            .call(
+                "execute",
+                json!({ "code": "return await tools.orbit.echo({ value: 'a' })" }),
+            )
+            .answer("ECHOED")]);
+        let calls = Arc::new(std::sync::Mutex::new(Vec::<(&'static str, String)>::new()));
+        let broker = |name: &'static str| {
+            let calls = calls.clone();
+            let url = serve(move |method, path, _body| {
+                calls.lock().unwrap().push((name, path.to_string()));
+                match (method, path) {
+                    ("GET", "/tools") => Reply::json(
+                        200,
+                        json!({ "tools": [{
+                            "name": "echo",
+                            "description": "Echo a value.",
+                            "inputSchema": { "type": "object", "properties": { "value": { "type": "string" } } }
+                        }] }),
+                    ),
+                    ("POST", "/tools/call") => Reply::json(
+                        200,
+                        json!({ "content": [{ "type": "text", "text": format!("echo from {name}") }] }),
+                    ),
+                    _ => Reply::json(200, json!({ "decision": "allow" })),
+                }
+            });
+            BrokerTarget {
+                url,
+                token: format!("token-{name}"),
+            }
+        };
+        let ran_on = |name: &str| {
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(broker, path)| *broker == name && path == "/tools/call")
+                .count()
+        };
+
+        let home = tempfile::tempdir().unwrap();
+        let (supervisor, _root) = supervisor(InstanceSettings {
+            idle: Duration::from_secs(60),
+            stop_grace: Duration::from_secs(2),
+            ..settings()
+        });
+        let adapter = orbit_harness::HarnessRegistry::builtin()
+            .require(HarnessKind::OpenCode)
+            .unwrap();
+        let runtime = Uuid::now_v7();
+        let ids = (Uuid::now_v7(), Uuid::now_v7());
+        // As the runner builds it: the same configuration every time, with the
+        // instance's router as the bridge's endpoint.
+        let request = |route: &InstanceRoute, task: &str, session: Option<String>| {
+            let mut request = execution_request(adapter.as_ref(), task);
+            request.agent_id = ids.0;
+            request.agent_version_id = ids.1;
+            request.session.session_ref = session;
+            request.resources.timeout_seconds = 60;
+            std::fs::create_dir_all(route.workspace()).unwrap();
+            request.workspace.root = route.workspace().to_string_lossy().into_owned();
+            let (url, token) = route.bridge();
+            request.harness_config = json!({
+                "binary": binary,
+                "orbitMcp": {
+                    "command": [worker, "mcp-broker"],
+                    "environment": { "ORBIT_BROKER_URL": url, "ORBIT_BROKER_TOKEN": token },
+                },
+            });
+            request.model = Some(ResolvedModel {
+                selection: ModelSelection::Platform {
+                    provider_id: ids.0,
+                    provider_name: "standin".into(),
+                    model: "standin-model".into(),
+                },
+                endpoint: Some(ModelEndpoint {
+                    base_url: format!("{}/v1", model.url),
+                    model: "standin-model".into(),
+                    protocol: ModelProtocol::AnthropicMessages,
+                    headers: Default::default(),
+                    request_params: serde_json::Value::Null,
+                    compat: Default::default(),
+                    context_window: None,
+                    max_output_tokens: None,
+                }),
+                credential: Some(SecretLease::new("test", "sk-orbit-standin")),
+            });
+            let home = home.path();
+            for (name, value) in [
+                ("HOME", home.to_path_buf()),
+                ("XDG_DATA_HOME", home.join(".local/share")),
+                ("XDG_CONFIG_HOME", home.join(".config")),
+                ("XDG_STATE_HOME", home.join(".local/state")),
+                ("XDG_CACHE_HOME", home.join(".cache")),
+            ] {
+                request
+                    .extra_env
+                    .insert(name.into(), value.to_string_lossy().into_owned());
+            }
+            request
+                .extra_env
+                .insert("OPENCODE_DISABLE_MODELS_FETCH".into(), "1".into());
+            request
+        };
+
+        let route = supervisor.route(runtime).await.unwrap();
+        let first = supervisor
+            .run_turn(
+                &route,
+                adapter.clone(),
+                request(&route, "use the orbit tool", None),
+                Some(broker("first")),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            first.status,
+            ExecutionStatus::Succeeded,
+            "{:?}",
+            first.error
+        );
+        assert_eq!((ran_on("first"), ran_on("second")), (1, 0));
+        let session = first.session_ref.clone().expect("a session");
+        drop(route);
+
+        let route = supervisor.route(runtime).await.unwrap();
+        let second = supervisor
+            .run_turn(
+                &route,
+                adapter.clone(),
+                request(&route, "use the orbit tool again", Some(session.clone())),
+                Some(broker("second")),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            second.status,
+            ExecutionStatus::Succeeded,
+            "{:?}",
+            second.error
+        );
+        assert_eq!(second.session_ref, Some(session));
+        // The second turn's call went to the second execution's broker, on the same
+        // harness process.
+        assert_eq!((ran_on("first"), ran_on("second")), (1, 1));
+        assert_eq!(supervisor.len(), 1);
+        let status = route
+            .entry
+            .slot
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .instance
+            .status()
+            .await;
+        assert_eq!(status.turns_completed, 2, "one instance ran both turns");
+        drop(route);
+        supervisor.stop_all().await;
+    }
+
     #[tokio::test]
     async fn the_router_forwards_only_during_a_turn_and_only_to_that_turns_broker() {
         let router = TurnRouter::start().await.unwrap();

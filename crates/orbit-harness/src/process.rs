@@ -99,7 +99,7 @@ pub(crate) struct SupervisedChild {
     label: &'static str,
 }
 
-fn signal_group(group: i32, signal: i32) {
+pub(crate) fn signal_group(group: i32, signal: i32) {
     #[cfg(unix)]
     // SAFETY: plain kill(2) on a process group this module created.
     unsafe {

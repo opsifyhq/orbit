@@ -140,6 +140,28 @@ jobs:
           cargo test -p orbit-harness --test claude_code_cli -- --ignored
           cargo test -p orbit-worker claude_code_obeys_this_broker -- --ignored
 
+      # The OpenCode long-running instance (#88) runs the pinned release (versions.json,
+      # checked against its checksum) as `opencode serve` with a scripted model and the
+      # real tool bridge, so it needs no credentials. The suite refuses another version.
+      - name: cargo test (OpenCode instance, pinned release)
+        env:
+          ORBIT_OPENCODE_SERVE_E2E: "1"
+        run: |
+          version="$(jq -r .opencode.version versions.json)"
+          sha256="$(jq -r .opencode.sha256 versions.json)"
+          mkdir -p "$RUNNER_TEMP/opencode"
+          curl -fsSL --retry 3 \
+            "https://github.com/anomalyco/opencode/releases/download/v${version}/opencode-linux-x64.tar.gz" \
+            -o "$RUNNER_TEMP/opencode.tar.gz"
+          printf '%s  %s\n' "$sha256" "$RUNNER_TEMP/opencode.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/opencode.tar.gz" -C "$RUNNER_TEMP/opencode" opencode
+          export ORBIT_OPENCODE_BINARY="$RUNNER_TEMP/opencode/opencode"
+          "$ORBIT_OPENCODE_BINARY" --version
+          cargo build -p orbit-worker
+          export ORBIT_HOOK_BIN="$PWD/target/debug/orbit-worker"
+          cargo test -p orbit-harness --test opencode_instance -- --ignored
+          cargo test -p orbit-worker opencode_turns_reach -- --ignored
+
   # ---------------------------------------------------------------- MSRV
   # Cargo.toml declares `rust-version`; CI otherwise builds only the pinned toolchain from
   # rust-toolchain.toml. Type-check every crate and target on the declared minimum so a
