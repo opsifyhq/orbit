@@ -63,17 +63,24 @@ Never add `-- --include-ignored` to a general `cargo test` run.
 | NATS event bus (`crates/orbit-events/tests/nats_integration.rs`) | NATS with JetStream. `ORBIT_TEST_NATS_URL` defaults to `nats://localhost:4222` | `cargo test -p orbit-events -- --ignored` |
 | Real OpenCode (`crates/orbit-harness/tests/opencode_e2e.rs`) | OpenCode CLI and provider credentials. Set `ORBIT_OPENCODE_E2E=1`; `ORBIT_OPENCODE_TEST_MODEL` overrides the model | `cargo test -p orbit-harness --test opencode_e2e -- --ignored --nocapture` |
 | Real Pi (`crates/orbit-harness/tests/pi_e2e.rs`) | Pi CLI and provider credentials. Set `ORBIT_PI_E2E=1`; `ORBIT_PI_TEST_MODEL` overrides the model | `cargo test -p orbit-harness --test pi_e2e -- --ignored --nocapture` |
+| Real Claude Code (`crates/orbit-harness/tests/claude_code_e2e.rs`) | Claude Code CLI (the version pinned in `versions.json`) and credentials (`ANTHROPIC_API_KEY` or the CLI's login). Set `ORBIT_CLAUDE_E2E=1`; the policy test also needs `ORBIT_HOOK_BIN` pointing at a built `orbit-worker`. `ORBIT_CLAUDE_TEST_MODEL` overrides the model | `cargo build -p orbit-worker && ORBIT_CLAUDE_E2E=1 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker cargo test -p orbit-harness --test claude_code_e2e -- --ignored --nocapture` |
 | Live Kubernetes (`crates/orbit-kubernetes/tests/live.rs`) | A reachable cluster. `ORBIT_TEST_KUBECONFIG` holds the kubeconfig contents; the second test also needs `ORBIT_TEST_KUBECTL_CONTEXT` | `ORBIT_TEST_KUBECONFIG="$(kubectl config view --raw --minify)" cargo test -p orbit-kubernetes --test live -- --ignored` |
 | Live X post (`services/worker/src/x.rs`) | A user-context X token with `tweet.write` and `ORBIT_X_LIVE=1`. Publishes a real tweet | `ORBIT_X_LIVE=1 ORBIT_X_USER_TOKEN=… cargo test -p orbit-worker --bin orbit-worker live_post_requires_user_context_token -- --ignored --nocapture` |
 
-The OpenCode and Pi tests send a real prompt to a model, so they spend model credits.
+The OpenCode, Pi and Claude Code tests send a real prompt to a model, so they spend model credits.
 Without their opt-in variable these tests return early and report a pass; read the
 output before trusting a green result.
 
 A harness adapter is only called "available" after these tests have passed against the
 real CLI. The OpenCode adapter is tested against OpenCode v2.3.0 and the Pi adapter
 against Pi v1.5.2 (see [the runtime contract](../architecture/runtime-contract.md)).
-Claude Code and the generic adapter are registered as planned and fail closed.
+Claude Code is scaffolded: its real-CLI tests exist but have not been recorded as passing
+against the pinned version, so it is not called available. The generic adapter is
+registered as planned and fails closed.
+
+The Claude Code policy hook itself (`orbit-worker claude-hook`) is covered without a
+model by `services/worker/tests/claude_hook.rs`, which runs the binary against a stand-in
+broker: only an explicit `allow` lets a tool run, and every failure blocks it.
 
 ## Documentation consistency
 

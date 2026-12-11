@@ -395,11 +395,27 @@ currently `scaffolded`.
     project `.claude/settings.json` with a `PreToolUse` hook and writes `.mcp.json` for
     the execution-scoped ORBIT broker;
   - every native tool reaches the worker broker `/policy` through
-    `orbit-worker claude-hook`; broker errors deny the tool, and the adapter rejects
-    `bypassPermissions`;
-  - ships as `deploy/docker/worker-claude.Dockerfile` with Claude Code **2.1.337**;
-  - contract and process tests pass; a real-harness smoke test and the
-    allow/deny/approval/resume matrix remain before this can be marked available (#41).
+    `orbit-worker claude-hook`, and the adapter rejects `bypassPermissions`;
+  - the hook fails closed. Claude Code blocks a tool on a `deny` decision or on hook
+    exit code 2; any other failing exit, a hook that cannot start and a hook cancelled
+    at its timeout are non-blocking errors, after which the call continues under the
+    permission mode (Claude Code hooks reference). So the hook answers `deny` for
+    everything that is not an explicit broker `allow` (a denial, a rejected or expired
+    approval, an error status, an unreadable answer) and exits with 2 when it cannot
+    decide at all (broker unreachable, missing broker URL or token, unreadable or
+    unfinished hook input). For what the hook process cannot answer itself, the entry
+    in `.claude/settings.json` sets `onFailure: "block"`. Claude Code honours that from
+    2.1.295, so the adapter refuses an older CLI (`unavailable`). The hook waits up to
+    30 minutes for an approval; its `timeout` (seconds) is one minute longer, so the
+    hook's own deny comes first;
+  - ships as `deploy/docker/worker-claude.Dockerfile` with Claude Code **2.1.337**
+    (pinned as `claudeCode` in `versions.json`);
+  - contract and process tests pass, and `services/worker/tests/claude_hook.rs` covers
+    the hook's allow, deny and failure paths against a stand-in broker. The real-CLI
+    tests (`crates/orbit-harness/tests/claude_code_e2e.rs`: run, events, usage, session
+    resume, and a denied and an allowed native tool through the hook) have not been
+    recorded as passing against the pinned version, and a durable approval through a
+    real run is not covered yet. Both remain before this can be marked available (#41).
 - `generic` — `planned`: registered as a descriptor only (`planned.rs`) and fails closed.
 
 ## Process supervision, workspace and environment

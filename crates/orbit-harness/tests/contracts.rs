@@ -52,7 +52,7 @@ async fn claude_code_adapter_runs_a_headless_stream() {
     std::fs::create_dir_all(&dir).unwrap();
     let binary = dir.join("claude");
     let script = r#"#!/bin/sh
-if [ "$1" = "--version" ]; then echo "2.1.0"; exit 0; fi
+if [ "$1" = "--version" ]; then echo "2.1.337 (Claude Code)"; exit 0; fi
 printf '%s
 ' '{"type":"system","subtype":"init","session_id":"sess-1"}'
 printf '%s

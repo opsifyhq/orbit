@@ -49,8 +49,13 @@ expect(
   match(pi, /@earendil-works\/pi-coding-agent@([0-9.]+)/),
   versions.pi,
 );
+expect(
+  "Claude Code npm package",
+  match(read("deploy/docker/worker-claude.Dockerfile"), /@anthropic-ai\/claude-code@([0-9.]+)/),
+  versions.claudeCode,
+);
 
-for (const file of ["deploy/docker/web.Dockerfile", "deploy/docker/worker-pi.Dockerfile"]) {
+for (const file of ["deploy/docker/web.Dockerfile", "deploy/docker/worker-pi.Dockerfile", "deploy/docker/worker-claude.Dockerfile"]) {
   const node = match(read(file), /FROM node:([^@\s]+)/);
   if (!node?.startsWith(`${versions.node}-`)) {
     failures.push(`${file}: Node ${node ?? "missing"} does not start with ${versions.node}-`);

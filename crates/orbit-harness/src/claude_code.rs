@@ -29,7 +29,51 @@ use crate::prompt::build_run_prompt;
 use crate::stream::MAX_EVENT_DATA_BYTES;
 
 const DEFAULT_PERMISSION_MODE: &str = "default";
+/// Seconds Claude Code waits for the policy hook. The hook holds its request open while
+/// a person decides on an approval (up to 30 minutes). This is longer than the hook's
+/// own wait, so the hook denies on its own timeout first; `onFailure: "block"` covers
+/// the case where Claude Code cancels it anyway.
+const POLICY_HOOK_TIMEOUT_SECONDS: u64 = 60 * 30 + 60;
+/// The first Claude Code release that honours `onFailure: "block"` on a command hook.
+/// An older CLI lets a tool call go ahead when the policy hook fails to start, crashes
+/// or times out, so the adapter refuses to run on it.
+const MIN_CLI_VERSION: (u64, u64, u64) = (2, 1, 295);
 const MAX_EXTRA_ARGS: usize = 32;
+
+/// `2.1.337 (Claude Code)` -> `(2, 1, 337)`.
+fn parse_cli_version(output: &str) -> Option<(u64, u64, u64)> {
+    let token = output
+        .split_whitespace()
+        .find(|token| token.chars().next().is_some_and(|c| c.is_ascii_digit()))?;
+    let mut parts = token.split('.').map(|part| {
+        part.chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse::<u64>()
+            .ok()
+    });
+    Some((parts.next()??, parts.next()??, parts.next()??))
+}
+
+fn require_supported_cli(output: &str) -> Result<(), HarnessError> {
+    let (major, minor, patch) = MIN_CLI_VERSION;
+    match parse_cli_version(output) {
+        Some(version) if version >= MIN_CLI_VERSION => Ok(()),
+        Some((a, b, c)) => Err(HarnessError::new(
+            HarnessErrorKind::Unavailable,
+            format!(
+                "Claude Code {a}.{b}.{c} is older than {major}.{minor}.{patch}: it does not block a tool call when the ORBIT policy hook fails, so ORBIT does not run on it"
+            ),
+        )),
+        None => Err(HarnessError::new(
+            HarnessErrorKind::Unavailable,
+            format!(
+                "could not read a version from `claude --version` ('{}'); ORBIT needs Claude Code {major}.{minor}.{patch} or later",
+                truncate(output, 80)
+            ),
+        )),
+    }
+}
 const MAX_ARG_CHARS: usize = 256;
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -217,7 +261,9 @@ impl ClaudeCodeHarnessAdapter {
                 ),
             ));
         }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        require_supported_cli(&version)?;
+        Ok(version)
     }
 
     async fn run(
@@ -667,7 +713,14 @@ fn write_policy_settings(workspace: &Path, debug_logs: bool) -> std::io::Result<
         "hooks": {
             "PreToolUse": [{
                 "matcher": "*",
-                "hooks": [{ "type": "command", "command": command }]
+                "hooks": [{
+                    "type": "command",
+                    "command": command,
+                    "timeout": POLICY_HOOK_TIMEOUT_SECONDS,
+                    // Without this, a hook that cannot start, crashes or times out is
+                    // a non-blocking error and the tool call goes ahead.
+                    "onFailure": "block"
+                }]
             }]
         },
         "env": if debug_logs { json!({ "CLAUDE_CODE_DEBUG": "1" }) } else { json!({}) }
@@ -753,6 +806,24 @@ mod tests {
     }
 
     #[test]
+    fn only_a_cli_that_blocks_on_hook_failure_is_supported() {
+        assert_eq!(
+            parse_cli_version("2.1.337 (Claude Code)"),
+            Some((2, 1, 337))
+        );
+        assert_eq!(parse_cli_version("claude 3.0.0-beta.1"), Some((3, 0, 0)));
+        assert_eq!(parse_cli_version("Claude Code"), None);
+        assert_eq!(parse_cli_version("2.1"), None);
+        for supported in ["2.1.295", "2.1.337 (Claude Code)", "2.2.0", "3.0.1"] {
+            require_supported_cli(supported).unwrap();
+        }
+        for refused in ["2.1.294 (Claude Code)", "2.0.999", "1.9.9", "", "unknown"] {
+            let error = require_supported_cli(refused).unwrap_err();
+            assert_eq!(error.kind, HarnessErrorKind::Unavailable, "{refused}");
+        }
+    }
+
+    #[test]
     fn writes_policy_hook_and_mcp_config() {
         let dir = std::env::temp_dir().join(format!("orbit-claude-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -762,6 +833,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(settings["hooks"]["PreToolUse"][0]["matcher"], "*");
+        assert_eq!(
+            settings["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"],
+            "block"
+        );
+        // Longer than the hook's own 30-minute wait for an approval.
+        assert!(
+            settings["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"]
+                .as_u64()
+                .unwrap()
+                > 30 * 60
+        );
         assert!(settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
             .as_str()
             .unwrap()

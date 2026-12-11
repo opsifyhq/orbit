@@ -42,6 +42,7 @@ const safely = async (name, fn) => {
 };
 await safely("opencode", async () => consider("OpenCode", versions.opencode.version, await github("anomalyco/opencode"), "update the x64 and arm64 SHA256, run OpenCode E2E before merging"));
 await safely("pi", async () => consider("Pi", versions.pi, await npm("@earendil-works/pi-coding-agent"), "run Pi E2E before merging"));
+await safely("claude-code", async () => consider("Claude Code", versions.claudeCode, await npm("@anthropic-ai/claude-code"), "run Claude Code E2E before merging"));
 await safely("gh", async () => consider("gh", versions.gh.version, await github("cli/cli"), "update the amd64 and arm64 SHA256 from checksums.txt"));
 await safely("glab", async () => consider("glab", versions.glab.version, await gitlab("34675721"), "update the amd64 and arm64 SHA256 from checksums.txt"));
 const toolNote = "update versions.json workerTools (version and both SHA-256s), then run sync-external-versions";
