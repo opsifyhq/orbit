@@ -100,6 +100,6 @@ export function sectionSummaries(
     resources: {
       value: `${values.cpuLimit || "no"} CPU · ${values.memoryLimit || "no"} memory limit`,
     },
-    sharing: { value: isEditing ? "Who can see and use it" : "After the first save" },
+    sharing: { value: isEditing ? "Who can see and use it" : "Saved with the profile" },
   };
 }

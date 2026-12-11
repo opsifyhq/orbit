@@ -62,7 +62,7 @@ export default function NewAgentPage() {
       <PageHeader
         back={returnToWork ? { href: "/work", label: "Start work" } : { href: "/agents", label: "Agents" }}
         title="New agent"
-        description="Define who the agent is, what it does and how much it may do alone. Saving creates version 1, which is immutable."
+        description="Define who the agent is, what it does and how much it may do alone. Saving creates version 1."
       />
       <AgentForm
         serverIssues={serverIssues}

@@ -1,8 +1,10 @@
 # Sidebar of the in-app documentation (Documentation in the web app, /api/v1/docs).
 #
-# Sections follow the app's own sidebar — Build, Connect, Infrastructure, Admin — so a
-# page sits where the matching screen lives, followed by the operator and contributor
-# material. Files stay where they are; this file only decides grouping, order and the
+# Sections roughly follow the app's own sidebar — Build, Connect, Infrastructure, Admin —
+# so a page usually sits where the matching screen lives, followed by the operator and
+# contributor material. Exceptions: Environments is documented in worker-profiles.md, the
+# Changes screen in guide/change-review.md (Build), and tool policies have no screen of
+# their own. Files stay where they are; this file only decides grouping, order and the
 # short label shown in the sidebar (`title`, defaulting to the page's first heading).
 #
 # Every Markdown page under docs/ must be listed here (planning/ is not served). A test in
@@ -55,7 +57,7 @@ sections:
     title: Connect
     pages:
       - path: guide/connections.md
-        title: Connectors
+        title: Connections
       - path: guide/providers.md
         title: Model providers
       - path: guide/outputs.md
@@ -78,12 +80,16 @@ sections:
     pages:
       - path: guide/worker-profiles.md
         title: Workers and profiles
+      - path: guide/harnesses.md
+        title: Harnesses
       - path: development/kubernetes-launcher.md
         title: Kubernetes launcher
 
   - id: admin
     title: Admin
     pages:
+      - path: guide/people.md
+        title: People and access policy
       - path: guide/access-teams.md
         title: Access teams and sharing
       - path: guide/settings.md

@@ -43,12 +43,16 @@ function ChangesList() {
     <div className="space-y-6">
       <PageHeader
         title="Changes"
-        description="Proposed changes to agents and skills. A change takes effect only when a reviewer approves it, and only if nobody changed the agent or skill since it was proposed."
+        description={
+          mode === "off"
+            ? "Proposed changes to agents and skills. A proposed change takes effect when a reviewer approves it, and only if nobody changed the agent or skill since it was proposed."
+            : "Proposed changes to agents and skills. A change takes effect only when a reviewer approves it, and only if nobody changed the agent or skill since it was proposed."
+        }
       />
       {review.data ? (
         <Callout tone="neutral" title={`Review: ${REVIEW_MODE_LABEL[mode] ?? mode}`}>
           {mode === "off"
-            ? "Changes save directly. Anyone may still propose a change for review. Owners turn review on in Settings → Platform."
+            ? "Changes save directly. Anyone who can edit agents or skills may still propose a change for review. Owners turn review on in Settings → Policies."
             : mode === "api_tokens"
               ? "Changes made with an API token (automation, MCP clients, scripts) wait here for a person to approve them."
               : "Every change to an agent's configuration or a skill waits here for approval."}

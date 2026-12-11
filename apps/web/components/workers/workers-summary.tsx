@@ -55,3 +55,24 @@ export function workersSummary({
   }
   return summary;
 }
+
+/** A launch that got a worker up: running now, or stopped after it had started. */
+function launchedWell(launch: WorkerLaunch): boolean {
+  return launch.status === "running" || (launch.status === "stopped" && Boolean(launch.startedAt));
+}
+
+/**
+ * Failures still worth an alarm: a failure is settled once the same profile has launched
+ * successfully after it, so a relaunch that worked clears the callout.
+ */
+export function unresolvedFailures(failed: WorkerLaunch[], launches: WorkerLaunch[]): WorkerLaunch[] {
+  const latestSuccess = new Map<string, number>();
+  for (const launch of launches) {
+    if (!launchedWell(launch)) continue;
+    const at = new Date(launch.createdAt).getTime();
+    if (at > (latestSuccess.get(launch.profileId) ?? -Infinity)) latestSuccess.set(launch.profileId, at);
+  }
+  return failed.filter(
+    (launch) => new Date(launch.createdAt).getTime() > (latestSuccess.get(launch.profileId) ?? -Infinity),
+  );
+}

@@ -31,7 +31,10 @@ impl Store {
     }
 
     pub async fn get_approval(&self, org_id: Uuid, approval_id: Uuid) -> StoreResult<Approval> {
-        sqlx::query_as::<_, Approval>("SELECT * FROM approvals WHERE org_id = $1 AND id = $2")
+        sqlx::query_as::<_, Approval>(
+            "SELECT ap.*, (SELECT u.email FROM users u WHERE u.id = ap.decided_by) AS decided_by_email \
+             FROM approvals ap WHERE ap.org_id = $1 AND ap.id = $2",
+        )
             .bind(org_id)
             .bind(approval_id)
             .fetch_optional(&self.pool)
@@ -52,7 +55,8 @@ impl Store {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
         Ok(sqlx::query_as::<_, ApprovalWithExecution>(
             r#"
-            SELECT ap.*, e.agent_name, e.status AS execution_status, e.agent_id
+            SELECT ap.*, e.agent_name, e.status AS execution_status, e.agent_id,
+                   (SELECT u.email FROM users u WHERE u.id = ap.decided_by) AS decided_by_email
             FROM approvals ap
             JOIN executions e ON e.id = ap.execution_id
             JOIN agents a ON a.id = e.agent_id
@@ -157,7 +161,8 @@ impl Store {
                   SELECT 1 FROM executions e
                   WHERE e.id = ap.execution_id AND e.status = ANY($6)
               )
-            RETURNING ap.*
+            RETURNING ap.*,
+                (SELECT u.email FROM users u WHERE u.id = ap.decided_by) AS decided_by_email
             "#,
         )
         .bind(org_id)

@@ -155,10 +155,11 @@ export default function ApprovalsPage() {
                   </Badge>
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium">{approvalTitle(approval)}</p>
-                    <p className="truncate text-[13px] text-muted-foreground">
-                      <span className="sm:hidden">{titleCase(approval.status)} · </span>
-                      {approval.agentName}, {formatDateTime(approval.createdAt)}
-                      {approval.comment ? `: “${approval.comment}”` : ""}
+                    <p
+                      className="line-clamp-2 break-words text-[13px] text-muted-foreground"
+                      title={formatDateTime(approval.decidedAt ?? approval.createdAt)}
+                    >
+                      {decisionLine(approval)}
                     </p>
                   </div>
                   <Link
@@ -279,6 +280,25 @@ function approvalTitle(approval: ApprovalWithExecution): string {
   }
 }
 
+
+/**
+ * "Approved by ana@example.com 2 hours ago · Release bot · “looks safe”". The email may
+ * be missing (an API key or a removed member decided): the person is then "a teammate".
+ */
+function decisionLine(approval: ApprovalWithExecution): string {
+  const decider = approval as ApprovalWithExecution & { decidedByEmail?: string | null };
+  const when = approval.decidedAt ?? approval.createdAt;
+  const decided = approval.status === "approved" || approval.status === "rejected";
+  const who = decider.decidedByEmail || (approval.decidedBy ? "a teammate" : null);
+  const head = decided && who ? `${titleCase(approval.status)} by ${who}` : titleCase(approval.status);
+  return [
+    `${head} ${relativeTime(when)}`,
+    approval.agentName,
+    approval.comment?.trim() ? `“${approval.comment.trim()}”` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
 
 function capabilityOf(approval: ApprovalWithExecution): string {
   const action = (approval.requestedAction ?? {}) as { capability?: string };

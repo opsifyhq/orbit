@@ -272,7 +272,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** The runs of one team, newest first. Same page as `GET /api/v1/team-runs?teamId=`. */
+        get: operations["list_team_runs"];
         put?: never;
         post: operations["create_run"];
         delete?: never;
@@ -1631,6 +1632,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/team-memberships": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every access-team membership the caller may see, so People can show each person's
+         *     teams in one request. Owners and admins see all; others see their own teams' members.
+         */
+        get: operations["memberships"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/team-runs": {
         parameters: {
             query?: never;
@@ -1858,7 +1879,11 @@ export interface paths {
         };
         get: operations["list_users"];
         put?: never;
-        post?: never;
+        /**
+         * Add a person before they first sign in. With OIDC their first sign-in links to this
+         *     account by (verified) email; until then they hold a seat, like any active user.
+         */
+        post: operations["create_user"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1879,6 +1904,43 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["update_user_role"];
+        trace?: never;
+    };
+    "/api/v1/users/{user_id}/deactivate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deactivate a person: they can no longer sign in, their API tokens stop working and
+         *     scheduled work that runs as them fails preflight. Nothing they own is deleted.
+         */
+        post: operations["deactivate_user"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/{user_id}/reactivate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reactivate a deactivated person. They take a seat again, so the licence limit applies. */
+        post: operations["reactivate_user"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/worker-launches": {
@@ -2579,6 +2641,11 @@ export interface components {
             decidedAt?: string | null;
             /** Format: uuid */
             decidedBy?: string | null;
+            /**
+             * @description The decider's email (joined from `users`); `null` while pending or if the user
+             *     was removed.
+             */
+            decidedByEmail?: string | null;
             /** Format: uuid */
             executionId: string;
             /** Format: date-time */
@@ -2603,6 +2670,11 @@ export interface components {
             decidedAt?: string | null;
             /** Format: uuid */
             decidedBy?: string | null;
+            /**
+             * @description The decider's email (joined from `users`); `null` while pending or if the user
+             *     was removed.
+             */
+            decidedByEmail?: string | null;
             /** Format: uuid */
             executionId: string;
             /** Format: date-time */
@@ -2982,6 +3054,10 @@ export interface components {
             requiredTools?: string[];
             slug: string;
         };
+        /**
+         * @description Unknown fields are refused (#E14): a client that posted the GET shape (fields under
+         *     `spec`) used to get a misleading "at least one step is required".
+         */
         CreateTeamRequest: {
             autoLaunch?: boolean;
             autonomy?: components["schemas"]["TeamAutonomy"] | null;
@@ -3044,7 +3120,12 @@ export interface components {
              *     execution's level is already L3+, and never raises the level.
              */
             autoApprove?: boolean;
-            /** @description Override the agent's stored harness for this run. */
+            /**
+             * @description Harness for this run (overrides the team's harness). `harnessOverride` is
+             *     accepted as a legacy alias, like on agent executions.
+             */
+            harness?: string | null;
+            /** @description Legacy alias of `harness`; `harness` wins when both are sent. */
             harnessOverride?: string | null;
             /** @description Client-generated key for this run. The `Idempotency-Key` header takes precedence. */
             idempotencyKey?: string | null;
@@ -3065,6 +3146,15 @@ export interface components {
              * @description A team trigger when set. Exactly one of agentId/teamId is required.
              */
             teamId?: string | null;
+        };
+        CreateUserRequest: {
+            /** @description Shown in the app until the person signs in; defaults to the email address. */
+            displayName?: string | null;
+            email: string;
+            /** @description Organization role: a built-in role or a custom role name. */
+            role: string;
+            /** @description Access teams to add the person to, besides the Default team every user joins. */
+            teams?: components["schemas"]["TeamGrant"][];
         };
         CreateWorkerProfileRequest: {
             agentIds?: string[];
@@ -3411,7 +3501,10 @@ export interface components {
             message?: string | null;
             /** Format: date-time */
             reportedAt?: string | null;
-            /** @description `unknown` in Phase 0: harness health is reported by workers in a later phase. */
+            /**
+             * @description `healthy` while at least one live worker (heartbeat in the last 60 s, valid
+             *     token) serves the harness, otherwise `no_workers`.
+             */
             status: string;
         };
         /**
@@ -3954,6 +4047,11 @@ export interface components {
                 decidedAt?: string | null;
                 /** Format: uuid */
                 decidedBy?: string | null;
+                /**
+                 * @description The decider's email (joined from `users`); `null` while pending or if the user
+                 *     was removed.
+                 */
+                decidedByEmail?: string | null;
                 /** Format: uuid */
                 executionId: string;
                 /** Format: date-time */
@@ -4989,6 +5087,12 @@ export interface components {
          * @enum {string}
          */
         TeamAutonomyMode: "follow_primary" | "fixed";
+        TeamGrant: {
+            /** @description Team role: `lead`, `member` or `viewer`. */
+            role: string;
+            /** Format: uuid */
+            teamId: string;
+        };
         TeamMember: {
             /** Format: date-time */
             createdAt: string;
@@ -5133,6 +5237,11 @@ export interface components {
             activatedBy: components["schemas"]["TeamStepActivation"][];
             /** Format: uuid */
             agentId: string;
+            /**
+             * @description The step's agent name now (`name` is the workflow step name in workflow runs).
+             *     Filled when steps are listed; `null` if the agent was deleted.
+             */
+            agentName?: string | null;
             /** Format: uuid */
             agentVersionId: string;
             /**
@@ -6241,6 +6350,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TeamRunDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    list_team_runs: {
+        parameters: {
+            query?: {
+                archived?: boolean;
+                /** @description Newest first; 1 to 200, default 100. */
+                limit?: number;
+                /** @description Opaque cursor from the previous page. */
+                cursor?: string;
+                /** @description Case-insensitive substring of the task, team name or run status. */
+                q?: string;
+            };
+            header?: never;
+            path: {
+                team_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamRunPage"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -9588,6 +9733,32 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    memberships: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamMember"][];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     list_runs: {
         parameters: {
             query?: {
@@ -10227,6 +10398,36 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    create_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateUserRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     update_user_role: {
         parameters: {
             query?: never;
@@ -10241,6 +10442,62 @@ export interface operations {
                 "application/json": components["schemas"]["UpdateUserRoleRequest"];
             };
         };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    deactivate_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    reactivate_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             200: {
                 headers: {

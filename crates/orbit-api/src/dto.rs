@@ -146,6 +146,20 @@ pub struct TeamRunListQuery {
     pub q: Option<String>,
 }
 
+/// `GET /api/v1/agent-teams/{team_id}/runs`: the list query without `teamId`.
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct TeamScopedRunListQuery {
+    pub archived: Option<bool>,
+    /// Newest first; 1 to 200, default 100.
+    pub limit: Option<u32>,
+    /// Opaque cursor from the previous page.
+    pub cursor: Option<String>,
+    /// Case-insensitive substring of the task, team name or run status.
+    pub q: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamRunPage {
@@ -423,7 +437,8 @@ pub struct HarnessView {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessHealthView {
-    /// `unknown` in Phase 0: harness health is reported by workers in a later phase.
+    /// `healthy` while at least one live worker (heartbeat in the last 60 s, valid
+    /// token) serves the harness, otherwise `no_workers`.
     pub status: String,
     pub message: Option<String>,
     pub reported_at: Option<DateTime<Utc>>,

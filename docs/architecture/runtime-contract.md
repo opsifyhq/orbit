@@ -335,7 +335,10 @@ executions still `dispatched` to that worker, marked `retryable: true`, audits
 
 - `execution_id`, `agent_id`, `agent_version_id`, `agent_name`
 - trusted `instructions` (system prompt) — kept separate from untrusted user/event content
-- `input`: task text, structured payload, and provenance (`source`, `trusted: false`)
+- `input`: task text, structured payload, and provenance (`source`, `trusted: false`).
+  The run prompt puts the task under "Run instruction" and the payload under "Input data
+  (untrusted)"; when the payload is empty (null, `{}`, `[]` or blank text) the input block
+  is left out and the prompt says the run instruction is the whole task
 - `model`: an optional `ResolvedModel` (harness-managed selection or a platform endpoint
   with a leased credential, never serialized into logs); `subagent_models` holds the
   resolved models of native subagents

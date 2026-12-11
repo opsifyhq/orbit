@@ -63,7 +63,7 @@ The team `definition` (`TeamDefinition` in `crates/orbit-api/src/team_runs.rs`):
 | `instructions` | team goal, configured system context for every step |
 | `steps` | ordered agents, each with an optional `model` override |
 | `skills` | skill slugs materialized for every step |
-| `harness` | harness for the steps; a run may override it with `harnessOverride`, and the fallbacks are the agent's legacy harness, then the organization default |
+| `harness` | harness for the steps; a run may override it with `harness` (`harnessOverride` is accepted as an alias), and the fallbacks are the agent's legacy harness, then the installation default |
 | `model` | team-level model override |
 | `connectionIds` | connections injected into every step in addition to the agents' own bindings |
 | `envMappingIds` | environment mappings injected into every step |
@@ -269,8 +269,13 @@ bounded:
 - **Rerun.** `POST /api/v1/executions/{id}/rerun` replays one terminal execution. It
   returns 409 for a team step (an execution with a team run or team context), because
   replaying it would hand the team's connections, mappings and subagents to anyone who
-  can view the execution. There is no team-run rerun endpoint; start a new run with
-  `POST /api/v1/agent-teams/{id}/runs`.
+  can view the execution. Rerun the whole team run instead with
+  `POST /api/v1/team-runs/{run_id}/rerun`: it starts a new run (201) from the original
+  run's input and definition snapshot, with `rerunOf` set to the original run. Only a
+  terminal run (`succeeded`, `failed` or `cancelled`) can be rerun; an active run, or one
+  without a definition snapshot, is refused with 409. It needs `executions:create` and use
+  access to the team, and the same preflight as a new run; `autoApprove` is dropped unless
+  the caller holds `approvals:decide`.
 
 ## Current limitations
 

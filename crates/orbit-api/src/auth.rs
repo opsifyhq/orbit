@@ -192,10 +192,11 @@ async fn resolve_oidc(state: &AppState, token: Option<&str>) -> Result<AuthConte
                     "your identity is not provisioned in this ORBIT instance",
                 ));
             }
-            // The only API path that provisions new users. Count all orgs and hold the
-            // lock until the insert so concurrent first logins cannot exceed the seats.
-            // A login that links a pre-provisioned user (same email, decided under the
-            // lock) adds no seat, so it is not refused at the limit (#396).
+            // Auto-provisioning on first login (People → Add person, `POST /users`, is the
+            // other path). Count all orgs and hold the lock until the insert so concurrent
+            // first logins cannot exceed the seats. A login that links a pre-provisioned
+            // user (same email, decided under the lock) adds no seat, so it is not refused
+            // at the limit (#396).
             let seat_limit = state.license_limit_lock("seats").await?;
             if seat_limit.is_some()
                 && !links_existing_user(state, &identity.subject, identity.email.as_deref()).await?

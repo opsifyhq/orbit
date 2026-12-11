@@ -112,6 +112,25 @@ pub async fn list(
     Ok(Json(Page::from_vec(teams, &query, 100)?))
 }
 
+/// Every access-team membership the caller may see, so People can show each person's
+/// teams in one request. Owners and admins see all; others see their own teams' members.
+#[utoipa::path(get, path = "/api/v1/team-memberships", tag = "teams", responses((status = 200, body = Vec<TeamMember>)))]
+pub async fn memberships(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<Vec<TeamMember>>, ApiError> {
+    auth.require(Permission::MembersRead)?;
+    let access = AccessScope::load(&state, &auth).await?;
+    let members = state
+        .store
+        .list_org_team_members(auth.org_id)
+        .await?
+        .into_iter()
+        .filter(|member| access.is_privileged() || access.teams.contains_key(&member.team_id))
+        .collect();
+    Ok(Json(members))
+}
+
 #[utoipa::path(post, path = "/api/v1/teams", tag = "teams", request_body = TeamRequest, responses((status = 201, body = AccessTeam)))]
 pub async fn create(
     State(state): State<AppState>,
@@ -133,7 +152,7 @@ pub async fn create(
     audit::record(
         &state,
         &auth,
-        "team.created",
+        "access_team.created",
         Some("team"),
         Some(team.id),
         serde_json::json!({ "name": team.name, "slug": team.slug }),
@@ -196,7 +215,7 @@ pub async fn update(
     audit::record(
         &state,
         &auth,
-        "team.updated",
+        "access_team.updated",
         Some("team"),
         Some(team.id),
         serde_json::json!({ "name": team.name, "slug": team.slug }),
@@ -222,7 +241,7 @@ pub async fn delete(
     audit::record(
         &state,
         &auth,
-        "team.deleted",
+        "access_team.deleted",
         Some("team"),
         Some(team_id),
         serde_json::json!({}),
@@ -264,7 +283,7 @@ pub async fn add_member(
     audit::record(
         &state,
         &auth,
-        "team.member_changed",
+        "access_team.member_changed",
         Some("team"),
         Some(team_id),
         serde_json::json!({ "userId": body.user_id, "role": member.role }),
@@ -287,7 +306,7 @@ pub async fn remove_member(
     audit::record(
         &state,
         &auth,
-        "team.member_changed",
+        "access_team.member_changed",
         Some("team"),
         Some(team_id),
         serde_json::json!({ "userId": user_id, "removed": true }),

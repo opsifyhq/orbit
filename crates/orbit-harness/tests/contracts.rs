@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use orbit_domain::HarnessKind;
 use orbit_harness::registry::HarnessRegistry;
-use orbit_harness::testing::{assert_adapter_contract, assert_fails_closed};
+use orbit_harness::testing::{
+    assert_adapter_contract, assert_fails_closed, assert_instances_fail_closed,
+};
 
 #[tokio::test]
 async fn mock_adapter_satisfies_contract() {
@@ -16,6 +18,27 @@ async fn unimplemented_adapters_fail_closed() {
     let registry = HarnessRegistry::builtin();
     let adapter = registry.require(HarnessKind::Generic).unwrap();
     assert_fails_closed(adapter).await;
+}
+
+/// Harnesses without long-running mode must neither advertise it nor start an instance.
+#[tokio::test]
+async fn on_demand_adapters_refuse_instances() {
+    let registry = HarnessRegistry::builtin();
+    for kind in [HarnessKind::Generic, HarnessKind::ClaudeCode] {
+        let adapter = registry.require(kind).unwrap();
+        let capabilities = adapter.descriptor().capabilities;
+        assert!(
+            !capabilities.supports_instances,
+            "{kind} advertises instances"
+        );
+        assert!(
+            !capabilities
+                .execution_modes
+                .contains(&orbit_domain::ExecutionMode::LongRunning),
+            "{kind} advertises long-running mode"
+        );
+        assert_instances_fail_closed(adapter).await;
+    }
 }
 
 #[tokio::test]

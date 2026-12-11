@@ -3,6 +3,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
+import { LearnMore } from "@/components/settings/shared";
 import { Card } from "@/components/ui/card";
 import { CheckboxField } from "@/components/ui/checkbox";
 import { Field } from "@/components/ui/field";
@@ -15,7 +16,7 @@ import { unwrap, useMe } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
 
 const MODE_HINT: Record<string, string> = {
-  off: "Changes save directly. Anyone may still propose a change for review.",
+  off: "Changes save directly. Anyone who can edit agents or skills may still propose a change for review.",
   api_tokens:
     "Changes made with an API token (automation, MCP clients, scripts) must be approved by a person. Changes in the web app save directly.",
   all: "Every change to an agent's configuration or a skill must be approved, including changes made in the web app.",
@@ -46,7 +47,13 @@ export function ChangeReviewSettings() {
   return (
     <Section
       title="Change review"
-      description="Whether changes to agent configurations and skills need approval before they take effect. Approvers need the permission to decide approvals."
+      description={
+        <>
+          Whether changes to agent configurations and skills need approval before they take
+          effect. Approvers need the permission to decide approvals.{" "}
+          <LearnMore doc="guide/change-review" />
+        </>
+      }
     >
       {review.isLoading ? (
         <Skeleton className="h-32 rounded-xl" />

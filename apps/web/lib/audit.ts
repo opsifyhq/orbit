@@ -9,6 +9,7 @@ export const AUDIT_PAGE_SIZE = 25;
  */
 export const AUDIT_AREAS: ReadonlyArray<{ value: string; label: string }> = [
   { value: "agent", label: "Agents" },
+  { value: "access_team", label: "Access teams" },
   { value: "team", label: "Agent teams" },
   { value: "team_run", label: "Team runs" },
   { value: "team_queue", label: "Team queue" },
@@ -19,18 +20,18 @@ export const AUDIT_AREAS: ReadonlyArray<{ value: string; label: string }> = [
   { value: "skill", label: "Skills" },
   { value: "trigger", label: "Triggers" },
   { value: "output", label: "Outputs" },
-  { value: "env_mapping", label: "Environment mappings" },
+  { value: "env_mapping", label: "Environments" },
   { value: "tool_policy", label: "Tool policies" },
   { value: "worker", label: "Workers" },
   { value: "worker_profile", label: "Worker profiles" },
   { value: "worker_token", label: "Worker tokens" },
   { value: "api_token", label: "API tokens" },
   { value: "role", label: "Roles" },
-  { value: "user", label: "Users" },
+  { value: "user", label: "People" },
   { value: "settings", label: "Settings" },
   { value: "resource", label: "Sharing" },
   { value: "import", label: "Imports" },
-  { value: "license", label: "Licence" },
+  { value: "license", label: "License" },
 ];
 
 /** The cursor for the page after `page`, or undefined on the last page. */
@@ -48,18 +49,98 @@ function metadataText(metadata: unknown, key: string): string | undefined {
 
 /**
  * What an audit entry changed, for its row: the name recorded with the entry where there is
- * one, otherwise the short form of the target id. Undefined when the entry has no target.
+ * one, otherwise the kind of target with the short form of its id ("connection 01a25c6f").
+ * Undefined when the entry has no target.
  */
 export function auditTargetLabel(
-  entry: Pick<AuditLogRecord, "targetId" | "metadata">,
+  entry: Pick<AuditLogRecord, "targetId" | "metadata"> & { targetType?: string | null },
 ): string | undefined {
   const named =
     metadataText(entry.metadata, "name") ??
+    metadataText(entry.metadata, "targetName") ??
+    metadataText(entry.metadata, "title") ??
     metadataText(entry.metadata, "slug") ??
     metadataText(entry.metadata, "email");
   if (named) return named;
-  if (entry.targetId) return entry.targetId.slice(0, 8);
-  return undefined;
+  if (!entry.targetId) return undefined;
+  const short = entry.targetId.slice(0, 8);
+  const kind = entry.targetType ? auditTargetTypeLabel(entry.targetType) : "";
+  return kind ? `${kind} ${short}` : short;
+}
+
+/** Actions whose plain reading would be clumsy ("Approval approved") or ambiguous ("Team created"). */
+const ACTION_LABELS: Record<string, string> = {
+  "approval.approved": "Approval granted",
+  "approval.rejected": "Approval rejected",
+  "approval.expired": "Approval expired",
+  "env_mapping.created": "Environment created",
+  "env_mapping.updated": "Environment updated",
+  "env_mapping.deleted": "Environment deleted",
+  "license.phase_changed": "License phase changed",
+  "settings.oidc.update": "Sign-in settings changed",
+  "settings.access.update": "Access policy changed",
+  "settings.harness.update": "Default harness changed",
+  "settings.approvals.updated": "Approval policy changed",
+  "settings.change_review.updated": "Change review policy changed",
+  "access_team.created": "Access team created",
+  "access_team.updated": "Access team updated",
+  "access_team.deleted": "Access team deleted",
+  "access_team.member_changed": "Access team membership changed",
+  "team.created": "Agent team created",
+  "team.updated": "Agent team updated",
+  "team.deleted": "Agent team deleted",
+  "team.autonomy_elevated": "Agent team autonomy raised",
+  "team.a2a_enabled": "Agent team published over A2A",
+  "team.a2a_disabled": "Agent team no longer published over A2A",
+  "user.created": "Person added",
+  "user.deactivated": "Person deactivated",
+  "user.reactivated": "Person reactivated",
+  "user.role_changed": "Role changed",
+};
+
+/**
+ * Before access-team events had their own family they were recorded as `team.*` with
+ * target type `team`; agent teams record target type `agent_team`. Those older rows read
+ * as access-team actions.
+ */
+const LEGACY_ACCESS_TEAM_ACTIONS: Record<string, string> = {
+  "team.created": "Access team created",
+  "team.updated": "Access team updated",
+  "team.deleted": "Access team deleted",
+  "team.member_changed": "Access team membership changed",
+};
+
+/**
+ * The row title for an audit action. `humanize` turns the identifier into words
+ * (`humanizeIdentifier` from presentation); this module stays free of imports so
+ * `node --test` can load it. Pass the entry's `targetType` so older access-team rows
+ * (`team.*` on a `team` target) are not labelled as agent teams.
+ */
+export function auditActionLabel(
+  action: string,
+  humanize: (value: string) => string,
+  targetType?: string | null,
+): string {
+  if (targetType === "team" && LEGACY_ACCESS_TEAM_ACTIONS[action]) {
+    return LEGACY_ACCESS_TEAM_ACTIONS[action];
+  }
+  return ACTION_LABELS[action] ?? humanize(action);
+}
+
+/** Target types in words, for "on access team" in a row. */
+const TARGET_TYPE_LABELS: Record<string, string> = {
+  team: "access team",
+  access_team: "access team",
+  agent_team: "agent team",
+  team_run: "agent team run",
+  user: "person",
+  api_token: "API token",
+  env_mapping: "environment",
+};
+
+/** The kind of thing an entry changed, in lower-case words ("access team", "person"). */
+export function auditTargetTypeLabel(targetType: string): string {
+  return TARGET_TYPE_LABELS[targetType] ?? targetType.replace(/[._-]+/g, " ").trim().toLowerCase();
 }
 
 /** Metadata worth showing in the detail row, or undefined when it is empty. */

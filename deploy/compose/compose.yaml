@@ -59,6 +59,9 @@ services:
       ORBIT_LAUNCHER_URL: http://launcher:8090
       ORBIT_WORKER_TOOLS: ${ORBIT_WORKER_TOOLS:-}
       ORBIT_LAUNCHER_TOKEN: ${ORBIT_LAUNCHER_TOKEN:-orbit-dev-launcher-token}
+      # Worker profile image defaults are ghcr.io/opsifyhq/orbit/<name>:<tag>; with the
+      # launcher alias below they resolve to the locally built <name>:dev images.
+      ORBIT_IMAGE_TAG: ${ORBIT_IMAGE_TAG:-dev}
       ORBIT_LOG_FORMAT: ${ORBIT_LOG_FORMAT:-text}
     ports:
       - "8080:8080"  # all interfaces: launcher-started worker containers reach the API via host.docker.internal (bridge IP on Linux)
@@ -111,7 +114,9 @@ services:
       ORBIT_OPENCODE_AUTH_HOST_PATH: ${ORBIT_OPENCODE_AUTH_HOST_PATH:-}
       ORBIT_PI_AGENT_DIR: /auth/pi-agent
       ORBIT_PI_AGENT_HOST_DIR: ${ORBIT_PI_AGENT_HOST_DIR:-}
-      ORBIT_LAUNCHER_IMAGE_ALIASES: ${ORBIT_LAUNCHER_IMAGE_ALIASES:-}
+      # Prefer local builds (orbit-worker:dev, orbit-worker-opencode:dev, orbit-worker-pi:dev)
+      # over pulling published images; an empty target strips the prefix.
+      ORBIT_LAUNCHER_IMAGE_ALIASES: ${ORBIT_LAUNCHER_IMAGE_ALIASES:-ghcr.io/opsifyhq/orbit/=}
       ORBIT_LOG_FORMAT: ${ORBIT_LOG_FORMAT:-text}
     # The image runs as UID 10001; it needs the group that owns the Docker socket.
     # Docker Desktop exposes the socket to group 0; on Linux set DOCKER_GID to

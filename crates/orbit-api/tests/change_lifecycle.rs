@@ -1200,3 +1200,140 @@ async fn tokens_cannot_switch_review_off_and_bad_queries_use_the_envelope() {
         assert!(body["error"]["code"].is_string(), "{body}");
     }
 }
+
+/// E15: an operator who may use a team's agent or skill (team member, agents:write) can
+/// propose a change for review, but cannot decide it.
+#[tokio::test]
+async fn team_members_may_propose_but_not_decide() {
+    let Some(env) = env().await else {
+        return;
+    };
+    let carol = token(&env, "carol", UserRole::Operator).await;
+    let carol_id = env
+        .store
+        .ensure_user(
+            env.org_id,
+            "carol@changes.test",
+            "carol",
+            UserRole::Operator,
+        )
+        .await
+        .unwrap()
+        .id;
+    let team = env
+        .store
+        .ensure_default_access_team(env.org_id)
+        .await
+        .unwrap();
+    env.store
+        .upsert_team_member(team.id, carol_id, "member")
+        .await
+        .unwrap();
+
+    let id = create_agent(&env, "owned by the team").await;
+    env.store
+        .set_resource_visibility(
+            env.org_id,
+            "agents",
+            Uuid::parse_str(&id).unwrap(),
+            "team",
+            Some(team.id),
+        )
+        .await
+        .unwrap();
+    let (status, skill) = call(
+        &env,
+        "POST",
+        "/api/v1/skills",
+        HUMAN,
+        Some(json!({ "name": "Team skill", "slug": "team-skill", "content": "one\n" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{skill}");
+    let skill_id = skill["id"].as_str().unwrap().to_string();
+    env.store
+        .set_resource_visibility(
+            env.org_id,
+            "skills",
+            Uuid::parse_str(&skill_id).unwrap(),
+            "team",
+            Some(team.id),
+        )
+        .await
+        .unwrap();
+
+    // Carol cannot edit the agent directly…
+    let (status, _) = call(
+        &env,
+        "PATCH",
+        &format!("/api/v1/agents/{id}"),
+        &carol,
+        Some(json!({ "definition": definition("direct edit") })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // …but may propose changes to the agent and the skill.
+    let (status, proposal) = call(
+        &env,
+        "POST",
+        &format!("/api/v1/agents/{id}/proposals"),
+        &carol,
+        Some(json!({ "definition": definition("proposed by carol") })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{proposal}");
+    let (status, skill_proposal) = call(
+        &env,
+        "POST",
+        &format!("/api/v1/skills/{skill_id}/proposals"),
+        &carol,
+        Some(json!({ "content": "two\n" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{skill_proposal}");
+
+    // Deciding still needs manage access and approvals:decide.
+    let pid = proposal["id"].as_str().unwrap();
+    let (status, _) = call(
+        &env,
+        "POST",
+        &format!("/api/v1/change-proposals/{pid}/approve"),
+        &carol,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, detail) = call(
+        &env,
+        "GET",
+        &format!("/api/v1/change-proposals/{pid}"),
+        &carol,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["canDecide"], false);
+    assert_eq!(detail["canWithdraw"], true);
+
+    // A viewer of the team may not propose.
+    let vera = token(&env, "vera", UserRole::Operator).await;
+    let vera_id = env
+        .store
+        .ensure_user(env.org_id, "vera@changes.test", "vera", UserRole::Operator)
+        .await
+        .unwrap()
+        .id;
+    env.store
+        .upsert_team_member(team.id, vera_id, "viewer")
+        .await
+        .unwrap();
+    let (status, _) = call(
+        &env,
+        "POST",
+        &format!("/api/v1/agents/{id}/proposals"),
+        &vera,
+        Some(json!({ "definition": definition("proposed by vera") })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}

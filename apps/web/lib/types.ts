@@ -9,7 +9,6 @@ export type HarnessView = components["schemas"]["HarnessView"];
 export type ProviderView = components["schemas"]["ProviderView"];
 export type ConnectorView = components["schemas"]["ConnectorView"];
 export type ConnectionView = components["schemas"]["ConnectionView"];
-export type TriggerRecord = components["schemas"]["Trigger"];
 export type DashboardResponse = components["schemas"]["DashboardResponse"];
 export type MeResponse = components["schemas"]["MeResponse"];
 export type MetaResponse = components["schemas"]["MetaResponse"];

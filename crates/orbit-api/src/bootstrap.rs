@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use orbit_domain::{
     AgentDefinition, AgentMetadata, AgentSpec, AgentStatus, AutonomySpec, ConnectorBinding,
-    HarnessKind, HarnessSpec, Instructions, MemorySpec, ModelManagement, ModelSpec, ResourceLimits,
+    HarnessKind, Instructions, MemorySpec, ModelManagement, ModelSpec, ResourceLimits,
     TriggerSource, TriggerSpec,
 };
 use orbit_events::EventBus;
@@ -185,11 +185,7 @@ async fn seed_demo(store: &Store, org_id: Uuid, config: &ApiConfig) -> anyhow::R
                     "pipelines.status".into(),
                 ],
             }],
-            vec![TriggerSpec::Schedule {
-                cron: "*/30 * * * *".into(),
-                timezone: None,
-                task: None,
-            }],
+            vec![],
             2,
             120,
         ),
@@ -203,15 +199,13 @@ async fn seed_demo(store: &Store, org_id: Uuid, config: &ApiConfig) -> anyhow::R
                 connection_id: None,
                 capabilities: vec!["messages.list".into(), "messages.send".into()],
             }],
-            vec![TriggerSpec::Event {
-                subject: "connector.telegram.message".into(),
-            }],
+            vec![],
             3,
             60,
         ),
         demo_definition(
             "Research Assistant",
-            "Gathers and summarizes information on request. Uses the mock harness in development.",
+            "Gathers and summarizes information on request. Run it with the mock harness in development.",
             "You are a careful research assistant. Summarize sources, separate facts from \
              assumptions, and clearly mark uncertainty.",
             vec![],
@@ -221,8 +215,30 @@ async fn seed_demo(store: &Store, org_id: Uuid, config: &ApiConfig) -> anyhow::R
         ),
     ];
 
-    for definition in definitions {
+    // Triggers that fire in the background carry their harness on the trigger row
+    // (ADR 0012): agents no longer name a runtime, so the demo pins the mock harness here.
+    let demo_triggers: [&[(&str, serde_json::Value)]; 3] = [
+        &[(
+            "schedule",
+            json!({ "cron": "*/30 * * * *", "timezone": null }),
+        )],
+        &[("event", json!({ "subject": "connector.telegram.message" }))],
+        &[],
+    ];
+    for (definition, triggers) in definitions.into_iter().zip(demo_triggers) {
         let (agent, _version) = store.create_agent(org_id, None, &definition).await?;
+        for (kind, config) in triggers {
+            store
+                .create_trigger(
+                    org_id,
+                    agent.id,
+                    kind,
+                    Some(HarnessKind::Mock.as_str()),
+                    config.clone(),
+                    true,
+                )
+                .await?;
+        }
         store
             .set_agent_status(org_id, agent.id, AgentStatus::Active)
             .await?;
@@ -327,13 +343,13 @@ fn demo_definition(
             labels: Default::default(),
         },
         spec: AgentSpec {
-            harness: Some(HarnessSpec {
-                kind: HarnessKind::Mock,
-                execution_mode: orbit_domain::ExecutionMode::OnDemand,
-                placement: orbit_domain::PlacementTarget::Auto,
-                config: json!({ "stepDelayMs": 120 }),
-            }),
-            harness_config: Default::default(),
+            harness: None,
+            harness_config: [(
+                HarnessKind::Mock.as_str().to_string(),
+                json!({ "stepDelayMs": 120 }),
+            )]
+            .into_iter()
+            .collect(),
             model: ModelSpec {
                 management: ModelManagement::Harness,
                 provider: Some("mock".into()),

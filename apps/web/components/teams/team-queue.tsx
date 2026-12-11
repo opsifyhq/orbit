@@ -236,14 +236,14 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
           <CardTitle as="h2">Add work</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          <Field label="Items" htmlFor="queue-items" hint="One per line: a key, or key|repository. Items with the same key are added once.">
+          <Field label="Items" htmlFor="queue-items" hint="One item per line. The key names the work, such as an issue; add | and a repository to run it there. A key already queued is skipped.">
             <Textarea
               id="queue-items"
               className="min-h-28 font-mono text-base md:text-xs"
               spellCheck={false}
               value={text}
               onChange={(event) => setText(event.target.value)}
-              placeholder={"opsifyhq/orbit#6|opsifyhq/orbit\nopsifyhq/orbit#7"}
+              placeholder={"acme/app#12|acme/app\nacme/app#13"}
             />
           </Field>
           <Button

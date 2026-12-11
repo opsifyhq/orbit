@@ -22,7 +22,6 @@ AGENT_JSON=$(cat <<'JSON'
   "kind": "Agent",
   "metadata": { "name": "Smoke Test Agent", "description": "created by scripts/smoke-k8s.sh" },
   "spec": {
-    "harness": { "type": "mock", "executionMode": "on_demand", "config": {} },
     "model": { "management": "harness" },
     "instructions": { "system": "You are a smoke test agent. Summarize the input." },
     "connectors": [],
@@ -41,7 +40,7 @@ api -X POST "${API_URL}/api/v1/agents/${AGENT_ID}/activate" >/dev/null
 echo "==> Queue execution"
 EXECUTION=$(api -X POST "${API_URL}/api/v1/agents/${AGENT_ID}/executions" \
   -H "idempotency-key: smoke-$(date +%s)" \
-  -d '{"task":"Reply with a one-line smoke test acknowledgement."}')
+  -d '{"task":"Reply with a one-line smoke test acknowledgement.","harness":"mock"}')
 EXECUTION_ID=$(echo "${EXECUTION}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 echo "    execution ${EXECUTION_ID}"
 

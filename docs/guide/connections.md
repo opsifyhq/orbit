@@ -1,11 +1,11 @@
-# Connectors
+# Connections
 
-Connectors is where you authorise external services for your agents. A **connector** is a
+**Connections** is where you authorise external services for your agents. A **connector** is a
 kind of service ORBIT knows about (GitHub, GitLab, Kubernetes and so on) and the
 capabilities it offers. A **connection** is one account you have authorised for a
 connector: a name, a credential and the capabilities you allow. Agents use a connection
 only for the capabilities you allow, and ORBIT enforces that in the platform, not in the
-prompt. Open **Connectors** in the Connect group of the sidebar (`/connections`).
+prompt. Open **Connections** in the Connect group of the sidebar (`/connections`).
 
 ## Which connectors work today
 

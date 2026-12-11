@@ -49,7 +49,7 @@ function NewConnection() {
   return (
     <div className="space-y-6">
       <PageHeader
-        back={{ href: "/connections", label: "Connectors" }}
+        back={{ href: "/connections", label: "Connections" }}
         title="New connection"
         description="An account ORBIT may use for one service. Agents get only the capabilities you allow here, and ORBIT enforces that."
       />

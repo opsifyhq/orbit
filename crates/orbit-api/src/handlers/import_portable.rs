@@ -480,15 +480,10 @@ async fn translate(
             if nonempty(&name).is_none() {
                 found.issue("metadata.name", "worker profile name is required");
             }
-            if spec
-                .harness_kind
-                .parse::<orbit_domain::HarnessKind>()
-                .is_err()
+            if let Err(issue) =
+                crate::preflight::parse_harness_issue("spec.harnessKind", &spec.harness_kind)
             {
-                found.issue(
-                    "spec.harnessKind",
-                    format!("unknown harness '{}'", spec.harness_kind),
-                );
+                found.issues.push(issue);
             }
             let target = spec.target.clone().unwrap_or_else(|| "docker".into());
             if !matches!(target.as_str(), "local" | "docker" | "kubernetes") {
@@ -800,19 +795,19 @@ async fn translate(
                 .resolve(Ref::Agent, &spec.agent, "spec.agent", &mut found.unresolved)
                 .await;
             if let Some(harness) = &spec.harness {
-                if harness.parse::<orbit_domain::HarnessKind>().is_err() {
-                    found.issue("spec.harness", "unknown harness");
+                if let Err(issue) = crate::preflight::parse_harness_issue("spec.harness", harness) {
+                    found.issues.push(issue);
                 }
             }
             match spec.kind.as_str() {
                 "schedule" => {
                     let cron = config.get("cron").and_then(Value::as_str).unwrap_or("");
-                    if cron.parse::<croner::Cron>().is_err() {
-                        found.issue(
-                            "spec.config.cron",
-                            "invalid cron expression (5-field cron in UTC)",
-                        );
-                    }
+                    let timezone = config.get("timezone").and_then(Value::as_str);
+                    found.issues.extend(orbit_domain::schedule_issues(
+                        cron,
+                        timezone,
+                        "spec.config.",
+                    ));
                 }
                 "event" => {
                     if config

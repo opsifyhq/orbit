@@ -2,9 +2,10 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, SlidersHorizontal } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Markdown } from "@/components/ui/markdown";
@@ -28,7 +29,7 @@ import {
 } from "@/lib/execution-event-filters";
 import { describeEvent, isKeyEvent } from "@/lib/execution-events";
 import type { ExecutionEventRecord } from "@/lib/types";
-import { cn, formatDateTime, relativeTime } from "@/lib/utils";
+import { cn, formatDateTime, plural, relativeTime } from "@/lib/utils";
 
 /**
  * The execution timeline, shared by every view that shows a run's events.
@@ -68,6 +69,14 @@ export function ExecutionTimeline({
     () => filterEvents(events, filters, isKeyEvent, showAll),
     [events, filters, showAll],
   );
+  // The Story view and the filters hide events for different reasons; say which.
+  const hiddenByFilters = useMemo(
+    () => events.length - filterEvents(events, filters, isKeyEvent, true).visible.length,
+    [events, filters],
+  );
+  const hiddenByStory = hiddenCount - hiddenByFilters;
+  // Phones keep the secondary filters behind one button so events stay above the fold.
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const entries = useMemo(() => groupTimelineEvents(visible, groupRepeats), [visible, groupRepeats]);
   const choices = useMemo(() => toolOptions(events), [events]);
   const hasEffects = useMemo(
@@ -85,7 +94,6 @@ export function ExecutionTimeline({
 
   function clearFilters() {
     updateFilters(DEFAULT_EVENT_FILTERS);
-    setShowAll(true);
   }
 
   // The text field keeps its own value and writes to the URL after a pause. Bound
@@ -129,7 +137,9 @@ export function ExecutionTimeline({
     }
   }, [visible.length, follow, groupRepeats]);
 
-  const filtered = filters.type !== "all" || Boolean(filters.tool) || filters.effect !== "all" || !showAll;
+  const activeFilterCount =
+    (filters.type !== "all" ? 1 : 0) + (filters.tool ? 1 : 0) + (filters.effect !== "all" ? 1 : 0);
+  const hasFilters = activeFilterCount > 0;
 
   // What a screen reader hears while the run is live: a count, at most every few seconds.
   const [announcedCount, setAnnouncedCount] = useState(events.length);
@@ -143,6 +153,13 @@ export function ExecutionTimeline({
     const timer = window.setInterval(() => setAnnouncedCount(pendingCount.current), 5000);
     return () => window.clearInterval(timer);
   }, [active]);
+
+  const groupRepeatsSwitch = (
+    <label className="flex cursor-pointer items-center gap-2 text-[13px] text-muted-foreground">
+      <Switch checked={groupRepeats} onCheckedChange={setGroupRepeats} aria-label="Group repeated tool calls" />
+      Group repeats
+    </label>
+  );
 
   return (
     <Card className="min-w-0 overflow-hidden">
@@ -159,7 +176,11 @@ export function ExecutionTimeline({
           <p className="mt-0.5 text-[13px] text-muted-foreground">
             {events.length === 0
               ? "No events yet"
-              : `${visible.length} of ${events.length} events, last ${relativeTime(events.at(-1)!.createdAt)}`}
+              : `${
+                  visible.length === events.length
+                    ? plural(events.length, "event")
+                    : `${visible.length} of ${plural(events.length, "event")} shown`
+                }, last event ${lastEventTime(events.at(-1)!.createdAt)}`}
           </p>
           <p className="sr-only" role="status">
             {announcedCount ? `${announcedCount} timeline events${active ? " so far" : ""}` : ""}
@@ -182,18 +203,26 @@ export function ExecutionTimeline({
               Follow
             </label>
           ) : null}
-          <label className="flex cursor-pointer items-center gap-2 text-[13px] text-muted-foreground">
-            <Switch
-              checked={groupRepeats}
-              onCheckedChange={setGroupRepeats}
-              aria-label="Group repeated tool calls"
-            />
-            Group repeats
-          </label>
+          <div className="hidden sm:flex">{groupRepeatsSwitch}</div>
+          <Button
+            variant="outline"
+            size="sm"
+            className="sm:hidden"
+            aria-expanded={filtersOpen}
+            aria-controls="execution-timeline-filters"
+            onClick={() => setFiltersOpen((open) => !open)}
+          >
+            <SlidersHorizontal /> Filters
+            {activeFilterCount ? <span className="tabular">({activeFilterCount})</span> : null}
+          </Button>
         </div>
       </CardHeader>
 
-      <div className="space-y-3 border-b px-4 py-3 sm:px-5">
+      <div
+        id="execution-timeline-filters"
+        className={cn("space-y-3 border-b px-4 py-3 sm:block sm:px-5", !filtersOpen && "hidden")}
+      >
+        <div className="sm:hidden">{groupRepeatsSwitch}</div>
         <div className="min-w-0">
           <p className="mb-1.5 text-[13px] font-medium">Event type</p>
           <Segmented
@@ -251,7 +280,7 @@ export function ExecutionTimeline({
             <p>
               <span className="font-medium text-foreground">Story</span> shows the run&apos;s key
               events; <span className="font-medium text-foreground">Everything</span> adds debug logs
-              and bookkeeping. Chips, tool/action text and effect narrow either view further.
+              and bookkeeping. Event type, tool/action text and effect narrow either view further.
             </p>
             <p>
               Tool text matches tool and capability names, connectors, connections and event
@@ -275,19 +304,21 @@ export function ExecutionTimeline({
         {entries.length === 0 ? (
           <div className="py-12 text-center text-sm text-muted-foreground">
             <p>
-              {events.length > 0
-                ? "Nothing matches these filters."
-                : active
+              {events.length === 0
+                ? active
                   ? "Waiting for the harness to report."
-                  : "No events were recorded."}
+                  : "No events were recorded."
+                : hasFilters
+                  ? "Nothing matches these filters."
+                  : `No key events${active ? " yet" : ""}. Everything shows debug logs and bookkeeping too.`}
             </p>
             {events.length > 0 ? (
               <button
                 type="button"
                 className="mt-2 rounded font-medium text-primary underline-offset-4 hover:underline"
-                onClick={clearFilters}
+                onClick={hasFilters ? clearFilters : () => setShowAll(true)}
               >
-                Clear filters
+                {hasFilters ? "Clear filters" : "Show everything"}
               </button>
             ) : null}
           </div>
@@ -323,18 +354,34 @@ export function ExecutionTimeline({
       {hiddenCount > 0 ? (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t bg-subtle px-4 py-2.5 text-[13px] text-muted-foreground sm:px-5">
           <span className="tabular">
-            {hiddenCount} event{hiddenCount === 1 ? "" : "s"} hidden by filters
-            {!showAll ? " and the Story view" : ""}.
+            {[
+              hiddenByStory > 0 ? `${plural(hiddenByStory, "event")} left out of the Story view` : null,
+              hiddenByFilters > 0 ? `${plural(hiddenByFilters, "event")} hidden by filters` : null,
+            ]
+              .filter(Boolean)
+              .join(", ")}
+            .
           </span>
-          {filtered ? (
-            <button
-              type="button"
-              className="ml-auto font-medium text-primary underline-offset-4 hover:underline"
-              onClick={clearFilters}
-            >
-              Clear filters
-            </button>
-          ) : null}
+          <span className="ml-auto flex items-center gap-3">
+            {hiddenByStory > 0 ? (
+              <button
+                type="button"
+                className="font-medium text-primary underline-offset-4 hover:underline"
+                onClick={() => setShowAll(true)}
+              >
+                Show everything
+              </button>
+            ) : null}
+            {hasFilters ? (
+              <button
+                type="button"
+                className="font-medium text-primary underline-offset-4 hover:underline"
+                onClick={clearFilters}
+              >
+                Clear filters
+              </button>
+            ) : null}
+          </span>
         </div>
       ) : null}
     </Card>
@@ -528,6 +575,12 @@ function EventData({ data }: { data: unknown }) {
       ) : null}
     </details>
   );
+}
+
+/** "just now" and "2 minutes ago" read better than "now" after "last event". */
+function lastEventTime(value: string): string {
+  const age = Date.now() - new Date(value).getTime();
+  return age < 10_000 ? "just now" : relativeTime(value);
 }
 
 function formatClock(value: string): string {

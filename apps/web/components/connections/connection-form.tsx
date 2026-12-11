@@ -31,7 +31,6 @@ import { setConfigField } from "@/lib/connection-config";
 import {
   EFFECT_GROUPS,
   URL_CONNECTORS,
-  URL_KEYS,
   applyUrl,
   defaultConfig,
   allowedKubernetesResources,
@@ -174,17 +173,13 @@ export function ConnectionForm({
   const editing = Boolean(connection);
   const firstSlug =
     connection?.connectorSlug ??
-    (initialConnector && connectors.some((item) => item.slug === initialConnector) ? initialConnector : connectors[0]?.slug ?? "");
+    // No service is chosen for the user: a new connection starts on the Service section.
+    (initialConnector && connectors.some((item) => item.slug === initialConnector) ? initialConnector : "");
   const startConfig = connection ? ((connection.config ?? {}) as Record<string, unknown>) : defaultConfig(firstSlug);
 
   const [connectorSlug, setConnectorSlug] = useState(firstSlug);
-  // A new connection starts with a sensible name for its service (set here, not in an
-  // effect, so the unsaved-changes guard does not count it as an edit).
-  const [name, setName] = useState(() => {
-    if (connection) return connection.name;
-    const first = connectors.find((item) => item.slug === firstSlug);
-    return first ? `${first.name} connection` : "";
-  });
+  // A new connection starts unnamed; the placeholder suggests a name for its service.
+  const [name, setName] = useState(connection?.name ?? "");
   const [credential, setCredential] = useState("");
   const [kubeconfigName, setKubeconfigName] = useState("");
   const [scopes, setScopes] = useState<string[]>(connection?.scopes ?? []);
@@ -201,9 +196,10 @@ export function ConnectionForm({
   const usesUrl = URL_CONNECTORS.includes(connectorSlug);
   const schemaFields = usesUrl
     ? []
-    : Object.entries(schema.properties ?? {}).filter(
+    : // URL keys are hidden only where the URL field above writes them (GitLab, webhook);
+      // elsewhere, such as GitHub's baseUrl for Enterprise or a proxy, they are plain fields.
+      Object.entries(schema.properties ?? {}).filter(
         ([key]) =>
-          !URL_KEYS.includes(key) &&
           !(connectorSlug === "kubernetes" && KUBERNETES_CONFIG_KEYS.has(key)),
       );
   const parsedConfig = useMemo(() => {
@@ -262,15 +258,7 @@ export function ConnectionForm({
     setConfigText(JSON.stringify(config, null, 2));
     setConfigError(null);
     setUrl(slug === "gitlab" ? "https://gitlab.com" : "");
-    if (!name.trim() || connectors.some((item) => name === `${item.name} connection`)) {
-      setName(`${connectors.find((item) => item.slug === slug)?.name ?? "New"} connection`);
-    }
   }
-  // A new connection starts with a sensible name for its service.
-  useEffect(() => {
-    if (!editing && !name && connector) setName(`${connector.name} connection`);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [connector?.slug]);
 
   function setSchemaField(key: string, value: string) {
     const result = setConfigField(configText, key, value, schema.properties?.[key]);
@@ -297,7 +285,7 @@ export function ConnectionForm({
   if (badUrl) issues.push({ section: "account", message: badUrl });
   if (connectorSlug === "webhook" && !url.trim()) issues.push({ section: "account", message: "Enter the webhook URL." });
   for (const key of schema.required ?? []) {
-    if (!usesUrl && !URL_KEYS.includes(key) && schemaValue(key) === "") {
+    if (!usesUrl && schemaValue(key) === "") {
       issues.push({ section: "account", message: `Enter ${schema.properties?.[key]?.title ?? humanizeIdentifier(key)}.` });
     }
   }
@@ -392,7 +380,7 @@ export function ConnectionForm({
       missing: capabilities.length > 0 && scopes.length === 0,
     },
     advanced: { value: configKeys ? `${configKeys} config ${configKeys === 1 ? "key" : "keys"}` : "Defaults" },
-    sharing: { value: editing ? "Who can see and use it" : "After the first save" },
+    sharing: { value: editing ? "Who can see and use it" : "Saved with the connection" },
   };
 
   const navSections: NavSection<SectionId>[] = SECTION_ORDER.map((id) => ({
@@ -469,7 +457,7 @@ export function ConnectionForm({
                         <span className="mt-1 block text-xs">{summary || "No capabilities"}</span>
                         {item.agentTools !== false ? null : (
                           <span className="mt-1 block text-xs">
-                            No agent tools yet: an environment mapping can pass its credential to a run.
+                            No agent tools yet: an environment can pass its credential to a run.
                           </span>
                         )}
                       </>
@@ -483,7 +471,7 @@ export function ConnectionForm({
           <FormSection id="account" active={active} go={go} description={`The ${connector?.name ?? "service"} account ORBIT uses, and how to reach it.`}>
             {sectionIssues("account")}
             <Field label="Name" htmlFor="connection-name" hint="Shown when choosing a connection for an agent or team.">
-              <Input id="connection-name" value={name} placeholder="Team GitLab" onChange={(event) => setName(event.target.value)} />
+              <Input id="connection-name" value={name} placeholder={`Team ${connector?.name ?? "GitHub"}`} onChange={(event) => setName(event.target.value)} />
             </Field>
             {usesUrl ? (
               <Field
@@ -679,7 +667,12 @@ export function ConnectionForm({
                     htmlFor={`connection-config-${key}`}
                     label={property.title || humanizeIdentifier(key)}
                     optional={!schema.required?.includes(key)}
-                    hint={property.description}
+                    hint={
+                      property.description ??
+                      (key === "baseUrl" && connectorSlug === "github"
+                        ? "The API address. Change it for GitHub Enterprise Server (https://github.example.com/api/v3) or a proxy."
+                        : undefined)
+                    }
                   >
                     {property.type === "boolean" ? (
                       <Select
@@ -802,7 +795,7 @@ export function ConnectionForm({
                 <h2 id="section-sharing-title" className="text-[15px] font-semibold leading-6">
                   {SECTION_TITLES.sharing}
                 </h2>
-                <p className="text-[13px] text-muted-foreground">Who can see this connection and use it for agents.</p>
+                <p className="text-[13px] text-muted-foreground">Who can see this connection and use it for agents. Saved together with the connection.</p>
               </CardHeader>
               <CardContent className="space-y-5">
                 <ResourceAccessFields

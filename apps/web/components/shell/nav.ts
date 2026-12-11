@@ -63,7 +63,7 @@ export const NAV_GROUPS: NavGroup[] = [
     id: "connect",
     label: "Connect",
     items: [
-      { href: "/connections", label: "Connectors", icon: Cable, keywords: "connections integrations github gitlab telegram webhook" },
+      { href: "/connections", label: "Connections", icon: Cable, keywords: "connectors integrations github gitlab telegram webhook" },
       { href: "/models", label: "Model providers", icon: Boxes, keywords: "models llm openai gateway" },
       { href: "/outputs", label: "Outputs", icon: Megaphone, keywords: "notifications slack mattermost telegram webhook" },
     ],
@@ -81,8 +81,13 @@ export const NAV_GROUPS: NavGroup[] = [
     id: "admin",
     label: "Admin",
     items: [
-      { href: "/teams", label: "Access teams", icon: UsersRound, keywords: "members rbac permissions sharing" },
-      { href: "/settings", label: "Settings", icon: Settings, keywords: "tokens oidc sso audit license identity" },
+      {
+        href: "/access",
+        label: "Access",
+        icon: UsersRound,
+        keywords: "people members users invite deactivate access teams roles rbac permissions isolation sharing",
+      },
+      { href: "/settings", label: "Settings", icon: Settings, keywords: "sign-in oidc sso policies audit license installation" },
       { href: "/documentation", label: "Documentation", icon: LifeBuoy, keywords: "docs handbook help guide manual" },
     ],
   },
@@ -110,5 +115,7 @@ export function currentNavItem(pathname: string): NavItem | undefined {
 
 export function pageLabel(pathname: string): string {
   if (isWorkPath(pathname)) return "Start work";
+  // Reached from the user menu, not the sidebar.
+  if (pathname === "/account") return "Your account";
   return pageTitle(pathname, currentNavItem(pathname)?.label ?? "ORBIT");
 }

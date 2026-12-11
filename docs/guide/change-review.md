@@ -30,7 +30,7 @@ them.
 
 ## Change review
 
-Owners choose a policy in **Settings → Platform → Change review**:
+Owners choose a policy in **Settings → Policies → Change review**:
 
 | Require review for | Effect |
 |---|---|
@@ -73,6 +73,8 @@ Approving creates the next version in one transaction:
   become **Superseded**.
 - The definition is checked again with the approver's access.
 
+To propose you need `agents:write` and use access to the agent or skill; you do not need
+to manage it, so a member who works with an agent can suggest a change to its owners.
 To decide you need `approvals:decide` and `agents:write`, and manage access to the agent or
 skill: the built-in Owner and Admin roles, or a custom role with both permissions. While
 review is on, proposals are decided by a person: an API token cannot approve or reject.

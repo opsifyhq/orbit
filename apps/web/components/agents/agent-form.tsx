@@ -31,52 +31,58 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { useConnections, useConnectors, useHarnesses, useProviders, useSkills, useMeta } from "@/lib/queries";
+import { useConnections, useConnectors, useDefaultHarness, useProviders, useSkills, useMeta } from "@/lib/queries";
+import { HARNESS_NAMES } from "@/lib/harness-names";
 import type { AgentDefinition } from "@orbit/contracts";
 import {
   AUTONOMY_LEVELS,
   agentDefinitionSchema,
   emptyAgentDefinition,
 } from "@orbit/contracts";
-import { cn, timeoutMinutes, titleCase } from "@/lib/utils";
+import { cn, plural, timeoutMinutes, titleCase } from "@/lib/utils";
 import { isOrbitManagedProvider } from "@/lib/provider-meta";
 import { connectorIssues, formatValidationPath } from "@/lib/connector-validation";
 import { brandName, cronDescription, effectLabel } from "@/lib/presentation";
 import { browserTimeZone } from "@/lib/schedule";
 import { ScheduleEditor } from "@/components/schedule-editor";
+import { APPROVAL_MODE_CHOICES } from "@/components/agents/approval-mode";
 
 type Trigger = AgentDefinition["spec"]["triggers"][number];
 type SectionId =
   | "identity"
   | "instructions"
   | "model"
-  | "access"
+  | "connectors"
   | "triggers"
   | "autonomy"
-  | "sharing";
+  | "access-control";
 
 const SECTION_TITLES: Record<SectionId, string> = {
   identity: "Identity",
   instructions: "Instructions",
   model: "Model",
-  access: "Connectors and skills",
+  connectors: "Connectors and skills",
   triggers: "Triggers",
   autonomy: "Autonomy and limits",
-  sharing: "Access control",
+  "access-control": "Access control",
 };
 
 const SECTION_ORDER: SectionId[] = [
   "identity",
   "instructions",
   "model",
-  "access",
+  "connectors",
   "triggers",
   "autonomy",
-  "sharing",
+  "access-control",
 ];
 
-function isSectionId(value: string): value is SectionId {
-  return (SECTION_ORDER as string[]).includes(value);
+/** Hashes from before the sections were named after their titles still open them. */
+const SECTION_ALIASES: Record<string, SectionId> = { access: "connectors", sharing: "access-control" };
+
+function sectionFromHash(value: string): SectionId | null {
+  if ((SECTION_ORDER as string[]).includes(value)) return value as SectionId;
+  return SECTION_ALIASES[value] ?? null;
 }
 
 /** The section on screen, and how to move between sections. */
@@ -91,7 +97,7 @@ function sectionForPath(path: string): SectionId {
   if (path.startsWith("spec.instructions") || path.startsWith("spec.runDefaults")) return "instructions";
   if (path.startsWith("spec.model") || path.startsWith("spec.harness")) return "model";
   if (path.startsWith("spec.connectors") || path.startsWith("spec.skills") || path.startsWith("spec.requiredTools"))
-    return "access";
+    return "connectors";
   if (path.startsWith("spec.triggers")) return "triggers";
   return "autonomy";
 }
@@ -186,6 +192,7 @@ export function AgentForm({
   cancelHref = "/agents",
   resourceId,
   serverIssues,
+  onPropose,
 }: {
   initial?: AgentDefinition;
   submitLabel: string;
@@ -196,9 +203,10 @@ export function AgentForm({
   resourceId?: string;
   /** Field errors the API returned for the last save; shown like the form's own. */
   serverIssues?: Array<{ path: string; message: string }>;
+  /** Offers "Propose for review" next to Save: the change waits for a reviewer instead. */
+  onPropose?: ResourceSubmit<AgentDefinition>;
 }) {
   const providers = useProviders();
-  const harnesses = useHarnesses();
   const connectors = useConnectors();
   const connections = useConnections();
   const skills = useSkills();
@@ -293,13 +301,13 @@ export function AgentForm({
     });
   }
 
-  function addTrigger(type: Trigger["type"]) {
+  // Event triggers cannot start work yet, so they are not offered; a stored one stays
+  // editable and removable.
+  function addTrigger(type: "schedule" | "webhook") {
     const trigger: Trigger =
       type === "schedule"
         ? { type: "schedule", cron: "0 9 * * 1-5", timezone: browserTimeZone() }
-        : type === "event"
-          ? { type: "event", subject: "" }
-          : { type: "webhook" };
+        : { type: "webhook" };
     updateSpec({ triggers: [...definition.spec.triggers, trigger] });
   }
 
@@ -346,8 +354,8 @@ export function AgentForm({
   const [focusRequest, setFocusRequest] = useState(0);
   useEffect(() => {
     const sync = () => {
-      const fromHash = window.location.hash.replace(/^#/, "");
-      if (isSectionId(fromHash)) setActive(fromHash);
+      const fromHash = sectionFromHash(window.location.hash.replace(/^#/, ""));
+      if (fromHash) setActive(fromHash);
     };
     sync();
     window.addEventListener("hashchange", sync);
@@ -390,7 +398,7 @@ export function AgentForm({
     if (JSON.stringify(next) !== JSON.stringify(issues)) setIssues(next);
   }, [definition]);
 
-  async function handleSubmit() {
+  async function handleSubmit(submit: ResourceSubmit<AgentDefinition> = onSubmit) {
     const candidate = buildCandidate();
     const nextIssues = fieldIssues(candidate);
     if (nextIssues.length > 0) {
@@ -400,10 +408,9 @@ export function AgentForm({
     }
     setIssues([]);
     const commitAccess = async (id?: string) => (await accessRef.current?.save(id)) ?? true;
-    await onSubmit(agentDefinitionSchema.parse(candidate) as unknown as AgentDefinition, commitAccess);
+    await submit(agentDefinitionSchema.parse(candidate) as unknown as AgentDefinition, commitAccess);
   }
 
-  const editing = Boolean(initial);
   const spec = definition.spec;
 
   // Connector errors show as soon as a row is enabled; other fields still report on submit.
@@ -427,7 +434,6 @@ export function AgentForm({
     }
     return `${spec.triggers.length} triggers`;
   })();
-  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
   // Tools the chosen skills require that the agent does not list itself.
   const skillTools = [
     ...new Set(
@@ -464,13 +470,13 @@ export function AgentForm({
         .filter(Boolean)
         .join(" · "),
     },
-    access: { value: toolsSummary },
+    connectors: { value: toolsSummary },
     triggers: { value: triggerSummary },
     autonomy: {
       value: autonomy ? `Level ${autonomy.level}, ${autonomy.name.toLowerCase()}` : "Not set",
       missing: !autonomy,
     },
-    sharing: { value: resourceId ? "Who can see and use it" : "After the first save" },
+    "access-control": { value: resourceId ? "Who can see and use it" : "Saved with the agent" },
   };
   const issueCount = (id: SectionId) =>
     visibleIssues.filter((issue) => sectionForPath(issue.path) === id).length;
@@ -479,7 +485,7 @@ export function AgentForm({
 
   const submitButton = (className?: string) => (
     <Button
-      onClick={handleSubmit}
+      onClick={() => void handleSubmit()}
       loading={submitting}
       disabled={saveBlocked}
       title={saveBlocked ? saveBlockedHint : undefined}
@@ -489,6 +495,18 @@ export function AgentForm({
       {submitLabel}
     </Button>
   );
+  const proposeButton = (className?: string) =>
+    onPropose ? (
+      <Button
+        type="button"
+        variant="outline"
+        onClick={() => void handleSubmit(onPropose)}
+        disabled={submitting || saveBlocked}
+        className={className}
+      >
+        Propose<span className="hidden sm:inline">&nbsp;for review</span>
+      </Button>
+    ) : null;
 
   const navSections: NavSection<SectionId>[] = SECTION_ORDER.map((id) => ({
     id,
@@ -525,14 +543,10 @@ export function AgentForm({
             ) : null}
             {saveBlocked ? <p className="text-[13px] text-destructive">{saveBlockedHint}</p> : null}
             {submitButton("w-full")}
+            {proposeButton("w-full")}
             <Button asChild variant="ghost" className="w-full">
               <Link href={cancelHref}>Cancel</Link>
             </Button>
-            <p className="px-1 text-xs text-muted-foreground">
-              {editing
-                ? "Saving creates a new version. Past executions keep the old one."
-                : "Saving creates version 1 of this agent."}
-            </p>
           </div>
         </aside>
 
@@ -651,7 +665,7 @@ export function AgentForm({
             <Field
               label="Constraints"
               optional
-              hint="Short rules the agent must always follow, one per line."
+              hint="Short rules the agent must always follow, one per field."
             >
               <div className="space-y-2">
                 {spec.instructions.constraints.map((constraint, index) => (
@@ -885,46 +899,31 @@ export function AgentForm({
             ) : null}
 
             <div className="space-y-4 border-t pt-4">
-              <Field
-                label="Harness"
-                htmlFor="agent-harness"
-                hint={
-                  harness
-                    ? "Runs use this harness unless a run picks another."
-                    : "Each run picks the harness when it starts, or uses the organization default from Settings."
-                }
-              >
-                <Select
-                  id="agent-harness"
-                  value={harness?.type ?? ""}
-                  onChange={(event) => {
-                    const type = event.target.value;
-                    updateSpec({
-                      harness: type
-                        ? {
-                            executionMode: "on_demand",
-                            placement: "auto",
-                            config: {},
-                            ...harness,
-                            type: type as NonNullable<AgentDefinition["spec"]["harness"]>["type"],
-                          }
-                        : undefined,
-                    });
-                  }}
-                >
-                  <option value="">Choose per run</option>
-                  {(harnesses.data ?? []).map((item) => (
-                    <option
-                      key={item.kind}
-                      value={item.kind}
-                      disabled={item.implementationStatus === "planned" && item.kind !== harness?.type}
-                    >
-                      {item.name}
-                      {item.implementationStatus !== "available" ? ` (${item.implementationStatus})` : ""}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
+              {/* New versions do not store a harness: each run picks one, or uses the
+                  organization default. An older version's stored harness is shown so it
+                  can be cleared, and kept as is until it is. */}
+              {harness ? (
+                <div className="space-y-1.5">
+                  <p className="text-sm font-medium">Legacy default harness</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="secondary">{brandName(harness.type)}</Badge>
+                    <Button type="button" variant="outline" size="sm" onClick={() => updateSpec({ harness: undefined })}>
+                      Clear
+                    </Button>
+                  </div>
+                  <p className="text-[13px] text-muted-foreground">
+                    Stored by an older version. Runs use it unless a run picks another harness. Clear it to choose
+                    per run, with the organization default from Settings as the fallback.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <p className="text-sm font-medium">Harness</p>
+                  <p className="text-[13px] text-muted-foreground">
+                    Chosen when a run starts. Without a choice, the run uses the organization default from Settings.
+                  </p>
+                </div>
+              )}
               {harness ? (
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Field
@@ -979,7 +978,7 @@ export function AgentForm({
           </FormSection>
 
           <FormSection
-            id="access"
+            id="connectors"
             step={4}
             title="Connectors and skills"
             description="What the agent can reach. ORBIT enforces these lists; without one, only read capabilities are granted."
@@ -1013,6 +1012,9 @@ export function AgentForm({
                       <span className="min-w-0 flex-1">
                         <span className="flex flex-wrap items-baseline gap-x-2">
                           <span className="text-sm font-medium">{connector.name}</span>
+                          {connector.agentTools === false ? (
+                            <Badge variant="outline">No agent tools yet</Badge>
+                          ) : null}
                           {binding ? (
                             <span className="text-xs text-muted-foreground">
                               {binding.capabilities.length} of {capabilities.length} capabilities
@@ -1026,6 +1028,12 @@ export function AgentForm({
                     </label>
                     {binding ? (
                       <div className="space-y-4 border-t border-dashed px-3 pb-3 pt-3 sm:pl-10">
+                        {connector.agentTools === false ? (
+                          <p className="text-[13px] text-muted-foreground">
+                            Agents cannot call this service yet. An environment mapping can still pass its credential
+                            to a run.
+                          </p>
+                        ) : null}
                         <Field
                           label="Connection"
                           htmlFor={`conn-${connector.slug}`}
@@ -1179,6 +1187,9 @@ export function AgentForm({
                 No triggers. The agent only runs when someone starts it.
               </p>
             ) : null}
+            {spec.triggers.some((trigger) => trigger.type === "schedule") ? (
+              <ScheduleHarnessNote legacyHarness={spec.harness?.type ?? null} />
+            ) : null}
             {spec.triggers.map((trigger, index) => (
               <div key={`${trigger.type}-${index}`} className="space-y-3 rounded-lg border p-3">
                 <div className="flex items-center justify-between gap-2">
@@ -1224,7 +1235,7 @@ export function AgentForm({
                   <Field
                     label="Event subject"
                     htmlFor={`trigger-${index}`}
-                    hint="Saved with the agent, but events cannot start work yet, so this trigger does not fire."
+                    hint="Events cannot start work yet, so this trigger does not fire. New event triggers cannot be added; remove this one or keep it for later."
                   >
                     <Input
                       id={`trigger-${index}`}
@@ -1248,20 +1259,22 @@ export function AgentForm({
               <Button type="button" variant="outline" size="sm" onClick={() => addTrigger("schedule")}>
                 <Plus /> Schedule
               </Button>
-              <Button type="button" variant="outline" size="sm" onClick={() => addTrigger("event")}>
-                <Plus /> Event
-              </Button>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 disabled={!webhooksEnabled}
-                title={webhooksEnabled ? undefined : "Webhook triggers are not enabled on this installation"}
+                aria-describedby={webhooksEnabled ? undefined : "agent-webhook-unavailable"}
                 onClick={() => addTrigger("webhook")}
               >
                 <Plus /> Webhook
               </Button>
             </div>
+            {webhooksEnabled ? null : (
+              <p id="agent-webhook-unavailable" className="text-[13px] text-muted-foreground">
+                Webhook triggers are not enabled on this installation.
+              </p>
+            )}
           </FormSection>
 
           <FormSection
@@ -1296,7 +1309,7 @@ export function AgentForm({
             >
               <Select
                 id="agent-approval"
-                value={spec.autonomy.approvalMode}
+                value={spec.autonomy.approvalMode === "writes" ? "always" : spec.autonomy.approvalMode}
                 onChange={(event) =>
                   updateSpec({
                     autonomy: {
@@ -1306,9 +1319,11 @@ export function AgentForm({
                   })
                 }
               >
-                <option value="auto">Follow the autonomy level</option>
-                <option value="always">Ask for approval every time</option>
-                <option value="writes">Ask before external side effects</option>
+                {APPROVAL_MODE_CHOICES.map((choice) => (
+                  <option key={choice.value} value={choice.value}>
+                    {choice.label}
+                  </option>
+                ))}
               </Select>
             </Field>
 
@@ -1420,7 +1435,7 @@ export function AgentForm({
 
           {/* Kept mounted while hidden: Save reads the pending access edits from it. */}
           <FormSection
-            id="sharing"
+            id="access-control"
             keepMounted
             title="Access control (RBAC)"
             description="Who can see and use this agent. Saved together with the agent."
@@ -1444,10 +1459,38 @@ export function AgentForm({
           <Button asChild variant="ghost">
             <Link href={cancelHref}>Cancel</Link>
           </Button>
-          {submitButton()}
+          <div className="flex items-center gap-2">
+            {proposeButton()}
+            {submitButton()}
+          </div>
         </div>
       </div>
     </div>
     </SectionContext.Provider>
+  );
+}
+
+/**
+ * Schedules saved here carry no harness of their own: they run on the agent's legacy
+ * harness or the installation default. Without either a scheduled run is skipped, so say
+ * so where the schedule is made. Start work stores a harness on the schedule instead.
+ */
+function ScheduleHarnessNote({ legacyHarness }: { legacyHarness: string | null }) {
+  const { defaultHarness, known } = useDefaultHarness();
+  if (!known) return null;
+  const harness = legacyHarness ?? defaultHarness;
+  if (harness)
+    return (
+      <p className="text-[13px] text-muted-foreground">
+        Schedules run on {HARNESS_NAMES[harness] ?? harness}
+        {legacyHarness ? " (this agent's legacy default)" : ", the installation default harness"}. To pick
+        another harness for a schedule, add it from Start work.
+      </p>
+    );
+  return (
+    <Callout tone="warning" title="These schedules will not run yet">
+      No installation default harness is set, so a schedule saved here has no harness to run on. Set one in Settings,
+      or add the schedule from Start work, where you choose its harness.
+    </Callout>
   );
 }

@@ -76,12 +76,7 @@ pub async fn start(
         ));
     }
     let harness = match body.harness.as_deref() {
-        Some(value) => value.parse::<orbit_domain::HarnessKind>().map_err(|_| {
-            ApiError::validation(vec![orbit_domain::ValidationIssue::new(
-                "harness",
-                "unknown harness",
-            )])
-        })?,
+        Some(value) => crate::preflight::parse_harness("harness", value)?,
         None => match spec.harness.as_ref().map(|harness| harness.kind) {
             Some(kind) => kind,
             None => state.default_harness().await.ok_or_else(|| {

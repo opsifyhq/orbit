@@ -22,10 +22,13 @@ import {
 import { toast } from "sonner";
 
 import { A2aPublish } from "@/components/a2a-publish";
+import { approvalModeLabel } from "@/components/agents/approval-mode";
+import { exportResource } from "@/components/export-resource-button";
 import { RunAgentDialog } from "@/components/agents/run-agent-dialog";
 import { VersionHistory } from "@/components/changes/version-history";
 import { LinkedOutputs } from "@/components/outputs/linked-outputs";
-import { ExecutionListHeader, ExecutionRow } from "@/components/executions/execution-row";
+import { ExecutionListHeader, ExecutionRow, executionTask } from "@/components/executions/execution-row";
+import { executionStatusMeta } from "@/components/ui/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -42,21 +45,29 @@ import {
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
-import { AgentStatusBadge } from "@/components/ui/status-badge";
+import { AgentStatusBadge, ExecutionStatusBadge } from "@/components/ui/status-badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
-import { errorStatus, request, requestRaw } from "@/lib/http";
+import { errorStatus, request } from "@/lib/http";
 import { copyText } from "@/lib/browser";
 import { agentSpecSchema } from "@orbit/contracts";
 import { queryKeys, unwrap, useAgent, useAgentVersions, useExecutions, useOutputs, useSkills } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
 import { useConfirmAgentDelete } from "@/components/agents/use-confirm-agent-delete";
 import { deleteFailureMessage } from "@/lib/delete-impact";
-import { formatDateTime, formatTimeout, relativeTime, titleCase } from "@/lib/utils";
+import { formatDateTime, formatDuration, formatTimeout, relativeTime, titleCase } from "@/lib/utils";
+import type { ExecutionRecord } from "@/lib/types";
 import { autonomyName, brandName, capabilityLabel, cronDescription } from "@/lib/presentation";
 
-const AGENT_TABS = ["overview", "executions", "versions", "configuration"] as const;
+const AGENT_TABS = ["overview", "executions", "versions", "definition"] as const;
 type AgentTab = (typeof AGENT_TABS)[number];
+
+/** "#configuration" was the Definition tab's old hash; links to it still open the tab. */
+function tabFromHash(hash: string): AgentTab {
+  const value = hash.replace(/^#/, "");
+  if (value === "configuration") return "definition";
+  return (AGENT_TABS as readonly string[]).includes(value) ? (value as AgentTab) : "overview";
+}
 
 export default function AgentDetailPage() {
   const params = useParams<{ id: string }>();
@@ -74,8 +85,10 @@ export default function AgentDetailPage() {
   // The open tab lives in the URL hash so a link or reload returns to it.
   const [tab, setTab] = useState<AgentTab>("overview");
   useEffect(() => {
-    const fromHash = window.location.hash.slice(1) as AgentTab;
-    if (AGENT_TABS.includes(fromHash)) setTab(fromHash);
+    const sync = () => setTab(tabFromHash(window.location.hash));
+    sync();
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
   }, []);
   function selectTab(next: string) {
     setTab(next as AgentTab);
@@ -211,23 +224,6 @@ export default function AgentDetailPage() {
   const defaultTask = (data.spec as unknown as { runDefaults?: { task?: string } }).runDefaults?.task;
   const yaml = data.definitionYaml || "";
 
-  async function downloadYaml() {
-    // Fetched (not linked) so the request carries the session token and goes
-    // through the same origin as every other API call.
-    try {
-      // Same-origin proxy: `NEXT_PUBLIC_ORBIT_API_URL` may be browser-unreachable (#94).
-      const response = await requestRaw(`/api/v1/agents/${data.id}/export`, { sameOrigin: true });
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${data.slug || "agent"}.yaml`;
-      link.click();
-      URL.revokeObjectURL(url);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Export failed");
-    }
-  }
-
   async function archiveAgent() {
     const confirmed = await confirm({
       title: `Archive ${data.name}?`,
@@ -313,7 +309,7 @@ export default function AgentDetailPage() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => void downloadYaml()}>
+                <DropdownMenuItem onSelect={() => void exportResource("agents", data.id, data.name)}>
                   <Download /> Export as YAML
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
@@ -397,7 +393,7 @@ export default function AgentDetailPage() {
               <span className="tabular text-xs text-muted-foreground">{versions.data.length}</span>
             ) : null}
           </TabsTrigger>
-          <TabsTrigger value="configuration">Definition</TabsTrigger>
+          <TabsTrigger value="definition">Definition</TabsTrigger>
         </TabsList>
 
         <TabsContent value="overview">
@@ -435,7 +431,7 @@ export default function AgentDetailPage() {
                 <CardContent>
                   {data.triggers.length === 0 ? (
                     <p className="text-sm text-muted-foreground">
-                      This agent only runs when someone starts it. Add a schedule or event trigger in{" "}
+                      This agent only runs when someone starts it. Add a schedule in{" "}
                       {archived ? (
                         "Agent Studio"
                       ) : (
@@ -494,7 +490,7 @@ export default function AgentDetailPage() {
                     items={[
                       {
                         label: "Harness",
-                        value: spec.harness ? brandName(spec.harness.type) : "Chosen per run",
+                        value: spec.harness ? `${brandName(spec.harness.type)} (legacy default)` : "Chosen per run",
                       },
                       spec.harness && {
                         label: "Harness session",
@@ -538,7 +534,7 @@ export default function AgentDetailPage() {
                   <DescriptionList
                     items={[
                       { label: "Autonomy", value: `${autonomyName(autonomy.level)} (level ${autonomy.level})` },
-                      { label: "Approval", value: titleCase(autonomy.approvalMode) },
+                      { label: "Approval", value: approvalModeLabel(autonomy.approvalMode) },
                       {
                         label: "Rate limit",
                         value: autonomy.maxExecutionsPerHour
@@ -601,9 +597,13 @@ export default function AgentDetailPage() {
           ) : executions.data?.items.length ? (
             <Card className="overflow-hidden">
               <ExecutionListHeader showAgent={false} />
-              {executions.data.items.map((execution) => (
-                <ExecutionRow key={execution.id} execution={execution} showAgent={false} />
-              ))}
+              {executions.data.items.map((execution) =>
+                execution.teamRunId ? (
+                  <TeamStepRow key={execution.id} execution={execution} teamRunId={execution.teamRunId} />
+                ) : (
+                  <ExecutionRow key={execution.id} execution={execution} showAgent={false} />
+                ),
+              )}
             </Card>
           ) : (
             <EmptyState
@@ -635,7 +635,7 @@ export default function AgentDetailPage() {
           />
         </TabsContent>
 
-        <TabsContent value="configuration">
+        <TabsContent value="definition">
           <Card>
             <CardHeader className="flex-row items-center justify-between gap-3">
               <div>
@@ -645,6 +645,7 @@ export default function AgentDetailPage() {
                 </p>
               </div>
               <div className="flex gap-2">
+                {/* Downloading is "Export as YAML" in the header menu. */}
                 <Button
                   variant="outline"
                   size="sm"
@@ -656,9 +657,6 @@ export default function AgentDetailPage() {
                 >
                   <Copy /> Copy
                 </Button>
-                <Button variant="outline" size="sm" onClick={() => void downloadYaml()}>
-                  <Download /> Download
-                </Button>
               </div>
             </CardHeader>
             <CardContent>
@@ -667,6 +665,48 @@ export default function AgentDetailPage() {
           </Card>
         </TabsContent>
       </Tabs>
+    </div>
+  );
+}
+
+/**
+ * An execution that ran as a step of a team run. It was started by the team run, not by
+ * hand, so it says so and links the run. The row cannot be one link like `ExecutionRow`
+ * (links do not nest), so the task and the team run are separate links.
+ */
+function TeamStepRow({ execution, teamRunId }: { execution: ExecutionRecord; teamRunId: string }) {
+  const status = executionStatusMeta(execution.status);
+  return (
+    <div className="border-b transition-colors [container-type:inline-size] last:border-b-0 hover:bg-muted/50">
+      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-3 sm:px-5 [@container(min-width:32rem)]:grid-cols-[8.5rem_minmax(0,1fr)_auto]">
+        <ExecutionStatusBadge status={execution.status} className="hidden [@container(min-width:32rem)]:inline-flex" />
+        <span aria-hidden className="[@container(min-width:32rem)]:hidden">
+          <ExecutionStatusBadge status={execution.status} hideLabel className="h-4 w-4" />
+        </span>
+        <div className="min-w-0">
+          <Link
+            href={`/executions/${execution.id}`}
+            className="block truncate text-sm font-medium underline-offset-4 hover:underline"
+          >
+            {executionTask(execution) || "Execution"}
+          </Link>
+          <p className="truncate text-[13px] text-muted-foreground">
+            <span className="[@container(min-width:32rem)]:hidden">{status.label} · </span>
+            <Link
+              href={`/agent-teams/runs/${teamRunId}`}
+              className="font-medium text-primary underline-offset-4 hover:underline"
+            >
+              Team run
+            </Link>
+          </p>
+        </div>
+        <div className="tabular shrink-0 text-right text-[13px] text-muted-foreground">
+          <p>{relativeTime(execution.createdAt)}</p>
+          <p className="hidden text-xs [@container(min-width:32rem)]:block">
+            {execution.startedAt ? formatDuration(execution.startedAt, execution.finishedAt) : "Not started"}
+          </p>
+        </div>
+      </div>
     </div>
   );
 }

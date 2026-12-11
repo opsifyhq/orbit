@@ -1,6 +1,6 @@
 # Roles and permissions
 
-ORBIT checks a fixed catalogue of 16 permissions. A role is a set of them. This page is
+ORBIT checks a fixed catalogue of 17 permissions. A role is a set of them. This page is
 the reference for the built-in roles, custom roles, API tokens and the rules that stop
 people from granting more than they hold. For object-level access (which agent, which
 team) see the [access matrix](../security/idor-matrix.md).
@@ -27,12 +27,20 @@ the built-in role holds the permission.
 | `settings:read` | yes | yes | yes | yes |
 | `settings:write` | | | | yes |
 | `members:read` | yes | yes | yes | yes |
+| `members:write` | | | yes | yes |
 | `audit:read` | | | yes | yes |
 
 In short: viewers read, operators build and run agents, admins also decide approvals,
-manage providers and read the audit log, and only owners hold `settings:write`.
+manage providers, manage people (`members:write`) and read the audit log, and only owners
+hold `settings:write`.
 
-`settings:write` guards organization settings, roles, users, API tokens, worker tokens,
+`members:write` guards adding, deactivating and reactivating people and changing their
+organization role (`POST /users`, `POST /users/{id}/deactivate|reactivate`,
+`PATCH /users/{id}`); the role ceiling and the Owner-only rules below still apply.
+Migration 0083 gave it to every custom role and API token that held `settings:write`, so
+nothing that could manage people before lost that ability.
+
+`settings:write` guards organization settings, roles, API tokens, worker tokens,
 worker profiles and launches, outputs, tool policies, environment mappings, sharing, agent teams
 and access teams. Because only owners hold it by default, those actions
 are owner-only unless you create a custom role that includes it.
@@ -66,7 +74,8 @@ curl -X POST "$API/api/v1/roles" \
 - Names of built-in roles are reserved.
 - Permissions are validated against the catalogue above and every change is audited.
 - Assign the role to a user by name: `PATCH /api/v1/users/{id} {"role":"Release manager"}`.
-  The Settings page has the same controls under **Members and roles**.
+  The web app has the same controls under **Access → Roles** (custom roles) and
+  **Access → People** (assigning a role).
 
 At authentication time ORBIT resolves the stored role name:
 
@@ -88,6 +97,10 @@ Nobody can give out more than they hold:
 - You cannot edit or delete the role you hold yourself, or a role that grants permissions
   you do not hold.
 - You cannot change your own role.
+- Adding a person (`POST /users`) applies the same role check to the role they get.
+  Deactivating or reactivating someone (`POST /users/{id}/deactivate|reactivate`) is refused
+  for yourself, for an Owner unless you are one, for the last active Owner, and when the
+  person's role holds permissions you lack. See [People](../guide/people.md).
 - Only an owner can assign the Owner role or change a user who is an owner.
 - Assigning a role (or replacing one) is refused when either role contains permissions
   the caller does not hold.
@@ -101,7 +114,7 @@ Nobody can give out more than they hold:
 - Team isolation (`PUT /settings/access`) and four-eyes approvals
   (`PUT /settings/approvals`) affect the whole organization and need every permission (an
   Owner), not only `settings:write`.
-- Access teams are renamed or deleted only by Owners, Admins and the team's own leads. The
+- Access teams are renamed or deleted only by Owners, Admins and the team's own Managers (`lead`). The
   Default team's slug cannot change, so it cannot be renamed and then deleted.
 
 ## API tokens

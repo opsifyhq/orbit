@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -9,6 +9,7 @@ import { toast } from "sonner";
 
 import { exportResource } from "@/components/export-resource-button";
 import { LoadFailure } from "@/components/load-failure";
+import { useResourceTitle } from "@/components/shell/use-resource-title";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -49,25 +50,11 @@ import {
   useTestProvider,
 } from "@/lib/providers";
 import { queryKeys, useLicense } from "@/lib/queries";
-import { relativeTime } from "@/lib/utils";
+import { formatDateTime, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
 /** How many catalog entries show before the rest fold away. */
 const CATALOG_PREVIEW = 24;
-
-/** A date with its year and without seconds: these are facts about the record, not a log. */
-function formatDay(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
-  return date.toLocaleString(undefined, {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  });
-}
 
 export default function ProviderPage() {
   const params = useParams<{ id: string }>();
@@ -88,15 +75,7 @@ export default function ProviderPage() {
   const accessControl = features.includes("teams") && features.includes("resource_permissions");
 
   // Two provider tabs should be told apart by name.
-  const name = provider.data?.name;
-  useEffect(() => {
-    if (!name) return;
-    const previous = document.title;
-    document.title = `${name} · Model providers · ORBIT`;
-    return () => {
-      document.title = previous;
-    };
-  }, [name]);
+  useResourceTitle(provider.data?.name, "Model providers");
 
   const toggle = useMutation({
     mutationFn: (enabled: boolean) => setProviderEnabled(providerId, enabled),
@@ -505,8 +484,8 @@ export default function ProviderPage() {
                     label: "Team & access",
                     value: <ResourceAccess ownerTeamId={data.ownerTeamId} visibility={data.visibility} className="inline-block text-right" />,
                   },
-                  { label: "Created", value: formatDay(data.createdAt) },
-                  { label: "Updated", value: formatDay(data.updatedAt) },
+                  { label: "Created", value: formatDateTime(data.createdAt) },
+                  { label: "Updated", value: formatDateTime(data.updatedAt) },
                   { label: "ID", value: <span className="select-all">{data.id}</span>, mono: true },
                 ]}
               />
