@@ -1887,6 +1887,7 @@ name = "orbit-worker"
 version = "0.41.1"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "base64 0.23.1",
  "chrono",

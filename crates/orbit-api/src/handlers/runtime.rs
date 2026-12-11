@@ -70,7 +70,10 @@ pub async fn start(
         ));
     }
     if let Some(existing) = state.store.get_agent_runtime(auth.org_id, agent_id).await? {
-        return Ok((StatusCode::OK, Json(existing)));
+        return Ok((
+            StatusCode::OK,
+            Json(existing.with_instance(chrono::Utc::now())),
+        ));
     }
     let harness = match body.harness.as_deref() {
         Some(value) => crate::preflight::parse_harness("harness", value)?,
@@ -143,7 +146,8 @@ pub async fn get(
             .store
             .get_agent_runtime(auth.org_id, agent_id)
             .await?
-            .ok_or_else(|| ApiError::not_found("agent runtime"))?,
+            .ok_or_else(|| ApiError::not_found("agent runtime"))?
+            .with_instance(chrono::Utc::now()),
     ))
 }
 

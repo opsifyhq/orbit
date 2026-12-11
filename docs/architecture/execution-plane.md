@@ -44,9 +44,10 @@ execution (`GET /api/v1/worker/executions/{id}/context`).
   single-user installations.
 - **Instances** (`ORBIT_WORKER_INSTANCES=true`, off by default): a long-lived worker with
   the `process` driver keeps one harness instance per continuous runtime and runs that
-  runtime's executions on it as turns. Only the mock harness supports it, and there is no
-  lease between workers yet; see
-  [the runtime contract](runtime-contract.md#how-the-worker-owns-an-instance).
+  runtime's executions on it as turns. One worker at a time holds a runtime's instance,
+  through a lease with a fencing token in the control plane. Only the mock harness
+  supports instances; see
+  [the runtime contract](runtime-contract.md#the-instance-lease).
 
 ## Launcher and worker launches
 

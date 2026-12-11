@@ -19,10 +19,15 @@
 //! - Idle instances are stopped, the number of instances is capped, and all are stopped
 //!   at shutdown.
 //!
-//! What it does not guarantee: that only one worker holds an instance for a runtime.
-//! There is no control-plane lease yet, so the feature is off unless
-//! `ORBIT_WORKER_INSTANCES=true` and is meant for single-worker installations until the
-//! lease exists.
+//! - One worker at a time hosts a runtime's instance. Before hosting one the worker
+//!   takes the runtime's instance lease from the control plane ([`InstanceLeases`]). It
+//!   renews the lease in the background and before every turn, and stops the instance
+//!   when the control plane says the lease is no longer its own (the runtime stopped,
+//!   or a later grant fenced this one off) or when the lease ran out while the control
+//!   plane could not be reached. A run already on the instance finishes first; no new
+//!   one starts. Without the lease the execution runs on demand.
+//!
+//! The feature is off unless `ORBIT_WORKER_INSTANCES=true`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -39,10 +44,53 @@ use axum::Router;
 use orbit_contracts::InstanceStatus;
 use orbit_contracts::{
     ExecutionOutcome, ExecutionRequest, HarnessAdapter, HarnessError, HarnessErrorKind,
-    HarnessInstance, InstanceRequest, TurnRequest,
+    HarnessInstance, InstanceLeaseGrant, InstanceRequest, InstanceState, TurnRequest,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+/// Why a worker did not get a runtime's instance lease.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeaseRefusal {
+    /// Another worker holds it, or the runtime is not running.
+    Refused(String),
+    /// The control plane could not be asked.
+    Unavailable(String),
+}
+
+/// The control plane's instance lease, as the supervisor uses it. `WorkerClient`
+/// implements it over the worker API; tests use an in-memory one.
+#[async_trait::async_trait]
+pub trait InstanceLeases: Send + Sync {
+    async fn acquire(&self, runtime_id: Uuid) -> Result<InstanceLeaseGrant, LeaseRefusal>;
+    /// `Ok(None)`: the lease is no longer this worker's. `Ok(Some(seconds))`: renewed
+    /// for that long. `Err`: the control plane could not be asked.
+    async fn renew(
+        &self,
+        runtime_id: Uuid,
+        fence: i64,
+        state: InstanceState,
+    ) -> Result<Option<u64>, String>;
+    /// Best effort: a lease that is not released lapses on its own.
+    async fn release(&self, runtime_id: Uuid, fence: i64);
+}
+
+/// A lease this worker holds, with the local time until which it may rely on it.
+struct HeldLease {
+    fence: i64,
+    valid_until: Mutex<Instant>,
+}
+
+impl HeldLease {
+    fn extend(&self, asked_at: Instant, seconds: u64) {
+        *self.valid_until.lock().unwrap_or_else(|e| e.into_inner()) =
+            asked_at + Duration::from_secs(seconds);
+    }
+
+    fn lapsed(&self) -> bool {
+        Instant::now() >= *self.valid_until.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
 
 /// Environment variable that turns instance hosting on.
 pub const INSTANCES_ENV: &str = "ORBIT_WORKER_INSTANCES";
@@ -291,6 +339,9 @@ struct Entry {
     /// Executions currently routed here (setup included). The reaper leaves such an
     /// entry alone.
     in_use: AtomicUsize,
+    /// The control-plane lease this entry was created under. `None` only when the
+    /// supervisor runs without a lease service (tests).
+    lease: Option<HeldLease>,
 }
 
 /// A claimed execution's place on an instance. Holding it keeps the entry from being
@@ -345,14 +396,39 @@ pub struct InstanceSupervisor {
     settings: InstanceSettings,
     workspace_root: PathBuf,
     entries: Mutex<BTreeMap<Uuid, Arc<Entry>>>,
+    leases: Option<Arc<dyn InstanceLeases>>,
+    /// Serialises taking a lease and creating its entry, so two executions of one
+    /// runtime cannot each take a grant and leave the entry with the older fence.
+    reserving: tokio::sync::Mutex<()>,
 }
 
 impl InstanceSupervisor {
+    /// A supervisor without a control-plane lease: nothing stops another worker from
+    /// hosting the same runtime. For tests of the instance mechanics only.
+    #[cfg(test)]
     pub fn new(settings: InstanceSettings, workspace_root: &Path) -> Arc<Self> {
+        Self::build(settings, workspace_root, None)
+    }
+
+    pub fn with_leases(
+        settings: InstanceSettings,
+        workspace_root: &Path,
+        leases: Arc<dyn InstanceLeases>,
+    ) -> Arc<Self> {
+        Self::build(settings, workspace_root, Some(leases))
+    }
+
+    fn build(
+        settings: InstanceSettings,
+        workspace_root: &Path,
+        leases: Option<Arc<dyn InstanceLeases>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             settings,
             workspace_root: workspace_root.join("instances"),
             entries: Mutex::default(),
+            leases,
+            reserving: tokio::sync::Mutex::default(),
         })
     }
 
@@ -374,46 +450,158 @@ impl InstanceSupervisor {
         Some((live.instance.instance_id(), live.instance.status().await))
     }
 
-    /// Reserve the runtime's place, or `None` when the cap is reached or the tool router
-    /// cannot start. The caller then runs the execution on demand, as before.
+    /// Reserve the runtime's place, or `None` when this worker does not hold (or cannot
+    /// get) the runtime's instance lease, the cap is reached or the tool router cannot
+    /// start. The caller then runs the execution on demand, as before.
     pub async fn route(&self, runtime_id: Uuid) -> Option<InstanceRoute> {
+        let _reserving = self.reserving.lock().await;
         if let Some(route) = self.existing(runtime_id) {
-            return Some(route);
+            // Checked before every turn: a worker that was fenced off must not run
+            // another turn on its instance.
+            if self.renew(&route.entry, InstanceState::Busy).await {
+                return Some(route);
+            }
+            let entry = route.entry.clone();
+            drop(route);
+            // Another run still on the entry keeps it; the renewal pass stops it later.
+            if self.forget_unused(&entry) {
+                self.retire(entry, "the instance lease is no longer held")
+                    .await;
+            }
+            return None;
         }
         if self.len() >= self.settings.max_instances {
             tracing::info!(%runtime_id, max = self.settings.max_instances,
                 "instance cap reached; running this execution on demand");
             return None;
         }
+        let lease = match &self.leases {
+            None => None,
+            Some(leases) => {
+                let asked_at = Instant::now();
+                match leases.acquire(runtime_id).await {
+                    Ok(grant) => Some(HeldLease {
+                        fence: grant.fence,
+                        valid_until: Mutex::new(
+                            asked_at + Duration::from_secs(grant.lease_seconds),
+                        ),
+                    }),
+                    Err(LeaseRefusal::Refused(reason)) => {
+                        tracing::info!(%runtime_id, %reason,
+                            "instance lease not granted; running this execution on demand");
+                        return None;
+                    }
+                    Err(LeaseRefusal::Unavailable(error)) => {
+                        tracing::warn!(%runtime_id, %error,
+                            "instance lease could not be requested; running this execution on demand");
+                        return None;
+                    }
+                }
+            }
+        };
         let router = match TurnRouter::start().await {
             Ok(router) => router,
             Err(error) => {
                 tracing::warn!(%runtime_id, %error,
                     "instance tool router could not start; running this execution on demand");
+                if let (Some(leases), Some(lease)) = (&self.leases, &lease) {
+                    leases.release(runtime_id, lease.fence).await;
+                }
                 return None;
             }
         };
-        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        // Another execution of this runtime may have reserved the entry meanwhile, and
-        // the cap is re-checked under the lock.
-        if !entries.contains_key(&runtime_id) && entries.len() >= self.settings.max_instances {
-            return None;
-        }
-        let entry = entries
-            .entry(runtime_id)
-            .or_insert_with(|| {
-                Arc::new(Entry {
-                    runtime_id,
-                    workspace: self.workspace_root.join(runtime_id.to_string()),
-                    router,
-                    slot: tokio::sync::Mutex::new(None),
-                    last_used: Mutex::new(Instant::now()),
-                    in_use: AtomicUsize::new(0),
-                })
-            })
-            .clone();
-        entry.in_use.fetch_add(1, Ordering::SeqCst);
+        let entry = Arc::new(Entry {
+            runtime_id,
+            workspace: self.workspace_root.join(runtime_id.to_string()),
+            router,
+            slot: tokio::sync::Mutex::new(None),
+            last_used: Mutex::new(Instant::now()),
+            in_use: AtomicUsize::new(1),
+            lease,
+        });
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(runtime_id, entry.clone());
         Some(InstanceRoute { entry })
+    }
+
+    /// Renew the entry's lease. False when the lease is not this worker's any more, or
+    /// when it ran out while the control plane could not be reached.
+    async fn renew(&self, entry: &Entry, state: InstanceState) -> bool {
+        let (Some(leases), Some(lease)) = (&self.leases, &entry.lease) else {
+            return true;
+        };
+        let asked_at = Instant::now();
+        match leases.renew(entry.runtime_id, lease.fence, state).await {
+            Ok(Some(seconds)) => {
+                lease.extend(asked_at, seconds);
+                true
+            }
+            Ok(None) => false,
+            Err(error) => {
+                let lapsed = lease.lapsed();
+                tracing::warn!(runtime_id = %entry.runtime_id, %error, lapsed,
+                    "instance lease could not be renewed");
+                !lapsed
+            }
+        }
+    }
+
+    /// Remove the entry from the map when no run is on it, and say whether it was
+    /// removed. Like the idle reaper, a lost lease never takes the workspace away from
+    /// a run that is setting up or in a turn: the caller tries again on a later pass.
+    fn forget_unused(&self, entry: &Arc<Entry>) -> bool {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        // Counted under the map lock, which `existing` holds to add a run.
+        if entry.in_use.load(Ordering::SeqCst) != 0 {
+            return false;
+        }
+        if entries
+            .get(&entry.runtime_id)
+            .is_some_and(|current| Arc::ptr_eq(current, entry))
+        {
+            entries.remove(&entry.runtime_id);
+        }
+        true
+    }
+
+    /// Renew every held lease, reporting each instance's state, and stop the instances
+    /// whose lease is gone. Returns how many were stopped.
+    pub async fn renew_leases(&self) -> usize {
+        if self.leases.is_none() {
+            return 0;
+        }
+        let entries: Vec<Arc<Entry>> = self
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        let mut stopped = 0;
+        for entry in entries {
+            let state = match entry.slot.try_lock() {
+                // A turn (or its setup) holds the slot.
+                Err(_) => InstanceState::Busy,
+                Ok(slot) => match slot.as_ref() {
+                    Some(live) => live.instance.status().await.state,
+                    None => InstanceState::Starting,
+                },
+            };
+            if self.renew(&entry, state).await {
+                continue;
+            }
+            if !self.forget_unused(&entry) {
+                tracing::info!(runtime_id = %entry.runtime_id,
+                    "the instance lease is no longer held; stopping the instance after its run");
+                continue;
+            }
+            self.retire(entry, "the instance lease is no longer held")
+                .await;
+            stopped += 1;
+        }
+        stopped
     }
 
     fn existing(&self, runtime_id: Uuid) -> Option<InstanceRoute> {
@@ -605,22 +793,34 @@ impl InstanceSupervisor {
                     "could not remove instance workspace");
             }
         }
+        // Last, so another worker is not granted the runtime while this instance lives.
+        // A fenced-off lease releases nothing.
+        if let (Some(leases), Some(lease)) = (&self.leases, &entry.lease) {
+            leases.release(entry.runtime_id, lease.fence).await;
+        }
         tracing::info!(runtime_id = %entry.runtime_id, %reason, "harness instance stopped");
     }
 
-    /// Reap idle instances until `shutdown` is cancelled, then stop all of them.
+    /// Reap idle instances and renew the leases of the others until `shutdown` is
+    /// cancelled. The caller stops all of them afterwards.
     pub fn spawn_reaper(
         self: &Arc<Self>,
         shutdown: tokio_util::sync::CancellationToken,
     ) -> tokio::task::JoinHandle<()> {
         let supervisor = self.clone();
-        let every =
-            (supervisor.settings.idle / 4).clamp(Duration::from_secs(5), Duration::from_secs(60));
+        // At most a third of the lease, so two renewals can fail before it lapses.
+        let every = (supervisor.settings.idle / 4).clamp(
+            Duration::from_secs(5),
+            Duration::from_secs(orbit_contracts::INSTANCE_LEASE_SECONDS / 3),
+        );
         tokio::spawn(async move {
             loop {
                 tokio::select! {
                     _ = shutdown.cancelled() => break,
-                    _ = tokio::time::sleep(every) => { supervisor.reap_idle().await; }
+                    _ = tokio::time::sleep(every) => {
+                        supervisor.reap_idle().await;
+                        supervisor.renew_leases().await;
+                    }
                 }
             }
         })
@@ -912,6 +1112,284 @@ mod tests {
         assert_eq!(supervisor.len(), 0);
         assert!(instance.status().await.state.is_terminal());
         assert!(!workspace.exists());
+    }
+
+    /// An in-memory control plane for the lease: scripted answers, recorded calls.
+    struct FakeLeases {
+        grant: Mutex<Result<InstanceLeaseGrant, LeaseRefusal>>,
+        renewal: Mutex<Result<Option<u64>, String>>,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl FakeLeases {
+        fn granting(lease_seconds: u64) -> Arc<Self> {
+            Arc::new(Self {
+                grant: Mutex::new(Ok(InstanceLeaseGrant {
+                    fence: 7,
+                    lease_seconds,
+                })),
+                renewal: Mutex::new(Ok(Some(lease_seconds))),
+                calls: Mutex::default(),
+            })
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+
+        fn count(&self, prefix: &str) -> usize {
+            self.calls()
+                .iter()
+                .filter(|call| call.starts_with(prefix))
+                .count()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl InstanceLeases for FakeLeases {
+        async fn acquire(&self, _runtime: Uuid) -> Result<InstanceLeaseGrant, LeaseRefusal> {
+            self.calls.lock().unwrap().push("acquire".into());
+            self.grant.lock().unwrap().clone()
+        }
+
+        async fn renew(
+            &self,
+            _runtime: Uuid,
+            fence: i64,
+            state: InstanceState,
+        ) -> Result<Option<u64>, String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("renew {fence} {}", state.as_str()));
+            self.renewal.lock().unwrap().clone()
+        }
+
+        async fn release(&self, _runtime: Uuid, fence: i64) {
+            self.calls.lock().unwrap().push(format!("release {fence}"));
+        }
+    }
+
+    fn leased(
+        leases: &Arc<FakeLeases>,
+        settings: InstanceSettings,
+    ) -> (Arc<InstanceSupervisor>, tempfile::TempDir) {
+        let root = tempfile::tempdir().unwrap();
+        let supervisor = InstanceSupervisor::with_leases(settings, root.path(), leases.clone());
+        (supervisor, root)
+    }
+
+    fn patient() -> InstanceSettings {
+        InstanceSettings {
+            idle: Duration::from_secs(3600),
+            ..settings()
+        }
+    }
+
+    async fn live_instance(route: &InstanceRoute) -> Arc<dyn HarnessInstance> {
+        route
+            .entry
+            .slot
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .instance
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn without_the_lease_the_run_goes_on_demand() {
+        for refusal in [
+            LeaseRefusal::Refused("another worker holds this runtime's instance".into()),
+            LeaseRefusal::Unavailable("connection refused".into()),
+        ] {
+            let leases = FakeLeases::granting(90);
+            *leases.grant.lock().unwrap() = Err(refusal);
+            let (supervisor, _root) = leased(&leases, patient());
+            assert!(supervisor.route(Uuid::now_v7()).await.is_none());
+            assert_eq!(supervisor.len(), 0);
+            assert_eq!(leases.calls(), ["acquire"], "nothing to release");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_lease_is_taken_once_and_renewed_before_every_turn() {
+        let leases = FakeLeases::granting(90);
+        let (supervisor, _root) = leased(&leases, patient());
+        let runtime = Uuid::now_v7();
+        let ids = (Uuid::now_v7(), Uuid::now_v7());
+
+        let route = supervisor.route(runtime).await.unwrap();
+        let first = supervisor
+            .run_turn(&route, mock(), runtime_request(ids, "one", None), None)
+            .await
+            .unwrap();
+        drop(route);
+        assert_eq!(leases.calls(), ["acquire"]);
+
+        let route = supervisor.route(runtime).await.unwrap();
+        supervisor
+            .run_turn(
+                &route,
+                mock(),
+                runtime_request(ids, "two", first.session_ref.clone()),
+                None,
+            )
+            .await
+            .unwrap();
+        drop(route);
+        assert_eq!(leases.calls(), ["acquire", "renew 7 busy"]);
+
+        // The background renewal reports what the instance is doing.
+        assert_eq!(supervisor.renew_leases().await, 0);
+        assert_eq!(leases.calls().last().unwrap(), "renew 7 idle");
+        assert_eq!(supervisor.len(), 1);
+    }
+
+    /// The runtime was stopped, or a later grant fenced this worker off: the control
+    /// plane says the lease is not held, and the instance goes.
+    #[tokio::test]
+    async fn a_lost_lease_stops_the_instance_in_the_background() {
+        let leases = FakeLeases::granting(90);
+        let (supervisor, _root) = leased(&leases, patient());
+        let runtime = Uuid::now_v7();
+        let ids = (Uuid::now_v7(), Uuid::now_v7());
+        let route = supervisor.route(runtime).await.unwrap();
+        let workspace = route.workspace().to_path_buf();
+        tokio::fs::create_dir_all(&workspace).await.unwrap();
+        supervisor
+            .run_turn(&route, mock(), runtime_request(ids, "one", None), None)
+            .await
+            .unwrap();
+        let instance = live_instance(&route).await;
+        drop(route);
+
+        *leases.renewal.lock().unwrap() = Ok(None);
+        assert_eq!(supervisor.renew_leases().await, 1);
+        assert_eq!(supervisor.len(), 0);
+        assert!(instance.status().await.state.is_terminal());
+        assert!(!workspace.exists());
+        // Released with its own fence, which a later holder's lease ignores.
+        assert_eq!(leases.calls().last().unwrap(), "release 7");
+    }
+
+    /// Pressing Stop mid-turn ends the lease while a run is on the instance. The run
+    /// keeps its instance and workspace; the instance goes once the run is off it.
+    #[tokio::test]
+    async fn a_lease_lost_during_a_run_stops_the_instance_only_afterwards() {
+        let leases = FakeLeases::granting(90);
+        let (supervisor, _root) = leased(&leases, patient());
+        let runtime = Uuid::now_v7();
+        let ids = (Uuid::now_v7(), Uuid::now_v7());
+        let route = supervisor.route(runtime).await.unwrap();
+        let workspace = route.workspace().to_path_buf();
+        tokio::fs::create_dir_all(&workspace).await.unwrap();
+        supervisor
+            .run_turn(&route, mock(), runtime_request(ids, "one", None), None)
+            .await
+            .unwrap();
+        let instance = live_instance(&route).await;
+
+        // The run still holds its route (setting up, or between setup and the turn).
+        *leases.renewal.lock().unwrap() = Ok(None);
+        assert_eq!(supervisor.renew_leases().await, 0);
+        assert_eq!(supervisor.len(), 1);
+        assert!(workspace.exists());
+        assert!(!instance.status().await.state.is_terminal());
+        assert_eq!(leases.count("release"), 0);
+
+        // A second run of the runtime is turned away without disturbing the first.
+        assert!(supervisor.route(runtime).await.is_none());
+        assert_eq!(supervisor.len(), 1);
+        assert!(workspace.exists());
+
+        drop(route);
+        assert_eq!(supervisor.renew_leases().await, 1);
+        assert_eq!(supervisor.len(), 0);
+        assert!(instance.status().await.state.is_terminal());
+        assert!(!workspace.exists());
+        assert_eq!(leases.calls().last().unwrap(), "release 7");
+    }
+
+    #[tokio::test]
+    async fn a_fenced_off_worker_runs_no_further_turn_on_its_instance() {
+        let leases = FakeLeases::granting(90);
+        let (supervisor, _root) = leased(&leases, patient());
+        let runtime = Uuid::now_v7();
+        let ids = (Uuid::now_v7(), Uuid::now_v7());
+        let route = supervisor.route(runtime).await.unwrap();
+        supervisor
+            .run_turn(&route, mock(), runtime_request(ids, "one", None), None)
+            .await
+            .unwrap();
+        let instance = live_instance(&route).await;
+        drop(route);
+
+        *leases.renewal.lock().unwrap() = Ok(None);
+        assert!(
+            supervisor.route(runtime).await.is_none(),
+            "the next run goes on demand"
+        );
+        assert_eq!(supervisor.len(), 0);
+        assert!(instance.status().await.state.is_terminal());
+
+        // Once the control plane grants it again, a fresh instance is started.
+        *leases.renewal.lock().unwrap() = Ok(Some(90));
+        let route = supervisor.route(runtime).await.unwrap();
+        assert_eq!(leases.count("acquire"), 2);
+        assert!(route.entry.slot.lock().await.is_none());
+    }
+
+    /// An unreachable control plane does not cost the instance while the lease is still
+    /// valid, and does once it has run out: by then another worker may hold it.
+    #[tokio::test]
+    async fn an_unreachable_control_plane_costs_the_instance_only_after_the_lease_ran_out() {
+        let leases = FakeLeases::granting(3600);
+        let (supervisor, _root) = leased(&leases, patient());
+        let runtime = Uuid::now_v7();
+        let ids = (Uuid::now_v7(), Uuid::now_v7());
+        let route = supervisor.route(runtime).await.unwrap();
+        supervisor
+            .run_turn(&route, mock(), runtime_request(ids, "one", None), None)
+            .await
+            .unwrap();
+        let instance = live_instance(&route).await;
+        drop(route);
+
+        *leases.renewal.lock().unwrap() = Err("connection refused".into());
+        assert_eq!(supervisor.renew_leases().await, 0);
+        let route = supervisor
+            .route(runtime)
+            .await
+            .expect("still valid locally");
+        // The lease runs out.
+        route
+            .entry
+            .lease
+            .as_ref()
+            .unwrap()
+            .extend(Instant::now(), 0);
+        drop(route);
+        assert_eq!(supervisor.renew_leases().await, 1);
+        assert_eq!(supervisor.len(), 0);
+        assert!(instance.status().await.state.is_terminal());
+    }
+
+    #[tokio::test]
+    async fn stopping_an_instance_gives_the_lease_back() {
+        let leases = FakeLeases::granting(90);
+        let (supervisor, _root) = leased(&leases, settings());
+        let route = supervisor.route(Uuid::now_v7()).await.unwrap();
+        drop(route);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(supervisor.reap_idle().await, 1);
+        assert_eq!(leases.calls(), ["acquire", "release 7"]);
+
+        let route = supervisor.route(Uuid::now_v7()).await.unwrap();
+        drop(route);
+        supervisor.stop_all().await;
+        assert_eq!(leases.count("release"), 2);
     }
 
     #[tokio::test]

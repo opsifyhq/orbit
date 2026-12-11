@@ -28,6 +28,66 @@ pub struct AgentRuntime {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub stopped_at: Option<DateTime<Utc>>,
+    /// The worker hosting this runtime's long-running harness instance, while it holds
+    /// the lease. Read it through [`AgentRuntime::current_instance`], which ignores a lapsed one.
+    #[serde(skip)]
+    pub instance_worker_id: Option<String>,
+    /// The worker token that took the lease. Never leaves the store.
+    #[serde(skip)]
+    pub instance_token_id: Option<Uuid>,
+    /// Fencing token: grows by one with every grant of the lease.
+    #[serde(skip)]
+    pub instance_fence: i64,
+    #[serde(skip)]
+    pub instance_lease_until: Option<DateTime<Utc>>,
+    #[serde(skip)]
+    pub instance_state: Option<String>,
+    #[serde(skip)]
+    pub instance_acquired_at: Option<DateTime<Utc>>,
+    /// The long-running harness instance a worker holds for this runtime, when there is
+    /// one. Not a column: filled by [`AgentRuntime::with_instance`] for API responses.
+    #[sqlx(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<RuntimeInstance>,
+}
+
+/// A runtime's instance as its holder last reported it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeInstance {
+    /// The worker hosting the instance.
+    pub worker_id: String,
+    /// `starting`, `idle`, `busy`, `degraded`, `stopping`, `stopped` or `failed`.
+    pub state: String,
+    /// When this worker took the instance.
+    pub since: DateTime<Utc>,
+    /// The worker must report again before this time to keep the instance.
+    pub lease_until: DateTime<Utc>,
+}
+
+impl AgentRuntime {
+    /// The instance a worker currently holds for this runtime: `None` when no worker
+    /// holds the lease, the lease lapsed, or the runtime is not running.
+    pub fn with_instance(mut self, now: DateTime<Utc>) -> Self {
+        self.instance = self.current_instance(now);
+        self
+    }
+
+    pub fn current_instance(&self, now: DateTime<Utc>) -> Option<RuntimeInstance> {
+        if self.status != "running" {
+            return None;
+        }
+        let lease_until = self.instance_lease_until.filter(|until| *until > now)?;
+        Some(RuntimeInstance {
+            worker_id: self.instance_worker_id.clone()?,
+            state: self
+                .instance_state
+                .clone()
+                .unwrap_or_else(|| "starting".into()),
+            since: self.instance_acquired_at.unwrap_or(lease_until),
+            lease_until,
+        })
+    }
 }
 
 impl Store {
@@ -108,6 +168,132 @@ impl Store {
         )
         .bind(runtime_id)
         .bind(lease_until)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    // ---- Instance lease -------------------------------------------------------------
+    //
+    // One worker at a time hosts a running runtime's long-running harness instance.
+    // The holder is (worker token, worker id); `instance_fence` grows with every grant.
+    // Nothing here writes `status`, and a runtime that is not `running` grants and
+    // renews nothing, so stopping a runtime takes its instance away at the next renewal.
+
+    /// Grant the instance lease to this worker: when nobody holds it, when the holder's
+    /// lease lapsed, or when the same worker asks again (it restarted and lost its
+    /// instance). Every grant bumps the fence, so whatever held the previous one can no
+    /// longer renew. `None`: another worker holds it, or the runtime is not running.
+    pub async fn acquire_runtime_instance(
+        &self,
+        org_id: Uuid,
+        runtime_id: Uuid,
+        token_id: Uuid,
+        worker_id: &str,
+        lease_seconds: i64,
+    ) -> StoreResult<Option<AgentRuntime>> {
+        Ok(sqlx::query_as::<_, AgentRuntime>(
+            r#"
+            UPDATE agent_runtimes
+            SET instance_worker_id = $4,
+                instance_token_id = $3,
+                instance_fence = instance_fence + 1,
+                instance_lease_until = now() + make_interval(secs => $5),
+                instance_state = 'starting',
+                instance_acquired_at = now()
+            WHERE id = $2 AND org_id = $1 AND status = 'running'
+              AND (
+                    instance_worker_id IS NULL
+                 OR instance_lease_until IS NULL
+                 OR instance_lease_until <= now()
+                 OR (instance_worker_id = $4 AND instance_token_id = $3)
+              )
+            RETURNING *
+            "#,
+        )
+        .bind(org_id)
+        .bind(runtime_id)
+        .bind(token_id)
+        .bind(worker_id)
+        .bind(lease_seconds as f64)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Extend the lease and record the instance's state. Only the current grant can:
+    /// same worker, same token, same fence, runtime still running. A lease that lapsed
+    /// but was not granted to anyone else is still this worker's to renew.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn renew_runtime_instance(
+        &self,
+        org_id: Uuid,
+        runtime_id: Uuid,
+        token_id: Uuid,
+        worker_id: &str,
+        fence: i64,
+        state: &str,
+        lease_seconds: i64,
+    ) -> StoreResult<bool> {
+        let result = sqlx::query(
+            r#"
+            UPDATE agent_runtimes
+            SET instance_lease_until = now() + make_interval(secs => $7),
+                instance_state = $6
+            WHERE id = $2 AND org_id = $1 AND status = 'running'
+              AND instance_worker_id = $4 AND instance_token_id = $3 AND instance_fence = $5
+            "#,
+        )
+        .bind(org_id)
+        .bind(runtime_id)
+        .bind(token_id)
+        .bind(worker_id)
+        .bind(fence)
+        .bind(state)
+        .bind(lease_seconds as f64)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Give the lease back. A stale fence releases nothing; the fence itself is kept.
+    pub async fn release_runtime_instance(
+        &self,
+        org_id: Uuid,
+        runtime_id: Uuid,
+        token_id: Uuid,
+        worker_id: &str,
+        fence: i64,
+    ) -> StoreResult<bool> {
+        let result = sqlx::query(
+            r#"
+            UPDATE agent_runtimes
+            SET instance_worker_id = NULL, instance_token_id = NULL,
+                instance_lease_until = NULL, instance_state = NULL,
+                instance_acquired_at = NULL
+            WHERE id = $2 AND org_id = $1
+              AND instance_worker_id = $4 AND instance_token_id = $3 AND instance_fence = $5
+            "#,
+        )
+        .bind(org_id)
+        .bind(runtime_id)
+        .bind(token_id)
+        .bind(worker_id)
+        .bind(fence)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// A runtime by id, in any status, for the worker API.
+    pub async fn get_agent_runtime_by_id(
+        &self,
+        org_id: Uuid,
+        runtime_id: Uuid,
+    ) -> StoreResult<Option<AgentRuntime>> {
+        Ok(sqlx::query_as::<_, AgentRuntime>(
+            "SELECT * FROM agent_runtimes WHERE org_id = $1 AND id = $2",
+        )
+        .bind(org_id)
+        .bind(runtime_id)
         .fetch_optional(&self.pool)
         .await?)
     }

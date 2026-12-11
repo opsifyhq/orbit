@@ -301,6 +301,12 @@ impl WorkerClient {
         Ok(())
     }
 
+    fn status_of(error: &anyhow::Error) -> Option<u16> {
+        error
+            .downcast_ref::<crate::retry::ApiStatusError>()
+            .map(|error| error.status)
+    }
+
     pub async fn session(&self) -> anyhow::Result<WorkerSession> {
         self.get_json("/api/v1/worker/session").await
     }
@@ -588,5 +594,95 @@ mod sanitize_tests {
             })
             .to_string()
         );
+    }
+}
+
+/// The control plane's instance lease for one worker identity (#88).
+pub struct ClientLeases {
+    pub client: WorkerClient,
+    pub worker_id: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LeaseBody<'a, T: Serialize> {
+    worker_id: &'a str,
+    #[serde(flatten)]
+    rest: T,
+}
+
+#[derive(Serialize)]
+struct NoFields {}
+
+/// The control plane answered that this worker has no claim on the runtime: it is gone,
+/// outside the worker's scope, stopped, or held by another worker.
+fn lease_denied(status: Option<u16>) -> bool {
+    matches!(status, Some(403 | 404 | 409))
+}
+
+#[async_trait::async_trait]
+impl crate::instances::InstanceLeases for ClientLeases {
+    async fn acquire(
+        &self,
+        runtime_id: Uuid,
+    ) -> Result<orbit_contracts::InstanceLeaseGrant, crate::instances::LeaseRefusal> {
+        use crate::instances::LeaseRefusal;
+        self.client
+            .post_json(
+                &format!("/api/v1/worker/runtimes/{runtime_id}/instance/lease"),
+                &LeaseBody {
+                    worker_id: &self.worker_id,
+                    rest: NoFields {},
+                },
+            )
+            .await
+            .map_err(|error| {
+                if lease_denied(WorkerClient::status_of(&error)) {
+                    LeaseRefusal::Refused(error.to_string())
+                } else {
+                    LeaseRefusal::Unavailable(error.to_string())
+                }
+            })
+    }
+
+    async fn renew(
+        &self,
+        runtime_id: Uuid,
+        fence: i64,
+        state: orbit_contracts::InstanceState,
+    ) -> Result<Option<u64>, String> {
+        let answer: Result<orbit_contracts::InstanceLeaseStatus, _> = self
+            .client
+            .post_json(
+                &format!("/api/v1/worker/runtimes/{runtime_id}/instance/renew"),
+                &LeaseBody {
+                    worker_id: &self.worker_id,
+                    rest: orbit_contracts::InstanceLeaseRenewal { fence, state },
+                },
+            )
+            .await;
+        match answer {
+            Ok(status) if status.held => Ok(Some(status.lease_seconds)),
+            Ok(_) => Ok(None),
+            Err(error) if lease_denied(WorkerClient::status_of(&error)) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    async fn release(&self, runtime_id: Uuid, fence: i64) {
+        let released = self
+            .client
+            .post_empty(
+                &format!("/api/v1/worker/runtimes/{runtime_id}/instance/release"),
+                &LeaseBody {
+                    worker_id: &self.worker_id,
+                    rest: orbit_contracts::InstanceLeaseRelease { fence },
+                },
+            )
+            .await;
+        if let Err(error) = released {
+            tracing::warn!(%runtime_id, %error,
+                "instance lease was not released; it lapses on its own");
+        }
     }
 }

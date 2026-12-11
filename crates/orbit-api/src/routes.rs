@@ -581,6 +581,18 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/worker/audit", post(handlers::worker_api::audit))
         .route(
+            "/api/v1/worker/runtimes/{runtime_id}/instance/lease",
+            post(handlers::worker_api::acquire_instance),
+        )
+        .route(
+            "/api/v1/worker/runtimes/{runtime_id}/instance/renew",
+            post(handlers::worker_api::renew_instance),
+        )
+        .route(
+            "/api/v1/worker/runtimes/{runtime_id}/instance/release",
+            post(handlers::worker_api::release_instance),
+        )
+        .route(
             "/api/v1/worker/connections/{connection_id}",
             get(handlers::worker_api::connection),
         );

@@ -10628,6 +10628,17 @@
             "type": "string",
             "format": "uuid"
           },
+          "instance": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RuntimeInstance",
+                "description": "The long-running harness instance a worker holds for this runtime, when there is\none. Not a column: filled by [`AgentRuntime::with_instance`] for API responses."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "intervalSeconds": {
             "type": "integer",
             "format": "int32"
@@ -17700,6 +17711,36 @@
           }
         },
         "additionalProperties": false
+      },
+      "RuntimeInstance": {
+        "type": "object",
+        "description": "A runtime's instance as its holder last reported it.",
+        "required": [
+          "workerId",
+          "state",
+          "since",
+          "leaseUntil"
+        ],
+        "properties": {
+          "leaseUntil": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The worker must report again before this time to keep the instance."
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When this worker took the instance."
+          },
+          "state": {
+            "type": "string",
+            "description": "`starting`, `idle`, `busy`, `degraded`, `stopping`, `stopped` or `failed`."
+          },
+          "workerId": {
+            "type": "string",
+            "description": "The worker hosting the instance."
+          }
+        }
       },
       "ShareRequest": {
         "type": "object",

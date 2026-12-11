@@ -149,7 +149,7 @@ query string (path `path` or `query`) is a 422.
 | `GET /api/v1/change-proposals`, `GET /api/v1/change-proposals/{id}` | list (`status`, `resourceType`, `resourceId`, cursor) / read a proposal with its diff |
 | `POST /api/v1/change-proposals/{id}/{approve,reject,withdraw}` | decide or withdraw a proposal |
 | `GET /api/v1/agents/{id}/export` | YAML export (`orbit.io/v1`) |
-| `GET/POST /api/v1/agents/{id}/runtime`, `POST …/runtime/stop` | read / start / stop the agent's continuous runtime |
+| `GET/POST /api/v1/agents/{id}/runtime`, `POST …/runtime/stop` | read / start / stop the agent's continuous runtime. `instance` names the worker that keeps a harness instance alive for it, when one does |
 | **Executions and approvals** | |
 | `POST /api/v1/agents/{id}/executions` | start an execution (202); optional `placement`, `harness`, `idempotencyKey` |
 | `GET /api/v1/agents/{id}/executions` | executions of one agent |
@@ -230,8 +230,9 @@ SSE stream. Unknown kinds and terms longer than 200 characters return 400.
 
 Used only by workers and the launcher-managed execution plane:
 `session`, `heartbeat`, `claim`, `executions/{id}/{context,running,events,complete,cancel}`,
-`approvals` + `approvals/{id}/wait`, `connections/{id}`, `audit`, `env`, and
-`memory/{list,store}`.
+`approvals` + `approvals/{id}/wait`, `connections/{id}`, `audit`, `env`,
+`memory/{list,store}`, and `runtimes/{id}/instance/{lease,renew,release}` (the
+[instance lease](runtime-contract.md#the-instance-lease) of a continuous runtime).
 
 `audit` accepts only the tool broker's action names (`orbit_contracts::WORKER_AUDIT_ACTIONS`:
 `tool.call.executed`, `tool.call.failed`, `tool.call.approval_requested`,

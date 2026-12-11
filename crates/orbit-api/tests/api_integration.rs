@@ -19069,3 +19069,174 @@ async fn people_can_be_added_deactivated_and_reactivated() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+/// #88: the worker API grants a runtime's instance lease to one worker, fences off a
+/// previous holder, takes the instance away when the runtime stops, and the runtime
+/// API shows who holds it.
+#[tokio::test]
+async fn runtime_instance_lease_is_granted_to_one_worker_and_shown() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let token_a = worker_token(&app.store, app.org_id, "lease-a").await;
+    let token_b = worker_token(&app.store, app.org_id, "lease-b").await;
+    let user = app
+        .store
+        .ensure_user(app.org_id, "api@test.local", "API Test", UserRole::Owner)
+        .await
+        .unwrap();
+    let agent_id = create_demo_agent(&app.store, app.org_id, user.id).await;
+    let runtime = app
+        .store
+        .create_agent_runtime(app.org_id, agent_id, "watch", "mock", 3600, None)
+        .await
+        .unwrap();
+    let base = format!("/api/v1/worker/runtimes/{}/instance", runtime.id);
+    let post = |path: String, token: &str, body: Value| {
+        send(
+            &app.router,
+            worker_request("POST", &path, token, Some(body)),
+        )
+    };
+
+    // No worker token, no lease.
+    let (status, _) = post(
+        format!("{base}/lease"),
+        "not-a-token",
+        json!({ "workerId": "a" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = post(
+        format!("{base}/lease"),
+        &token_a,
+        json!({ "workerId": " " }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    let (status, body) = post(
+        format!("{base}/lease"),
+        &token_a,
+        json!({ "workerId": "a" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["fence"], 1);
+    assert_eq!(body["leaseSeconds"], 90);
+
+    // The second worker is refused with the error envelope.
+    let (status, body) = post(
+        format!("{base}/lease"),
+        &token_b,
+        json!({ "workerId": "b" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "conflict");
+    assert!(body["error"]["requestId"].is_string());
+
+    // Renewal reports the state; a worker that is not the holder is told it holds nothing.
+    let (status, body) = post(
+        format!("{base}/renew"),
+        &token_a,
+        json!({ "workerId": "a", "fence": 1, "state": "idle" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["held"], true);
+    let (status, body) = post(
+        format!("{base}/renew"),
+        &token_b,
+        json!({ "workerId": "a", "fence": 1, "state": "busy" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["held"], false);
+    let (status, body) = post(
+        format!("{base}/renew"),
+        &token_a,
+        json!({ "workerId": "a", "fence": 1, "state": "running" }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "unknown state: {body}"
+    );
+
+    // The runtime API shows the instance, and nothing that identifies the token.
+    let (status, shown) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/agents/{agent_id}/runtime"), "test-token"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(shown["instance"]["workerId"], "a");
+    assert_eq!(shown["instance"]["state"], "idle");
+    assert!(shown["instance"]["leaseUntil"].is_string());
+    let text = shown.to_string();
+    for hidden in [
+        "instanceTokenId",
+        "instanceFence",
+        "instanceWorkerId",
+        "token",
+    ] {
+        assert!(!text.contains(hidden), "{hidden} is exposed: {text}");
+    }
+
+    // A runtime in another organization does not exist for this worker.
+    let other = app
+        .store
+        .create_organization(
+            &format!("lease-other-{}", Uuid::now_v7()),
+            "Other",
+            orbit_domain::OrganizationMode::Personal,
+        )
+        .await
+        .unwrap();
+    let foreign = worker_token(&app.store, other.id, "lease-foreign").await;
+    for path in ["lease", "renew", "release"] {
+        let (status, body) = post(
+            format!("{base}/{path}"),
+            &foreign,
+            json!({ "workerId": "a", "fence": 1, "state": "idle" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
+    }
+
+    // Stopping the runtime takes the instance away at the next renewal.
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/agents/{agent_id}/runtime/stop"),
+            "test-token",
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.get("instance").is_none(), "{body}");
+    let (_, body) = post(
+        format!("{base}/renew"),
+        &token_a,
+        json!({ "workerId": "a", "fence": 1, "state": "idle" }),
+    )
+    .await;
+    assert_eq!(body["held"], false);
+    let (status, body) = post(
+        format!("{base}/lease"),
+        &token_a,
+        json!({ "workerId": "a" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, _) = post(
+        format!("{base}/release"),
+        &token_a,
+        json!({ "workerId": "a", "fence": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
