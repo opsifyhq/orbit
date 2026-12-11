@@ -437,6 +437,14 @@ async fn team_loop_queries_use_partial_indexes() {
             .join("\n")
     }
 
+    // Both running-only indexes on team_queue_items hold the same handful of rows here,
+    // so they cost the same and the planner picks either one for either query. What must
+    // hold is that one of them is read, and never an index that also covers history.
+    fn reads_only_running_items(plan: &str) -> bool {
+        plan.contains("team_queue_items_running_run_idx")
+            || plan.contains("team_queue_items_running_unlinked_idx")
+    }
+
     // list_running_team_runs (keyset page by id).
     let plan = explain(
         &store,
@@ -456,7 +464,7 @@ async fn team_loop_queries_use_partial_indexes() {
          ORDER BY r.updated_at ASC LIMIT 50",
     )
     .await;
-    assert!(plan.contains("team_queue_items_running_run_idx"), "{plan}");
+    assert!(reads_only_running_items(&plan), "{plan}");
 
     // release_stale_team_queue_claims (unlinked running items by age).
     let plan = explain(
@@ -466,10 +474,7 @@ async fn team_loop_queries_use_partial_indexes() {
            AND updated_at < now() - interval '600 seconds'",
     )
     .await;
-    assert!(
-        plan.contains("team_queue_items_running_unlinked_idx"),
-        "{plan}"
-    );
+    assert!(reads_only_running_items(&plan), "{plan}");
 }
 
 #[tokio::test]
