@@ -1079,8 +1079,9 @@ pub(crate) struct OpenCodeInstance {
     agent_version_id: uuid::Uuid,
     started_at: chrono::DateTime<chrono::Utc>,
     /// Whether a tool permission OpenCode asks about is granted; see
-    /// [`OpenCodeSettings::auto_approve`]. ORBIT's policy plugin checks every call either
-    /// way.
+    /// [`OpenCodeSettings::auto_approve`]. This is OpenCode's own prompt, the one `--auto`
+    /// answers for an on-demand run; what ORBIT's policy plugin checks is not changed by
+    /// it.
     approve_permissions: bool,
     shared: Arc<Shared>,
     /// Held for the length of a turn; `stop` waits on it.

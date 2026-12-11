@@ -827,6 +827,24 @@ async fn orbit_tools_and_the_policy_check_reach_the_broker_of_the_current_turn()
             .collect::<Vec<_>>()
     };
 
+    // A turn without a broker (an agent's run may have none): OpenCode asks the bridge
+    // for its tools with the first prompt, is refused, and marks the server failed.
+    let outcome = instance
+        .run_turn(turn_request(version, "hello"))
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.status,
+        ExecutionStatus::Succeeded,
+        "{:?}",
+        outcome.error
+    );
+    assert!(
+        endpoint.lock().unwrap().refused > 0,
+        "the bridge asked while no turn was bound"
+    );
+
+    // The next turn has a broker: the instance connects the bridge again.
     bind(Some("A"));
     let outcome = instance
         .run_turn(turn_request(version, "use the orbit tool"))

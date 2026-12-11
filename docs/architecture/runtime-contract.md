@@ -306,10 +306,12 @@ How it works, and what the tests found on this version:
   dismissed.
 - **Tool bridge.** OpenCode lists the ORBIT MCP server's tools once, with the first
   prompt, and calls them through its `execute` tool. The worker binds the turn's broker
-  before the turn starts, so the listing succeeds; a listing that failed is retried at
-  the next turn. Tested through the worker's router: two turns of one instance reach
-  two different brokers, and the policy plugin's `/policy` call reaches the broker of
-  the turn that is running.
+  before the turn starts, so the listing succeeds; a listing that failed (a turn without
+  a broker) is retried at the next turn (tested). Tested through the worker's router:
+  two turns of one instance reach two different brokers, and the policy plugin's
+  `/policy` call reaches the broker of the turn that is running. As on demand, the
+  plugin is asked for OpenCode's own tools; what code inside `execute` does besides
+  calling ORBIT tools is not put to it on this version.
 - **A replaced instance reuses the workspace.** ORBIT's own keys in `opencode.json`
   (`permission`, `tools`, `mcp`, `provider`, `websearch`) are written afresh at every
   start, and the ORBIT section of `AGENTS.md` is replaced, not appended.
@@ -321,7 +323,13 @@ How it works, and what the tests found on this version:
   Linux, not in the suite).
 
 Not used by an instance: the harness settings `extraArgs` and `standalone` (they belong
-to `opencode run`). The model must be given as `provider/model`. This HTTP surface is
+to `opencode run`) and `debugLogs`. The model must be given as `provider/model`, as
+`opencode run` requires too.
+
+Not tested on an instance: a harness-managed provider (the suite uses a platform model;
+the login imported at worker start lives in the same home the server reads), a real
+model, and several instances on one worker, which share that home and OpenCode's
+database as concurrent on-demand runs already do. This HTTP surface is
 labelled experimental by OpenCode: re-run the suite on every version bump. A session's
 subagent sessions are followed up to 200 per parent; a runtime whose session collects
 more than that has not been tried.
