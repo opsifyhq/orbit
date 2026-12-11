@@ -509,7 +509,9 @@ What is enforced for native tools today:
     (`.opencode/tool[s]/orbit.*`, `orbit_*.*`) that OpenCode would name `orbit_...`.
     Workspace plugins (`.opencode/plugins/`) can register tools of any name and run code
     when OpenCode loads them; ORBIT does not inspect them.
-- Claude Code is `scaffolded`: its `PreToolUse` hook and stream mapping are implemented, but no pinned real-harness smoke test or default worker image exists yet.
+- Claude Code is `scaffolded`: its `PreToolUse` hook, stream mapping and worker image are
+  implemented, but the pinned real-harness policy/approval/resume matrix has not passed
+  yet. Scaffolded harnesses can run for testing; planned harnesses cannot.
 
 **Autonomy baseline for native tools (enforced by the adapter, independent of the
 broker).** Adapters derive a native-tool baseline from `request.autonomy` and never rely

@@ -189,7 +189,8 @@ pub async fn require_provider_use(
     Ok(())
 }
 
-/// Reject a disabled or not-yet-available harness.
+/// Reject a disabled or planned harness. Scaffolded adapters are allowed so they can be
+/// exercised against the real CLI before being marked available.
 pub async fn require_harness_available(
     state: &AppState,
     org_id: Uuid,
@@ -200,7 +201,8 @@ pub async fn require_harness_available(
         .get_harness_by_kind(org_id, harness.as_str())
         .await?
     {
-        if !record.enabled || record.implementation_status != "available" {
+        let planned = record.implementation_status == "planned";
+        if !record.enabled || planned {
             let reason = if record.enabled {
                 record.implementation_status.clone()
             } else {
