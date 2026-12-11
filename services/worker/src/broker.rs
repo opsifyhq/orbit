@@ -1203,13 +1203,13 @@ struct PolicyCheck {
 ///
 /// | effect | tools |
 /// |---|---|
-/// | read | `read`, `grep`, `glob`, `list`, `ls`, `find` |
-/// | external_side_effect | `bash`, `shell`, `webfetch`, `websearch` |
+/// | read | `read`, `grep`, `glob`, `list`, `ls`, `find`, `toolsearch`, `listagents` |
+/// | external_side_effect | `bash`, `shell`, `webfetch`, `websearch`, `monitor` |
 /// | write | `edit`, `write`, `patch`, `multiedit`, `apply_patch`, and anything unknown |
 ///
-/// `task`/`subagent` only dispatch an internal subagent; the subagent's own tool calls
-/// are checked by the same policy hook. Treating the dispatch as an external side effect
-/// blocked native Agent Teams at Observe/Recommend before any work could start.
+/// `task`/`subagent`/`agent` only dispatch an internal subagent; the subagent's own tool
+/// calls are checked by the same policy hook. Treating the dispatch as an external side
+/// effect blocked native Agent Teams at Observe/Recommend before any work could start.
 /// Harnesses that run tools of their own, which must go through `/policy`.
 fn has_native_tools(harness_kind: &str) -> bool {
     !matches!(harness_kind, "mock")
@@ -1257,18 +1257,26 @@ fn named_like_broker_tool(tools: &[ToolSpec], name: &str) -> bool {
 fn native_tool_effect(tool: &str) -> CapabilityEffect {
     match tool.trim().to_ascii_lowercase().as_str() {
         "read" | "grep" | "glob" | "list" | "ls" | "find" => CapabilityEffect::Read,
+        // Claude Code keeps MCP tools, ORBIT's own included, behind `ToolSearch`, which
+        // only loads tool definitions; `ListAgents` lists the agents it can dispatch.
+        // Without these a level 1 or 2 agent could not reach a read-only ORBIT tool.
+        "toolsearch" | "listagents" => CapabilityEffect::Read,
         // Harness-internal state with no workspace or external effect: OpenCode's todo
         // list, clarifying questions and skill loading. Every tool now goes through this
         // check (#303), so these must not need an approval.
         "todowrite" | "todoread" | "question" | "skill" => CapabilityEffect::Read,
         "bash" | "shell" | "webfetch" | "websearch" => CapabilityEffect::ExternalSideEffect,
-        // Dispatchers whose own work is done by other tools: `task`/`subagent` start an
-        // internal subagent, and Pi's `codemode` runs a model-written script in a QuickJS
+        // Claude Code's `Monitor` runs a shell command in the background.
+        "monitor" => CapabilityEffect::ExternalSideEffect,
+        // Dispatchers whose own work is done by other tools: `task`/`subagent` and
+        // Claude Code's `Agent` (the name `Task` has there since 2.1.x; checked on
+        // 2.1.337, where a subagent's own calls reach the hook) start an internal
+        // subagent, and Pi's `codemode` runs a model-written script in a QuickJS
         // sandbox (no file system, process or network access of its own) that calls the
         // agent's tools through Pi's tool pipeline. Every tool those calls reach goes
         // through the same `tool_call` hook and this check, with its own effect (#401),
         // so the dispatch itself is a read.
-        "task" | "subagent" | "codemode" => CapabilityEffect::Read,
+        "task" | "subagent" | "agent" | "codemode" => CapabilityEffect::Read,
         _ => CapabilityEffect::Write,
     }
 }
@@ -2112,6 +2120,29 @@ mod tests {
     fn subagent_dispatch_is_internal_not_an_external_side_effect() {
         assert_eq!(native_tool_effect("task"), CapabilityEffect::Read);
         assert_eq!(native_tool_effect("subagent"), CapabilityEffect::Read);
+        // Claude Code 2.1.337: the dispatcher is `Agent`, MCP tools load through
+        // `ToolSearch`, and `Monitor` runs a command.
+        assert_eq!(native_tool_effect("Agent"), CapabilityEffect::Read);
+        assert_eq!(native_tool_effect("ToolSearch"), CapabilityEffect::Read);
+        assert_eq!(native_tool_effect("ListAgents"), CapabilityEffect::Read);
+        assert_eq!(
+            native_tool_effect("Monitor"),
+            CapabilityEffect::ExternalSideEffect
+        );
+        // Tools ORBIT has not classified stay writes: fail closed.
+        for unknown in [
+            "Workflow",
+            "CronCreate",
+            "ScheduleWakeup",
+            "NotebookEdit",
+            "SendMessage",
+        ] {
+            assert_eq!(
+                native_tool_effect(unknown),
+                CapabilityEffect::Write,
+                "{unknown}"
+            );
+        }
         // The subagent itself still cannot write at low autonomy: its own tool calls are
         // evaluated separately by the same policy hook.
         let req = request("task", None, json!({ "description": "delegate" }));
@@ -2198,6 +2229,195 @@ mod tests {
         assert!(verify_presented_hash(Some(&other), &hash).is_err());
     }
 
+    /// #41: what Claude Code's permission modes stand for is decided here, from the
+    /// autonomy level and approval mode, under the tool names Claude Code 2.1.337 uses.
+    /// The CLI's own mode never approves a call.
+    #[test]
+    fn claude_code_tools_follow_autonomy_and_approval_mode() {
+        let call = |tool: &str| request(tool, None, json!({}));
+        let reads = ["Read", "ToolSearch", "Agent", "ListAgents", "Skill"];
+        let acts = ["Write", "Edit", "Bash", "WebFetch", "WebSearch", "Monitor"];
+        let unknown = ["Workflow", "NotebookEdit", "CronCreate", "SomethingNew"];
+        for level in 1..=4 {
+            for tool in reads {
+                // Nothing to ask about: a read runs at every level ("plan" and up).
+                assert_eq!(
+                    decide(level, ApprovalMode::Auto, &[], &call(tool)),
+                    PolicyDecision::Allow,
+                    "{tool} at level {level}"
+                );
+            }
+        }
+        for tool in acts.iter().chain(unknown.iter()) {
+            // Observe and Recommend: like Claude Code's `plan`, and without a way to ask.
+            for level in 1..=2 {
+                assert_eq!(
+                    decide(level, ApprovalMode::Auto, &[], &call(tool)),
+                    PolicyDecision::Deny,
+                    "{tool} at level {level}"
+                );
+            }
+            // Prepare: like `default`, where the prompt is a durable ORBIT approval.
+            for mode in [
+                ApprovalMode::Auto,
+                ApprovalMode::Writes,
+                ApprovalMode::Always,
+            ] {
+                assert_eq!(
+                    decide(3, mode, &[], &call(tool)),
+                    PolicyDecision::RequireApproval,
+                    "{tool} at level 3"
+                );
+            }
+            // Level 4 with approval mode `auto`: no prompt. A tool ORBIT does not know
+            // is a write, so it follows the same rule and never runs below level 4
+            // without a person; an allow rule cannot change that.
+            assert_eq!(
+                decide(4, ApprovalMode::Auto, &[], &call(tool)),
+                PolicyDecision::Allow,
+                "{tool} at level 4"
+            );
+            assert_eq!(
+                decide(4, ApprovalMode::Writes, &[], &call(tool)),
+                PolicyDecision::RequireApproval,
+                "{tool} at level 4 with approvals for writes"
+            );
+            assert_ne!(
+                decide(3, ApprovalMode::Auto, &allow_all(), &call(tool)),
+                PolicyDecision::Allow,
+                "{tool}: an allow rule lifted the level 3 floor"
+            );
+        }
+    }
+
+    /// #41: the pinned Claude Code CLI against this broker, not a stand-in: the real
+    /// `claude-hook` asks the real `/policy`, which decides from the agent's autonomy
+    /// and asks the control plane for an approval. Only the model and the control
+    /// plane are stand-ins.
+    ///
+    ///   cargo build -p orbit-worker
+    ///   ORBIT_CLAUDE_CLI_E2E=1 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker \
+    ///   cargo test -p orbit-worker claude_code_obeys_this_broker -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "requires the pinned Claude Code CLI and ORBIT_HOOK_BIN"]
+    async fn claude_code_obeys_this_broker_at_every_autonomy_level() {
+        use orbit_harness::testing::anthropic::{ScriptedModel, Step};
+
+        if std::env::var("ORBIT_CLAUDE_CLI_E2E").ok().as_deref() != Some("1") {
+            eprintln!("set ORBIT_CLAUDE_CLI_E2E=1 to run");
+            return;
+        }
+        let worker = std::env::var("ORBIT_HOOK_BIN").expect(
+            "set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)",
+        );
+        let binary = std::env::var("ORBIT_CLAUDE_BINARY").unwrap_or_else(|_| "claude".into());
+
+        // (level, approval mode, a person's decision, the write happens, approvals asked)
+        let cases = [
+            (1, "auto", None, false, 0),
+            (2, "writes", None, false, 0),
+            (3, "auto", Some("approved"), true, 1),
+            (3, "auto", Some("rejected"), false, 1),
+            (4, "writes", Some("approved"), true, 1),
+            (4, "auto", None, true, 0),
+        ];
+        for (level, mode, decision, written, approvals) in cases {
+            let name = format!("level {level}, approval mode {mode}, decision {decision:?}");
+            let (client, api) = spawn_control_plane(json!({})).await;
+            *api.approval_status.lock().unwrap() = decision.map(str::to_string);
+            let workspace = tempfile::tempdir().unwrap();
+            let root = workspace.path().canonicalize().unwrap();
+            std::fs::write(root.join("seed.txt"), "SEED-CONTENT-MARKER").unwrap();
+            *api.approval_probe.lock().unwrap() = Some(root.join("made.txt"));
+
+            let spec: AgentSpec = serde_json::from_value(json!({
+                "instructions": { "system": "test" },
+                "autonomy": { "level": level, "approvalMode": mode }
+            }))
+            .unwrap();
+            let mut execution = broker_execution();
+            execution.harness_kind = "claude_code".into();
+            let pause = orbit_contracts::PauseClock::with_budget(Duration::from_secs(60));
+            let handle = start_with_http(
+                client,
+                &spec,
+                &execution,
+                &root,
+                &[],
+                BrokerRuntime {
+                    http: reqwest::Client::new(),
+                    pause: pause.clone(),
+                    cancel: tokio_util::sync::CancellationToken::new(),
+                },
+            )
+            .await
+            .unwrap()
+            .expect("a Claude Code run always gets the policy endpoint");
+
+            let model = ScriptedModel::start(vec![
+                Step::new(
+                    "Read",
+                    json!({ "file_path": root.join("seed.txt").to_string_lossy() }),
+                ),
+                Step::new(
+                    "Write",
+                    json!({ "file_path": root.join("made.txt").to_string_lossy(), "content": "x" }),
+                ),
+            ]);
+            let home = tempfile::tempdir().unwrap();
+            let adapter = orbit_harness::HarnessRegistry::builtin()
+                .require(orbit_domain::HarnessKind::ClaudeCode)
+                .unwrap();
+            let mut run =
+                orbit_harness::testing::execution_request(adapter.as_ref(), "do the task");
+            // What the runner sets: the bridge with this execution's broker URL and token.
+            run.harness_config = json!({
+                "binary": binary,
+                "orbitMcp": {
+                    "command": [worker, "mcp-broker"],
+                    "environment": {
+                        "ORBIT_BROKER_URL": handle.url,
+                        "ORBIT_BROKER_TOKEN": handle.token,
+                    },
+                },
+            });
+            run.extra_env.extend(model.env(home.path()));
+            run.resources.timeout_seconds = 120;
+            run.workspace.root = root.to_string_lossy().into_owned();
+            run.pause = pause;
+            let outcome = adapter.execute(run).await.expect("execution");
+            assert_eq!(
+                outcome.status,
+                orbit_domain::ExecutionStatus::Succeeded,
+                "{name}: {:?}",
+                outcome.error
+            );
+
+            // The read never needs a person: its result reached the model.
+            let told = model
+                .main_requests()
+                .last()
+                .map(|body| body["messages"].to_string())
+                .unwrap_or_default();
+            assert!(
+                told.contains("SEED-CONTENT-MARKER"),
+                "{name}: the read did not run"
+            );
+            assert_eq!(root.join("made.txt").exists(), written, "{name}: write");
+            let asked = api.approvals.lock().unwrap().clone();
+            assert_eq!(asked.len(), approvals, "{name}: approvals {asked:?}");
+            if approvals == 1 {
+                assert_eq!(asked[0]["action"]["capability"], "Write", "{name}");
+                assert_eq!(asked[0]["action"]["connector"], "harness", "{name}");
+                assert_eq!(
+                    *api.ran_before_decision.lock().unwrap(),
+                    Some(false),
+                    "{name}: the write ran before its approval was decided"
+                );
+            }
+        }
+    }
+
     #[test]
     fn approval_hash_binds_the_arguments() {
         let a = arguments_hash("bash", &json!({ "command": "ls", "cwd": "/w" }));
@@ -2223,6 +2443,61 @@ mod tests {
         connection: Value,
         events: std::sync::Mutex<Vec<Value>>,
         audits: std::sync::Mutex<Vec<Value>>,
+        /// Bodies of the approvals the broker asked for.
+        approvals: std::sync::Mutex<Vec<Value>>,
+        /// What a person decides, a few seconds after being asked. `None`: approved.
+        approval_status: std::sync::Mutex<Option<String>>,
+        /// A file the approved action would create, and whether it existed just before
+        /// the decision was given.
+        approval_probe: std::sync::Mutex<Option<std::path::PathBuf>>,
+        ran_before_decision: std::sync::Mutex<Option<bool>>,
+    }
+
+    fn approval_json(id: Uuid, execution_id: Value, action: Value, status: &str) -> Value {
+        json!({
+            "id": id,
+            "orgId": Uuid::now_v7(),
+            "executionId": execution_id,
+            "status": status,
+            "requestedAction": action,
+            "decidedBy": null,
+            "decidedByEmail": null,
+            "decidedAt": null,
+            "comment": null,
+            "expiresAt": null,
+            "createdAt": chrono::Utc::now(),
+        })
+    }
+
+    async fn control_plane_create_approval(
+        State(api): State<Arc<MockControlPlane>>,
+        Json(body): Json<Value>,
+    ) -> Json<Value> {
+        api.approvals.lock().unwrap().push(body.clone());
+        Json(approval_json(
+            Uuid::now_v7(),
+            body["executionId"].clone(),
+            body["action"].clone(),
+            "pending",
+        ))
+    }
+
+    async fn control_plane_wait_approval(
+        State(api): State<Arc<MockControlPlane>>,
+        axum::extract::Path(id): axum::extract::Path<Uuid>,
+    ) -> Json<Value> {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let probe = api.approval_probe.lock().unwrap().clone();
+        if let Some(probe) = probe {
+            *api.ran_before_decision.lock().unwrap() = Some(probe.exists());
+        }
+        let status = api
+            .approval_status
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| "approved".into());
+        Json(approval_json(id, json!(Uuid::now_v7()), json!({}), &status))
     }
 
     async fn control_plane_connection(State(api): State<Arc<MockControlPlane>>) -> Json<Value> {
@@ -2260,6 +2535,14 @@ mod tests {
                 post(control_plane_event),
             )
             .route("/api/v1/worker/audit", post(control_plane_audit))
+            .route(
+                "/api/v1/worker/approvals",
+                post(control_plane_create_approval),
+            )
+            .route(
+                "/api/v1/worker/approvals/{id}/wait",
+                get(control_plane_wait_approval),
+            )
             .with_state(api.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());

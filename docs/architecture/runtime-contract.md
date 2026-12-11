@@ -391,34 +391,107 @@ currently `scaffolded`.
     is selected (`supports_platform_providers=true`)
   - writes the execution-scoped `.pi/mcp.json` broker bridge and accepts `--skill` paths
   - ships as its own worker image (`deploy/docker/worker-pi.Dockerfile`)
-- `claude_code` — **scaffolded**, not yet certified against a pinned real CLI:
+- `claude_code` — **scaffolded**: tested against the pinned real CLI with a scripted
+  model; one run against a real model is still to be recorded (see "Tested" below):
   - headless `claude -p --output-format stream-json`, session capture/resume, bounded
     prompt, cancellation/timeout through the shared supervisor;
-  - writes `CLAUDE.md` with trusted instructions and untrusted-input policy, replaces
-    project `.claude/settings.json` with a `PreToolUse` hook and writes `.mcp.json` for
-    the execution-scoped ORBIT broker;
-  - every native tool reaches the worker broker `/policy` through
-    `orbit-worker claude-hook`, and the adapter rejects `bypassPermissions`;
-  - the hook fails closed. Claude Code blocks a tool on a `deny` decision or on hook
+  - **nothing the run depends on is read from the workspace**, which is untrusted. The
+    adapter passes everything on the command line and tells the CLI to read no settings
+    file and no other MCP configuration:
+    - `--settings <json>`: the `PreToolUse` policy hook for every tool
+      (`orbit-worker claude-hook`), with `disableAllHooks: false`;
+    - `--setting-sources ""`: no user, project or local settings file;
+    - `--strict-mcp-config --mcp-config <json>`: the execution's ORBIT broker bridge
+      and nothing else. The bridge's URL and token stay in the CLI's environment; the
+      configuration names them (`${ORBIT_BROKER_TOKEN}`), so the token is neither on
+      the command line nor in a workspace file;
+    - `--append-system-prompt <text>`: the agent's instructions and constraints, with
+      `--system-prompt-snapshot off` so that a resumed run gets the instructions of that
+      run;
+    - `--permission-prompts none`: nobody can answer a prompt in a worker, so what the
+      hook does not allow is refused;
+    - the prompt comes last, after `--`, so it is text even when it looks like a flag.
+
+    The adapter writes no `CLAUDE.md`, `.claude/settings.json` or `.mcp.json` and leaves
+    the workspace's own files alone. Why, on Claude Code 2.1.337: a workspace
+    `.claude/settings.local.json` with `disableAllHooks: true` switches off a hook that
+    comes from a settings file; a workspace `.mcp.json` has its commands started; a
+    workspace hook (for example `SessionStart`) runs its command; and a workspace
+    `CLAUDE.md` does not reach the model in a headless run, so instructions written
+    there were never sent;
+  - **ORBIT decides every tool call.** The hook asks the worker broker `/policy`, which
+    applies autonomy, approval mode, tool policies and durable approvals. An allow runs
+    the tool without a prompt; a deny blocks it whatever the permission mode or allow
+    rules say; a call that needs approval waits in the hook until a person decides (the
+    broker then answers 200 for an approved call and 403 for a rejected or expired one).
+    A subagent's calls go through the same hook, and so do ORBIT's own tools
+    (`mcp__orbit__<tool>`, which Claude Code loads through its `ToolSearch` tool);
+  - **permission modes.** `bypassPermissions` is refused. Claude Code's own mode never
+    approves a call:
+
+    | `permissionMode` | Claude Code runs in | What it means in ORBIT |
+    |---|---|---|
+    | `default` | `default` | The policy hook decides every call |
+    | `plan` | `plan` | As `default`, and Claude Code also refuses every write itself, even one ORBIT allows |
+    | `acceptEdits`, `auto`, `dontAsk` | `default` | Nothing more than `default`: set the autonomy level and approval mode instead. A log event says so |
+
+    What the modes stand for is the agent's autonomy: levels 1 and 2 behave like `plan`
+    (reads run, writes and commands are denied, nothing to approve); level 3 like
+    `default`, where the prompt is a durable ORBIT approval; level 4 with approval mode
+    `auto` runs writes and commands without asking, which is ORBIT's own "auto": it is
+    evaluated by the broker, not by Claude's server-side classifier, so it works without
+    Anthropic's service and is audited. A tool ORBIT does not know is a write and follows
+    the same rules. The reason `acceptEdits` and `auto` are not passed on: with a hook
+    that gives no answer, 2.1.337 lets an edit run in `acceptEdits`, and `auto` asks the
+    classifier;
+  - **the hook fails closed.** Claude Code blocks a tool on a `deny` decision or on hook
     exit code 2; any other failing exit, a hook that cannot start and a hook cancelled
     at its timeout are non-blocking errors, after which the call continues under the
-    permission mode (Claude Code hooks reference). So the hook answers `deny` for
-    everything that is not an explicit broker `allow` (a denial, a rejected or expired
-    approval, an error status, an unreadable answer) and exits with 2 when it cannot
-    decide at all (broker unreachable, missing broker URL or token, unreadable or
-    unfinished hook input). For what the hook process cannot answer itself, the entry
-    in `.claude/settings.json` sets `onFailure: "block"`. Claude Code honours that from
-    2.1.295, so the adapter refuses an older CLI (`unavailable`). The hook waits up to
-    30 minutes for an approval; its `timeout` (seconds) is one minute longer, so the
-    hook's own deny comes first;
+    permission mode (Claude Code hooks reference; reproduced on 2.1.337). So the hook
+    answers `deny` for everything that is not a go from the broker (a denial, a rejected
+    or expired approval, an error status, an unreadable answer) and exits with 2 when it
+    cannot decide at all (broker unreachable, missing broker URL or token, unreadable or
+    unfinished hook input). For what the hook process cannot answer itself, its entry
+    sets `onFailure: "block"`. Claude Code honours that from 2.1.295, so the adapter
+    refuses an older CLI (`unavailable`). The hook waits up to 30 minutes for an
+    approval; its `timeout` (seconds) is one minute longer, so the hook's own deny comes
+    first;
+  - the worker profile's `allowWebSearch` / `allowWebFetch` apply: a web tool that is
+    off is passed as `--disallowedTools` and does not exist for the run or its
+    subagents;
+  - `extraArgs` (a platform-only setting) accepts only `--effort`, `--fallback-model`,
+    `--betas`, `--autocompact`, `--tools`, `--disallowedTools`,
+    `--disable-slash-commands` and `--exclude-dynamic-system-prompt-sections`. Any other
+    flag could change where settings, hooks, MCP servers or permissions come from
+    (`--bare` skips hooks);
+  - the CLI is started with `DISABLE_AUTOUPDATER=1`: the tested version is the installed
+    one;
+  - a session lives under the worker's home (`~/.claude/projects`). A run that resumes a
+    session this worker does not have fails with Claude Code's own reason ("No
+    conversation found with session ID …");
   - ships as `deploy/docker/worker-claude.Dockerfile` with Claude Code **2.1.337**
     (pinned as `claudeCode` in `versions.json`);
-  - contract and process tests pass, and `services/worker/tests/claude_hook.rs` covers
-    the hook's allow, deny and failure paths against a stand-in broker. The real-CLI
-    tests (`crates/orbit-harness/tests/claude_code_e2e.rs`: run, events, usage, session
-    resume, and a denied and an allowed native tool through the hook) have not been
-    recorded as passing against the pinned version, and a durable approval through a
-    real run is not covered yet. Both remain before this can be marked available (#41).
+  - **Tested** against Claude Code 2.1.337 (macOS arm64 locally; CI runs the same tests
+    on Linux x64 with the version from `versions.json`). The real CLI, the real
+    `orbit-worker claude-hook` and the real `orbit-worker mcp-broker` run; the model is a
+    scripted stand-in (`orbit_harness::testing::anthropic`), so the tests need no
+    credentials and decide exactly which tool the CLI is asked to run:
+    - `crates/orbit-harness/tests/claude_code_cli.rs`: an allowed tool runs and the run
+      reports tool events, usage and a session, and resumes it with new instructions; a
+      denied tool does not run under any permission mode or allow rule; a tool waits for
+      its approval and follows the decision; an unreachable broker blocks; hostile
+      workspace files (settings, hooks, `.mcp.json`) are not used; an ORBIT tool goes
+      through the bridge and the hook; a subagent's call is checked; `plan` refuses a
+      write ORBIT allows; web tools follow the worker profile; and what the adapter
+      assumes about hook failures still holds for the CLI;
+    - `services/worker/src/broker.rs` (`claude_code_obeys_this_broker_at_every_autonomy_level`):
+      the same CLI against the worker's real `/policy` at levels 1 to 4, with an
+      approval that is granted and one that is rejected;
+    - `services/worker/tests/claude_hook.rs`: the hook binary against a stand-in broker.
+
+    Not recorded yet: a run against a real model
+    (`crates/orbit-harness/tests/claude_code_e2e.rs`). It needs a Claude Code login or
+    an API key. Until it has passed, the adapter stays `scaffolded` (#41).
 - `generic` — `planned`: registered as a descriptor only (`planned.rs`) and fails closed.
 
 ## Process supervision, workspace and environment
@@ -528,9 +601,9 @@ What is enforced for native tools today:
     (`.opencode/tool[s]/orbit.*`, `orbit_*.*`) that OpenCode would name `orbit_...`.
     Workspace plugins (`.opencode/plugins/`) can register tools of any name and run code
     when OpenCode loads them; ORBIT does not inspect them.
-- Claude Code is `scaffolded`: its `PreToolUse` hook, stream mapping and worker image are
-  implemented, but the pinned real-harness policy/approval/resume matrix has not passed
-  yet. Scaffolded harnesses can run for testing; planned harnesses cannot.
+- Claude Code is `scaffolded`: its policy, approval, workspace and resume tests pass
+  against the pinned real CLI with a scripted model; a run against a real model has not
+  been recorded yet. Scaffolded harnesses can run for testing; planned harnesses cannot.
 
 **Autonomy baseline for native tools (enforced by the adapter, independent of the
 broker).** Adapters derive a native-tool baseline from `request.autonomy` and never rely

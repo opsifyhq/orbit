@@ -12,7 +12,7 @@ Harnesses are grouped by their implementation status, which comes from the adapt
 | Status | Meaning | Harnesses |
 |---|---|---|
 | **Available** | Covered by contract tests and verified against the real harness CLI | mock, OpenCode, Pi |
-| **Scaffolded** | Implemented, with contract and process tests passing, but not yet certified against the real CLI; ORBIT does not run it | Claude Code |
+| **Scaffolded** | Implemented, with contract and process tests passing, but not yet fully verified against the real harness. Claude Code: its policy tests pass against the pinned CLI with a scripted model; a run against a real model is not recorded yet | Claude Code |
 | **Planned** | Registered so it can be named; execution fails closed | generic |
 
 Only available harnesses can be chosen as the [default harness](settings.md#policies), for

@@ -1,4 +1,4 @@
-//! Real Claude Code integration tests (#41).
+//! Claude Code tests against a real model (#41).
 //!
 //! Requires the pinned Claude Code CLI (see `versions.json`) with working credentials
 //! (`ANTHROPIC_API_KEY` or the CLI's own login):
@@ -15,7 +15,9 @@
 //!
 //! `ORBIT_CLAUDE_TEST_MODEL` overrides the model and `ORBIT_CLAUDE_BINARY` the CLI path.
 //! The tests are ignored by default so `cargo test --workspace` never spends model
-//! credits. Until both pass against the pinned version, the adapter stays `scaffolded`.
+//! credits. `claude_code_cli.rs` covers the policy paths with a scripted model and needs
+//! no credentials; these two show that a real model's answers, usage and session are
+//! reported. Until both pass against the pinned version, the adapter stays `scaffolded`.
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};

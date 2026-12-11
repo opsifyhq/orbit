@@ -78,29 +78,34 @@ execution, expire with it, and record the rule, reason, impact and arguments. Ev
 
 The broker does not trust the caller's metadata. The effect is derived from the tool name
 (case-insensitive); `effect`, `capability` and `connection` in the request are ignored
-(a disagreement is logged as a warning). Every tool call of an OpenCode or Pi run goes
-through this check, also for agents without connectors or rules. ORBIT's own connector
-tools (`orbit_<tool>` in OpenCode, `mcp__orbit__<tool>` in Pi) are allowed here and
+(a disagreement is logged as a warning). Every tool call of an OpenCode, Pi or Claude Code
+run goes through this check, also for agents without connectors or rules. ORBIT's own
+connector tools (`orbit_<tool>` in OpenCode, `mcp__orbit__<tool>` in Pi and Claude Code) are
+allowed here and
 checked by the broker when they run, but only when the harness hook reports that they come
 from the ORBIT MCP server. A workspace tool with the same name is checked as a native tool
 (see [runtime contract](../architecture/runtime-contract.md)).
 
 | Effect | Tools |
 |---|---|
-| `read` | `read`, `grep`, `glob`, `list`, `ls`, `find`, the dispatchers `task`, `subagent` and `codemode`, and the harness-internal `todowrite`, `todoread`, `question`, `skill` |
-| `external_side_effect` | `bash`, `shell`, `webfetch`, `websearch` |
+| `read` | `read`, `grep`, `glob`, `list`, `ls`, `find`, the dispatchers `task`, `subagent`, `agent` and `codemode`, and the harness-internal `todowrite`, `todoread`, `question`, `skill`, `toolsearch`, `listagents` |
+| `external_side_effect` | `bash`, `shell`, `webfetch`, `websearch`, `monitor` |
 | `write` | `edit`, `write`, `patch`, `multiedit`, `apply_patch` and **any unknown tool** |
 
 The platform decision comes from `evaluate_capability` with the agent's autonomy level and
 approval mode, so `allow` rules cannot bypass approval at the lower autonomy levels or with
 `approval_mode=always|writes`. Relative paths resolve against the execution workspace.
 
-`task`/`subagent` are the harness's internal dispatch tools, not external actions. They are
+`task`/`subagent` and Claude Code's `agent` are the harness's internal dispatch tools, not
+external actions. They are
 classified as `read` so native Agent Teams can start subagents at Observe/Recommend. The
 subagent's own `bash`/`edit`/`write` calls are evaluated separately by the same hook and
 remain subject to autonomy, approval mode and tool policies. Pi's `codemode` is treated
 the same way: its script calls tools through Pi's tool pipeline, and each of those calls is
-checked on its own.
+checked on its own. Claude Code keeps MCP tools, ORBIT's own included, behind its
+`ToolSearch` tool, which only loads tool definitions, so that is a `read` too. Names are
+matched without regard to case; every other Claude Code tool (`Workflow`, `CronCreate`,
+`NotebookEdit` and so on) is unknown and therefore a `write`.
 
 **Approval binding.** Every `/policy` response carries `argumentsHash`
 (SHA-256 of the tool name plus canonical JSON arguments, keys sorted), and the approval

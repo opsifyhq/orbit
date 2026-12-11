@@ -170,13 +170,38 @@ fn a_denied_tool_is_denied_with_the_broker_reason() {
     );
 }
 
-/// A rejected or expired approval, and anything else that is not `allow`, is a deny:
-/// the hook never passes `ask` on to Claude Code's own prompt.
+/// A call that needed an approval: the broker holds the request until a person decides
+/// and then answers 200 with the decision it had made, `require_approval`. That is a go
+/// (found with the real CLI against the real broker: the hook used to deny it).
 #[test]
-fn any_decision_other_than_allow_is_a_deny() {
+fn an_approved_call_runs() {
+    let (url, _seen) = broker(
+        200,
+        r#"{"decision":"require_approval","reason":"writes need approval at level 3"}"#,
+    );
+    let output = run_hook(Some(&url), Some(TOKEN), BASH);
+    assert_eq!(
+        decision(&output),
+        Some(("allow".to_string(), "approved in ORBIT".to_string())),
+        "{output:?}"
+    );
+}
+
+/// A rejected or expired approval, and anything else that is not a go from the broker, is
+/// a deny: the hook never passes `ask` on to Claude Code's own prompt.
+#[test]
+fn any_answer_that_is_not_a_go_is_a_deny() {
     for (status, body) in [
         (200, r#"{"decision":"ask","reason":"needs approval"}"#),
         (200, r#"{"decision":"approval_required"}"#),
+        (
+            403,
+            r#"{"decision":"require_approval","reason":"request rejected"}"#,
+        ),
+        (
+            403,
+            r#"{"decision":"deny","reason":"capability requires approval; request expired"}"#,
+        ),
         (200, r#"{}"#),
         (200, r#"not json"#),
         (200, r#"{"decision":"Allow"}"#),

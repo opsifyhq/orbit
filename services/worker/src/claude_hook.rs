@@ -82,7 +82,13 @@ async fn decide() -> anyhow::Result<()> {
         .json()
         .await
         .unwrap_or_else(|_| json!({ "decision": "deny", "reason": "invalid broker response" }));
-    if !status.is_success() || body.get("decision").and_then(Value::as_str) != Some("allow") {
+    // The broker answers 200 only when the call may run: `allow`, or `require_approval`
+    // once a person has approved it (the broker holds the request open until then, and
+    // answers 403 for a rejected or expired approval). The same status rule the OpenCode
+    // and Pi hooks follow, plus a check on the decision itself.
+    let decision = body.get("decision").and_then(Value::as_str);
+    let may_run = status.is_success() && matches!(decision, Some("allow" | "require_approval"));
+    if !may_run {
         let reason = body
             .get("reason")
             .and_then(Value::as_str)
@@ -90,12 +96,14 @@ async fn decide() -> anyhow::Result<()> {
         write_decision("deny", reason)?;
         return Ok(());
     }
-    write_decision(
-        "allow",
+    let reason = if decision == Some("require_approval") {
+        "approved in ORBIT"
+    } else {
         body.get("reason")
             .and_then(Value::as_str)
-            .unwrap_or("allowed by ORBIT policy"),
-    )
+            .unwrap_or("allowed by ORBIT policy")
+    };
+    write_decision("allow", reason)
 }
 
 fn write_decision(decision: &str, reason: &str) -> anyhow::Result<()> {
