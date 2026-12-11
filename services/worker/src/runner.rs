@@ -706,6 +706,10 @@ async fn run_execution_inner(
         &workspace,
         &subagent_model_selectors,
         subagent_autonomy,
+        crate::subagents::WebTools {
+            search: state.allow_web_search,
+            fetch: state.allow_web_fetch,
+        },
     )
     .await
     {
