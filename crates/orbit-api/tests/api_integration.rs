@@ -9705,7 +9705,10 @@ async fn patch_is_partial_on_formerly_replacing_resources() {
         json!({
             "name": format!("output-{suffix}"),
             "kind": "webhook",
-            "webhookUrl": "https://api.github.com/hook",
+            // A public address literal: a host name would make this test depend on
+            // what the machine's resolver answers (in CI it once returned an address
+            // the outbound guard refuses).
+            "webhookUrl": "https://1.1.1.1/hook",
         }),
     )
     .await;
