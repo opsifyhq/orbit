@@ -28,7 +28,7 @@ use tokio::sync::Semaphore;
 
 use crate::client::WorkerClient;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WorkerConfig {
     pub worker_id: String,
     pub api_url: String,
@@ -42,6 +42,25 @@ pub struct WorkerConfig {
     pub execution_driver: String,
     pub target: String,
     pub profile_id: Option<uuid::Uuid>,
+}
+
+/// `Debug` never prints the worker token (AGENTS.md rule 4, #451).
+impl std::fmt::Debug for WorkerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerConfig")
+            .field("worker_id", &self.worker_id)
+            .field("api_url", &self.api_url)
+            .field("worker_token", &"[redacted]")
+            .field("poll_interval", &self.poll_interval)
+            .field("concurrency", &self.concurrency)
+            .field("workspace_root", &self.workspace_root)
+            .field("harnesses", &self.harnesses)
+            .field("heartbeat_interval", &self.heartbeat_interval)
+            .field("execution_driver", &self.execution_driver)
+            .field("target", &self.target)
+            .field("profile_id", &self.profile_id)
+            .finish()
+    }
 }
 
 impl WorkerConfig {
@@ -306,5 +325,33 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => {},
         _ = terminate => {},
+    }
+}
+
+#[cfg(test)]
+mod config_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn debug_output_never_contains_the_worker_token() {
+        let config = WorkerConfig {
+            worker_id: "worker-1".into(),
+            api_url: "http://localhost:8080".into(),
+            worker_token: "orbw_plaintext-token".into(),
+            poll_interval: Duration::from_secs(1),
+            concurrency: 1,
+            workspace_root: "/tmp/w".into(),
+            harnesses: vec!["mock".into()],
+            heartbeat_interval: Duration::from_secs(10),
+            execution_driver: "process".into(),
+            target: "local".into(),
+            profile_id: None,
+        };
+        let text = format!("{config:?}");
+        assert!(!text.contains("orbw_plaintext-token"), "{text}");
+        assert!(
+            text.contains("worker-1") && text.contains("[redacted]"),
+            "{text}"
+        );
     }
 }

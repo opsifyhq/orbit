@@ -1654,7 +1654,7 @@ pub async fn store_memory(
     Ok(Json(serde_json::json!({ "stored": true })))
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvMapping {
     pub env_var: String,
@@ -1666,6 +1666,20 @@ pub struct EnvMapping {
     pub secret_key: Option<String>,
     #[serde(default)]
     pub secret_ref: Option<String>,
+}
+
+/// `Debug` never prints a literal value (AGENTS.md rule 4, #451): `value` is the
+/// write-only literal of an environment mapping, in plaintext.
+impl std::fmt::Debug for EnvMapping {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EnvMapping")
+            .field("env_var", &self.env_var)
+            .field("value", &self.value.as_ref().map(|_| "[redacted]"))
+            .field("connection_id", &self.connection_id)
+            .field("secret_key", &self.secret_key)
+            .field("secret_ref", &self.secret_ref)
+            .finish()
+    }
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -1717,6 +1731,33 @@ mod redaction_tests {
             assert!(text.contains("[redacted]"), "{text}");
         }
         assert!(format!("{env:?}").contains("GH_TOKEN"));
+    }
+
+    #[test]
+    fn debug_output_never_contains_a_literal_mapping_value() {
+        let literal = EnvMapping {
+            env_var: "API_TOKEN".into(),
+            value: Some("literal-plaintext".into()),
+            connection_id: None,
+            secret_key: None,
+            secret_ref: None,
+        };
+        let text = format!("{literal:?}");
+        assert!(!text.contains("literal-plaintext"), "{text}");
+        assert!(
+            text.contains("API_TOKEN") && text.contains("[redacted]"),
+            "{text}"
+        );
+        let reference = EnvMapping {
+            value: None,
+            secret_ref: Some("secret://env/1".into()),
+            ..literal
+        };
+        let text = format!("{reference:?}");
+        assert!(
+            text.contains("secret://env/1") && !text.contains("[redacted]"),
+            "{text}"
+        );
     }
 }
 

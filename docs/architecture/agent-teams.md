@@ -125,6 +125,15 @@ the remaining agents become OpenCode subagents. ORBIT materializes their instruc
 model and description into the execution workspace. The primary is instructed to use the
 task/subagent tool.
 
+Each subagent file carries its own permission rules, because OpenCode merges an agent's
+rules over the global ones and the last matching rule decides. The worker profile's
+Web Search and WebFetch switches are therefore repeated as `websearch`/`webfetch`
+denials at the end of every subagent's rules, after the `*` allow a subagent needs, so a
+subagent cannot use a web tool the profile forbids (#451). This follows the rule order
+in OpenCode 2.3.0's permissions documentation ("the last matching rule wins"; "agent
+rules are appended after global rules"; `webfetch` and `websearch` are permission
+actions); it has not been recorded in a real native-team run.
+
 The run stores each subagent as a reference (id, name, description, model). Their system
 prompts are not stored in the execution or team-step input, because team viewers can
 read that input and a subagent may be private: the worker receives the current prompt

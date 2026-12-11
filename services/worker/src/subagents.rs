@@ -53,12 +53,38 @@ pub fn system_instruction(input: &Value) -> Option<String> {
     Some(instruction)
 }
 
+/// The worker profile's web-tool switches, as they apply to the whole run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WebTools {
+    pub search: bool,
+    pub fetch: bool,
+}
+
+/// The agent-level denials for the web tools the profile switches off.
+///
+/// The profile's switch is written as a global `webfetch`/`websearch` deny in
+/// `opencode.json`, but an agent's own rules are merged over the global ones and the
+/// last matching rule decides, so the `*` allow a subagent needs would re-open them
+/// (#451). The denials are therefore repeated in every subagent, after any allow.
+fn web_denials(web: WebTools) -> String {
+    let mut rules = String::new();
+    for (tool, allowed) in [("webfetch", web.fetch), ("websearch", web.search)] {
+        if !allowed {
+            rules.push_str(&format!("  - action: {tool}\n"));
+            rules.push_str("    resource: \"*\"\n");
+            rules.push_str("    effect: deny\n");
+        }
+    }
+    rules
+}
+
 /// Returns the materialized subagent names.
 pub async fn materialize(
     input: &Value,
     workspace: &Path,
     models: &BTreeMap<Uuid, String>,
     autonomy: AutonomyLevel,
+    web: WebTools,
 ) -> anyhow::Result<Vec<String>> {
     let Some(team) = input.get("team") else {
         return Ok(Vec::new());
@@ -107,22 +133,27 @@ pub async fn materialize(
         // interactive default and the child never gets shell/edit/write, even when the
         // primary is L4. The ORBIT policy plugin still checks every call; these rules only
         // let the child reach that hook.
+        let mut rules = String::new();
         if autonomy >= AutonomyLevel::AUTONOMOUS {
-            document.push_str("permissions:\n");
-            document.push_str("  - action: \"*\"\n");
-            document.push_str("    resource: \"*\"\n");
-            document.push_str("    effect: allow\n");
+            rules.push_str("  - action: \"*\"\n");
+            rules.push_str("    resource: \"*\"\n");
+            rules.push_str("    effect: allow\n");
         } else if autonomy <= AutonomyLevel::RECOMMEND {
+            rules.push_str("  - action: \"*\"\n");
+            rules.push_str("    resource: \"*\"\n");
+            rules.push_str("    effect: allow\n");
+            rules.push_str("  - action: edit\n");
+            rules.push_str("    resource: \"*\"\n");
+            rules.push_str("    effect: deny\n");
+            rules.push_str("  - action: shell\n");
+            rules.push_str("    resource: \"*\"\n");
+            rules.push_str("    effect: deny\n");
+        }
+        // Last, so no allow above can override them.
+        rules.push_str(&web_denials(web));
+        if !rules.is_empty() {
             document.push_str("permissions:\n");
-            document.push_str("  - action: \"*\"\n");
-            document.push_str("    resource: \"*\"\n");
-            document.push_str("    effect: allow\n");
-            document.push_str("  - action: edit\n");
-            document.push_str("    resource: \"*\"\n");
-            document.push_str("    effect: deny\n");
-            document.push_str("  - action: shell\n");
-            document.push_str("    resource: \"*\"\n");
-            document.push_str("    effect: deny\n");
+            document.push_str(&rules);
         }
         if let Some(model) = subagent
             .get("agentId")
@@ -152,6 +183,11 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    const WEB_ON: WebTools = WebTools {
+        search: true,
+        fetch: true,
+    };
+
     #[tokio::test]
     async fn writes_subagent_model_by_agent_id() {
         let agent_id = Uuid::now_v7();
@@ -169,7 +205,7 @@ mod tests {
             }
         });
         let models = BTreeMap::from([(agent_id, "corp/docs-model".to_string())]);
-        materialize(&input, &dir, &models, AutonomyLevel::AUTONOMOUS)
+        materialize(&input, &dir, &models, AutonomyLevel::AUTONOMOUS, WEB_ON)
             .await
             .unwrap();
         let body = tokio::fs::read_to_string(dir.join(".opencode/agents/docs-agent.md"))
@@ -202,9 +238,15 @@ mod tests {
                 }]
             }
         });
-        materialize(&input, &dir, &BTreeMap::new(), AutonomyLevel::AUTONOMOUS)
-            .await
-            .unwrap();
+        materialize(
+            &input,
+            &dir,
+            &BTreeMap::new(),
+            AutonomyLevel::AUTONOMOUS,
+            WEB_ON,
+        )
+        .await
+        .unwrap();
         let body = tokio::fs::read_to_string(dir.join(".opencode/agents/reviewer.md"))
             .await
             .unwrap();
@@ -228,18 +270,30 @@ mod tests {
                 "subagents": [{ "slug": "worker", "name": "Worker" }]
             }
         });
-        materialize(&input, &dir, &BTreeMap::new(), AutonomyLevel::AUTONOMOUS)
-            .await
-            .unwrap();
+        materialize(
+            &input,
+            &dir,
+            &BTreeMap::new(),
+            AutonomyLevel::AUTONOMOUS,
+            WEB_ON,
+        )
+        .await
+        .unwrap();
         let high = tokio::fs::read_to_string(dir.join(".opencode/agents/worker.md"))
             .await
             .unwrap();
         assert!(high.contains("action: \"*\""));
         assert!(!high.contains("effect: deny"));
 
-        materialize(&input, &dir, &BTreeMap::new(), AutonomyLevel::RECOMMEND)
-            .await
-            .unwrap();
+        materialize(
+            &input,
+            &dir,
+            &BTreeMap::new(),
+            AutonomyLevel::RECOMMEND,
+            WEB_ON,
+        )
+        .await
+        .unwrap();
         let low = tokio::fs::read_to_string(dir.join(".opencode/agents/worker.md"))
             .await
             .unwrap();
@@ -247,5 +301,61 @@ mod tests {
         assert!(low.contains("action: shell"));
         assert!(low.contains("effect: deny"));
         let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+    /// #451: a subagent's own `*` allow must not re-open a web tool the profile forbids.
+    #[tokio::test]
+    async fn subagents_repeat_the_profile_web_denials_after_any_allow() {
+        let input = json!({
+            "team": {
+                "mode": "native",
+                "subagents": [{ "slug": "worker", "name": "Worker" }]
+            }
+        });
+        let off = WebTools {
+            search: false,
+            fetch: false,
+        };
+        for autonomy in [
+            AutonomyLevel::OBSERVE,
+            AutonomyLevel::RECOMMEND,
+            AutonomyLevel::from_level(3).unwrap(),
+            AutonomyLevel::AUTONOMOUS,
+        ] {
+            let dir = std::env::temp_dir().join(format!("orbit-subagents-{}", Uuid::now_v7()));
+            tokio::fs::create_dir_all(&dir).await.unwrap();
+            materialize(&input, &dir, &BTreeMap::new(), autonomy, off)
+                .await
+                .unwrap();
+            let body = tokio::fs::read_to_string(dir.join(".opencode/agents/worker.md"))
+                .await
+                .unwrap();
+            let front = body.split("---").nth(1).unwrap();
+            for tool in ["webfetch", "websearch"] {
+                let deny = format!("  - action: {tool}\n    resource: \"*\"\n    effect: deny\n");
+                let at = front
+                    .find(&deny)
+                    .unwrap_or_else(|| panic!("{tool} is not denied at {autonomy:?}: {front}"));
+                assert!(
+                    front.rfind("effect: allow").is_none_or(|allow| allow < at),
+                    "an allow follows the {tool} denial at {autonomy:?}: {front}"
+                );
+            }
+            assert_eq!(front.matches("permissions:").count(), 1, "{front}");
+
+            // Only the tool that is switched off is denied.
+            let fetch_only = WebTools {
+                search: false,
+                fetch: true,
+            };
+            materialize(&input, &dir, &BTreeMap::new(), autonomy, fetch_only)
+                .await
+                .unwrap();
+            let body = tokio::fs::read_to_string(dir.join(".opencode/agents/worker.md"))
+                .await
+                .unwrap();
+            assert!(body.contains("action: websearch"), "{body}");
+            assert!(!body.contains("action: webfetch"), "{body}");
+            let _ = tokio::fs::remove_dir_all(dir).await;
+        }
     }
 }
