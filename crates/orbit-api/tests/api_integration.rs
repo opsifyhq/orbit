@@ -8997,7 +8997,7 @@ async fn agent_writes_reject_connector_bindings_without_connections() {
 }
 
 #[tokio::test]
-async fn scaffolded_harnesses_can_start_test_executions() {
+async fn a_claude_code_agent_can_start_an_execution() {
     let Some(app) = test_app(true).await else {
         return;
     };
@@ -9008,7 +9008,7 @@ async fn scaffolded_harnesses_can_start_test_executions() {
         "placement": "auto",
         "config": {}
     });
-    definition["metadata"]["name"] = json!("Claude scaffold test");
+    definition["metadata"]["name"] = json!("Claude Code start test");
     let (status, agent) = send(&app.router, post("/api/v1/agents", definition)).await;
     assert_eq!(status, StatusCode::CREATED, "{agent}");
     let agent_id = agent["id"].as_str().unwrap();
@@ -9705,7 +9705,10 @@ async fn patch_is_partial_on_formerly_replacing_resources() {
         json!({
             "name": format!("output-{suffix}"),
             "kind": "webhook",
-            "webhookUrl": "https://api.github.com/hook",
+            // A public address literal: a host name would make this test depend on
+            // what the machine's resolver answers (in CI it once returned an address
+            // the outbound guard refuses).
+            "webhookUrl": "https://1.1.1.1/hook",
         }),
     )
     .await;

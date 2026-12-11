@@ -1203,13 +1203,13 @@ struct PolicyCheck {
 ///
 /// | effect | tools |
 /// |---|---|
-/// | read | `read`, `grep`, `glob`, `list`, `ls`, `find` |
-/// | external_side_effect | `bash`, `shell`, `webfetch`, `websearch` |
+/// | read | `read`, `grep`, `glob`, `list`, `ls`, `find`, `toolsearch`, `listagents` |
+/// | external_side_effect | `bash`, `shell`, `webfetch`, `websearch`, `monitor` |
 /// | write | `edit`, `write`, `patch`, `multiedit`, `apply_patch`, and anything unknown |
 ///
-/// `task`/`subagent` only dispatch an internal subagent; the subagent's own tool calls
-/// are checked by the same policy hook. Treating the dispatch as an external side effect
-/// blocked native Agent Teams at Observe/Recommend before any work could start.
+/// `task`/`subagent`/`agent` only dispatch an internal subagent; the subagent's own tool
+/// calls are checked by the same policy hook. Treating the dispatch as an external side
+/// effect blocked native Agent Teams at Observe/Recommend before any work could start.
 /// Harnesses that run tools of their own, which must go through `/policy`.
 fn has_native_tools(harness_kind: &str) -> bool {
     !matches!(harness_kind, "mock")
@@ -1255,22 +1255,59 @@ fn named_like_broker_tool(tools: &[ToolSpec], name: &str) -> bool {
 }
 
 fn native_tool_effect(tool: &str) -> CapabilityEffect {
-    match tool.trim().to_ascii_lowercase().as_str() {
+    known_native_tool_effect(tool).unwrap_or(CapabilityEffect::Write)
+}
+
+/// The effect of a native tool ORBIT knows by name; `None` for any other name, which
+/// [`native_tool_effect`] treats as a write (fail closed).
+fn known_native_tool_effect(tool: &str) -> Option<CapabilityEffect> {
+    Some(match tool.trim().to_ascii_lowercase().as_str() {
         "read" | "grep" | "glob" | "list" | "ls" | "find" => CapabilityEffect::Read,
+        // The file-writing tools of OpenCode, Pi and Claude Code.
+        "write" | "edit" | "multiedit" | "notebookedit" | "patch" | "apply_patch" => {
+            CapabilityEffect::Write
+        }
+        // Claude Code keeps MCP tools, ORBIT's own included, behind `ToolSearch`, which
+        // only loads tool definitions; `ListAgents` lists the agents it can dispatch.
+        // Without these a level 1 or 2 agent could not reach a read-only ORBIT tool.
+        "toolsearch" | "listagents" => CapabilityEffect::Read,
         // Harness-internal state with no workspace or external effect: OpenCode's todo
         // list, clarifying questions and skill loading. Every tool now goes through this
         // check (#303), so these must not need an approval.
         "todowrite" | "todoread" | "question" | "skill" => CapabilityEffect::Read,
         "bash" | "shell" | "webfetch" | "websearch" => CapabilityEffect::ExternalSideEffect,
-        // Dispatchers whose own work is done by other tools: `task`/`subagent` start an
-        // internal subagent, and Pi's `codemode` runs a model-written script in a QuickJS
+        // Claude Code's `Monitor` runs a shell command in the background.
+        "monitor" => CapabilityEffect::ExternalSideEffect,
+        // Dispatchers whose own work is done by other tools: `task`/`subagent` and
+        // Claude Code's `Agent` (the name `Task` has there since 2.1.x; checked on
+        // 2.1.337, where a subagent's own calls reach the hook) start an internal
+        // subagent, and Pi's `codemode` runs a model-written script in a QuickJS
         // sandbox (no file system, process or network access of its own) that calls the
         // agent's tools through Pi's tool pipeline. Every tool those calls reach goes
         // through the same `tool_call` hook and this check, with its own effect (#401),
         // so the dispatch itself is a read.
-        "task" | "subagent" | "codemode" => CapabilityEffect::Read,
-        _ => CapabilityEffect::Write,
-    }
+        "task" | "subagent" | "agent" | "codemode" => CapabilityEffect::Read,
+        _ => return None,
+    })
+}
+
+/// Harnesses for which a tool ORBIT does not know by name needs an approval even when
+/// the agent's autonomy would let a write run unasked (level 4 with approval mode
+/// `auto`). An allow rule for the tool removes that approval. This is what "auto" means
+/// for Claude Code (#41): no prompt for what ORBIT knows or an administrator listed, a
+/// prompt for anything else, such as a tool a newer CLI adds. OpenCode and Pi keep the
+/// behaviour they were verified with.
+fn unknown_tools_need_approval(harness_kind: &str) -> bool {
+    harness_kind == "claude_code"
+}
+
+/// Whether a rule says which tools it is about: a tool matcher that is more than
+/// wildcards.
+fn names_tools(rule: &ToolPolicyRule) -> bool {
+    rule.matcher.tool.as_deref().is_some_and(|tool| {
+        tool.chars()
+            .any(|c| !matches!(c, '*' | '?') && !c.is_whitespace())
+    })
 }
 
 /// Stable hash of a native tool call (tool name plus canonicalised arguments: sorted
@@ -1296,15 +1333,23 @@ fn verify_presented_hash(presented: Option<&str>, expected: &str) -> Result<(), 
 /// `evaluate_capability` (so level changes apply automatically), then tool-policy rules.
 /// The platform decision is also the default when no rule matches, so an autonomous
 /// (L4/Auto) agent can use its native tools without a blanket allow rule. Rules can only
-/// tighten that decision (deny / require approval), never weaken it.
+/// tighten the platform decision (deny / require approval), never weaken it.
+///
+/// With `ask_for_unknown` (see [`unknown_tools_need_approval`]) a tool ORBIT does not
+/// know by name defaults to an approval where the platform would allow it. Only an
+/// allow rule that names tools (`matcher.tool`, not a bare wildcard) resolves that
+/// default: an "allow everything" or effect-only rule would list every tool a future
+/// CLI adds. No rule lifts the platform decision itself.
 fn evaluate_native_call(
     autonomy: AutonomyLevel,
     approval_mode: ApprovalMode,
     rules: &[ToolPolicyRule],
     workspace: &std::path::Path,
     request: &PolicyCheck,
+    ask_for_unknown: bool,
 ) -> (ToolCall, ToolPolicyOutcome) {
     let effect = native_tool_effect(&request.tool);
+    let unknown = ask_for_unknown && known_native_tool_effect(&request.tool).is_none();
     let grants = [GrantedCapability {
         connection_id: Uuid::nil(),
         connector: "harness".into(),
@@ -1320,14 +1365,43 @@ fn evaluate_native_call(
         arguments: request.arguments.clone(),
         cwd: Some(workspace.to_string_lossy().into_owned()),
     };
-    let outcome = evaluate_tool_call(platform, platform, rules, &call);
+    let default = if unknown && platform == PolicyDecision::Allow {
+        PolicyDecision::RequireApproval
+    } else {
+        platform
+    };
+    let asks_by_default = unknown && platform == PolicyDecision::Allow;
+    let named: Vec<ToolPolicyRule>;
+    let rules = if asks_by_default {
+        named = rules
+            .iter()
+            .filter(|rule| {
+                rule.action != orbit_domain::ToolPolicyAction::Allow || names_tools(rule)
+            })
+            .cloned()
+            .collect();
+        named.as_slice()
+    } else {
+        rules
+    };
+    let mut outcome = evaluate_tool_call(platform, default, rules, &call);
+    if unknown
+        && platform == PolicyDecision::Allow
+        && outcome.decision == PolicyDecision::RequireApproval
+        && outcome.rule_id.is_none()
+    {
+        outcome.reason =
+            Some("ORBIT does not know this tool; an allow rule for it removes the approval".into());
+    }
     (call, outcome)
 }
 
 /// Policy decision for native harness tools (Claude Code `PreToolUse`, OpenCode hooks).
 /// Effects are derived server-side. With no matching rule the platform autonomy decision
 /// applies, so reads run at every level and writes/side effects follow the autonomy level
-/// and approval mode. Rules can only make the decision stricter.
+/// and approval mode. Rules can only make the platform decision stricter. In a Claude
+/// Code run a tool ORBIT does not know asks for an approval by default, which an allow
+/// rule naming the tool resolves (see [`evaluate_native_call`]).
 async fn policy_check(
     State(state): State<Arc<BrokerState>>,
     headers: HeaderMap,
@@ -1383,6 +1457,7 @@ async fn policy_check(
         &state.tool_policies,
         &state.workspace,
         &request,
+        unknown_tools_need_approval(&state.execution.harness_kind),
     );
     let effect = call.effect.unwrap_or(CapabilityEffect::Write);
     if request.effect.is_some_and(|declared| declared != effect)
@@ -2059,9 +2134,45 @@ mod tests {
         req: &PolicyCheck,
     ) -> PolicyDecision {
         let autonomy = AutonomyLevel::from_level(level).unwrap();
-        evaluate_native_call(autonomy, mode, rules, std::path::Path::new("/work"), req)
-            .1
-            .decision
+        evaluate_native_call(
+            autonomy,
+            mode,
+            rules,
+            std::path::Path::new("/work"),
+            req,
+            false,
+        )
+        .1
+        .decision
+    }
+
+    /// As [`decide`], for a Claude Code run.
+    fn decide_claude(
+        level: u8,
+        mode: ApprovalMode,
+        rules: &[ToolPolicyRule],
+        req: &PolicyCheck,
+    ) -> PolicyDecision {
+        assert!(unknown_tools_need_approval("claude_code"));
+        assert!(!unknown_tools_need_approval("opencode") && !unknown_tools_need_approval("pi"));
+        let autonomy = AutonomyLevel::from_level(level).unwrap();
+        evaluate_native_call(
+            autonomy,
+            mode,
+            rules,
+            std::path::Path::new("/work"),
+            req,
+            true,
+        )
+        .1
+        .decision
+    }
+
+    fn allow_tool(tool: &str) -> Vec<ToolPolicyRule> {
+        let mut rules = allow_all();
+        rules[0].name = format!("allow {tool}");
+        rules[0].matcher.tool = Some(tool.into());
+        rules
     }
 
     #[test]
@@ -2077,6 +2188,7 @@ mod tests {
             &allow_all(),
             std::path::Path::new("/work"),
             &req,
+            false,
         );
         assert_eq!(call.effect, Some(CapabilityEffect::ExternalSideEffect));
         // `approval_mode=always` still requires approval despite the allow rule.
@@ -2112,6 +2224,29 @@ mod tests {
     fn subagent_dispatch_is_internal_not_an_external_side_effect() {
         assert_eq!(native_tool_effect("task"), CapabilityEffect::Read);
         assert_eq!(native_tool_effect("subagent"), CapabilityEffect::Read);
+        // Claude Code 2.1.337: the dispatcher is `Agent`, MCP tools load through
+        // `ToolSearch`, and `Monitor` runs a command.
+        assert_eq!(native_tool_effect("Agent"), CapabilityEffect::Read);
+        assert_eq!(native_tool_effect("ToolSearch"), CapabilityEffect::Read);
+        assert_eq!(native_tool_effect("ListAgents"), CapabilityEffect::Read);
+        assert_eq!(
+            native_tool_effect("Monitor"),
+            CapabilityEffect::ExternalSideEffect
+        );
+        // Tools ORBIT has not classified stay writes: fail closed.
+        for unknown in [
+            "Workflow",
+            "CronCreate",
+            "ScheduleWakeup",
+            "NotebookEdit",
+            "SendMessage",
+        ] {
+            assert_eq!(
+                native_tool_effect(unknown),
+                CapabilityEffect::Write,
+                "{unknown}"
+            );
+        }
         // The subagent itself still cannot write at low autonomy: its own tool calls are
         // evaluated separately by the same policy hook.
         let req = request("task", None, json!({ "description": "delegate" }));
@@ -2198,6 +2333,290 @@ mod tests {
         assert!(verify_presented_hash(Some(&other), &hash).is_err());
     }
 
+    /// #41: what Claude Code's permission modes stand for is decided here, from the
+    /// autonomy level and approval mode, under the tool names Claude Code 2.1.337 uses.
+    /// The CLI's own mode never approves a call.
+    #[test]
+    fn claude_code_tools_follow_autonomy_and_approval_mode() {
+        let call = |tool: &str| request(tool, None, json!({}));
+        let reads = [
+            "Read",
+            "Grep",
+            "Glob",
+            "ToolSearch",
+            "Agent",
+            "ListAgents",
+            "Skill",
+        ];
+        let acts = [
+            "Write",
+            "Edit",
+            "NotebookEdit",
+            "Bash",
+            "WebFetch",
+            "WebSearch",
+            "Monitor",
+        ];
+        let unknown = ["Workflow", "CronCreate", "SendMessage", "SomethingNew"];
+        for level in 1..=4 {
+            for tool in reads {
+                // Nothing to ask about: a read runs at every level ("plan" and up).
+                assert_eq!(
+                    decide_claude(level, ApprovalMode::Auto, &[], &call(tool)),
+                    PolicyDecision::Allow,
+                    "{tool} at level {level}"
+                );
+            }
+        }
+        for tool in acts.iter().chain(unknown.iter()) {
+            // Observe and Recommend: like Claude Code's `plan`, and without a way to ask.
+            for level in 1..=2 {
+                assert_eq!(
+                    decide_claude(level, ApprovalMode::Auto, &allow_all(), &call(tool)),
+                    PolicyDecision::Deny,
+                    "{tool} at level {level}"
+                );
+            }
+            // Prepare: like `default`, where the prompt is a durable ORBIT approval. An
+            // allow rule does not lift that floor.
+            for mode in [
+                ApprovalMode::Auto,
+                ApprovalMode::Writes,
+                ApprovalMode::Always,
+            ] {
+                for rules in [vec![], allow_all()] {
+                    assert_eq!(
+                        decide_claude(3, mode, &rules, &call(tool)),
+                        PolicyDecision::RequireApproval,
+                        "{tool} at level 3"
+                    );
+                }
+            }
+            assert_eq!(
+                decide_claude(4, ApprovalMode::Writes, &allow_all(), &call(tool)),
+                PolicyDecision::RequireApproval,
+                "{tool} at level 4 with approvals for writes"
+            );
+        }
+        // ORBIT's "auto" (level 4, approval mode `auto`): no prompt for a tool ORBIT
+        // knows...
+        for tool in acts {
+            assert_eq!(
+                decide_claude(4, ApprovalMode::Auto, &[], &call(tool)),
+                PolicyDecision::Allow,
+                "{tool} at level 4"
+            );
+        }
+        for tool in unknown {
+            // ...a prompt for one it does not know, such as a tool a newer CLI adds...
+            assert_eq!(
+                decide_claude(4, ApprovalMode::Auto, &[], &call(tool)),
+                PolicyDecision::RequireApproval,
+                "{tool} at level 4"
+            );
+            // ...unless an administrator listed it; a rule for another tool does not
+            // count, and neither does one that names no tool: "allow everything" would
+            // list every tool a future CLI adds.
+            assert_eq!(
+                decide_claude(4, ApprovalMode::Auto, &allow_tool(tool), &call(tool)),
+                PolicyDecision::Allow,
+                "{tool} with an allow rule"
+            );
+            let mut prefix = allow_tool(tool);
+            prefix[0].matcher.tool = Some(format!("{}*", &tool[..4]));
+            assert_eq!(
+                decide_claude(4, ApprovalMode::Auto, &prefix, &call(tool)),
+                PolicyDecision::Allow,
+                "{tool} with an allow rule for a name pattern"
+            );
+            let mut by_effect = allow_all();
+            by_effect[0].matcher.effect = Some(CapabilityEffect::Write);
+            for rules in [allow_all(), allow_tool("*"), allow_tool(" ** "), by_effect] {
+                assert_eq!(
+                    decide_claude(4, ApprovalMode::Auto, &rules, &call(tool)),
+                    PolicyDecision::RequireApproval,
+                    "{tool} with an allow rule that names no tool"
+                );
+            }
+            assert_eq!(
+                decide_claude(4, ApprovalMode::Auto, &allow_tool("Other"), &call(tool)),
+                PolicyDecision::RequireApproval,
+                "{tool} with an allow rule for another tool"
+            );
+            // OpenCode and Pi keep what they were verified with: an unknown tool is a
+            // write and runs at level 4 with approval mode `auto`.
+            assert_eq!(
+                decide(4, ApprovalMode::Auto, &[], &call(tool)),
+                PolicyDecision::Allow,
+                "{tool} in another harness"
+            );
+        }
+        let (_, outcome) = evaluate_native_call(
+            AutonomyLevel::from_level(4).unwrap(),
+            ApprovalMode::Auto,
+            &[],
+            std::path::Path::new("/work"),
+            &call("SomethingNew"),
+            true,
+        );
+        assert!(outcome.reason.unwrap().contains("does not know this tool"));
+    }
+
+    /// #41: the pinned Claude Code CLI against this broker, not a stand-in: the real
+    /// `claude-hook` asks the real `/policy`, which decides from the agent's autonomy
+    /// and asks the control plane for an approval. Only the model and the control
+    /// plane are stand-ins.
+    ///
+    ///   cargo build -p orbit-worker
+    ///   ORBIT_CLAUDE_CLI_E2E=1 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker \
+    ///   cargo test -p orbit-worker claude_code_obeys_this_broker -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "requires the pinned Claude Code CLI and ORBIT_HOOK_BIN"]
+    async fn claude_code_obeys_this_broker_at_every_autonomy_level() {
+        use orbit_harness::testing::anthropic::{ScriptedModel, Step};
+
+        if std::env::var("ORBIT_CLAUDE_CLI_E2E").ok().as_deref() != Some("1") {
+            eprintln!("set ORBIT_CLAUDE_CLI_E2E=1 to run");
+            return;
+        }
+        let worker = std::env::var("ORBIT_HOOK_BIN").expect(
+            "set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)",
+        );
+        let binary = std::env::var("ORBIT_CLAUDE_BINARY").unwrap_or_else(|_| "claude".into());
+
+        // The model reads a file, writes one and calls `CronList`, a tool of the CLI
+        // that ORBIT does not know by name.
+        // (level, approval mode, an allow rule for CronList, a person's decision, the
+        // write happens, the approvals asked for)
+        let both: &[&str] = &["Write", "CronList"];
+        type Case<'a> = (u8, &'a str, bool, Option<&'a str>, bool, &'a [&'a str]);
+        let cases: [Case; 8] = [
+            (1, "auto", true, None, false, &[]),
+            (2, "writes", false, None, false, &[]),
+            (3, "auto", true, Some("approved"), true, both),
+            (3, "auto", false, Some("rejected"), false, both),
+            (3, "writes", false, Some("expired"), false, both),
+            (4, "writes", false, Some("approved"), true, both),
+            // ORBIT's "auto": no prompt for the write, one for the unknown tool...
+            (4, "auto", false, Some("approved"), true, &["CronList"]),
+            // ...unless a rule allows it.
+            (4, "auto", true, None, true, &[]),
+        ];
+        for (level, mode, listed, decision, written, approvals) in cases {
+            let name = format!(
+                "level {level}, approval mode {mode}, CronList allowed by a rule: {listed}, decision {decision:?}"
+            );
+            let rules = if listed {
+                allow_tool("CronList")
+            } else {
+                vec![]
+            };
+            let (client, api) = spawn_control_plane(json!({})).await;
+            *api.approval_status.lock().unwrap() = decision.map(str::to_string);
+            let workspace = tempfile::tempdir().unwrap();
+            let root = workspace.path().canonicalize().unwrap();
+            std::fs::write(root.join("seed.txt"), "SEED-CONTENT-MARKER").unwrap();
+            *api.approval_probe.lock().unwrap() = Some(root.join("made.txt"));
+
+            let spec: AgentSpec = serde_json::from_value(json!({
+                "instructions": { "system": "test" },
+                "autonomy": { "level": level, "approvalMode": mode }
+            }))
+            .unwrap();
+            let mut execution = broker_execution();
+            execution.harness_kind = "claude_code".into();
+            let pause = orbit_contracts::PauseClock::with_budget(Duration::from_secs(60));
+            let handle = start_with_http(
+                client,
+                &spec,
+                &execution,
+                &root,
+                &rules,
+                BrokerRuntime {
+                    http: reqwest::Client::new(),
+                    pause: pause.clone(),
+                    cancel: tokio_util::sync::CancellationToken::new(),
+                },
+            )
+            .await
+            .unwrap()
+            .expect("a Claude Code run always gets the policy endpoint");
+
+            let model = ScriptedModel::start(vec![
+                Step::new(
+                    "Read",
+                    json!({ "file_path": root.join("seed.txt").to_string_lossy() }),
+                ),
+                Step::new(
+                    "Write",
+                    json!({ "file_path": root.join("made.txt").to_string_lossy(), "content": "x" }),
+                ),
+                Step::new("CronList", json!({})),
+            ]);
+            let home = tempfile::tempdir().unwrap();
+            let adapter = orbit_harness::HarnessRegistry::builtin()
+                .require(orbit_domain::HarnessKind::ClaudeCode)
+                .unwrap();
+            let mut run =
+                orbit_harness::testing::execution_request(adapter.as_ref(), "do the task");
+            // What the runner sets: the bridge with this execution's broker URL and token.
+            run.harness_config = json!({
+                "binary": binary,
+                "orbitMcp": {
+                    "command": [worker, "mcp-broker"],
+                    "environment": {
+                        "ORBIT_BROKER_URL": handle.url,
+                        "ORBIT_BROKER_TOKEN": handle.token,
+                    },
+                },
+            });
+            run.extra_env.extend(model.env(home.path()));
+            run.resources.timeout_seconds = 120;
+            run.workspace.root = root.to_string_lossy().into_owned();
+            run.pause = pause;
+            let outcome = adapter.execute(run).await.expect("execution");
+            assert_eq!(
+                outcome.status,
+                orbit_domain::ExecutionStatus::Succeeded,
+                "{name}: {:?}",
+                outcome.error
+            );
+
+            // The read never needs a person: its result reached the model.
+            let told = model
+                .main_requests()
+                .last()
+                .map(|body| body["messages"].to_string())
+                .unwrap_or_default();
+            assert!(
+                told.contains("SEED-CONTENT-MARKER"),
+                "{name}: the read did not run"
+            );
+            assert_eq!(root.join("made.txt").exists(), written, "{name}: write");
+            let asked: Vec<String> = api
+                .approvals
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|body| {
+                    assert_eq!(body["action"]["connector"], "harness", "{name}");
+                    body["action"]["capability"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string()
+                })
+                .collect();
+            assert_eq!(asked, approvals, "{name}: approvals");
+            if approvals.contains(&"Write") {
+                assert_eq!(
+                    *api.ran_before_decision.lock().unwrap(),
+                    Some(false),
+                    "{name}: the write ran before its approval was decided"
+                );
+            }
+        }
+    }
+
     #[test]
     fn approval_hash_binds_the_arguments() {
         let a = arguments_hash("bash", &json!({ "command": "ls", "cwd": "/w" }));
@@ -2223,6 +2642,65 @@ mod tests {
         connection: Value,
         events: std::sync::Mutex<Vec<Value>>,
         audits: std::sync::Mutex<Vec<Value>>,
+        /// Bodies of the approvals the broker asked for.
+        approvals: std::sync::Mutex<Vec<Value>>,
+        /// What a person decides, a few seconds after being asked. `None`: approved.
+        approval_status: std::sync::Mutex<Option<String>>,
+        /// A file the approved action would create, and whether it existed just before
+        /// the decision was given.
+        approval_probe: std::sync::Mutex<Option<std::path::PathBuf>>,
+        ran_before_decision: std::sync::Mutex<Option<bool>>,
+    }
+
+    fn approval_json(id: Uuid, execution_id: Value, action: Value, status: &str) -> Value {
+        json!({
+            "id": id,
+            "orgId": Uuid::now_v7(),
+            "executionId": execution_id,
+            "status": status,
+            "requestedAction": action,
+            "decidedBy": null,
+            "decidedByEmail": null,
+            "decidedAt": null,
+            "comment": null,
+            "expiresAt": null,
+            "createdAt": chrono::Utc::now(),
+        })
+    }
+
+    async fn control_plane_create_approval(
+        State(api): State<Arc<MockControlPlane>>,
+        Json(body): Json<Value>,
+    ) -> Json<Value> {
+        api.approvals.lock().unwrap().push(body.clone());
+        Json(approval_json(
+            Uuid::now_v7(),
+            body["executionId"].clone(),
+            body["action"].clone(),
+            "pending",
+        ))
+    }
+
+    async fn control_plane_wait_approval(
+        State(api): State<Arc<MockControlPlane>>,
+        axum::extract::Path(id): axum::extract::Path<Uuid>,
+    ) -> Json<Value> {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let probe = api.approval_probe.lock().unwrap().clone();
+        if let Some(probe) = probe {
+            // The first approval of a run is the one for the probed action.
+            api.ran_before_decision
+                .lock()
+                .unwrap()
+                .get_or_insert(probe.exists());
+        }
+        let status = api
+            .approval_status
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| "approved".into());
+        Json(approval_json(id, json!(Uuid::now_v7()), json!({}), &status))
     }
 
     async fn control_plane_connection(State(api): State<Arc<MockControlPlane>>) -> Json<Value> {
@@ -2260,6 +2738,14 @@ mod tests {
                 post(control_plane_event),
             )
             .route("/api/v1/worker/audit", post(control_plane_audit))
+            .route(
+                "/api/v1/worker/approvals",
+                post(control_plane_create_approval),
+            )
+            .route(
+                "/api/v1/worker/approvals/{id}/wait",
+                get(control_plane_wait_approval),
+            )
             .with_state(api.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());

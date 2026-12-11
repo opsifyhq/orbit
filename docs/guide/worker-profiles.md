@@ -19,7 +19,7 @@ in-cluster launcher; the API mints a scoped token per launch and revokes it on s
 | `envMappings` | Connection/secret → env mappings (inline). References only (`envVar` plus `connectionId`, `secretKey` or `secretRef`); other keys are rejected |
 | `envMappingIds` | Reusable environment mappings shared across profiles |
 | `resources` | CPU/memory requests + limits and workspace size |
-| `allowWebSearch` / `allowWebFetch` | Allow OpenCode's built-in web search and web fetch tools. Both are off by default for headless runs |
+| `allowWebSearch` / `allowWebFetch` | Allow the built-in web search and web fetch tools of OpenCode and Claude Code. Both are off by default for headless runs. Switched off, a Claude Code run does not have the tool at all, in subagents either |
 | `allowGlab` / `allowGh` | Inject GitLab or GitHub CLI tokens; see [CLI tools](cli-tools.md) |
 | `nativeToolPermissions` | OpenCode per-tool `allow`/`ask`/`deny` map; see [below](#native-opencode-tool-permissions) |
 | `tools` | Extra command-line tools from the catalog (`GET /api/v1/worker-tools`); see [below](#extra-command-line-tools) |

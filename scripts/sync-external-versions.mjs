@@ -38,6 +38,9 @@ update("deploy/docker/worker-opencode.Dockerfile", (text) => {
 update("deploy/docker/worker-pi.Dockerfile", (text) =>
   text.replace(/@earendil-works\/pi-coding-agent@[0-9.]+/, `@earendil-works/pi-coding-agent@${versions.pi}`),
 );
+update("deploy/docker/worker-claude.Dockerfile", (text) =>
+  text.replace(/@anthropic-ai\/claude-code@[0-9.]+/, `@anthropic-ai/claude-code@${versions.claudeCode}`),
+);
 update("deploy/docker/worker-tools.Dockerfile", (text) => {
   let next = text;
   for (const [slug, pin] of Object.entries(versions.workerTools)) {
