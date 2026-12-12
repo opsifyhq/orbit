@@ -195,13 +195,16 @@ impl BoundCheckPlan {
     }
 
     /// What the receipts prove about one delivered revision: for each required check,
-    /// the newest final result reported for this attempt on exactly `head` and
-    /// `tree`, whichever step of the run reported it. `receipts` are oldest first.
+    /// the newest final receipt of this attempt on exactly `head` and `tree` decides,
+    /// whichever step of the run reported it. `receipts` are oldest first.
     ///
-    /// A check with no such receipt is absent from the answer. Receipts of another
-    /// attempt, project or instance (another digest), of another commit or tree, of
-    /// the baseline, and results that are neither a pass nor a failure (stale,
-    /// skipped, missing, timed out, cancelled, terminated) prove nothing.
+    /// This is the version 1 rule (the newest final report on the commit counts),
+    /// with the tree compared as well. If that newest receipt is neither a pass nor a
+    /// failure (stale, skipped, missing, timed out, cancelled, terminated), the check
+    /// has no result: an older pass on the same commit is not used. A check with no
+    /// result is absent from the answer. Receipts of another attempt, project or
+    /// instance (another digest), of another commit or tree, and of the baseline are
+    /// not looked at.
     pub fn results_on(
         &self,
         receipts: &[BoundCheckReport],
@@ -209,16 +212,18 @@ impl BoundCheckPlan {
         tree: &str,
     ) -> Vec<(String, bool)> {
         let mut results: Vec<(String, bool)> = Vec::new();
+        let mut decided: Vec<&str> = Vec::new();
         for receipt in receipts.iter().rev() {
             let report = &receipt.report;
             if !receipt.valid_for(self)
                 || report.phase != Phase::Final
                 || report.commit.as_deref() != Some(head)
                 || report.tree.as_deref() != Some(tree)
-                || results.iter().any(|(id, _)| id == &report.check)
+                || decided.contains(&report.check.as_str())
             {
                 continue;
             }
+            decided.push(&report.check);
             match report.result {
                 ResultKind::Passed => results.push((report.check.clone(), true)),
                 ResultKind::Failed => results.push((report.check.clone(), false)),

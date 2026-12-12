@@ -854,9 +854,10 @@ fn check_receipts_prove_one_attempt_project_commit_and_tree() {
     let no_baseline = BoundCheckPlan::of(&bound, false).unwrap().unwrap();
     assert!(!proves_nothing[0].valid_for(&no_baseline));
 
-    // The newest final result on the delivered commit counts, whichever step sent it:
-    // a later failure withdraws an earlier pass, a later pass replaces a failure, and
-    // a later result that proves nothing changes neither.
+    // The newest final receipt on the delivered commit decides, whichever step sent
+    // it, as in version 1: a later failure withdraws an earlier pass, a later pass
+    // replaces a failure, and a later run that gave no result (stale, timed out)
+    // leaves the check without one. A receipt on another commit changes nothing.
     let failed = BoundCheckReport::new(
         &plan,
         report(Phase::Final, ResultKind::Failed, HEAD, Some(1)),
@@ -866,7 +867,9 @@ fn check_receipts_prove_one_attempt_project_commit_and_tree() {
     let yes = [("node-test-v1".to_string(), true)];
     assert_eq!(on(&plan, &[good.clone(), failed.clone()]), no);
     assert_eq!(on(&plan, &[failed.clone(), good.clone()]), yes);
-    assert_eq!(on(&plan, &[good.clone(), stale.clone()]), yes);
+    assert!(on(&plan, &[good.clone(), stale.clone()]).is_empty());
+    assert!(on(&plan, &[failed.clone(), stale.clone()]).is_empty());
+    assert_eq!(on(&plan, &[stale.clone(), good.clone()]), yes);
     assert_eq!(on(&plan, &[failed.clone(), passed(&plan, BASE)]), no);
 
     // Forged or malformed: a check the plan does not require, an unknown check, a pass

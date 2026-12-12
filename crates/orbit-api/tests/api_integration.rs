@@ -7662,7 +7662,8 @@ async fn gitlab_check_receipts_are_bound_to_the_attempt_and_never_promote() {
         .find(|r| r["id"] == format!("check:{CHECK}"))
         .unwrap_or_else(|| panic!("{delivery}"));
     assert_ne!(check["state"], "satisfied", "{delivery}");
-    let checks = &delivery["evidence"]["checks"];
+    assert!(delivery["evidence"].get("checks").is_none(), "{delivery}");
+    let checks = &delivery["evidence"]["checkReceipts"];
     assert_eq!(
         (
             &checks["required"],

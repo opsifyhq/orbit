@@ -502,8 +502,9 @@ async fn decide_bound(
             .collect(),
         None => Vec::new(),
     };
+    // Not under `checks`: version 1 evidence has a list of counted results there.
     let evidence = json!({
-        "checks": {
+        "checkReceipts": {
             "required": plan.as_ref().map(|p| p.required.clone()).unwrap_or_default(),
             "kind": "local_worker_checks",
             "deliveredRevision": Value::Null,

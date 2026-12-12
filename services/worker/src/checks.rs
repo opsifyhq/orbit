@@ -587,8 +587,10 @@ mod tests {
             api.results_on(&receipts, &later, delivered_later.tree.as_deref().unwrap()),
             [(check.clone(), true)]
         );
-        // The broken commits: a failing baseline proves nothing; a failing final says
-        // the check failed there.
+        // The broken commits: a failing baseline proves nothing. On the commit with the
+        // missing dependency the final check failed, and the run after it with a
+        // missing runtime gave no result: the newest receipt decides, so that commit
+        // has no result, and without that last run it has a failure.
         assert!(api
             .results_on(
                 &receipts,
@@ -596,9 +598,16 @@ mod tests {
                 baseline.tree.as_deref().unwrap()
             )
             .is_empty());
+        assert!(api
+            .results_on(
+                &receipts,
+                unavailable.commit.as_deref().unwrap(),
+                unavailable.tree.as_deref().unwrap()
+            )
+            .is_empty());
         assert_eq!(
             api.results_on(
-                &receipts,
+                &receipts[..3],
                 unavailable.commit.as_deref().unwrap(),
                 unavailable.tree.as_deref().unwrap()
             ),

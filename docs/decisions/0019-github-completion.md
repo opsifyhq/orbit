@@ -750,12 +750,17 @@ receipt is bound to.
   replica from before the migration read it as before. Version 1 rows keep
   the columns NULL and are not rewritten.
 - **Proof.** `BoundCheckPlan::results_on(receipts, commit, tree)` gives, per
-  required check, the newest final result of this attempt on exactly that
-  commit and tree, whichever step of the run reported it. A baseline, a stale
-  tree, a skipped, missing, timed-out, cancelled or terminated check, another
-  commit and another attempt give no result.
+  required check, what the newest final receipt of this attempt on exactly
+  that commit and tree says, whichever step of the run reported it. This is
+  the version 1 rule with the tree compared as well. If that newest receipt
+  is stale, skipped, missing, timed out, cancelled or terminated, the check
+  has no result; an older pass on the same commit is not used. A baseline,
+  another commit and another attempt are not looked at.
 - **Result.** The delivery evidence lists the receipts of the attempt under
-  `checks` (`kind: "local_worker_checks"`, `deliveredRevision: null`). No
+  `checkReceipts` (`kind: "local_worker_checks"`, `deliveredRevision: null`).
+  The key differs from version 1's `checks`, which is a list of counted
+  results. The web app does not show the receipts yet; they are in the API
+  response of the run. No
   `check:*` requirement is satisfied yet: which commit the run delivered is
   not known until it is read from GitLab (#698). It is never taken from the
   newest receipt, the run's output or a summary. The result of a finished run
@@ -772,10 +777,14 @@ Decisions taken on the maintainer's behalf while implementing #696:
 - The worker matches its checkout to the plan by project path and connection,
   as for GitHub. The connection determines the instance, and the control
   plane stores the project id from the binding, not from the worker.
-- The worker accepts GitLab project paths with more than two segments
-  (`group/subgroup/project`) for checkout and push. Before this change it
-  refused them ("repository must be owner/repo"), so no check could run for a
-  project in a subgroup. GitHub names stay `owner/repo`.
+- The worker's repository name rule accepts GitLab project paths with more
+  than two segments (`group/subgroup/project`). Before this change it refused
+  them ("repository must be owner/repo"), so no check could run for a project
+  in a subgroup. Checkout of such a project is exercised end to end; a push
+  goes through the same rule and is permitted by it, but was not exercised
+  here. GitHub names stay `owner/repo`. For both hosts the rule now also
+  refuses a segment that is `.` or `..` and a name that starts with `-`,
+  which neither host allows as an owner or project path.
 
 #### Worker prerequisites
 

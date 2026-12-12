@@ -265,7 +265,7 @@ async function main() {
   assert.match(final[2], oid);
   assert.notEqual(final[2], SEED);
   const digest = bound(fix, fix.stored);
-  const checks = fix.shown.delivery.evidence.checks;
+  const checks = fix.shown.delivery.evidence.checkReceipts;
   assert.deepEqual(
     checks.receipts.map((r) => [r.phase, r.result, r.commit, r.exitCode]),
     [
@@ -297,7 +297,7 @@ async function main() {
   );
   const other = bound(stale, stale.stored);
   assert.notEqual(other, digest, "each attempt has its own digest");
-  assert.equal(stale.shown.delivery.evidence.checks.receipts[1].exitCode, null);
+  assert.equal(stale.shown.delivery.evidence.checkReceipts.receipts[1].exitCode, null);
   assert.notEqual(stale.shown.delivery.result, "completed");
   console.log("issue 2: edit after the commit, final check stale, no result; its receipts carry another attempt digest");
 
