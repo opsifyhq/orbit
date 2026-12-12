@@ -387,11 +387,12 @@ ORBIT on a reachable host or cluster, override at least:
 | Seed data | `platform.seedDemo=false` |
 | Retention | Decide `platform.archiveAfterDays` and `platform.auditRetentionDays` |
 
-Compose is not a production target. It binds only Postgres (5432) and NATS (4222) to
-`127.0.0.1`. The API (8080) and the web app (3000) listen on all interfaces and run dev
-auth, because worker containers started by the launcher reach the API through
-`host.docker.internal`. The NATS monitor and the launcher are not published. Do not run
-the Compose stack on a host reachable from an untrusted network.
+Use Compose only for local development. Both stacks bind published ports to
+`127.0.0.1`. The full stack publishes Postgres (5432), NATS (4222), API (8080)
+and web (3000). Workers reach the API over the Compose workers network. The
+launcher stays private. Only the infrastructure-only stack publishes the NATS
+monitor (8222). Keep dev authentication private, including on shared hosts.
+See [local development](local.md) for remote access.
 
 ## Environment variables
 

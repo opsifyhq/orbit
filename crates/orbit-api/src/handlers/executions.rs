@@ -152,6 +152,19 @@ pub async fn list_executions(
     }))
 }
 
+#[utoipa::path(get,path="/api/v1/executions/{execution_id}/manifests",tag="executions",responses((status=200,body=Vec<orbit_store::executions::RecordedDispatch>)))]
+pub async fn manifests(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(execution_id): Path<Uuid>,
+) -> Result<Json<Vec<orbit_store::executions::RecordedDispatch>>, ApiError> {
+    auth.require(Permission::ExecutionsRead)?;
+    require_execution_view(&state, &auth, execution_id).await?;
+    Ok(Json(
+        state.store.dispatches(auth.org_id, execution_id).await?,
+    ))
+}
+
 #[utoipa::path(get, path = "/api/v1/executions/{execution_id}", tag = "executions", responses((status = 200, body = ExecutionRecord)))]
 pub async fn get_execution(
     State(state): State<AppState>,

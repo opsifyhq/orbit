@@ -129,7 +129,12 @@ database or the event bus directly.
 - **Scheduler** (`background::scheduler_tick`, every 15s) claims due `schedule` triggers
   with `FOR UPDATE SKIP LOCKED`, so multiple API replicas cannot double-fire one trigger.
   It repeats bounded claim batches within a tick so more than ten due triggers can fire.
-  Each run creates an execution and publishes `orbit.execution.requested`. A firing is
+  Claiming advances the schedule and stores the original target and scheduled instant
+  in `schedule_occurrences` atomically. Replicas lock one pending occurrence at a time.
+  Recovery reconciles by trigger ID and scheduled time before checking concurrency,
+  then commits the terminal outcome and failure accounting together. Disabled, removed
+  or retargeted triggers skip unstarted claims. Unclaimed intervals during downtime
+  still collapse to one due occurrence. A run creates an execution and publishes `orbit.execution.requested`. A firing is
   skipped when the agent is not `active` or already runs its maximum number of concurrent
   executions. Failures increment `consecutive_failures`; a trigger is auto-disabled after
   `max_failures`. On shutdown the loop finishes the batch it already claimed within a short

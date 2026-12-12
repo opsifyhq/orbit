@@ -441,22 +441,7 @@ async fn run_execution_inner(
     let execution = context.execution.clone();
     let execution_id = execution.id;
     let mut spec = context.spec;
-    // #194: the override can only switch approval mode to Auto for agents already at L3+.
-    // The legacy numeric `autonomyOverride` is ignored: it never changes the level.
-    orbit_domain::apply_approval_override(
-        &mut spec.autonomy,
-        execution
-            .input
-            .get(orbit_domain::APPROVAL_OVERRIDE_KEY)
-            .and_then(|value| value.as_str()),
-    );
-    // A fixed team policy is a server-created snapshot. It wins over the per-run
-    // auto-approve override, so a team set to "always ask" cannot be loosened by a run.
-    if let Some(value) = execution.input.get(orbit_domain::TEAM_AUTONOMY_KEY) {
-        if let Ok(autonomy) = serde_json::from_value::<orbit_domain::TeamAutonomy>(value.clone()) {
-            orbit_domain::apply_team_autonomy(&mut spec.autonomy, Some(&autonomy));
-        }
-    }
+    orbit_domain::apply_run_autonomy(&mut spec.autonomy, &execution.input);
     let harness_kind = match execution.harness_kind.parse::<orbit_domain::HarnessKind>() {
         Ok(kind) => kind,
         Err(_) => {
@@ -557,6 +542,29 @@ async fn run_execution_inner(
         ),
     )
     .await;
+
+    let mut issue_result = None;
+    if let (HarnessKind::Mock, Some(target)) =
+        (harness_kind, input.payload.get("githubIssueLookup"))
+    {
+        match crate::issue_lookup::read(
+            &state.client,
+            execution_id,
+            &spec,
+            &context.grants,
+            &context.tool_policies,
+            target,
+        )
+        .await
+        {
+            Ok(issue) => {
+                append_event(&state,&execution,ExecutionEventKind::ToolCall,LogLevel::Info,
+                    "Read GitHub issue",serde_json::json!({"connector":"github","capability":"issues.get","decision":"allow","arguments":target})).await;
+                issue_result = Some(issue);
+            }
+            Err(err) => return fail_execution(&state, &execution, err).await,
+        }
+    }
 
     // Read-only connector hydration (MVP: X recent search). External content is added
     // as untrusted payload; trusted instructions remain separate.
@@ -1024,6 +1032,12 @@ async fn run_execution_inner(
         _ => Box::pin(adapter.execute(request)),
     };
     let mut outcome = drive_adapter(run, &cancel, &pause, timeout_seconds, CANCEL_BACKSTOP).await;
+
+    if let (ExecutionStatus::Succeeded, Some(issue)) = (outcome.status, issue_result) {
+        outcome.output = Some(serde_json::json!({"summary":format!("{} #{} · {}",
+            issue["repository"].as_str().unwrap_or_default(),issue["number"],
+            issue["title"].as_str().unwrap_or_default()),"githubIssue":issue}));
+    }
 
     // The run is over: stop polling for cancellation.
     let user_cancelled = watcher.user_cancelled();

@@ -6,6 +6,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Play } from "lucide-react";
 import { toast } from "sonner";
 
+import { GithubPreview } from "@/components/github-preview";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { CheckboxField } from "@/components/ui/checkbox";
@@ -91,6 +92,7 @@ export function RunTeamDialog({
                 : "The primary agent receives the task. Later agents receive the previous output."}
           </DialogDescription>
         </DialogHeader>
+        {open ? <GithubPreview teamId={team.id} autoApprove={autoApprove} /> : null}
         <div className="space-y-4">
           <Field
             label="Task for this run"

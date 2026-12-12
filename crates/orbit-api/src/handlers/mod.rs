@@ -12,6 +12,7 @@ pub mod docs;
 pub mod env_mappings;
 pub mod executions;
 pub mod export;
+pub mod github_preview;
 pub mod health;
 pub mod import;
 pub mod import_portable;

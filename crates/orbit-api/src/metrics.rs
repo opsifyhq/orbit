@@ -202,7 +202,15 @@ const FAMILIES: &[Family] = &[
     ),
     counter(
         "orbit_scheduler_triggers_fired_total",
-        "Scheduled triggers fired by this process.",
+        "Scheduled starts confirmed by this process.",
+    ),
+    counter(
+        "orbit_scheduler_triggers_skipped_total",
+        "Scheduled starts skipped by reason.",
+    ),
+    counter(
+        "orbit_scheduler_triggers_failed_total",
+        "Scheduled starts that failed.",
     ),
     counter(
         "orbit_team_runs_advanced_total",
@@ -453,6 +461,17 @@ impl Metrics {
 
     pub fn trigger_fired(&self) {
         self.inc("orbit_scheduler_triggers_fired_total", &[]);
+    }
+
+    pub fn trigger_skipped(&self, reason: &'static str) {
+        self.inc(
+            "orbit_scheduler_triggers_skipped_total",
+            &[("reason", reason)],
+        );
+    }
+
+    pub fn trigger_failed(&self) {
+        self.inc("orbit_scheduler_triggers_failed_total", &[]);
     }
 
     pub fn team_run_advanced(&self) {

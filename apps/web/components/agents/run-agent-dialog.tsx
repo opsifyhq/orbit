@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Play } from "lucide-react";
 import { toast } from "sonner";
 
+import { GithubPreview } from "@/components/github-preview";
 import { Button } from "@/components/ui/button";
 import { Disclosure } from "@/components/ui/disclosure";
 import { Select } from "@/components/ui/select";
@@ -131,6 +132,7 @@ export function RunAgentDialog({
               : "The run is queued and picked up by a worker. Your task is sent alongside the agent's system instructions, not in place of them."}
           </DialogDescription>
         </DialogHeader>
+        {open ? <GithubPreview agentId={agentId} /> : null}
         <div className="space-y-4">
           <Field label="Task" htmlFor="run-task" hint="What the agent should do this time.">
             <Textarea

@@ -97,6 +97,34 @@ pub fn x_posts_create_input_schema() -> serde_json::Value {
     })
 }
 
+/// Shared policy decision for broker calls and pre-run estimates. The caller scopes
+/// grants to one connection. Concrete arguments must be checked again at invocation.
+pub fn connector_decision(
+    level: orbit_domain::AutonomyLevel,
+    approval: orbit_domain::ApprovalMode,
+    grants: &[orbit_domain::GrantedCapability],
+    rules: &[orbit_domain::ToolPolicyRule],
+    call: &orbit_domain::ToolCall,
+) -> orbit_domain::ToolPolicyOutcome {
+    let platform = match (call.capability.as_deref(), call.effect) {
+        (Some(capability), Some(effect)) => {
+            orbit_domain::evaluate_capability(level, approval, capability, effect, grants)
+        }
+        _ => orbit_domain::PolicyDecision::Deny,
+    };
+    orbit_domain::evaluate_tool_call(platform, platform, rules, call)
+}
+
+/// Explicit target for the provider-free GitHub guide on a mock worker.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IssueLookup {
+    pub connection_id: uuid::Uuid,
+    pub owner: String,
+    pub repo: String,
+    pub number: std::num::NonZeroU32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

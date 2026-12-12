@@ -299,6 +299,9 @@ jobs:
           tar -xzf "${RUNNER_TEMP}/kubeconform.tar.gz" -C "${RUNNER_TEMP}/bin" kubeconform
           echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
 
+      - name: Check Compose port bindings and worker network
+        run: ./scripts/check-compose.sh
+
       - name: helm lint
         run: helm lint deploy/helm/orbit
 

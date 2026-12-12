@@ -8,37 +8,22 @@
 
 ## Fast path (everything in containers)
 
-Compose does not read `.env` from the repository root when you use
-`-f deploy/compose/compose.yaml`, so every command passes `--env-file .env`. The worker
-service also refuses to load without `ORBIT_WORKER_TOKEN`, and a token can only be issued
-by the running API. Start the infrastructure and the API first, issue a token, then start
-everything:
+On macOS or Linux with Python 3.9+ and Docker Compose v2, run
+`./scripts/start-local.py` from the repository root. Allow several minutes for
+the first build. It creates missing `.env` and `.orbit-auth-export.json` files,
+starts the infrastructure and API, requests a mock-only token through the worker
+token API if missing, then starts the remaining services and waits for a successful
+Research Assistant mock run. The empty auth export is enough for the mock worker.
+No model key or GitHub login is needed. Follow the printed execution link.
 
-```bash
-cp .env.example .env
-# The launcher mounts this file; Docker creates a directory if it does not exist.
-touch .orbit-auth-export.json   # or: opencode auth export > .orbit-auth-export.json
+Every invocation runs one new check. The installer preserves existing settings
+and export contents. It appends a missing worker token to the ignored `.env`
+with owner-only permissions. An exported token takes precedence for that shell.
+Run one installation per checkout. A custom installation without the seeded
+Research Assistant should use the manual commands below.
 
-# 1. Infrastructure and API (the placeholder only lets Compose load the file)
-ORBIT_WORKER_TOKEN=pending docker compose --env-file .env \
-  -f deploy/compose/compose.yaml up -d --build db nats api
-
-# 2. Issue a scoped worker token and store it in .env
-TOKEN=$(curl -sf --retry 30 --retry-delay 2 --retry-connrefused -X POST \
-  http://localhost:8080/api/v1/worker-tokens \
-  -H 'Authorization: Bearer orbit-dev-token' -H 'content-type: application/json' \
-  -d '{"name":"local-mock","harnesses":["mock"]}' | jq -r .token)
-echo "ORBIT_WORKER_TOKEN=$TOKEN" >> .env
-
-# 3. Everything else
-docker compose --env-file .env -f deploy/compose/compose.yaml up -d --build
-docker compose --env-file .env -f deploy/compose/compose.yaml ps
-docker compose --env-file .env -f deploy/compose/compose.yaml logs -f --tail=100 api worker web
-```
-
-The auth export (`.orbit-auth-export.json`) is gitignored and contains secrets when it
-comes from `opencode auth export`. An empty file is enough if you do not launch OpenCode
-workers.
+To check startup, restart and token reuse in a disposable copy with its own
+ports and volumes, run `./scripts/test-local.sh` from a committed checkout.
 
 | Service | URL / port | Notes |
 |---|---|---|
@@ -51,7 +36,18 @@ workers.
 
 The first `--build` takes a few minutes (Rust release build); later restarts are seconds.
 Migrations and demo seeding are automatic. `localhost` is a secure context, so the web
-UI (Web Crypto, clipboard, service worker) works over HTTP. Use TLS for a LAN hostname.
+UI (Web Crypto, clipboard, service worker) works over HTTP. All published ports bind to IPv4 loopback. For remote development, tunnel
+the web port over SSH (for example `ssh -L 3000:127.0.0.1:3000 dev-host`).
+Anyone with access to this development UI has owner privileges. Use authenticated
+deployment with TLS for shared access.
+
+The Compose worker and launcher-created Docker workers contact `http://api:8080`
+over the project's dedicated workers network. Compose sets
+`ORBIT_LAUNCHER_DOCKER_NETWORK` for the launcher. Rebuild the launcher and
+recreate existing Docker workers when upgrading. Stop launched workers before
+bringing the stack down so Docker can remove the network. Native launchers
+without this setting keep the default Docker network. Run
+`./scripts/check-compose.sh` to check the rendered defaults.
 
 Common commands:
 
@@ -62,8 +58,8 @@ docker compose --env-file .env -f deploy/compose/compose.yaml down -v     # rese
 docker compose --env-file .env -f deploy/compose/compose.yaml build api worker web
 ```
 
-After `down -v` the issued worker token is gone. Repeat steps 1 and 2 of the fast path and
-replace the `ORBIT_WORKER_TOKEN` line in `.env`.
+After `down -v` the issued worker token is gone. Remove only the obsolete
+`ORBIT_WORKER_TOKEN` line from `.env`, unset any shell override and rerun the installer.
 
 The Makefile targets `make compose-up`, `compose-down`, `compose-logs` and
 `compose-reset` run the same commands with `--env-file .env`, and stop with a hint when

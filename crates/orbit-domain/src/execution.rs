@@ -161,9 +161,7 @@ impl TriggerSource {
 
 /// Requested network egress mode.
 ///
-/// **Not yet enforced by the platform.** The value is validated and recorded on the
-/// agent spec only; no ORBIT component restricts outbound traffic. Enforce egress at
-/// the network layer (for example a Kubernetes NetworkPolicy).
+/// Only the deployment default is supported. Restrictive legacy values block starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EgressMode {
@@ -177,16 +175,14 @@ pub enum EgressMode {
 
 /// Desired network egress policy for an agent.
 ///
-/// **Recorded but not yet enforced by the platform.** Neither the worker nor any
-/// harness adapter reads these values; enforce egress at the network layer (for
-/// example a Kubernetes NetworkPolicy).
+/// Restrictive settings remain readable for migration but fail validation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NetworkPolicy {
-    /// Requested egress mode. Recorded but not yet enforced.
+    /// Only default is supported.
     #[serde(default)]
     pub mode: Option<EgressMode>,
-    /// Hostnames or `*.suffix` patterns. A bare `*` is rejected. Recorded but not yet enforced.
+    /// Legacy host patterns. Nonempty lists are unsupported.
     #[serde(default)]
     pub allowed_hosts: Vec<String>,
 }
@@ -204,6 +200,7 @@ pub struct ResourceLimits {
     #[serde(default = "default_cpu")]
     pub cpu_millis: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Legacy read-only field. Remove it before saving or running an agent. No harness enforces a run-wide token cap.
     pub max_output_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<NetworkPolicy>,
@@ -236,6 +233,26 @@ impl Default for ResourceLimits {
 }
 
 impl ResourceLimits {
+    pub fn unsupported_network(&self) -> Option<crate::ValidationIssue> {
+        let network = self.network.as_ref()?;
+        let path = match network.mode {
+            Some(EgressMode::Allowlist | EgressMode::Denied) => "spec.resources.network.mode",
+            _ if !network.allowed_hosts.is_empty() => "spec.resources.network.allowedHosts",
+            _ => return None,
+        };
+        Some(crate::ValidationIssue::new(path,
+          "Per-agent egress restrictions are unsupported. Enforce isolation on the worker network before removing the restriction."))
+    }
+
+    // Keep decoding old versions for inspection and export. A model response limit
+    // cannot enforce a budget across all calls in an execution.
+    pub fn unsupported_output_cap(&self) -> Option<crate::ValidationIssue> {
+        self.max_output_tokens.map(|_| crate::ValidationIssue::new(
+            "spec.resources.maxOutputTokens",
+            "No harness enforces a per-run output token budget. Remove maxOutputTokens to run without this cap.",
+        ))
+    }
+
     pub fn validate(&self) -> ValidationReport {
         let mut report = ValidationReport::default();
         if !(1..=86_400).contains(&self.timeout_seconds) {
@@ -250,10 +267,11 @@ impl ResourceLimits {
         if !(100..=64_000).contains(&self.cpu_millis) {
             report.push("spec.resources.cpuMillis", "must be 100..=64000");
         }
-        if let Some(tokens) = self.max_output_tokens {
-            if tokens == 0 || tokens > 1_000_000 {
-                report.push("spec.resources.maxOutputTokens", "must be 1..=1000000");
-            }
+        if let Some(issue) = self.unsupported_output_cap() {
+            report.issues.push(issue);
+        }
+        if let Some(issue) = self.unsupported_network() {
+            report.issues.push(issue);
         }
         if let Some(network) = &self.network {
             if network.mode == Some(EgressMode::Allowlist) && network.allowed_hosts.is_empty() {
@@ -473,6 +491,20 @@ mod tests {
     }
 
     #[test]
+    fn legacy_token_cap_remains_readable_but_fails_validation() {
+        let limits: ResourceLimits = serde_json::from_str(r#"{"maxOutputTokens":42}"#).unwrap();
+        assert_eq!(
+            serde_json::to_value(&limits).unwrap()["maxOutputTokens"],
+            42
+        );
+        assert_eq!(
+            limits.validate().issues[0].path,
+            "spec.resources.maxOutputTokens"
+        );
+        assert!(ResourceLimits::default().validate().is_valid());
+    }
+
+    #[test]
     fn resource_bounds() {
         let mut limits = ResourceLimits::default();
         assert!(limits.validate().is_valid());
@@ -513,12 +545,18 @@ mod tests {
             "http://x.com",
         ] {
             let report = network_report(Some(EgressMode::Allowlist), &[bad]);
-            assert!(!report.is_valid(), "expected '{bad}' to be rejected");
+            assert!(
+                report
+                    .issues
+                    .iter()
+                    .any(|issue| issue.path.ends_with("allowedHosts")),
+                "expected '{bad}' to be rejected"
+            );
         }
     }
 
     #[test]
-    fn egress_hosts_accept_hostnames_and_suffix_patterns() {
+    fn valid_host_patterns_still_require_unsupported_egress() {
         let report = network_report(
             Some(EgressMode::Allowlist),
             &[
@@ -528,6 +566,11 @@ mod tests {
                 "localhost",
             ],
         );
-        assert!(report.is_valid());
+        assert_eq!(report.issues.len(), 1);
+        assert_eq!(report.issues[0].path, "spec.resources.network.mode");
+        assert!(network_report(Some(EgressMode::Default), &[]).is_valid());
+        assert!(network_report(None, &[]).is_valid());
+        assert!(!network_report(None, &["example.org"]).is_valid());
+        assert!(!network_report(Some(EgressMode::Denied), &[]).is_valid());
     }
 }

@@ -63,7 +63,7 @@ Advertised per adapter and surfaced to the UI (`GET /api/v1/harnesses`):
 | `supports_cancel` | an in-flight execution can be cancelled |
 | `supports_instances` | the adapter implements `start_instance` |
 | `supports_tool_events` | tool/connector invocations are reported |
-| `supports_usage_reporting` | token/CPU usage is reported |
+| `supports_usage_reporting` | token/CPU usage is reported after consumption. No adapter enforces a total output token budget across model calls. Agent definitions with `resources.maxOutputTokens` must fail validation and preflight until the field is removed. |
 | `execution_modes` | `[on_demand]`, `[long_running]` or both. Long-running is offered only together with `supports_instances`; check with `HarnessCapabilities::supports_mode` / `require_mode`, never by reading one field. These read the descriptor: a planned harness can describe a mode it cannot run yet, so selection also checks `implementation_status` |
 | `max_timeout_seconds` | upper bound on requested timeouts |
 | `harness_managed_providers` | harness owns provider inventory/auth |
@@ -898,3 +898,18 @@ on the broker or `/policy` being present:
 Approval mode therefore applies to native tools in every run of these harnesses, also
 for an agent without connectors or tool policy rules (#303; previously the broker only
 started when one of those existed, see #110).
+
+## Dispatch manifests
+
+At successful worker context resolution, ORBIT records an immutable manifest for
+the dispatch before releasing the context. The execution ID and dispatch start
+time identify the attempt. A later context fetch cannot replace its record.
+No prompt, skill source, environment value, provider configuration, tool argument
+or rule text belongs in this contract. The skill digest covers content and files.
+The policy digest covers resolved rules, grants and effective autonomy. CLI flags
+record the presence of injected tokens, never their values.
+
+The manifest describes what the API resolved at dispatch. A harness may select
+a model internally. Unreported versions and image digests are null. A mutable
+image tag or a harness release tested in CI cannot establish binary identity.
+Older runs have no backfilled manifest. Reruns resolve current permissions again.
