@@ -214,6 +214,17 @@ capabilities.
 | `telegram` | manifest only | `api_token` | read: `messages.list`; external side effect: `messages.send` |
 | `webhook` | manifest only | `hmac_webhook`, `none` | external side effect: `request.send` |
 
+### Interrupted GitHub writes
+
+Before a brokered push or PR creation the worker waits for PostgreSQL to record
+a tool event with a fresh write ID. The API serializes starts across a team run
+(or a standalone execution). An unmatched start prevents another such write.
+A successful response gets a matching confirmation. A failed queue run after
+either operation requires human inspection, even with retry attempts left.
+This guard covers broker calls only. A new manual run has a new scope.
+
+### Repository and resource scope
+
 Connection allowlists are enforced by the worker clients before any request:
 
 | Connector | Allowlist | Empty list |

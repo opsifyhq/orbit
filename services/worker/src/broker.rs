@@ -1067,6 +1067,30 @@ async fn call_tool(
         }
     }
 
+    let guarded = state.binding(tool).slug == "github"
+        && matches!(tool.capability.as_str(), "repo.push" | "pulls.create");
+    let write_id = Uuid::now_v7();
+    let broker = &state;
+    let checkpoint = |message: &'static str| async move {
+        broker.client.event(broker.execution.id, &crate::client::EventRequest {
+            kind:"tool_call", level:"info", message,
+            data:json!({"writeId":write_id,"capability":tool.capability,"approvalId":approval_id}),
+        }).await
+    };
+    if guarded
+        && checkpoint(orbit_contracts::GITHUB_WRITE_START)
+            .await
+            .is_err()
+    {
+        return tool_error(
+            &state,
+            tool,
+            &call.arguments,
+            "Cannot reserve GitHub write. Inspect earlier writes before retrying.",
+        )
+        .await;
+    }
+
     let result = if matches!(tool.capability.as_str(), "repo.commit" | "repo.push") {
         let repository = call.arguments.get("repository").and_then(Value::as_str);
         let (workspace, connection_id, target_repository) =
@@ -1128,6 +1152,15 @@ async fn call_tool(
         }
     };
 
+    if guarded && (result.is_err() || checkpoint(orbit_contracts::GITHUB_WRITE_OK).await.is_err()) {
+        return tool_error(
+            &state,
+            tool,
+            &call.arguments,
+            "GitHub write unconfirmed. Inspect the remote branch and PRs before retrying.",
+        )
+        .await;
+    }
     match result {
         Ok(result) => {
             record_event(
@@ -1669,9 +1702,13 @@ async fn request_approval_action(
     // turn into an execution timeout.
     let decided = {
         let _paused = state.pause.pause();
-        state
-            .client
-            .await_approval(state.execution.id, approval.id, wait_seconds)
+        // Only reconnect the GET. Never retry a write or create a new approval.
+        crate::retry::RetryPolicy::lifecycle()
+            .run("approval wait", || {
+                state
+                    .client
+                    .await_approval(state.execution.id, approval.id, wait_seconds)
+            })
             .await?
     };
     if is_remembered_denial(&decided.status) {

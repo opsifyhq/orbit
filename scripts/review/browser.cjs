@@ -33,10 +33,14 @@ const sql = (query) =>
     "-c",
     query,
   );
+const remote = require("./git.cjs");
+let drop = false;
 const github = createServer(async (req, res) => {
+  if (req.url.startsWith("/sample/docs.git/")) return remote.handle(req, res);
   let body = "";
   for await (const chunk of req) body += chunk;
   if (req.method === "POST") writes.push([req.url, JSON.parse(body)]);
+  if (drop && req.method === "POST") return res.destroy();
   res.writeHead(201, { "Content-Type": "application/json" });
   res.end(
     JSON.stringify({
@@ -100,39 +104,47 @@ async function main() {
       return false;
     }
   }, "postgres");
-  const server = start("target/debug/orbit-api", [], {
-    ORBIT_HTTP_ADDR: api.slice(7),
-    ORBIT_DATABASE_URL:
-      "postgres://postgres:fixture@127.0.0.1:" + port + "/postgres",
-    ORBIT_DEV_AUTH_ALLOW_ANONYMOUS: "true",
-    ORBIT_EVENTS_DRIVER: "memory",
-    ORBIT_SEED_DEMO: "false",
-  });
-  await until(
-    () =>
-      fetch(api + "/api/v1/agents")
-        .then((r) => r.ok)
-        .catch(() => false),
-    "API",
-  );
+  const apiStart = () =>
+    start("target/debug/orbit-api", [], {
+      ORBIT_HTTP_ADDR: api.slice(7),
+      ORBIT_DATABASE_URL:
+        "postgres://postgres:fixture@127.0.0.1:" + port + "/postgres",
+      ORBIT_DEV_AUTH_ALLOW_ANONYMOUS: "true",
+      ORBIT_EVENTS_DRIVER: "memory",
+      ORBIT_SEED_DEMO: "false",
+    });
+  let server = apiStart();
+  const ready = () =>
+    until(
+      () =>
+        fetch(api + "/api/v1/agents")
+          .then((r) => r.ok)
+          .catch(() => false),
+      "API",
+    );
+  await ready();
   assert.equal(server.exitCode, null);
   const harnesses = ["claude_code"];
   const { token } = await request("worker-tokens", {
     name: "browser",
     harnesses,
   });
-  start("target/debug/orbit-worker", [], {
-    ORBIT_API_URL: api,
-    ORBIT_WORKER_TOKEN: token,
-    ORBIT_WORKER_HARNESSES: harnesses.join(","),
-    ORBIT_WORKER_POLL_MS: "150",
-  });
+  const startWorker = () =>
+    start("target/debug/orbit-worker", [], {
+      ORBIT_API_URL: api,
+      ORBIT_WORKER_TOKEN: token,
+      ORBIT_WORKER_HARNESSES: harnesses.join(","),
+      ORBIT_WORKER_POLL_MS: "150",
+    });
+  const worker = startWorker();
   const connection = await request("connections", {
     name: "Fixture",
     connectorSlug: "github",
     credential: "fixture-only",
     config: {
       baseUrl: "http://127.0.0.1:" + github.address().port,
+      cloneBaseUrl: "http://127.0.0.1:" + github.address().port,
+      defaultRepository: "sample/docs",
       allowedRepositories: ["sample/docs"],
     },
   });
@@ -148,7 +160,7 @@ async function main() {
         {
           connector: "github",
           connectionId: connection.id,
-          capabilities: ["pulls.create"],
+          capabilities: ["pulls.create", "repo.push"],
         },
       ],
       triggers: [],
@@ -156,6 +168,88 @@ async function main() {
       resources: { timeoutSeconds: 60, maxConcurrentExecutions: 1 },
     },
   });
+  if (process.env.RECOVERY) {
+    const restart = async () => {
+      server.kill("SIGKILL");
+      await require("node:events").once(server, "exit");
+      await sleep(600);
+      server = apiStart();
+      await ready();
+    };
+    for (const mode of ["restart", "lost-response", "lost-worker"]) {
+      console.log(mode);
+      const team = await request("agent-teams", {
+        name: mode,
+        mode: "pipeline",
+        instructions: "case-" + mode,
+        steps: [{ agentId: agent.id }],
+      });
+      const path = "agent-teams/" + team.id + "/queue";
+      const [item] = await request(path, {
+        items: [
+          { externalKey: "sample/docs#1", payload: { task: "case-" + mode } },
+        ],
+      });
+      const row = "from team_queue_items where id='" + item.id + "'";
+      sql(
+        "update team_queue_items set max_attempts=3 where id='" + item.id + "'",
+      );
+      await request(path + "/" + item.id + "/run", {});
+      const pending =
+        "select a.id from approvals a join executions e on e.id=a.execution_id where a.status='pending' and e.team_run_id=(select team_run_id " +
+        row +
+        ")";
+      await until(() => sql(pending), "pending");
+      const id = sql(pending);
+      if (mode === "restart") await restart();
+      assert.equal(sql(pending), id);
+      drop = mode === "lost-response";
+      const before = writes.length;
+      await request("approvals/" + id + "/approve", {});
+      if (mode === "lost-worker") {
+        await until(
+          () =>
+            sql(
+              "select count(*) from execution_events where message='GitHub write confirmed' and data->>'capability'='repo.push'",
+            ) === "1",
+          "push",
+        );
+        assert.ok(remote.verify());
+        worker.kill("SIGKILL");
+        await require("node:events").once(worker, "exit");
+        sql(
+          "update worker_heartbeats set last_heartbeat_at=now()-interval '3 minutes'; update executions set started_at=now()-interval '30 seconds' where status='running'",
+        );
+        await restart();
+      } else if (drop) {
+        await until(() => writes.length === before + 1, "PR created");
+        await restart();
+      } else {
+        await until(() => sql(pending), "changed arguments");
+        const changed = sql(pending);
+        assert.notEqual(changed, id);
+        assert.equal(writes.length, before + 1);
+        await request("approvals/" + changed + "/reject", {});
+      }
+      await until(
+        () =>
+          sql("select status " + row) ===
+          (mode === "restart" ? "succeeded" : "failed"),
+        "reconciliation",
+      );
+      if (mode !== "restart")
+        assert.match(sql("select error " + row), /Inspect/);
+      assert.equal(writes.length - before, mode === "lost-worker" ? 0 : 1);
+      console.log(mode, "terminal, PR count", writes.length - before);
+    }
+    startWorker();
+    await sleep(800);
+    assert.deepEqual(
+      writes.map(([, body]) => body.head),
+      ["restart", "lost-response"],
+    );
+    return;
+  }
   start(
     "apps/web/node_modules/.bin/next",
     ["start", "apps/web", "-H", "127.0.0.1", "-p", "13266"],
@@ -268,5 +362,6 @@ main()
   .finally(() => {
     for (const child of children.reverse()) child.kill();
     github.close();
+    remote.close();
     docker("stop", "-t", "1", db);
   });

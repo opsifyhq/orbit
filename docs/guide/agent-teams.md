@@ -254,3 +254,15 @@ may decide approvals.
   to the team run of an item.
 - Team Studio (`/agent-teams/new`, `/agent-teams/<id>/edit`) asks before you leave with
   unsaved changes.
+
+## Recover a GitHub queue item
+
+- After an API restart, reopen Approvals. The worker reconnects to the same decision until its deadline or retry budget runs out. Check the target again. Changed arguments require a new decision.
+- After worker loss, wait for the heartbeat reaper and inspect the queue error and execution timeline. Fetch the remote branch and compare its commit before resuming. Do not force push over existing work.
+- After an unconfirmed PR request, search open **and closed** PRs by head, base and repository. If it exists, use that PR and resolve the source labels manually. If it is absent, check for ongoing work and confirm the remote outcome before manually retrying. Leave uncertain items failed until verified.
+
+Run `./scripts/review/test.sh` after the [browser test setup](../development/ui-test-plan.md).
+The recovery pass starts queue items through the API with retry capacity, uses a
+local Git HTTP remote and counts PR requests. It drops a response after recording
+creation and ages the lost worker heartbeat to trigger normal reconciliation.
+The live label poll and a real GitHub write still need separate verification.

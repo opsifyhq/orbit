@@ -2,6 +2,11 @@ use serde::{Deserialize, Serialize};
 
 use orbit_domain::CapabilityEffect;
 
+/// Tool event messages paired by writeId. Persist the start before network I/O.
+/// Missing confirmation requires inspection, even after a worker restart.
+pub const GITHUB_WRITE_START: &str = "GitHub write started; verify remote state if unconfirmed";
+pub const GITHUB_WRITE_OK: &str = "GitHub write confirmed";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthMethod {

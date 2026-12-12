@@ -32,6 +32,12 @@ pub struct NewQueueItem<'a> {
 }
 
 impl Store {
+    /// Some(false) means all attempted writes were acknowledged. Even then a
+    /// failed run must not repeat a push or PR creation on automatic retry.
+    pub async fn github_write_uncertain(&self, run: Uuid) -> StoreResult<Option<bool>> {
+        github_write_state(&self.pool, run).await
+    }
+
     /// Most recent `limit` items for a team, returned oldest-first.
     /// The newest `limit` items, oldest first. With `before`, the newest items created
     /// before that item, so older items stay reachable page by page (#432).
@@ -496,4 +502,26 @@ impl Store {
         .fetch_optional(&self.pool)
         .await?)
     }
+}
+
+pub(crate) async fn github_write_state<'a>(
+    db: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+    scope: Uuid,
+) -> StoreResult<Option<bool>> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT bool_or(NOT EXISTS (
+               SELECT 1 FROM execution_events receipt
+               WHERE receipt.execution_id = intent.execution_id AND receipt.kind = 'tool_call'
+                 AND receipt.message = $3 AND receipt.seq > intent.seq
+                 AND receipt.data->>'writeId' = intent.data->>'writeId'
+           ))
+           FROM executions e JOIN execution_events intent ON e.id = intent.execution_id
+           WHERE (e.team_run_id = $1 OR e.id = $1)
+             AND intent.kind = 'tool_call' AND intent.message = $2"#,
+    )
+    .bind(scope)
+    .bind(orbit_contracts::GITHUB_WRITE_START)
+    .bind(orbit_contracts::GITHUB_WRITE_OK)
+    .fetch_one(db)
+    .await?)
 }
