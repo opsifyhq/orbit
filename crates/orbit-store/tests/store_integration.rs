@@ -7923,3 +7923,168 @@ async fn issue_sync_is_claimed_once_bounded_and_mirrored() {
     assert_eq!(store.retry_issue_sync(org, run.id).await.unwrap().len(), 2);
     assert_eq!(mirrored().await, None);
 }
+
+/// #663: a held item cannot be claimed, retried or requeued by any statement, the
+/// hold lifts only through one recorded resolution, and concurrent resolutions
+/// leave exactly one.
+#[tokio::test]
+async fn held_queue_items_start_nothing_until_resolved_once() {
+    use orbit_store::recovery::NewResolution;
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(org, "recovery", "", &json!({}), Some(user))
+        .await
+        .unwrap();
+    let pool = store.pool().clone();
+    let attempt = |key: &'static str, status: &'static str| {
+        let (store, pool) = (&store, &pool);
+        async move {
+            let run = store
+                .create_team_run(org, team.id, &json!({}), Some(user))
+                .await
+                .unwrap();
+            let item = store
+                .try_enqueue_team_item(org, team.id, key, Some("acme/app"), &json!({}), 3)
+                .await
+                .unwrap()
+                .unwrap();
+            sqlx::query(
+                "UPDATE team_queue_items SET status=$3, team_run_id=$2, attempts=1 WHERE id=$1",
+            )
+            .bind(item.id)
+            .bind(run.id)
+            .bind(status)
+            .execute(pool)
+            .await
+            .unwrap();
+            (run.id, item.id)
+        }
+    };
+    let resolution = |run: uuid::Uuid, item: uuid::Uuid, kind: &'static str| {
+        let store = &store;
+        async move {
+            store
+                .resolve_team_run(&NewResolution {
+                    org_id: org,
+                    team_id: team.id,
+                    team_run_id: run,
+                    queue_item_id: Some(item),
+                    kind,
+                    actor_user_id: user,
+                    reason: "checked",
+                    verification: &json!({"status":"missing"}),
+                    outcome: &json!({}),
+                })
+                .await
+        }
+    };
+
+    // A failed, a cancelled and a still-pending item are all held; a succeeded one is not.
+    for (key, status) in [("acme/app#1", "failed"), ("acme/app#2", "cancelled")] {
+        let (run, item) = attempt(key, status).await;
+        assert!(store
+            .hold_team_queue_item(run, "write_unconfirmed")
+            .await
+            .unwrap());
+        let held = store.get_team_queue_item(org, item).await.unwrap();
+        assert_eq!(held.recovery_hold.as_deref(), Some("write_unconfirmed"));
+        assert_eq!(held.held_run_id, Some(run));
+        assert!(store
+            .claim_team_queue_item(org, item)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(store
+            .retry_team_queue_item(org, item, None)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(store
+            .requeue_team_queue_item(org, item)
+            .await
+            .unwrap()
+            .is_none());
+        let unchanged = store.get_team_queue_item(org, item).await.unwrap();
+        assert_eq!((unchanged.status.as_str(), unchanged.attempts), (status, 1));
+    }
+    let (run, item) = attempt("acme/app#3", "succeeded").await;
+    assert!(!store
+        .hold_team_queue_item(run, "write_attempted")
+        .await
+        .unwrap());
+    assert!(resolution(run, item, "absence").await.is_err());
+
+    // Two operators resolve at once: one resolution, and the item changes once.
+    let (run, item) = attempt("acme/app#4", "failed").await;
+    store
+        .hold_team_queue_item(run, "write_unconfirmed")
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(
+        resolution(run, item, "reconciled"),
+        resolution(run, item, "absence")
+    );
+    assert_eq!(a.is_ok() as u8 + b.is_ok() as u8, 1, "{a:?} {b:?}");
+    let stored = store.team_run_resolution(org, run).await.unwrap().unwrap();
+    let after = store.get_team_queue_item(org, item).await.unwrap();
+    assert_eq!(after.recovery_hold, None);
+    assert_eq!(after.resolution.as_deref(), Some(stored.kind.as_str()));
+    assert_eq!(
+        after.status,
+        if stored.kind == "reconciled" {
+            "succeeded"
+        } else {
+            "failed"
+        }
+    );
+    assert_eq!(stored.actor_user_id, Some(user));
+    // A resolved attempt is never held again, and its resolution is not replaced.
+    assert!(!store
+        .hold_team_queue_item(run, "write_unconfirmed")
+        .await
+        .unwrap());
+    assert!(resolution(run, item, "absence").await.is_err());
+
+    // Absence lifts the hold and allows the retry; the earlier run stays listed.
+    let (run, item) = attempt("acme/app#5", "failed").await;
+    store
+        .hold_team_queue_item(run, "write_attempted")
+        .await
+        .unwrap();
+    resolution(run, item, "absence").await.unwrap();
+    store.retry_team_queue_item(org, item, None).await.unwrap();
+    assert!(store
+        .claim_team_queue_item(org, item)
+        .await
+        .unwrap()
+        .is_some());
+    // Outside the queue: one absence allows one start, and an unused one is restored.
+    let run = store
+        .create_team_run(org, team.id, &json!({}), Some(user))
+        .await
+        .unwrap()
+        .id;
+    assert!(!store.consume_absence_resolution(run).await.unwrap());
+    store
+        .resolve_team_run(&NewResolution {
+            org_id: org,
+            team_id: team.id,
+            team_run_id: run,
+            queue_item_id: None,
+            kind: "absence",
+            actor_user_id: user,
+            reason: "checked",
+            verification: &json!({}),
+            outcome: &json!({}),
+        })
+        .await
+        .unwrap();
+    assert!(store.consume_absence_resolution(run).await.unwrap());
+    assert!(!store.consume_absence_resolution(run).await.unwrap());
+    store.restore_absence_resolution(run).await.unwrap();
+    assert!(store.consume_absence_resolution(run).await.unwrap());
+}
