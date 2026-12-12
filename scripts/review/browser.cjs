@@ -104,8 +104,8 @@ async function main() {
       return false;
     }
   }, "postgres");
-  const apiStart = () =>
-    start("target/debug/orbit-api", [], {
+  const apiStart = (binary = "target/debug/orbit-api") =>
+    start(binary, [], {
       ORBIT_HTTP_ADDR: api.slice(7),
       ORBIT_DATABASE_URL:
         "postgres://postgres:fixture@127.0.0.1:" + port + "/postgres",
@@ -113,7 +113,7 @@ async function main() {
       ORBIT_EVENTS_DRIVER: "memory",
       ORBIT_SEED_DEMO: "false",
     });
-  let server = apiStart();
+  let server = apiStart(process.env.PREVIOUS_ORBIT_API);
   const ready = () =>
     until(
       () =>
@@ -136,7 +136,6 @@ async function main() {
       ORBIT_WORKER_HARNESSES: harnesses.join(","),
       ORBIT_WORKER_POLL_MS: "150",
     });
-  const worker = startWorker();
   const connection = await request("connections", {
     name: "Fixture",
     connectorSlug: "github",
@@ -168,6 +167,18 @@ async function main() {
       resources: { timeoutSeconds: 60, maxConcurrentExecutions: 1 },
     },
   });
+  if (process.env.PREVIOUS_ORBIT_API) {
+    // Preserve the actual agent, worker token, encrypted connection and database.
+    // The candidate API must migrate them before the worker can complete any case.
+    server.kill();
+    await require("node:events").once(server, "exit");
+    server = apiStart();
+    await ready();
+    assert.equal(server.exitCode, null);
+    assert.equal((await request("agents/" + agent.id)).id, agent.id);
+    console.log("Upgraded the previous API database");
+  }
+  const worker = startWorker();
   if (process.env.RECOVERY) {
     const restart = async () => {
       server.kill("SIGKILL");

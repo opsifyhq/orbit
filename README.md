@@ -13,6 +13,12 @@
 
 </div>
 
+Start with one labelled GitHub issue. Configure an OpenCode worker to run the
+failing test, prepare a fix and ask a reviewer before pushing a branch or
+opening a pull request. Read the [baseline report](https://github.com/opsifyhq/orbit/pull/640)
+and [support matrix](docs/guide/github-support.md) for the tested configuration,
+failure cases and release checklist.
+
 ORBIT lets a team define AI agents once and run them on infrastructure it controls. You
 describe an agent: its instructions, its model, the tools it may use and how much it may
 do without asking. ORBIT stores every version of that definition, starts runs by hand or

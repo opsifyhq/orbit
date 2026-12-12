@@ -1,7 +1,7 @@
 name: Review journey
 on:
   pull_request:
-    branches: [main, codex/626-review-browser]
+    branches: [main, codex/626-review-browser, codex/627-write-recovery]
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,4 +20,5 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm --filter @orbit/web build
           cargo build --locked --bin orbit-api --bin orbit-worker
+      - run: python3 scripts/test-github-release.py
       - run: ./scripts/review/test.sh
