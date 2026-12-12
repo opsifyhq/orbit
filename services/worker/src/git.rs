@@ -368,7 +368,12 @@ async fn stage_workspace_changes(
     let mut command = git_command(workspace);
     command.args(["add", "-A", "--", "."]);
     for path in ORBIT_GENERATED_PATHS {
-        command.arg(format!(":(exclude){path}"));
+        // Git treats even literal exclusions as explicitly requested ignored
+        // files. A single-character class matches the same root path without
+        // requesting it. Glob mode needs a separate match for descendants.
+        let (first, rest) = path.split_at(1); // static ASCII paths above
+        let pattern = format!(":(top,exclude,glob)[{first}]{rest}");
+        command.arg(&pattern).arg(format!("{pattern}/**"));
     }
     let add = run_git(command, cancel, GIT_LOCAL_TIMEOUT, "add").await?;
     if !add.status.success() {
@@ -1206,6 +1211,55 @@ mod tests {
             "branch.main.remote",
         ] {
             assert!(!is_dangerous_config_key(key), "{key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn commit_skips_ignored_generated_paths_without_touching_policy() {
+        for ignore in [".git/info/exclude", ".gitignore"] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            git(root, &["init", "-q"]);
+            let rules = ".opencode/\nAGENTS.md\nopencode.json\n";
+            std::fs::write(root.join(ignore), rules).unwrap();
+            std::fs::write(root.join("colour.sh"), "red").unwrap();
+            git(root, &["add", "-A"]);
+            git(
+                root,
+                &[
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "user.name=test",
+                    "commit",
+                    "-qm",
+                    "seed",
+                ],
+            );
+            std::fs::create_dir_all(root.join(".opencode/plugins")).unwrap();
+            for name in [".opencode/plugins/policy.ts", "AGENTS.md", "opencode.json"] {
+                std::fs::write(root.join(name), "generated").unwrap();
+            }
+            let cancel = CancellationToken::new();
+            assert_eq!(
+                commit(root, "unchanged", &cancel).await.unwrap()["status"],
+                "no_changes"
+            );
+            std::fs::write(root.join("colour.sh"), "blue").unwrap();
+            assert_eq!(
+                commit(root, "fix", &cancel).await.unwrap()["status"],
+                "committed"
+            );
+            assert_eq!(
+                git(root, &["diff", "--name-only", "HEAD^", "HEAD"]).stdout,
+                b"colour.sh\n"
+            );
+            assert!(git(root, &["status", "--porcelain"]).stdout.is_empty());
+            assert_eq!(std::fs::read_to_string(root.join(ignore)).unwrap(), rules);
+            assert_eq!(
+                std::fs::read_to_string(root.join(".opencode/plugins/policy.ts")).unwrap(),
+                "generated"
+            );
         }
     }
 
