@@ -140,6 +140,18 @@ export function cancelTeamRun(runId: string): Promise<TeamRunDetail> {
   return request<TeamRunDetail>(`/api/v1/team-runs/${runId}/cancel`, { method: "POST", body: "{}" });
 }
 
+export type IssueSync = components["schemas"]["IssueSync"];
+
+/** Whether the run's source issue shows its outcome, one entry per operation. */
+export function getIssueSync(runId: string): Promise<IssueSync[]> {
+  return request<IssueSync[]>(`/api/v1/team-runs/${runId}/issue-sync`);
+}
+
+/** Write the outstanding comment and labels now. Starts no run and writes nothing else. */
+export function retryIssueSync(runId: string): Promise<IssueSync[]> {
+  return request<IssueSync[]>(`/api/v1/team-runs/${runId}/issue-sync/retry`, { method: "POST", body: "{}" });
+}
+
 export type TeamQueueItem = components["schemas"]["TeamQueueItem"];
 
 export function listTeamQueue(teamId: string): Promise<TeamQueueItem[]> {

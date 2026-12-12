@@ -381,7 +381,8 @@ contacted. A final result is written once. Replay after a restart, a second repl
 | Anything else | `failed`, with the reason as its error | Failed label |
 
 The completion comment no longer lists links from agent output for a policy
-run. Issue synchronization errors still retry only synchronization (#662).
+run. The Issue column is brought about by the recorded operations of the next
+section, after the queue item has closed.
 
 ### Limits
 
@@ -399,4 +400,100 @@ run. Issue synchronization errors still retry only synchronization (#662).
 cargo test --locked -p orbit-domain completion
 cargo test --locked -p orbit-api --test api_integration delivery_result
 cargo test --locked -p orbit-store --test store_integration delivery_result
+```
+
+## Issue synchronization (#662)
+
+The delivery result says what a run achieved. Whether its GitHub issue shows
+that is a separate fact with its own state, retries and repair. Before this,
+the comment was posted before the done label, so a failed label update made a
+replay post the comment again, and a connector that stayed broken closed the
+item after an hour with nothing recorded.
+
+### Operations
+
+When a result is final, ORBIT records what the issue should show in
+`team_issue_sync` (migration `0094_team_issue_sync.sql`), one row per run and
+operation, and closes the queue item on the decision. The item no longer waits
+for GitHub.
+
+| Operation | Recorded | Exists for |
+| --- | --- | --- |
+| `comment` | The body, ending in a hidden marker `<!-- orbit-completion:<uuid> -->` | `completed` only |
+| `labels` | Labels to add and labels to remove, all owned by the work source | Every final result |
+
+Planning twice changes nothing, so the marker and the body are fixed by the
+first plan.
+
+### One attempt
+
+Each attempt takes a claim on the row (one caller, five minutes), reads GitHub
+and writes only what is missing.
+
+- **Comment.** List the issue's comments since the plan, up to 1,000. A comment
+  that contains the marker means an earlier request arrived, whatever happened
+  to its answer: the operation is synchronized and GitHub's comment id is
+  stored. Otherwise ORBIT records that a write is being sent, then posts.
+- **Labels.** Read the issue. Add the missing labels with GitHub's add-labels
+  request and remove the present ones one by one. The whole label set is never
+  sent, so a label a person adds at any moment stays. A second read confirms
+  the result. A label that someone already removed counts as removed.
+- **A newer attempt.** A labels operation of a run whose queue item now belongs
+  to a later run is closed without writing. For a retried task, the ready
+  labels are restored before the item is released.
+
+The marker is random and exists only in PostgreSQL until the comment is
+posted, so a comment written beforehand cannot pass for it. The done label is
+no longer read as proof that the comment exists.
+
+### States
+
+| State | Meaning |
+| --- | --- |
+| `pending` | Not written yet, or a retry is scheduled |
+| `synchronized` | GitHub's answer or a read shows the expected state |
+| `failed` | Retries stopped and nothing of the last attempt was written |
+| `needs_review` | Retries stopped while a write was sent and never confirmed |
+
+A refusal (a 4xx answer) changed nothing. No answer or a 5xx leaves the write
+unknown. After the first attempt ORBIT retries after 1, 5, 30 and 120
+minutes, then stops. A removed connection, lost access to it, a disabled work
+source and a repository outside the work source stop at once. The reason is
+fixed wording plus an HTTP status. It never contains a response body, a URL
+or a token.
+
+`GET /api/v1/team-runs/{id}/issue-sync` returns each operation with its
+state, attempts, last and next attempt, reason and comment id. The queue item
+carries `syncState`, the state that most needs attention. The run page shows
+both, apart from the delivery result.
+
+### Operator retry
+
+`POST /api/v1/team-runs/{id}/issue-sync/retry` needs `executions:create` and
+use access to the team. It reopens only operations that are not synchronized,
+with a fresh retry budget, attempts them now and is audited as
+`team_run.issue_sync_retried`. An unconfirmed write stays marked, so the
+attempt still reads first. It starts no execution, records no write receipt,
+pushes nothing and creates no pull request. It answers 409 when nothing is
+outstanding or an attempt is in progress.
+
+### Limits
+
+- GitHub work sources with a completion policy only. GitLab sources and teams
+  without a policy keep the earlier single pass.
+- The marker is matched by text, not by author. Someone who copies the marker
+  from ORBIT's comment into another comment and deletes the original makes a
+  later retry accept the copy.
+- An issue that gained more than 1,000 comments since the plan stops as
+  `needs_review` when a comment write is unconfirmed.
+- A person who removes the done label after synchronization is not corrected.
+- A claim on a task and this run's label operation can still cross when the
+  retry's own label write fails and the task is claimed again within the same
+  minute. The later run's claim wins from then on.
+- Checked through PostgreSQL and HTTP against a GitHub stand-in. No live run.
+
+```sh
+cargo test --locked -p orbit-contracts issue_sync
+cargo test --locked -p orbit-store --test store_integration issue_sync
+cargo test --locked -p orbit-api --test api_integration delivery_result
 ```

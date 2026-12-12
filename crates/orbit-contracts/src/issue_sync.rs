@@ -30,7 +30,7 @@ impl SyncOperation {
 pub enum SyncState {
     /// Not written yet, or a retry is scheduled.
     Pending,
-    /// The issue shows the expected state, confirmed by a read.
+    /// The issue shows the expected state: GitHub's answer or a read says so.
     Synchronized,
     /// Automatic retries stopped and nothing was written by the last attempt.
     Failed,

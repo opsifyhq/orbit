@@ -8,6 +8,7 @@ import { Ellipsis, ListTodo, Play, Plus } from "lucide-react";
 import { toast } from "sonner";
 
 import { DeliveryBadge } from "@/components/teams/delivery-result";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -35,6 +36,7 @@ import {
 } from "@/lib/teams";
 import type { AgentTeam } from "@/lib/types";
 import { nextStep } from "@/lib/delivery-result";
+import { queueSyncBadge } from "@/lib/issue-sync";
 import { relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
@@ -193,6 +195,9 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                   {item.status === "succeeded" || item.status === "running" ? null : (
                     <DeliveryBadge result={item.delivery} />
                   )}
+                  {queueSyncBadge(item.syncState) ? (
+                    <Badge variant={queueSyncBadge(item.syncState)!.tone}>{queueSyncBadge(item.syncState)!.label}</Badge>
+                  ) : null}
                   {item.teamRunId ? (
                     <Button asChild size="sm" variant="ghost">
                       <Link href={`/agent-teams/runs/${item.teamRunId}`}>Open run</Link>

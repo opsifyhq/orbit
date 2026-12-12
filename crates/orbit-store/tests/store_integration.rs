@@ -7693,12 +7693,14 @@ async fn issue_sync_is_claimed_once_bounded_and_mirrored() {
         async move {
             store
                 .plan_issue_sync(
-                    org,
-                    team.id,
-                    run.id,
-                    item.id,
-                    "acme/app",
-                    9,
+                    &orbit_store::issue_sync::IssueSyncTarget {
+                        org_id: org,
+                        team_id: team.id,
+                        team_run_id: run.id,
+                        queue_item_id: item.id,
+                        repository: "acme/app",
+                        issue: 9,
+                    },
                     &[
                         NewIssueSync {
                             operation: SyncOperation::Comment,

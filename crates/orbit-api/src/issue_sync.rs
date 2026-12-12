@@ -5,7 +5,7 @@
 //! first, writes only what is missing, and records how far it got. Nothing here starts
 //! an execution, pushes a branch or opens a pull request.
 use orbit_contracts::issue_sync::{comment_marker, label_plan, marker_in, SyncOperation};
-use orbit_store::issue_sync::{IssueSyncRow, NewIssueSync, SyncAttempt};
+use orbit_store::issue_sync::{IssueSyncRow, IssueSyncTarget, NewIssueSync, SyncAttempt};
 use orbit_store::team_queue::TeamQueueItem;
 use orbit_store::TeamRun;
 use reqwest::{Method, StatusCode};
@@ -67,12 +67,14 @@ pub(crate) async fn plan(
     state
         .store
         .plan_issue_sync(
-            run.org_id,
-            run.team_id,
-            run.id,
-            item.id,
-            &repository,
-            number,
+            &IssueSyncTarget {
+                org_id: run.org_id,
+                team_id: run.team_id,
+                team_run_id: run.id,
+                queue_item_id: item.id,
+                repository: &repository,
+                issue: number,
+            },
             &operations,
         )
         .await?;
@@ -276,12 +278,15 @@ async fn comment(state: &AppState, row: &IssueSyncRow, github: &Github<'_>) -> E
     let Some(body) = &row.body else {
         return done();
     };
-    // Newest first: ours, if it exists, is among the latest.
+    // Ours cannot be older than its plan. Five minutes allow for clock difference.
+    let since = (row.created_at - chrono::Duration::minutes(5))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
     for page in 1..=COMMENT_PAGES {
         let listed = match github
             .send(
                 Method::GET,
-                &format!("/comments?per_page=100&page={page}&sort=created&direction=desc"),
+                &format!("/comments?per_page=100&page={page}&since={since}"),
                 None,
             )
             .await

@@ -5,6 +5,17 @@ use uuid::Uuid;
 
 use crate::{Store, StoreError, StoreResult};
 
+/// The run and the issue a plan is for.
+#[derive(Clone, Copy)]
+pub struct IssueSyncTarget<'a> {
+    pub org_id: Uuid,
+    pub team_id: Uuid,
+    pub team_run_id: Uuid,
+    pub queue_item_id: Uuid,
+    pub repository: &'a str,
+    pub issue: u64,
+}
+
 /// One operation to plan when a run's outcome is decided.
 pub struct NewIssueSync<'a> {
     pub operation: SyncOperation,
@@ -38,6 +49,7 @@ pub struct IssueSyncRow {
     pub reason: Option<String>,
     pub remote_id: Option<i64>,
     pub claim: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -90,20 +102,23 @@ pub enum SyncAttempt<'a> {
 
 const COLUMNS: &str = "team_run_id, operation, org_id, team_id, queue_item_id, repository, issue, \
     outcome, state, marker, body, add_labels, remove_labels, attempts, write_sent_at, \
-    last_attempt_at, next_attempt_at, reason, remote_id, claim, updated_at";
+    last_attempt_at, next_attempt_at, reason, remote_id, claim, created_at, updated_at";
 
 impl Store {
     /// Record the operations for a run's outcome. Planning again changes nothing.
     pub async fn plan_issue_sync(
         &self,
-        org_id: Uuid,
-        team_id: Uuid,
-        team_run_id: Uuid,
-        queue_item_id: Uuid,
-        repository: &str,
-        issue: u64,
+        target: &IssueSyncTarget<'_>,
         operations: &[NewIssueSync<'_>],
     ) -> StoreResult<()> {
+        let IssueSyncTarget {
+            org_id,
+            team_id,
+            team_run_id,
+            queue_item_id,
+            repository,
+            issue,
+        } = *target;
         let mut tx = self.pool.begin().await?;
         for op in operations {
             sqlx::query(

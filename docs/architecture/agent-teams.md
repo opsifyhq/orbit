@@ -329,6 +329,16 @@ ended `succeeded` without the required pull request closes its item as
 rejected required step, a cancelled run and a write without a confirmed result
 wait for an operator. See the delivery result section of the ADR for the table.
 
+With a policy, the labels and the comment are recorded operations of their own
+(#662). The queue item closes on the delivery result. ORBIT then reads the
+issue, posts the comment unless one with its hidden marker exists, and adds and
+removes only the work source's own labels. Each operation is `pending`,
+`synchronized`, `failed` or `needs_review` at
+`GET /api/v1/team-runs/{id}/issue-sync`, and the queue item shows the worst as
+`syncState`. Attempts repeat after 1, 5, 30 and 120 minutes and then stop.
+`POST /api/v1/team-runs/{id}/issue-sync/retry` writes what is outstanding and
+starts no run. See the issue synchronization section of the ADR.
+
 ## Closing the loop
 
 When a team run terminates (`teams::advance`), the outcome is mirrored to the source
