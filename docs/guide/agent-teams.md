@@ -253,7 +253,7 @@ completing is refused; recover its queue item first.
 - In the queue, **Add to queue** takes one item per line: `key` or `key|repository`.
   Items with the same key are added once. A pending item has **Run**; **Run N pending**
   starts all pending items. Failed or cancelled items offer **Retry**, **Requeue** and
-  **What GitHub holds** in their "More actions" menu, and a running item offers
+  **Runs and recovery** in their "More actions" menu, and a running item offers
   **Cancel item**. An item held after a GitHub write shows **Recover** instead; see
   [Recover a GitHub queue item](#recover-a-github-queue-item). **Open run** goes
   to the team run of an item.
@@ -266,7 +266,9 @@ When a run under a completion policy wrote to GitHub and did not complete, its q
 "Cannot start: the last attempt wrote to GitHub and needs your decision" and a **Recover**
 button. The hold begins with the run's first write, before its result is known, and
 lifts by itself when the delivery completes. While the run is still going the item is an
-ordinary running item and keeps **Cancel item**. Run, Retry, Requeue and Run again are refused for it, over the API as well, until
+ordinary running item and keeps **Cancel item**. Recovery exists for GitHub items with a
+completion policy only: a GitLab or other item shows its runs and the queue actions, and no
+GitHub action. Run, Retry, Requeue and Run again are refused for it, over the API as well, until
 you resolve that attempt. Runs without a completion policy are not held; inspect the remote
 yourself before retrying those.
 

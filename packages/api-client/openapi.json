@@ -19422,6 +19422,13 @@
             ],
             "description": "The head of that branch on GitHub at the last read. Absent when the branch\ndoes not exist or was not read."
           },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The provider whose remote this view compares the attempt with: `github`, or\nabsent when the item has no such attempt (GitLab, generic, no policy). The\nremote actions are listed only when it is present."
+          },
           "pulls": {
             "type": "array",
             "items": {

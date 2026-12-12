@@ -105,6 +105,11 @@ pub struct RecoveryFacts<'a> {
     /// The last attempt can be compared with GitHub: it ran under a completion
     /// policy and its connection still exists and is still shared with the team.
     pub verifiable: bool,
+    /// The attempt belongs to a provider whose remote this rule can compare: today
+    /// a GitHub item under a completion policy. Without it Refresh, Reconcile and
+    /// ResolveAbsence are not listed at all, so a GitLab or generic item is never
+    /// offered a GitHub action (#702 adds GitLab).
+    pub remote_recovery: bool,
 }
 
 pub fn actions(facts: &RecoveryFacts<'_>) -> Vec<ActionState> {
@@ -151,7 +156,7 @@ pub fn actions(facts: &RecoveryFacts<'_>) -> Vec<ActionState> {
             None
         }
     };
-    vec![
+    let mut listed = vec![
         state(
             Refresh,
             if !facts.has_run || running {
@@ -223,15 +228,24 @@ pub fn actions(facts: &RecoveryFacts<'_>) -> Vec<ActionState> {
                 facts.attempts, facts.max_attempts
             ),
         ),
-    ]
+    ];
+    if !facts.remote_recovery {
+        listed.retain(|state| !matches!(state.action, Refresh | Reconcile | ResolveAbsence));
+    }
+    listed
 }
 
 /// Whether one action applies, with the refusal as the error.
 pub fn check(facts: &RecoveryFacts<'_>, action: RecoveryAction) -> Result<(), String> {
-    let state = actions(facts)
+    let Some(state) = actions(facts)
         .into_iter()
         .find(|state| state.action == action)
-        .expect("every action is listed");
+    else {
+        return Err(
+            "This action exists only for GitHub items that ran under a completion policy."
+                .to_string(),
+        );
+    };
     if state.allowed {
         Ok(())
     } else {
@@ -254,6 +268,42 @@ mod tests {
             previous_run_live: false,
             sync_outstanding: false,
             verifiable: true,
+            remote_recovery: true,
+        }
+    }
+
+    /// The matrix #702 reuses: for another provider, or none, the remote actions do
+    /// not exist, whatever else is true, and the start rules are unchanged.
+    #[test]
+    fn remote_actions_exist_only_for_a_comparable_provider() {
+        for status in ["pending", "running", "failed", "cancelled", "succeeded"] {
+            for hold in [
+                None,
+                Some(RecoveryHold::WriteAttempted),
+                Some(RecoveryHold::WriteUnconfirmed),
+            ] {
+                for verifiable in [false, true] {
+                    let with = RecoveryFacts {
+                        hold,
+                        verifiable,
+                        ..facts(status)
+                    };
+                    let without = RecoveryFacts {
+                        remote_recovery: false,
+                        ..with
+                    };
+                    let listed: Vec<_> = actions(&without).into_iter().map(|s| s.action).collect();
+                    assert_eq!(listed, vec![Sync, Run, Retry, Requeue]);
+                    for action in [Refresh, Reconcile, ResolveAbsence] {
+                        assert!(check(&without, action)
+                            .unwrap_err()
+                            .contains("only for GitHub"));
+                    }
+                    for action in [Sync, Run, Retry, Requeue] {
+                        assert_eq!(check(&without, action), check(&with, action));
+                    }
+                }
+            }
         }
     }
 

@@ -24943,6 +24943,47 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
+    // An item that never ran under a GitHub completion policy (a GitLab or generic
+    // one looks the same here) is offered no GitHub action, and none is accepted.
+    let plain = app
+        .store
+        .try_enqueue_team_item(app.org_id, change_team, "plain work", None, &json!({}), 3)
+        .await
+        .unwrap()
+        .unwrap();
+    let view = recovery(plain.id).await;
+    assert_eq!(view.get("provider"), None, "{view}");
+    let offered: Vec<&str> = view["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(offered, ["sync", "run", "retry", "requeue"]);
+    for kind in ["reconciled", "absence"] {
+        let (status, body) = resolve(plain.id, kind, "not a GitHub item").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("only for GitHub"),
+            "{body}"
+        );
+    }
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!(
+                "/api/v1/agent-teams/{change_team}/queue/{}/recovery/refresh",
+                plain.id
+            ),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
     // 3. A completed delivery holds nothing, and a member without the team cannot
     // resolve.
     issue += 1;

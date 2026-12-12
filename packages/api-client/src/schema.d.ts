@@ -5498,6 +5498,12 @@ export interface components {
              *     does not exist or was not read.
              */
             observedSha?: string | null;
+            /**
+             * @description The provider whose remote this view compares the attempt with: `github`, or
+             *     absent when the item has no such attempt (GitLab, generic, no policy). The
+             *     remote actions are listed only when it is present.
+             */
+            provider?: string | null;
             /** @description Open, closed and merged pull requests of the attempt's branch. */
             pulls: components["schemas"]["RecoveryPull"][];
             repository?: string | null;

@@ -570,8 +570,39 @@ outside the queue, `POST /team-runs/{id}/recovery/resolve`, absence only).
 Resolving starts nothing. A new attempt is a separate, explicit action and
 asks for its own approvals.
 
+### Provider boundary
+
+Recovery is implemented for GitHub items that ran under a completion policy.
+The rule itself (`orbit_domain::recovery`) names no provider: it takes facts
+and returns the actions. One fact, `remote_recovery`, says whether the
+attempt's remote can be compared at all. It is true only for such a GitHub
+attempt. When it is false, Refresh, Reconcile and Confirm nothing exists are
+not listed, the view has no `provider`, the calls answer 409, and the start
+rules are unchanged. A GitLab or generic item is therefore never offered a
+GitHub action. GitLab recovery and mixed worker versions are #702.
+
+The cases #702 has to repeat for GitLab, each a test here:
+
+| Case | Expected | Test |
+| --- | --- | --- |
+| Remote actions without a comparable provider, for every status, hold and connection state | Not listed, refused | `remote_actions_exist_only_for_a_comparable_provider` (domain) |
+| Write answer lost, change exists | Held; every start route refused; accept only after the comparison verifies | API test, journey 1 and 2 |
+| Write request lost, nothing or only a branch exists | Held; absence refused while the branch or an open or merged change request exists | API test, journey 3 |
+| Result undecided, item cancelled | Held from the first write intent | API test |
+| Required check without a passing result | Accept refused | API test, journey |
+| Remote unreadable, commit moved, access insufficient | Nothing resolved | API test |
+| Connection deleted | Nothing resolved, nothing starts | API test |
+| Two operators at once | One 200, one 409 | API and store test |
+| Automatic retry of a held item | Item stays failed | Store test |
+| Rerun of a resolved attempt | Refused | API test, journey 3 |
+| Task that declares no change request but pushed | Absence on the branch alone | API test |
+
 ### Limits
 
+- Unsupported: a worker that predates write receipts. It records no intent, so
+  its runs set no hold and nothing here protects them.
+- Unsupported: accepting the pull request of a run whose required check did
+  not produce a passing result, including every run whose harness failed.
 - A run whose harness failed has no final check result, because the worker
   skips checks then. Its pull request cannot be reconciled; close it, delete
   the branch and resolve as absence.
@@ -583,8 +614,6 @@ asks for its own approvals.
   or the team owner loses access to it, GitHub cannot be read for the attempt
   and the item stays held: the view says so and every action is refused. There
   is no operator action for this yet; lifting it needs a database change.
-- A worker that predates write receipts records no intent, so its runs set no
-  hold.
 - Checked through PostgreSQL and HTTP against a GitHub stand-in, and with the
   real API, worker and broker in `scripts/review/browser.cjs` (`HOLD=1`). No
   live GitHub run.

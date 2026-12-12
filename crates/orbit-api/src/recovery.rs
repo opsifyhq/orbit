@@ -112,6 +112,11 @@ pub struct RecoveryLink {
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryView {
     pub item: TeamQueueItem,
+    /// The provider whose remote this view compares the attempt with: `github`, or
+    /// absent when the item has no such attempt (GitLab, generic, no policy). The
+    /// remote actions are listed only when it is present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hold: Option<RecoveryHold>,
     /// The attempt this view is about.
@@ -218,6 +223,13 @@ async fn load(state: &AppState, item: &TeamQueueItem) -> Result<Loaded, ApiError
     Ok(loaded)
 }
 
+/// The attempt ran under a GitHub completion policy (only such a run carries a
+/// snapshot, and only such a run is ever held). Nothing else is compared with a
+/// remote here; GitLab follows in #702.
+fn remote_recovery(item: &TeamQueueItem, loaded: &Loaded) -> bool {
+    loaded.snapshot.is_some() || item.recovery_hold.is_some()
+}
+
 fn facts<'a>(item: &'a TeamQueueItem, loaded: &Loaded) -> RecoveryFacts<'a> {
     RecoveryFacts {
         status: &item.status,
@@ -234,11 +246,13 @@ fn facts<'a>(item: &'a TeamQueueItem, loaded: &Loaded) -> RecoveryFacts<'a> {
             .iter()
             .any(|operation| operation.state != SyncState::Synchronized),
         verifiable: loaded.verifiable,
+        remote_recovery: remote_recovery(item, loaded),
     }
 }
 
 fn view(item: TeamQueueItem, loaded: Loaded, resolutions: &[(Uuid, String)]) -> RecoveryView {
     let actions = actions(&facts(&item, &loaded));
+    let provider = remote_recovery(&item, &loaded).then(|| "github".to_string());
     let observed = loaded
         .verification
         .as_ref()
@@ -333,6 +347,7 @@ fn view(item: TeamQueueItem, loaded: Loaded, resolutions: &[(Uuid, String)]) -> 
     }
     let delivery = loaded.run.as_ref().and_then(|run| run.delivery.clone());
     RecoveryView {
+        provider,
         hold: item.recovery_hold.as_deref().and_then(RecoveryHold::parse),
         run_id: loaded.run.as_ref().map(|run| run.id),
         attempts: loaded

@@ -249,7 +249,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                               Requeue
                             </DropdownMenuItem>
                             {item.teamRunId ? (
-                              <DropdownMenuItem onSelect={() => setRecovering(item)}>What GitHub holds</DropdownMenuItem>
+                              <DropdownMenuItem onSelect={() => setRecovering(item)}>Runs and recovery</DropdownMenuItem>
                             ) : null}
                           </>
                         ) : null}

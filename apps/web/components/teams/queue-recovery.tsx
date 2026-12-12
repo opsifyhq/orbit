@@ -157,13 +157,15 @@ function Body({
       ) : (
         <div className="min-w-0 space-y-5">
           <Recorded view={view} />
-          <Remote
-            view={view}
-            reading={perform.isPending && perform.variables === "refresh"}
-            busy={perform.isPending}
-            refused={perform.variables === "refresh" ? refused : null}
-            onRead={() => perform.mutate("refresh")}
-          />
+          {view.provider === "github" ? (
+            <Remote
+              view={view}
+              reading={perform.isPending && perform.variables === "refresh"}
+              busy={perform.isPending}
+              refused={perform.variables === "refresh" ? refused : null}
+              onRead={() => perform.mutate("refresh")}
+            />
+          ) : null}
           {view.resolution ? (
             <section className={SECTION} aria-label="Resolution">
               <h3 className={HEADING}>Resolution</h3>
