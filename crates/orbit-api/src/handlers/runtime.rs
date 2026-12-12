@@ -219,7 +219,8 @@ pub async fn restart(
     // A restart ends one execution and causes the next.
     auth.require(Permission::ExecutionsCancel)?;
     auth.require(Permission::ExecutionsCreate)?;
-    let _ = managed_agent(&state, &auth, agent_id).await?;
+    let (_, spec, _) = managed_agent(&state, &auth, agent_id).await?;
+    crate::preflight::require_supported_limits(&spec)?;
     let runtime = state
         .store
         .get_agent_runtime(auth.org_id, agent_id)

@@ -235,8 +235,43 @@ async fn execution_lifecycle_and_events() {
         .claim_execution(execution.id, "worker-b")
         .await
         .unwrap();
-    assert!(first.is_some());
+    let claimed = first.unwrap();
     assert!(second.is_none());
+    let mut snapshot = orbit_contracts::manifest::DispatchManifest {
+        agent_version_id: version.id,
+        subagents: vec![],
+        model: None,
+        skills: vec![],
+        policy_ids: vec![],
+        policy_sha256: "original".into(),
+        autonomy_level: 2,
+        approval_mode: orbit_domain::ApprovalMode::Auto,
+        worker_profile_id: None,
+        worker_version: None,
+        harness: "mock".into(),
+        harness_version: None,
+        image_digest: None,
+        direct_github_cli: false,
+        direct_gitlab_cli: false,
+    };
+    store.record_dispatch(&claimed, &snapshot).await.unwrap();
+    snapshot.policy_sha256 = "changed".into();
+    store.record_dispatch(&claimed, &snapshot).await.unwrap();
+    let history = store.dispatches(org, execution.id).await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].manifest.policy_sha256, "original");
+    assert!(store
+        .dispatches(uuid::Uuid::now_v7(), execution.id)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(
+        sqlx::query("UPDATE dispatch_manifests SET manifest='{}' WHERE execution_id=$1")
+            .bind(execution.id)
+            .execute(store.pool())
+            .await
+            .is_err()
+    );
 
     store
         .mark_execution_running(execution.id, Some("session-1"))
@@ -2921,6 +2956,25 @@ async fn expired_approvals_cannot_be_decided() {
     assert_eq!(stored.status, "expired");
     assert!(stored.decided_by.is_none());
 
+    // A persisted deadline wins over a fresh, longer worker wait after reconnect.
+    let overdue = store
+        .create_approval(
+            org,
+            execution.id,
+            serde_json::json!({}),
+            Some(chrono::Utc::now()),
+        )
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        store.await_approval(org, overdue.id, std::time::Duration::from_secs(60)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(result.status, "expired");
+
     // A live approval is still decidable, and pending ones are counted.
     let live = store
         .create_approval(
@@ -3031,6 +3085,21 @@ async fn terminal_executions_expire_their_pending_approvals() {
         .unwrap()
         .decided_by
         .is_none());
+
+    // A denied call can fail the harness before its next cancellation poll.
+    let late = store
+        .create_execution(make_execution("late-report"))
+        .await
+        .unwrap();
+    store.claim_execution(late.id, "late-worker").await.unwrap();
+    store.mark_execution_running(late.id, None).await.unwrap();
+    store.request_execution_cancel(org, late.id).await.unwrap();
+    let ended = store
+        .finish_execution(late.id, ExecutionStatus::Failed, None, None, None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended.status, "cancelled");
 
     // The user cancel path expires approvals too, even before the worker reports back.
     let queued = store
@@ -3158,6 +3227,19 @@ async fn claimed_schedule_trigger_always_has_next_run() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+    let pending = store.next_pending_fire(Some(org)).await.unwrap().unwrap();
+    assert_eq!(pending.trigger_id, trigger.id);
+    assert_eq!(Some(pending.scheduled_at), after.last_fired_at);
+    assert!(store.next_pending_fire(Some(org)).await.unwrap().is_none());
+    // Dropping the transaction simulates a process crash without committing a result.
+    drop(pending);
+    let recovered = store.next_pending_fire(Some(org)).await.unwrap().unwrap();
+    assert_eq!(recovered.agent_id, Some(agent.id));
+    store
+        .finish_fire(org, trigger.id, Some(recovered), None)
+        .await
+        .unwrap();
+    assert!(store.next_pending_fire(Some(org)).await.unwrap().is_none());
     assert!(after.enabled);
     assert!(after.last_fired_at.is_some(), "trigger was not claimed");
     let next = after.next_run_at.expect("next_run_at must never be NULL");

@@ -7,7 +7,7 @@ import { LoadFailure } from "@/components/load-failure";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { Suspense, useEffect, useMemo, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Ban, Bot, Check, Copy, RotateCw, Workflow, X } from "lucide-react";
 import { toast } from "sonner";
 
@@ -564,6 +564,7 @@ function ExecutionDetail() {
             </CardContent>
           </Card>
 
+          <DispatchHistory executionId={execution.id} status={execution.status} />
           <Card className="overflow-hidden">
             <DataPanel title="Input" value={execution.input} preferText={task || undefined} empty="No input." />
           </Card>
@@ -588,6 +589,46 @@ function ExecutionDetail() {
   );
 }
 
+
+function DispatchHistory({ executionId, status }: { executionId: string; status: string }) {
+  const history = useQuery({
+    queryKey: ["dispatch-manifests", executionId, status],
+    queryFn: async () => unwrap(await api.GET("/api/v1/executions/{execution_id}/manifests", {
+      params: { path: { execution_id: executionId } },
+    })),
+    refetchInterval: status === "dispatched" ? 5000 : false,
+  });
+  return (
+    <Card className="min-w-0 overflow-hidden">
+      <CardHeader><CardTitle as="h2">Dispatch history</CardTitle></CardHeader>
+      <CardContent className="space-y-4 text-sm">
+        {history.isError ? <p>Could not load dispatch history.</p> : history.isPending ? (
+          <p>Checking dispatch history…</p>
+        ) : !history.data.length ? <p>No dispatch recorded.</p> : history.data.map(({ dispatchedAt, manifest }) => (
+          <div key={dispatchedAt} className="space-y-2 [overflow-wrap:anywhere]">
+            <p className="font-medium">{formatDateTime(dispatchedAt)}</p>
+            <DescriptionList items={[
+              { label: "Harness", value: manifest.harness + " · " + (manifest.harnessVersion ?? "version unknown") },
+              { label: "Model", value: manifest.model?.model ?? "Unknown" },
+              { label: "Autonomy", value: "Level " + manifest.autonomyLevel + " · " + manifest.approvalMode },
+              { label: "Skills", value: String(manifest.skills.length) },
+              { label: "Image digest", value: manifest.imageDigest ?? "Unknown" },
+            ]} />
+            {manifest.directGithubCli || manifest.directGitlabCli ? (
+              <Callout tone="warning" title="Direct CLI credentials">
+                { [manifest.directGithubCli && "GitHub", manifest.directGitlabCli && "GitLab"].filter(Boolean).join(" and ") } CLI access can bypass broker approvals and audit.
+              </Callout>
+            ) : null}
+            <details>
+              <summary className="cursor-pointer">Version IDs and digests</summary>
+              <pre className="mt-2 whitespace-pre-wrap break-all text-xs">{JSON.stringify(manifest, null, 2)}</pre>
+            </details>
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
 
 function DetailSkeleton() {
   return (

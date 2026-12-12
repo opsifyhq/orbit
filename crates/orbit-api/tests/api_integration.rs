@@ -546,6 +546,47 @@ async fn agent_crud_validation_and_export() {
 }
 
 #[tokio::test]
+async fn unsupported_output_cap_blocks_save_and_legacy_runs_but_preserves_reads() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let mut capped = definition();
+    capped["spec"]["resources"]["maxOutputTokens"] = json!(42);
+    let (status, body) = send(&app.router, post("/api/v1/agents", capped)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["error"]["details"][0]["path"],
+        "spec.resources.maxOutputTokens"
+    );
+
+    // Simulate an existing version from before validation was tightened.
+    sqlx::query("UPDATE agent_versions SET spec = jsonb_set(spec, '{resources,maxOutputTokens}', '42') WHERE agent_id = $1")
+        .bind(app.agent_id).execute(app.store.pool()).await.unwrap();
+    let url = format!("/api/v1/agents/{}", app.agent_id);
+    let (status, agent) = send(&app.router, get(&url)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(agent["spec"]["resources"]["maxOutputTokens"], 42);
+    assert_eq!(
+        send(&app.router, get(&format!("{url}/export"))).await.0,
+        StatusCode::OK
+    );
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("{url}/executions"),
+            json!({"task":"test","harness":"mock"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["error"]["details"][0]["path"],
+        "spec.resources.maxOutputTokens"
+    );
+    assert_eq!(execution_count(app.store.pool(), app.agent_id).await, 0);
+}
+
+#[tokio::test]
 async fn oversized_tasks_are_rejected_before_the_harness() {
     let Some(app) = test_app(true).await else {
         return;
@@ -7130,6 +7171,102 @@ async fn claim_as(app: &TestApp, token: &str, worker_id: &str) -> Option<Uuid> {
 
 /// #306: unknown event and memory kinds are validation errors, not database errors.
 #[tokio::test]
+async fn dispatch_manifests_pin_skills_and_policy_without_private_content() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let user = owner_user(&app).await;
+    let skill = store
+        .create_skill(
+            org,
+            "pinned",
+            "Pinned",
+            "",
+            "sentinel-skill",
+            &json!({"note":"sentinel-file"}),
+        )
+        .await
+        .unwrap();
+    let mut def = definition();
+    def["metadata"]["name"] = json!("History");
+    def["spec"]["instructions"]["system"] = json!("sentinel-prompt");
+    def["spec"]["skills"] = json!(["pinned"]);
+    def["spec"]["resources"]["maxConcurrentExecutions"] = json!(2);
+    let (agent, version) = store
+        .create_agent(org, Some(user.id), &serde_json::from_value(def).unwrap())
+        .await
+        .unwrap();
+    let token = worker_token(store, org, "manifest-worker").await;
+    let mut records = Vec::new();
+    for index in 0..2 {
+        if index == 1 {
+            store
+                .update_skill(org, skill.id, None, None, Some("sentinel-new"), None)
+                .await
+                .unwrap();
+            store
+                .create_tool_policy(
+                    org,
+                    Some(agent.id),
+                    "sentinel-rule",
+                    1,
+                    true,
+                    "deny",
+                    &json!({"tool":"github_*"}),
+                    Some("sentinel-reason"),
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+        let id = new_execution(&app, agent.id).await;
+        assert_eq!(claim_as(&app, &token, "manifest-worker").await, Some(id));
+        let path = format!("/api/v1/executions/{id}/manifests");
+        let (status, result) = send(&app.router, get(&path)).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result[0]["manifest"]["agentVersionId"], json!(version.id));
+        assert!(!result.to_string().contains("sentinel"));
+        records.push((id, result));
+    }
+    let (id, original) = &records[0];
+    let latest = &records[1].1;
+    for field in ["policySha256", "skills"] {
+        assert_ne!(original[0]["manifest"][field], latest[0]["manifest"][field]);
+    }
+    assert_eq!(original[0]["manifest"]["skills"][0]["version"], 1);
+    assert_eq!(latest[0]["manifest"]["skills"][0]["version"], 2);
+    let (status, _) = send(
+        &app.router,
+        worker_request(
+            "GET",
+            &format!("/api/v1/worker/executions/{id}/context"),
+            &token,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        send(
+            &app.router,
+            get(&format!("/api/v1/executions/{id}/manifests"))
+        )
+        .await
+        .1,
+        *original
+    );
+    let stored: String =
+        sqlx::query_scalar("SELECT manifest::text FROM dispatch_manifests WHERE execution_id=$1")
+            .bind(id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert!(!stored.contains("sentinel"));
+}
+
+#[tokio::test]
 async fn worker_event_and_memory_kinds_are_validated() {
     let Some(app) = test_app(true).await else {
         return;
@@ -9454,6 +9591,69 @@ async fn export_checks_the_read_permission_of_the_resource_kind() {
 }
 
 #[tokio::test]
+async fn restrictive_network_blocks_manual_and_scheduled_starts() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let url = format!("/api/v1/agents/{}", app.agent_id);
+    let trigger = app
+        .store
+        .create_trigger(
+            app.org_id,
+            app.agent_id,
+            "schedule",
+            None,
+            json!({"cron":"* * * * *"}),
+            true,
+        )
+        .await
+        .unwrap();
+    for network in [
+        json!({"mode":"denied"}),
+        json!({"mode":"allowlist","allowedHosts":["example.org"]}),
+    ] {
+        let mut def = definition();
+        def["spec"]["resources"]["network"] = network.clone();
+        let (status, body) = send(&app.router, post("/api/v1/agents", def)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(
+            body["error"]["details"][0]["path"],
+            "spec.resources.network.mode"
+        );
+        sqlx::query("UPDATE agent_versions SET spec=jsonb_set(spec,'{resources,network}',$2) WHERE agent_id=$1").bind(app.agent_id).bind(network.clone()).execute(app.store.pool()).await.unwrap();
+        assert_eq!(
+            send(&app.router, get(&url)).await.1["spec"]["resources"]["network"]["mode"],
+            network["mode"]
+        );
+        assert_eq!(
+            send(&app.router, get(&format!("{url}/export"))).await.0,
+            StatusCode::OK
+        );
+        let (status, body) = send(
+            &app.router,
+            post(
+                &format!("{url}/executions"),
+                json!({"task":"test","harness":"mock"}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let (status, body) = send(
+            &app.router,
+            post(&format!("{url}/runtime/restart"), json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(
+            orbit_api::background::fire_trigger(&app.state, trigger.clone())
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(execution_count(app.store.pool(), app.agent_id).await, 0);
+}
+
+#[tokio::test]
 async fn scheduled_trigger_fails_when_its_owner_lost_connection_access() {
     let Some(app) = test_app(true).await else {
         return;
@@ -11081,6 +11281,23 @@ async fn worker_context_injects_gh_token_from_agent_connection() {
     assert!(env
         .iter()
         .any(|item| item["envVar"] == "GITLAB_TOKEN" && item["value"] == "glab-test-token"));
+    let history = app
+        .store
+        .dispatches(app.org_id, execution.id)
+        .await
+        .unwrap();
+    let snapshot = &history[0].manifest;
+    assert!(snapshot.direct_github_cli && snapshot.direct_gitlab_cli);
+    assert_eq!(snapshot.worker_profile_id, Some(profile.id));
+    let stored = serde_json::to_string(snapshot).unwrap();
+    for secret in [
+        "gh-test-token",
+        "glab-test-token",
+        reference.as_str(),
+        gitlab_reference.as_str(),
+    ] {
+        assert!(!stored.contains(secret));
+    }
 }
 
 #[tokio::test]
@@ -15900,6 +16117,193 @@ async fn execution_limit_lock_is_inactive_without_a_limit() {
         .await
         .unwrap();
     assert_eq!(execution.agent_id, agent.id);
+}
+
+#[tokio::test]
+async fn schedule_outcomes_preserve_failures_and_report_team_contention() {
+    use orbit_api::background::{fire_trigger, FireOutcome};
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let store = &app.store;
+    let t = store
+        .create_trigger(
+            app.org_id,
+            app.agent_id,
+            "schedule",
+            None,
+            json!({"cron":"* * * * *"}),
+            true,
+        )
+        .await
+        .unwrap();
+    let mut broken = t.clone();
+    broken.agent_id = None;
+    assert!(fire_trigger(&app.state, broken).await.is_err());
+    store
+        .set_agent_status(app.org_id, app.agent_id, orbit_domain::AgentStatus::Paused)
+        .await
+        .unwrap();
+    assert_eq!(
+        fire_trigger(&app.state, t.clone()).await.unwrap(),
+        FireOutcome::Skipped("inactive")
+    );
+    let streak = || {
+        sqlx::query_scalar::<_, i32>("SELECT consecutive_failures FROM triggers WHERE id=$1")
+            .bind(t.id)
+            .fetch_one(store.pool())
+    };
+    assert_eq!(streak().await.unwrap(), 1);
+    assert_eq!(execution_count(store.pool(), app.agent_id).await, 0);
+    store
+        .set_agent_status(app.org_id, app.agent_id, orbit_domain::AgentStatus::Active)
+        .await
+        .unwrap();
+    assert!(matches!(
+        fire_trigger(&app.state, t.clone()).await.unwrap(),
+        FireOutcome::Started(_)
+    ));
+    assert_eq!(streak().await.unwrap(), 0);
+    let user = owner_user(&app).await;
+    let team = store
+        .create_agent_team(
+            app.org_id,
+            "Busy",
+            "",
+            &json!({"steps":[{"agentId":app.agent_id}]}),
+            Some(user.id),
+        )
+        .await
+        .unwrap();
+    let tt = store
+        .create_team_trigger(
+            app.org_id,
+            team.id,
+            "schedule",
+            json!({"cron":"* * * * *"}),
+            true,
+        )
+        .await
+        .unwrap();
+    store
+        .create_team_run(app.org_id, team.id, &json!({}), Some(user.id))
+        .await
+        .unwrap();
+    assert_eq!(
+        fire_trigger(&app.state, tt).await.unwrap(),
+        FireOutcome::Skipped("team_busy")
+    );
+    assert_eq!(execution_count(store.pool(), app.agent_id).await, 1);
+    let metrics = app.state.metrics.render(&[]);
+    for line in [
+        "orbit_scheduler_triggers_fired_total 1",
+        "orbit_scheduler_triggers_failed_total 1",
+        r#"orbit_scheduler_triggers_skipped_total{reason="inactive"} 1"#,
+        r#"orbit_scheduler_triggers_skipped_total{reason="team_busy"} 1"#,
+    ] {
+        assert!(metrics.lines().any(|l| l == line), "{line} missing");
+    }
+    assert_eq!(
+        store
+            .list_audit_logs(app.org_id, 10, None, Some("trigger.skipped"))
+            .await
+            .unwrap()
+            .0
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn occurrence_recovery_reuses_runs_and_drains_a_crashed_batch() {
+    use orbit_api::background::{dispatch_pending, fire_trigger, FireOutcome};
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let user = owner_user(&app).await;
+    let team = store
+        .create_agent_team(
+            org,
+            "Recover",
+            "",
+            &json!({"steps":[{"agentId":app.agent_id}]}),
+            Some(user.id),
+        )
+        .await
+        .unwrap();
+    let first = store
+        .create_trigger(
+            org,
+            app.agent_id,
+            "schedule",
+            None,
+            json!({"cron":"* * * * *"}),
+            true,
+        )
+        .await
+        .unwrap();
+    let second = store
+        .create_team_trigger(org, team.id, "schedule", json!({"cron":"* * * * *"}), true)
+        .await
+        .unwrap();
+    let third = store
+        .create_trigger(
+            org,
+            app.agent_id,
+            "schedule",
+            None,
+            json!({"cron":"0 * * * *"}),
+            true,
+        )
+        .await
+        .unwrap();
+    for (i, t) in [&first, &second, &third].iter().enumerate() {
+        sqlx::query("UPDATE triggers SET next_run_at=now()-interval '10 minutes'+$2*interval '1 second' WHERE id=$1").bind(t.id).bind(i as i32).execute(store.pool()).await.unwrap();
+    }
+    store.claim_due_triggers(1000).await.unwrap();
+    // Simulate exit after creation but before the scheduler acknowledges either run.
+    for t in [&first, &second] {
+        let current = store.get_trigger(org, t.id).await.unwrap();
+        assert!(matches!(
+            fire_trigger(&app.state, current).await.unwrap(),
+            FireOutcome::Started(_)
+        ));
+    }
+    let a = store.next_pending_fire(Some(org)).await.unwrap().unwrap();
+    let b = store.next_pending_fire(Some(org)).await.unwrap().unwrap();
+    assert_ne!(a.trigger_id, b.trigger_id);
+    let (a, b) = tokio::join!(
+        dispatch_pending(&app.state, a),
+        dispatch_pending(&app.state, b)
+    );
+    assert!(matches!(a.unwrap(), FireOutcome::Started(_)));
+    assert!(matches!(b.unwrap(), FireOutcome::Started(_)));
+    let c = store.next_pending_fire(Some(org)).await.unwrap().unwrap();
+    assert_eq!(
+        dispatch_pending(&app.state, c).await.unwrap(),
+        FireOutcome::Skipped("concurrency")
+    );
+    assert!(store.next_pending_fire(Some(org)).await.unwrap().is_none());
+    assert_eq!(execution_count(store.pool(), app.agent_id).await, 2);
+    assert_eq!(
+        store
+            .list_team_runs(org, None, Some(team.id), None, None, 10, None)
+            .await
+            .unwrap()
+            .0
+            .len(),
+        1
+    );
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT outcome FROM schedule_occurrences WHERE org_id=$1 ORDER BY scheduled_at",
+    )
+    .bind(org)
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(rows, ["started", "started", "skipped"]);
 }
 
 #[tokio::test]

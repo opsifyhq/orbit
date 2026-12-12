@@ -387,3 +387,23 @@ For each failure: page, action, expected vs actual, request id (response header
 - Connection dots react within 10px of the dot (touch or mouse), except where a line starts.
 - Examples over an existing workflow open the in-app "Replace the current workflow?" dialog.
 - With the OS "reduce motion" setting on, selecting a step and "show everything" do not animate.
+
+## Browser approval regression
+
+From the repository root with Docker running, leave loopback ports 13266 and
+18266 free. Run the following on a machine with Chromium system dependencies.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm --filter @orbit/web build
+cargo build --locked --bin orbit-api --bin orbit-worker
+./scripts/review/test.sh
+```
+
+The Review journey CI job runs Chromium at 1280 and 360 pixels with a new
+PostgreSQL container. The real worker starts a CLI fixture using the Claude Code
+adapter. It calls the execution broker directly. A loopback server counts PR
+requests. Only approval may send one request. Rejection, advancing the stored
+deadline and cancellation must send none. Reload and a stale decision exercise
+both the UI and API. The fixture discards service logs and uses dummy secrets.
+This checks the broker path, leaving real CLI and live GitHub verification separate.

@@ -441,22 +441,7 @@ async fn run_execution_inner(
     let execution = context.execution.clone();
     let execution_id = execution.id;
     let mut spec = context.spec;
-    // #194: the override can only switch approval mode to Auto for agents already at L3+.
-    // The legacy numeric `autonomyOverride` is ignored: it never changes the level.
-    orbit_domain::apply_approval_override(
-        &mut spec.autonomy,
-        execution
-            .input
-            .get(orbit_domain::APPROVAL_OVERRIDE_KEY)
-            .and_then(|value| value.as_str()),
-    );
-    // A fixed team policy is a server-created snapshot. It wins over the per-run
-    // auto-approve override, so a team set to "always ask" cannot be loosened by a run.
-    if let Some(value) = execution.input.get(orbit_domain::TEAM_AUTONOMY_KEY) {
-        if let Ok(autonomy) = serde_json::from_value::<orbit_domain::TeamAutonomy>(value.clone()) {
-            orbit_domain::apply_team_autonomy(&mut spec.autonomy, Some(&autonomy));
-        }
-    }
+    orbit_domain::apply_run_autonomy(&mut spec.autonomy, &execution.input);
     let harness_kind = match execution.harness_kind.parse::<orbit_domain::HarnessKind>() {
         Ok(kind) => kind,
         Err(_) => {
@@ -762,9 +747,11 @@ async fn run_execution_inner(
         orbit_contracts::max_approval_wait_seconds(),
     ));
 
-    // Policy-enforcing tool broker: only for harnesses that can consume MCP today
-    // (OpenCode). It is execution-scoped and dropped at the end of this function.
-    let broker = if matches!(harness_kind, HarnessKind::OpenCode | HarnessKind::Pi) {
+    // Each MCP-capable harness needs an execution-scoped broker.
+    let broker = if matches!(
+        harness_kind,
+        HarnessKind::OpenCode | HarnessKind::Pi | HarnessKind::ClaudeCode
+    ) {
         match crate::broker::start(
             state.client.clone(),
             &spec,

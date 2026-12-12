@@ -17,6 +17,7 @@ pub struct HarnessCapabilities {
     pub supports_cancel: bool,
     pub supports_instances: bool,
     pub supports_tool_events: bool,
+    // Usage is telemetry. No adapter guarantees an aggregate run-wide output cap.
     pub supports_usage_reporting: bool,
     /// The harness owns its provider inventory and credentials (OpenCode Go, Claude Code).
     pub harness_managed_providers: bool,

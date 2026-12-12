@@ -23,6 +23,7 @@ use uuid::Uuid;
 struct AppState {
     token: String,
     docker: String,
+    docker_network: Option<String>,
     kubectl: String,
     namespace: String,
     opencode_auth_export: Option<String>,
@@ -137,6 +138,9 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState {
         token: std::env::var("ORBIT_LAUNCHER_TOKEN")
             .map_err(|_| anyhow::anyhow!("ORBIT_LAUNCHER_TOKEN is required"))?,
+        docker_network: std::env::var("ORBIT_LAUNCHER_DOCKER_NETWORK")
+            .ok()
+            .filter(|v| !v.trim().is_empty()),
         docker: std::env::var("ORBIT_LAUNCHER_DOCKER").unwrap_or_else(|_| "docker".into()),
         kubectl: std::env::var("ORBIT_LAUNCHER_KUBECTL").unwrap_or_else(|_| "kubectl".into()),
         namespace: std::env::var("ORBIT_LAUNCHER_NAMESPACE").unwrap_or_else(|_| "orbit".into()),
@@ -478,6 +482,7 @@ impl Drop for EnvFile {
 /// only when the API URL needs it). CPU and memory limits are added from the profile.
 fn docker_run_base_args(
     sandbox: &orbit_domain::DockerSandbox,
+    network: Option<&str>,
     name: &str,
     launch_id: Uuid,
     api_url: &str,
@@ -490,6 +495,9 @@ fn docker_run_base_args(
         "--label".into(),
         format!("orbit.launch-id={launch_id}"),
     ];
+    if let Some(network) = network {
+        args.extend(["--network".into(), network.into()]);
+    }
     args.extend(sandbox.args(api_url));
     args
 }
@@ -645,7 +653,13 @@ async fn launch_docker(state: &AppState, request: &LaunchRequest) -> anyhow::Res
         .status()
         .await;
     let api_url = rewrite_api(&request.api_url);
-    let mut args = docker_run_base_args(&state.docker_sandbox, &name, request.launch_id, &api_url);
+    let mut args = docker_run_base_args(
+        &state.docker_sandbox,
+        state.docker_network.as_deref(),
+        &name,
+        request.launch_id,
+        &api_url,
+    );
     if request.single_execution_id.is_some() {
         // Not `--rm`: status (exit code, OOMKilled) and logs are read after the container
         // exits. Instead label it and prune exited ones past the retention window.
@@ -1646,6 +1660,7 @@ mod credential_tests {
         AppState {
             token: "t".into(),
             docker: "docker".into(),
+            docker_network: None,
             // Must never be reached for a refused launch.
             kubectl: "/nonexistent/kubectl".into(),
             namespace: "orbit".into(),
@@ -1744,9 +1759,16 @@ mod credential_tests {
     fn docker_run_args_carry_the_sandbox_flags() {
         let id = Uuid::now_v7();
         let sandbox = orbit_domain::DockerSandbox::default();
-        let args = docker_run_base_args(&sandbox, "orbit-worker-x", id, "http://orbit-api:8080");
+        let args = docker_run_base_args(
+            &sandbox,
+            Some("orbit_workers"),
+            "orbit-worker-x",
+            id,
+            "http://orbit-api:8080",
+        );
         let pair = |flag: &str| args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone());
         assert_eq!(args[..2], ["run".to_string(), "-d".to_string()]);
+        assert_eq!(pair("--network").as_deref(), Some("orbit_workers"));
         assert_eq!(pair("--cap-drop").as_deref(), Some("ALL"));
         assert_eq!(pair("--security-opt").as_deref(), Some("no-new-privileges"));
         assert!(pair("--pids-limit").is_some());
@@ -1756,10 +1778,12 @@ mod credential_tests {
         assert!(pair("--add-host").is_none());
         let local = docker_run_base_args(
             &sandbox,
+            None,
             "orbit-worker-x",
             id,
             &rewrite_api("http://localhost:8080"),
         );
+        assert!(!local.iter().any(|arg| arg == "--network"));
         assert!(local
             .windows(2)
             .any(|w| w == ["--add-host", "host.docker.internal:host-gateway"]));

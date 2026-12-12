@@ -19,3 +19,4 @@ pub use output::*;
 pub use provider::*;
 pub use tools::*;
 pub use worker::*;
+pub mod manifest;
