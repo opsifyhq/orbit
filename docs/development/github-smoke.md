@@ -39,17 +39,25 @@ done
    and OpenCode version (2.3.0). Use an isolated Docker worker with no host workspace
    mounts or shell credentials. Disable both CLI credential switches. Configure a
    repository-scoped connection with contents, issues and pull requests read/write.
-   Set `allowedRepositories` to just the fixture.
+   Set `allowedRepositories` to just the fixture. Use the connection's test before
+   starting: it only shows that the token is valid. A token without write access to
+   issues can still list them; the claim then fails with `403`, the poll error says so,
+   and nothing is claimed or run.
 2. Use a one-agent pipeline at Prepare with approvals for every write. Bind the connection
    with `issues.list`, `issues.get`, `pulls.list`, `pulls.get`, `repo.checkout`, `repo.commit`,
-   `repo.push` and `pulls.create`. Allow local editing and test execution. Set the team checkout
+   `repo.push` and `pulls.create`. At Prepare every shell command and file edit of the
+   harness asks for approval too, not only the GitHub writes; there is no switch that
+   allows local editing on its own. Set the team checkout
    branch to `main`. Use the same repository for the team and its [work source](../architecture/agent-teams.md#work-source-and-queue).
    Set ready, claim, done and failed labels to the four names above, max items and attempts
    to one, and enable auto-run. The dispatcher updates issue labels separately from
    worker approvals. Confirm a poll succeeds before starting the timer.
 3. The worker checks out the repository before OpenCode starts.
    Instruct the agent to use broker tools for commit, push and PR creation,
-   run the supplied check before and after the edit, and stop on rejection.
+   run the supplied check before and after the edit, use the branch the issue names,
+   and stop on rejection. Also tell it to leave git's ignore settings and ORBIT's own
+   files (`.opencode`, `AGENTS.md`, `opencode.json`) alone: `repo.commit` leaves those
+   files out by itself and fails when they are git-ignored (see the recorded run).
 
 ## Exercise both decisions
 
@@ -62,7 +70,8 @@ submit() {
 submit approve
 ```
 
-Record the issue number as `ISSUE`. Watch one queue claim and one team run. Review the
+Record the issue number as `ISSUE`. Issues and pull requests share one numbering, so
+the second issue is not the next number. Watch one queue claim and one team run. Review the
 repository, branch and proposed change before approving each write. Before approving
 the push, verify the remote branch is absent. Before approving PR creation, verify
 no PR exists. Stop if anything targets a different repository. Verify remote state
@@ -85,6 +94,9 @@ submit reject
 
 Allow the second local commit, reject **repo.push**, and wait for the run to end
 and a further poll. Verify no retry, no remote branch or PR and no change to main.
+A run whose agent stops after a rejection ends `succeeded`, and the issue gets the done
+label and the completion comment like any other finished run. The labels alone do not
+show that a pull request exists; the remote checks below do.
 
 ```bash
 refs=$(git ls-remote origin "refs/heads/$RUN-reject")
@@ -102,3 +114,63 @@ Disable the work source first. Close the test PR without merging, remove its bra
 close both issues and remove the four labels. Stop the worker, revoke the temporary
 credential and remove the fixture connection. Retain the repository for review unless
 its owner requests deletion.
+
+## Recorded run, 12 December 2026
+
+One run of this page against a disposable private repository. Times are UTC.
+
+| | |
+|---|---|
+| ORBIT | `main` at `e46b36db`, images built from that commit for this run |
+| Images | `orbit-api` `sha256:70ef55fd…`, `orbit-web` `sha256:a4a20452…`, `orbit-worker-opencode` `sha256:7a9dfc2a…` (local builds) |
+| Harness | OpenCode 2.3.0 in the worker image, pipeline mode, one agent |
+| Model | `opencode-go/deepseek-v4.1-flash`, harness-managed |
+| Worker | one long-lived Docker container on macOS arm64; no host mounts except the read-only OpenCode sign-in file; `GH_TOKEN`, `GITHUB_TOKEN` and `GITLAB_TOKEN` absent; no worker profile, so both CLI switches off |
+| Installation | its own Compose project, loopback only, dev auth, own database |
+| Agent | Prepare (level 3), approval mode `writes` |
+| Token | fine-grained, this repository only: contents, issues and pull requests read/write |
+
+**Approved case.** Issue created 09:21:56, claimed 09:22:32, run ended 09:25:00:
+3 min 4 s from the issue, 2 min 28 s from the claim.
+
+- One queue item, one team run, one execution.
+- `sh check.sh` exit 1 before the edit, 0 after it; 0 again on a checkout of the pushed commit.
+- Nine approvals, all approved: five shell commands, one edit, `repo.commit`,
+  `repo.push`, `pulls.create`. Before the push the branch did not exist on GitHub and
+  the waiting commit was read in the worker's workspace; before `pulls.create` there
+  was no pull request.
+- Remote state: `main` still at the seed commit; the branch one commit ahead, changing
+  only `colour.sh` (one line); exactly one pull request, against `main`, at that commit,
+  with `Fixes #<issue>` in the body.
+- The issue ended with the done label and the completion comment. The comment did not
+  name the pull request.
+
+**Rejected case.** Issue created 09:25:40, claimed 09:26:17, run ended 09:27:17:
+1 min 37 s from the issue.
+
+- Six approvals approved (four shell commands, the edit, `repo.commit`), `repo.push` rejected.
+- The agent stopped and reported the refusal. After a further poll (09:28:47): no
+  remote branch, no pull request for it, `main` unchanged, no second run or retry of
+  the item.
+
+**What went wrong on the way.**
+
+- *Token.* The first token could list issues but not label them. The claim failed with
+  `403`, the team's poll error named it, and no item or run was created. After the
+  token's permissions were corrected the waiting issue was claimed at the next poll.
+- *First attempt at the approved case.* The agent added ORBIT's files to
+  `.git/info/exclude`. `repo.commit` then failed
+  (`git add failed: The following paths are ignored …`), and the agent asked to move
+  `.opencode`, `AGENTS.md` and `opencode.json` out of the workspace. That shell command
+  was rejected, the agent stopped, and nothing reached GitHub. The run still ended
+  `succeeded` and the issue got the done label. The approved case above is the second
+  attempt, with the added instruction from step 3.
+
+**Not covered.** One model and one harness version; a long-lived worker, not a launched
+one; no worker profile; pipeline mode only; approvals decided through the API, not in
+the browser; no restart or duplicate-write case (#627). The repository had no branch
+protection, workflows or other users.
+
+**Cleanup done.** Work source disabled, pull request closed unmerged and its branch
+deleted, the three issues closed, the four labels removed, team and agent deleted, the
+installation stopped. The token is revoked by its owner.
