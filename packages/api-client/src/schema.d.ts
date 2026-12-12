@@ -5653,6 +5653,8 @@ export interface components {
             autoRun?: boolean;
             /** Format: int64 */
             boardId?: number | null;
+            /** @description Also run required GitHub checks on the initial checkout, before the harness. */
+            checkBaseline?: boolean | null;
             claimLabel?: string;
             completionPolicy?: components["schemas"]["GithubCompletionPolicy"] | null;
             /** Format: uuid */

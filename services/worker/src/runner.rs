@@ -964,6 +964,20 @@ async fn run_execution_inner(
     for item in &context.env {
         extra_env.insert(item.env_var.clone(), item.value.clone());
     }
+    let checks = crate::checks::Checks {
+        state: &state,
+        execution: &execution,
+        broker: broker.as_ref(),
+        plan: context.check_plan.as_ref(),
+        root: &workspace,
+        checkout: checkout_connection,
+        cancel: &cancel,
+        pause: &pause,
+        started: std::time::Instant::now(),
+    };
+    checks
+        .run(orbit_contracts::checks::Phase::Baseline, true)
+        .await?;
     let request = ExecutionRequest {
         execution_id,
         agent_id: execution.agent_id,
@@ -1006,7 +1020,11 @@ async fn run_execution_inner(
         pause: pause.clone(),
     };
 
-    let timeout_seconds = request.resources.timeout_seconds;
+    let timeout_seconds = if checks.plan.is_some_and(|p| p.baseline) {
+        checks.remaining().as_secs().max(1)
+    } else {
+        request.resources.timeout_seconds
+    };
     let started = std::time::Instant::now();
     let run: std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<ExecutionOutcome, HarnessError>> + Send + '_>,
@@ -1031,7 +1049,25 @@ async fn run_execution_inner(
         }
         _ => Box::pin(adapter.execute(request)),
     };
-    let mut outcome = drive_adapter(run, &cancel, &pause, timeout_seconds, CANCEL_BACKSTOP).await;
+    let mut outcome = if checks.plan.is_some() && checks.remaining().is_zero() {
+        outcome_from_error(HarnessError::timeout(timeout_seconds))
+    } else {
+        let adapter_run = drive_adapter(run, &cancel, &pause, timeout_seconds, CANCEL_BACKSTOP);
+        if checks.plan.as_ref().is_some_and(|p| p.baseline) {
+            tokio::select! {
+                result=adapter_run=>result,
+                _=pause.deadline_from(checks.started,Duration::from_secs(execution.timeout_seconds.max(1) as u64))=>outcome_from_error(HarnessError::timeout(timeout_seconds)),
+            }
+        } else {
+            adapter_run.await
+        }
+    };
+    checks
+        .run(
+            orbit_contracts::checks::Phase::Final,
+            outcome.status == ExecutionStatus::Succeeded,
+        )
+        .await?;
 
     if let (ExecutionStatus::Succeeded, Some(issue)) = (outcome.status, issue_result) {
         outcome.output = Some(serde_json::json!({"summary":format!("{} #{} · {}",
@@ -1681,6 +1717,7 @@ mod tests {
         }))
         .unwrap();
         let context = crate::client::WorkerExecutionContext {
+            check_plan: None,
             execution,
             spec,
             model: None,
@@ -1759,6 +1796,7 @@ mod tests {
         }))
         .unwrap();
         let context = crate::client::WorkerExecutionContext {
+            check_plan: None,
             execution,
             spec,
             model: None,
@@ -1854,6 +1892,7 @@ mod cleanup_tests {
         .unwrap();
 
         WorkerExecutionContext {
+            check_plan: None,
             execution,
             spec,
             model: None,
