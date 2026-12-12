@@ -263,6 +263,9 @@ The start is refused in the database, for the Run button, the API and auto-run a
   - the claim label is there and the source labels are gone: the claim is confirmed
     without a write;
   - it is closed, or has neither label: `ambiguous`. Nothing is written or dropped.
+
+  A claim is only settled through the connection it was made with. If the work source
+  now names another connection, the item becomes `ambiguous`.
 - **Bounds.** A failed read or write is tried again after 1, 5, 30 and 120 minutes,
   with one read per check. The next failure makes the item `ambiguous`.
 - **Ownership.** One team at a time can hold an unfinished source item (`pending`,
@@ -275,7 +278,9 @@ The start is refused in the database, for the Run button, the API and auto-run a
   every queue item, the queue shows them, and `lastPollError` counts the items that
   wait for a decision. `POST …/queue/{itemId}/claim` with `{"action": "recheck"}`
   starts the checks over; `{"action": "confirm"}` records that the issue is the team's.
-  Cancelling the item gives it up. Cancelling does not change labels at the source.
+  Cancelling the item gives it up. Cancelling does not change labels at the source: if
+  the claim label did land, it stays until someone removes it. Retry and requeue of a
+  cancelled item are refused (409) while another team holds the issue.
 - **Source off or unusable.** With the work source disabled, or its connection or
   credential gone, nothing is read or written. Open claims stay blocked and visible and
   settle at the first poll after the source is back. The state is in PostgreSQL only;

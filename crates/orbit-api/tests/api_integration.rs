@@ -21095,6 +21095,39 @@ async fn unconfirmed_source_claims_are_bounded_and_left_to_the_operator() {
         .execute(&pool)
         .await
         .unwrap();
+    // The source is repointed to another working connection: a claim made with the
+    // first one is not settled with the second credential.
+    let elsewhere = fixture.connection(&app).await;
+    sqlx::query("UPDATE agent_teams SET definition = jsonb_set($2, '{workSource,connectionId}', $3) WHERE id = $1")
+        .bind(team_id)
+        .bind(&definition)
+        .bind(json!(elsewhere))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let repointed = store.get_agent_team(org, team_id).await.unwrap();
+    orbit_api::dispatcher::dispatch_team_now(&app.state, repointed)
+        .await
+        .unwrap();
+    let seven = item(7).await.unwrap();
+    assert_eq!(seven.claim_state.as_deref(), Some("ambiguous"));
+    assert!(seven
+        .claim_error
+        .as_deref()
+        .unwrap()
+        .contains("another connection"));
+    assert_eq!(
+        fixture.labels(7),
+        ["ready"],
+        "nothing was written with the other credential"
+    );
+    sqlx::query("UPDATE agent_teams SET definition = $2 WHERE id = $1")
+        .bind(team_id)
+        .bind(&definition)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(decide(seven.id, "recheck").await.0, StatusCode::OK);
     // A fresh state from the database alone, as after a restart: no event is needed.
     let restarted = app.state.clone();
     orbit_api::dispatcher::dispatch_team_now(&restarted, team.clone())
@@ -21192,6 +21225,24 @@ async fn competing_pollers_claim_each_issue_once_for_one_team() {
     poll(team(other).await).await.unwrap();
     assert!(keys(other).await.contains(&held));
     assert_eq!(fixture.writes().len(), 5);
+    // The former owner cannot revive its item while the other team holds the issue.
+    for action in ["requeue", "retry"] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                &format!("/api/v1/agent-teams/{owner}/queue/{}/{action}", item.id),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{action}: {body}");
+        assert!(body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("another team now holds this issue"));
+    }
+    let item = store.get_team_queue_item(org, item.id).await.unwrap();
+    assert_eq!(item.status, "cancelled");
 }
 
 /// A GitHub fixture for claim tests: issues with labels, a counted label write that

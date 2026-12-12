@@ -576,6 +576,18 @@ async fn reconcile_claims(
                 .await?;
             continue;
         };
+        // The claim was made, and is owned, under one connection. Another credential
+        // must not settle it.
+        if item.source_connection_id != Some(connector.connection_id) {
+            state
+                .store
+                .mark_source_claim_ambiguous(
+                    item.id,
+                    "the work source now uses another connection than the one the claim was made with",
+                )
+                .await?;
+            continue;
+        }
         // The same allowlist the first claim was held to.
         if !work_sources::connection_allows_target(&connector.config, &target) {
             state

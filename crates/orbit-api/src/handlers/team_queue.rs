@@ -234,7 +234,8 @@ pub async fn retry(
     let updated = state
         .store
         .retry_team_queue_item(auth.org_id, item_id, None)
-        .await?
+        .await
+        .map_err(held_elsewhere)?
         .ok_or_else(|| {
             ApiError::conflict(
                 "item cannot be retried (only failed or cancelled items with attempts left; use requeue to reset)",
@@ -259,7 +260,8 @@ pub async fn requeue(
     let updated = state
         .store
         .requeue_team_queue_item(auth.org_id, item_id)
-        .await?
+        .await
+        .map_err(held_elsewhere)?
         .ok_or_else(|| {
             ApiError::conflict("only pending, failed or cancelled items can be requeued")
         })?;
@@ -335,6 +337,17 @@ pub async fn cancel(
     }
     audit_item(&state, &auth, "team_queue.cancelled", &updated, run_id).await;
     Ok(Json(updated))
+}
+
+/// Reviving a finished source item fails when another team took the issue meanwhile:
+/// one team holds an issue per connection (#661).
+fn held_elsewhere(error: orbit_store::StoreError) -> ApiError {
+    if error.is_unique_violation() {
+        return ApiError::conflict(
+            "another team now holds this issue from the same work source connection",
+        );
+    }
+    error.into()
 }
 
 /// An operator's decision on a source claim that is not confirmed (#661).

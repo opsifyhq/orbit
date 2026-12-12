@@ -245,7 +245,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                           <DropdownMenuItem
                             destructive
                             disabled={Boolean(busy)}
-                            onSelect={() => void act(item.id, () => cancelTeamQueueItem(team.id, item.id), "Item cancelled")}
+                            onSelect={() => void act(item.id, () => cancelTeamQueueItem(team.id, item.id), item.status === "running" ? "Item cancelled" : "Item cancelled. Labels at the source are unchanged.")}
                           >
                             Cancel item
                           </DropdownMenuItem>
