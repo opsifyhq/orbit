@@ -8,6 +8,7 @@ import { Ellipsis, ListTodo, Play, Plus } from "lucide-react";
 import { toast } from "sonner";
 
 import { DeliveryBadge } from "@/components/teams/delivery-result";
+import { QueueRecovery } from "@/components/teams/queue-recovery";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -37,6 +38,7 @@ import {
 import type { AgentTeam } from "@/lib/types";
 import { nextStep } from "@/lib/delivery-result";
 import { queueSyncBadge } from "@/lib/issue-sync";
+import { holdLine } from "@/lib/recovery";
 import { relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
@@ -63,6 +65,8 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
   const items = queue.data ?? [];
   const pending = items.filter((item) => item.status === "pending" && !claimUnconfirmed(item));
   const source = team.definition.workSource;
+
+  const [recovering, setRecovering] = useState<TeamQueueItem | null>(null);
 
   async function refresh() {
     await queryClient.invalidateQueries({ queryKey: queryKeys.teamQueue(team.id) });
@@ -178,6 +182,9 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                   {item.status !== "pending" && nextStep(item.nextAction) ? (
                     <p className="break-words text-[13px] text-muted-foreground">{nextStep(item.nextAction)}</p>
                   ) : null}
+                  {holdLine(item.recoveryHold) ? (
+                    <p className="break-words text-[13px] text-destructive">{holdLine(item.recoveryHold)}</p>
+                  ) : null}
                   {claimUnconfirmed(item) ? (
                     <p className="break-words text-[13px] text-destructive">
                       {item.claimState === "ambiguous"
@@ -203,7 +210,12 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                       <Link href={`/agent-teams/runs/${item.teamRunId}`}>Open run</Link>
                     </Button>
                   ) : null}
-                  {item.status === "pending" && !claimUnconfirmed(item) ? (
+                  {item.recoveryHold ? (
+                    <Button size="sm" variant="outline" onClick={() => setRecovering(item)}>
+                      Recover
+                    </Button>
+                  ) : null}
+                  {item.status === "pending" && !claimUnconfirmed(item) && !item.recoveryHold ? (
                     <Button
                       size="sm"
                       variant="outline"
@@ -214,7 +226,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                       <Play /> Run
                     </Button>
                   ) : null}
-                  {item.status === "failed" || item.status === "cancelled" || item.status === "running" || claimUnconfirmed(item) ? (
+                  {!item.recoveryHold && (item.status === "failed" || item.status === "cancelled" || item.status === "running" || claimUnconfirmed(item)) ? (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button size="icon-sm" variant="ghost" aria-label={`More actions for ${item.externalKey}`}>
@@ -236,6 +248,9 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                             >
                               Requeue
                             </DropdownMenuItem>
+                            {item.teamRunId ? (
+                              <DropdownMenuItem onSelect={() => setRecovering(item)}>What GitHub holds</DropdownMenuItem>
+                            ) : null}
                           </>
                         ) : null}
                         {claimUnconfirmed(item) ? (
@@ -300,6 +315,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
           </Button>
         </CardContent>
       </Card>
+      <QueueRecovery teamId={team.id} item={recovering} onClose={() => setRecovering(null)} onChanged={() => void refresh()} />
     </div>
   );
 }
