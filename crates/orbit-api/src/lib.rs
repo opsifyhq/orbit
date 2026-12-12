@@ -29,6 +29,7 @@ pub mod paging;
 pub mod patch;
 pub mod preflight;
 pub mod rate_limit;
+pub mod recovery;
 pub mod request_id;
 pub mod routes;
 pub mod smtp_output;

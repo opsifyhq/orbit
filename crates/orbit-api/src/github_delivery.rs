@@ -23,8 +23,9 @@ use crate::state::AppState;
 const PULL_LIMIT: usize = 50;
 const CLOSES_LIMIT: usize = 25;
 
-const QUERY: &str = "query($owner:String!,$name:String!,$branch:String!){\
+const QUERY: &str = "query($owner:String!,$name:String!,$branch:String!,$ref:String!){\
 repository(owner:$owner,name:$name){nameWithOwner \
+branch:ref(qualifiedName:$ref){target{oid}} \
 pullRequests(headRefName:$branch,states:[OPEN,CLOSED,MERGED],first:50,\
 orderBy:{field:CREATED_AT,direction:DESC}){totalCount nodes{\
 number fullDatabaseId state createdAt baseRefName headRefName headRefOid \
@@ -33,7 +34,12 @@ closingIssuesReferences(first:25){totalCount nodes{number repository{nameWithOwn
 
 /// What one read of GitHub produced.
 enum Read {
-    Pulls { pulls: Vec<RemotePull>, total: u64 },
+    Pulls {
+        pulls: Vec<RemotePull>,
+        total: u64,
+        /// Head of the attempt's branch, when the branch exists (#663).
+        branch_sha: Option<String>,
+    },
     Final(DeliveryVerification, String),
 }
 
@@ -127,7 +133,11 @@ fn interpret(status: reqwest::StatusCode, body: &Value, repository: &str) -> Rea
     };
     let pulls: Option<Vec<RemotePull>> = nodes.iter().map(parse_pull).collect();
     match pulls {
-        Some(pulls) => Read::Pulls { pulls, total },
+        Some(pulls) => Read::Pulls {
+            pulls,
+            total,
+            branch_sha: repo["branch"]["target"]["oid"].as_str().map(str::to_owned),
+        },
         None => unreadable("GitHub returned an incomplete answer."),
     }
 }
@@ -184,7 +194,8 @@ async fn read_pulls(
         .bearer_auth(token)
         .header(reqwest::header::USER_AGENT, "orbit-agent-platform")
         .json(
-            &json!({"query": QUERY, "variables": {"owner": owner, "name": repo, "branch": branch}}),
+            &json!({"query": QUERY, "variables": {"owner": owner, "name": repo, "branch": branch,
+                "ref": format!("refs/heads/{branch}")}}),
         )
         .send()
         .await;
@@ -195,6 +206,81 @@ async fn read_pulls(
     let status = response.status();
     let body: Value = response.json().await.unwrap_or(Value::Null);
     interpret(status, &body, &snapshot.repository)
+}
+
+/// What GitHub holds for one branch an attempt wrote to.
+pub(crate) struct BranchState {
+    pub branch: String,
+    /// Open or merged pull requests of the branch: work that exists.
+    pub live: Vec<u64>,
+    /// Closed without a merge: what is left of work someone discarded.
+    pub closed: Vec<u64>,
+    pub sha: Option<String>,
+}
+
+/// Read every branch the run's receipts name, for a resolution that claims nothing
+/// of the attempt exists (#663). `Err` carries why GitHub could not be read.
+pub(crate) async fn read_branches(
+    state: &AppState,
+    run: &TeamRun,
+) -> anyhow::Result<Result<Vec<BranchState>, String>> {
+    let Ok(Some(snapshot)) = GithubCompletionSnapshot::from_run_input(&run.input) else {
+        return Ok(Err("This attempt has no completion snapshot.".into()));
+    };
+    let receipts = state.store.github_write_receipts(run.id).await?;
+    if receipts.iter().any(|row| {
+        row.intent.connection_id != snapshot.connection_id
+            || !row
+                .intent
+                .repository
+                .eq_ignore_ascii_case(&snapshot.repository)
+    }) {
+        return Ok(Err(
+            "This attempt also wrote to another repository, which cannot be read here.".into(),
+        ));
+    }
+    let mut branches: Vec<&str> = receipts
+        .iter()
+        .map(|row| row.intent.branch.as_str())
+        .collect();
+    branches.sort_unstable();
+    branches.dedup();
+    if branches.len() > 5 {
+        return Ok(Err(
+            "This attempt wrote to too many branches to read.".into()
+        ));
+    }
+    let mut found = vec![];
+    for branch in branches {
+        match read_pulls(state, run, &snapshot, branch).await {
+            Read::Pulls {
+                pulls,
+                total,
+                branch_sha,
+            } => {
+                if total as usize > pulls.len() {
+                    return Ok(Err(format!(
+                        "GitHub lists more pull requests for {branch} than can be read."
+                    )));
+                }
+                let numbers = |live: bool| {
+                    pulls
+                        .iter()
+                        .filter(|pull| (pull.open || pull.merged) == live)
+                        .map(|pull| pull.number)
+                        .collect()
+                };
+                found.push(BranchState {
+                    branch: branch.to_owned(),
+                    live: numbers(true),
+                    closed: numbers(false),
+                    sha: branch_sha,
+                })
+            }
+            Read::Final(_, reason) => return Ok(Err(reason)),
+        }
+    }
+    Ok(Ok(found))
 }
 
 fn receipt_json(row: &GithubWriteRow) -> Value {
@@ -315,17 +401,49 @@ pub(crate) async fn verify_run(
         .collect();
     let writes = match attempt_writes(&facts) {
         Ok(writes) => writes,
-        Err(early) => return save(early.status, early.reason, observed).await,
+        Err(early) => {
+            // No comparison is possible, but an operator recovering the item still
+            // needs to see what the attempt's branch holds (#663).
+            let mut branches: Vec<&str> = facts.iter().map(|f| f.branch).collect();
+            branches.sort_unstable();
+            branches.dedup();
+            if let [branch] = branches[..] {
+                if let Read::Pulls {
+                    pulls,
+                    total,
+                    branch_sha,
+                } = read_pulls(state, run, &snapshot, branch).await
+                {
+                    observed["branch"] = json!(branch);
+                    observed["pushedSha"] = json!(facts
+                        .iter()
+                        .rev()
+                        .find(|f| !f.pull)
+                        .and_then(|f| f.confirmed.as_ref().map(|c| c.sha).or(f.sha)));
+                    observed["remote"] = json!({
+                        "pullRequests": total,
+                        "pulls": pulls.iter().map(pull_json).collect::<Vec<_>>(),
+                        "branchSha": branch_sha,
+                    });
+                }
+            }
+            return save(early.status, early.reason, observed).await;
+        }
     };
     observed["branch"] = json!(writes.branch);
     observed["pushedSha"] = json!(writes.pushed_sha);
-    let (pulls, total) = match read_pulls(state, run, &snapshot, writes.branch).await {
-        Read::Pulls { pulls, total } => (pulls, total),
+    let (pulls, total, branch_sha) = match read_pulls(state, run, &snapshot, writes.branch).await {
+        Read::Pulls {
+            pulls,
+            total,
+            branch_sha,
+        } => (pulls, total, branch_sha),
         Read::Final(status, reason) => return save(status, reason, observed).await,
     };
     observed["remote"] = json!({
         "pullRequests": total,
         "pulls": pulls.iter().map(pull_json).collect::<Vec<_>>(),
+        "branchSha": branch_sha,
     });
     let DeliveryVerdict {
         status,
@@ -458,7 +576,7 @@ mod tests {
     #[test]
     fn a_recorded_github_answer_verifies() {
         let body: Value = serde_json::from_str(r#"{"data":{"repository":{"nameWithOwner":"opsifyhq/orbit","pullRequests":{"totalCount":1,"nodes":[{"number":642,"fullDatabaseId":"5790413900","state":"MERGED","createdAt":"2026-12-12T09:42:46Z","baseRefName":"main","headRefName":"codex/630-github-release-gate","headRefOid":"9bfb74e50f7f736125336a9c3d9472d9c940c930","baseRepository":{"nameWithOwner":"opsifyhq/orbit"},"headRepository":{"nameWithOwner":"opsifyhq/orbit"},"closingIssuesReferences":{"totalCount":1,"nodes":[{"number":630,"repository":{"nameWithOwner":"opsifyhq/orbit"}}]}}]}}}}"#).unwrap();
-        let Read::Pulls { pulls, total } =
+        let Read::Pulls { pulls, total, .. } =
             interpret(reqwest::StatusCode::OK, &body, "opsifyhq/orbit")
         else {
             panic!("unreadable")

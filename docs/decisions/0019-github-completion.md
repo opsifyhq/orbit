@@ -497,3 +497,129 @@ cargo test --locked -p orbit-contracts issue_sync
 cargo test --locked -p orbit-store --test store_integration issue_sync
 cargo test --locked -p orbit-api --test api_integration delivery_result
 ```
+
+## Recovery after a GitHub write (#663)
+
+A run under a completion policy that wrote to GitHub and did not end with a
+completed delivery leaves work a second run could duplicate. Its queue item is
+held until an operator resolves that attempt. The rule lives in
+`orbit_domain::recovery` and is used by the guards and by the view.
+
+### Hold
+
+Set when the worker records the intent of its first `repo.push` or
+`pulls.create`, in the request the broker waits for before it writes. A failure
+to set it refuses the write. The result of a run can stay open for minutes, and
+an item cancelled in that time must not start again. When the result is
+decided the hold gets its final kind, or lifts because the delivery completed.
+
+| Hold | When |
+| --- | --- |
+| `write_unconfirmed` | From the first write intent, and afterwards while a receipt has no confirmation |
+| `write_attempted` | Every recorded write is confirmed and the delivery is not completed |
+
+No hold is set for a run without writes, for a completed delivery, or for runs
+without a completion policy: those cannot be verified, and they keep the
+earlier behaviour. A lost answer that GitHub settles by itself (the pull
+request verifies when the result is decided) completes the delivery and holds
+nothing.
+
+While held, the conditional updates that claim, retry or requeue the item
+carry `recovery_hold IS NULL`, so the dispatcher, **Run**, **Retry**,
+**Requeue** and a concurrent request are all refused in the database, and the
+handlers answer 409 with the reason. `POST /team-runs/{id}/rerun` refuses a
+run that would leave a hold: an item's attempt is restarted from the queue; a
+run no item answers for (a rerun of an earlier run) needs its own recorded
+absence, which allows exactly one rerun and never carries `autoApprove` over.
+
+### View
+
+`GET /api/v1/agent-teams/{team}/queue/{item}/recovery` (team view access)
+returns what ORBIT recorded and what GitHub held at the last read: the
+attempt, the last confirmed write, writes without an answer, the commit
+pushed, repository, issue, branch, the branch head on GitHub, the pull
+requests of the branch (open, closed and merged), the comparison, the issue
+synchronization, every attempt of the item with its resolution, and one entry
+per action with `allowed` and the reason or effect. Links are built from the
+validated repository name and only for github.com; no URL from a run, an agent
+or a response is passed on.
+
+`POST …/recovery/refresh` reads GitHub again and stores the comparison. It
+writes nothing to GitHub and changes neither the item nor the delivery result.
+
+### Resolutions
+
+`POST …/recovery/resolve` takes `kind` and a `reason` (1 to 500 characters) and
+needs `executions:create` and use access to the team. GitHub is read inside
+the call with the team's connection as it is now; an unreadable answer, a
+removed connection or lost access resolves nothing.
+
+| Kind | Requires on the fresh read | Effect |
+| --- | --- | --- |
+| `reconciled` | The delivery evaluator of #658 returns `completed` with only the run's own ending set aside (failed, cancelled or worker lost): authorized commit, passing required checks, write accounting, verified pull request, issue link | The item becomes `succeeded`; the issue update is planned again as done with the completion comment |
+| `absence` | For every branch the attempt wrote to: no branch, and no open or merged pull request. Pull requests closed without a merge are recorded and do not block | The hold lifts; the item stays `failed` and Retry, Requeue or Run apply again |
+
+A resolution is one row per attempt in `team_run_resolutions` with the actor,
+the reason, the comparison and the outcome, written in one transaction with
+the item change. A second resolution of the same attempt, or one racing it,
+answers 409. The attempt keeps its delivery result, receipts and verification;
+the resolution is recorded beside them. Each is audited as
+`team_queue.recovery_resolved` (or `team_run.recovery_resolved` for a run
+outside the queue, `POST /team-runs/{id}/recovery/resolve`, absence only).
+
+Resolving starts nothing. A new attempt is a separate, explicit action and
+asks for its own approvals.
+
+### Provider boundary
+
+Recovery is implemented for GitHub items that ran under a completion policy.
+The rule itself (`orbit_domain::recovery`) names no provider: it takes facts
+and returns the actions. One fact, `remote_recovery`, says whether the
+attempt's remote can be compared at all. It is true only for such a GitHub
+attempt. When it is false, Refresh, Reconcile and Confirm nothing exists are
+not listed, the view has no `provider`, the calls answer 409, and the start
+rules are unchanged. A GitLab or generic item is therefore never offered a
+GitHub action. GitLab recovery and mixed worker versions are #702.
+
+The cases #702 has to repeat for GitLab, each a test here:
+
+| Case | Expected | Test |
+| --- | --- | --- |
+| Remote actions without a comparable provider, for every status, hold and connection state | Not listed, refused | `remote_actions_exist_only_for_a_comparable_provider` (domain) |
+| Write answer lost, change exists | Held; every start route refused; accept only after the comparison verifies | API test, journey 1 and 2 |
+| Write request lost, nothing or only a branch exists | Held; absence refused while the branch or an open or merged change request exists | API test, journey 3 |
+| Result undecided, item cancelled | Held from the first write intent | API test |
+| Required check without a passing result | Accept refused | API test, journey |
+| Remote unreadable, commit moved, access insufficient | Nothing resolved | API test |
+| Connection deleted | Nothing resolved, nothing starts | API test |
+| Two operators at once | One 200, one 409 | API and store test |
+| Automatic retry of a held item | Item stays failed | Store test |
+| Rerun of a resolved attempt | Refused | API test, journey 3 |
+| Task that declares no change request but pushed | Absence on the branch alone | API test |
+
+### Limits
+
+- Unsupported: a worker that predates write receipts. It records no intent, so
+  its runs set no hold and nothing here protects them.
+- Unsupported: accepting the pull request of a run whose required check did
+  not produce a passing result, including every run whose harness failed.
+- A run whose harness failed has no final check result, because the worker
+  skips checks then. Its pull request cannot be reconciled; close it, delete
+  the branch and resolve as absence.
+- An attempt that also wrote to another repository, or to more than five
+  branches, cannot be resolved as absence here.
+- Absence is what GitHub showed at the read. A branch pushed a moment later by
+  something else is not seen.
+- The run's snapshot names its connection. When that connection is deleted,
+  or the team owner loses access to it, GitHub cannot be read for the attempt
+  and the item stays held: the view says so and every action is refused. There
+  is no operator action for this yet; lifting it needs a database change.
+- Checked through PostgreSQL and HTTP against a GitHub stand-in, and with the
+  real API, worker and broker in `scripts/review/browser.cjs` (`HOLD=1`). No
+  live GitHub run.
+
+```sh
+cargo test --locked -p orbit-domain recovery
+cargo test --locked -p orbit-store --test store_integration held_queue_items
+cargo test --locked -p orbit-api --test api_integration delivery_result
+```

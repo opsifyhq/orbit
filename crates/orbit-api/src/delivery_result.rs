@@ -55,11 +55,28 @@ pub(crate) async fn decide(
     item: Option<&TeamQueueItem>,
     retry_allowed: bool,
 ) -> anyhow::Result<Option<Decided>> {
+    decide_with(state, run, item, retry_allowed, false).await
+}
+
+/// The result the evidence gives now, computed again and not stored (#663). The
+/// stored result of the run is left as it is. Used when an operator reconciles an
+/// attempt with what GitHub holds by then.
+pub(crate) async fn reassess(state: &AppState, run: &TeamRun) -> anyhow::Result<Option<Decided>> {
+    decide_with(state, run, None, false, true).await
+}
+
+async fn decide_with(
+    state: &AppState,
+    run: &TeamRun,
+    item: Option<&TeamQueueItem>,
+    retry_allowed: bool,
+    fresh: bool,
+) -> anyhow::Result<Option<Decided>> {
     let snapshot = GithubCompletionSnapshot::from_run_input(&run.input);
     if matches!(snapshot, Ok(None)) {
         return Ok(None);
     }
-    if let Some(result) = stored(run).filter(|r| !r.pending()) {
+    if let Some(result) = stored(run).filter(|r| !r.pending() && !fresh) {
         let pull = result.evidence["pull"]["number"].as_u64();
         return Ok(Some(Decided { result, pull }));
     }
@@ -171,7 +188,9 @@ pub(crate) async fn decide(
     });
     let mut facts = DeliveryEvidence {
         result_recorded: run.output.as_ref().is_some_and(|o| !o.is_null()),
-        writes_accounted_for: unconfirmed == 0 && legacy != Some(true) && !lost,
+        // A lost worker is part of how the run ended. Its intents were recorded before
+        // each write, so a reconciliation (#663) judges the receipts as they stand.
+        writes_accounted_for: unconfirmed == 0 && legacy != Some(true) && !(lost && !fresh),
         write_observed: confirmed > 0 || open.len() > unconfirmed || legacy.is_some(),
         uncertain_write: unconfirmed > 0 || legacy == Some(true),
         ..Default::default()
@@ -202,6 +221,7 @@ pub(crate) async fn decide(
                 false,
                 NextAction::InspectRemote,
                 None,
+                !fresh,
             )
             .await;
         }
@@ -321,10 +341,20 @@ pub(crate) async fn decide(
                     && v.next_check_at.is_some());
         }
     }
+    // A reconciliation asks what the evidence proves about the work, however the run
+    // itself ended (#663): a run that failed or was cancelled after its pull request
+    // was created is judged as one that finished. A reviewer's rejection still counts,
+    // and so does every requirement about the commit, its checks and its pull request.
+    let judged = if fresh && matches!(status, ExecutionStatus::Failed | ExecutionStatus::Cancelled)
+    {
+        ExecutionStatus::Succeeded
+    } else {
+        status
+    };
     let mut assessment =
         snapshot
             .policy
-            .evaluate(&snapshot.repository, snapshot.issue, status, &facts);
+            .evaluate(&snapshot.repository, snapshot.issue, judged, &facts);
     // A read of GitHub that is still due may settle a write whose answer was lost.
     if assessment.delivery == Delivery::Uncertain && facts.remote_unread {
         assessment.delivery = Delivery::Pending;
@@ -352,7 +382,7 @@ pub(crate) async fn decide(
         assessment.delivery.next_action(facts.write_observed)
     };
     let pull = pull_json.as_ref().and_then(|p| p["number"].as_u64());
-    save(state, run, assessment, evidence, retry, next, pull).await
+    save(state, run, assessment, evidence, retry, next, pull, !fresh).await
 }
 
 /// The stored verification, read again when a fresh mismatch may only be GitHub
@@ -381,6 +411,7 @@ async fn settle(
     Ok(Some(v))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn save(
     state: &AppState,
     run: &TeamRun,
@@ -389,6 +420,7 @@ async fn save(
     retry: bool,
     next_action: NextAction,
     pull: Option<u64>,
+    persist: bool,
 ) -> anyhow::Result<Option<Decided>> {
     let result = DeliveryResult {
         version: DeliveryResult::VERSION,
@@ -401,6 +433,10 @@ async fn save(
         evidence,
         decided_at: Utc::now(),
     };
+    if !persist {
+        let pull = result.evidence["pull"]["number"].as_u64().or(pull);
+        return Ok(Some(Decided { result, pull }));
+    }
     // Another replica may have decided first: its stored result wins.
     let result = state.store.save_team_run_delivery(run.id, &result).await?;
     let pull = result.evidence["pull"]["number"].as_u64().or(pull);

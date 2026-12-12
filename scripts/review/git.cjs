@@ -16,6 +16,7 @@ exports.handle = async (req, res) => {
     ![
       "/sample/docs.git/info/refs",
       "/sample/docs.git/git-receive-pack",
+      "/sample/docs.git/git-upload-pack",
     ].includes(path.pathname)
   )
     return res.writeHead(404).end();
@@ -40,7 +41,7 @@ exports.handle = async (req, res) => {
     const [key, ...value] = line.split(": ");
     res.setHeader(key, value.join(": "));
   }
-  if (req.method === "POST") pushes++;
+  if (req.method === "POST" && path.pathname.endsWith("/git-receive-pack")) pushes++;
   res.end(output.subarray(i + 4));
 };
 exports.pushes = () => pushes;
@@ -53,4 +54,22 @@ exports.head = (branch) => {
     return null;
   }
 };
+// A default branch to clone, for runs that work in a checkout (#663).
+exports.seed = () => {
+  const work = root + "/seed";
+  const run = (...args) =>
+    execFileSync(
+      "git",
+      ["-C", work, "-c", "user.email=test@example.org", "-c", "user.name=test", ...args],
+      { stdio: "ignore" },
+    );
+  execFileSync("git", ["init", "-q", "-b", "main", work]);
+  require("node:fs").writeFileSync(work + "/README.md", "# Docs\n");
+  run("add", "-A");
+  run("commit", "-qm", "base");
+  run("push", "-q", repo, "main");
+  git("symbolic-ref", "HEAD", "refs/heads/main");
+};
+// What a person does on GitHub when a branch must not stay.
+exports.remove = (branch) => git("update-ref", "-d", "refs/heads/" + branch);
 exports.close = () => rmSync(root, { recursive: true });

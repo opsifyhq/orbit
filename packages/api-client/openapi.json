@@ -968,6 +968,200 @@
         }
       }
     },
+    "/api/v1/agent-teams/{team_id}/queue/{item_id}/recovery": {
+      "get": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "What ORBIT recorded about the item's last attempt and what GitHub held at the\nlast read, with the actions that apply now and the reason for each that does not.",
+        "operationId": "get_recovery",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/agent-teams/{team_id}/queue/{item_id}/recovery/refresh": {
+      "post": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "Read GitHub again for the item's last attempt and return the view. Read-only: it\nwrites nothing to GitHub and changes neither the item nor its delivery result.",
+        "operationId": "refresh_recovery",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/agent-teams/{team_id}/queue/{item_id}/recovery/resolve": {
+      "post": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "Resolve the item's held attempt. GitHub is read inside this call.",
+        "description": "`reconciled` needs the attempt's pull request to be there with the authorized\ncommit, its issue link and its checks; the item then closes as succeeded and the\nissue gets the done label and the comment. `absence` needs no open or merged pull\nrequest and no branch (closed ones are recorded); the hold lifts and new work is allowed. One resolution per\nattempt. It starts no run.",
+        "operationId": "resolve_recovery",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/agent-teams/{team_id}/queue/{item_id}/requeue": {
       "post": {
         "tags": [
@@ -8047,6 +8241,68 @@
         }
       }
     },
+    "/api/v1/team-runs/{run_id}/recovery/resolve": {
+      "post": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "Record that GitHub holds nothing of a run no queue item answers for (a rerun of an\nearlier run), which allows one rerun of it. GitHub is read inside this call.",
+        "operationId": "resolve_run",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamRunResolution"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/team-runs/{run_id}/rerun": {
       "post": {
         "tags": [
@@ -10714,6 +10970,27 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "ActionState": {
+        "type": "object",
+        "description": "Whether an action applies, and why or why not.",
+        "required": [
+          "action",
+          "allowed",
+          "detail"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/RecoveryAction"
+          },
+          "allowed": {
+            "type": "boolean"
+          },
+          "detail": {
+            "type": "string",
+            "description": "What the action does when allowed, or why it does not apply."
           }
         }
       },
@@ -17485,6 +17762,14 @@
                 "externalKey": {
                   "type": "string"
                 },
+                "heldRunId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid",
+                  "description": "The attempt the hold, or the last resolution, is about."
+                },
                 "id": {
                   "type": "string",
                   "format": "uuid"
@@ -17509,11 +17794,29 @@
                   "format": "uuid"
                 },
                 "payload": {},
+                "recoveryHold": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/RecoveryHold",
+                      "description": "Why new work is held until an operator resolves the last attempt (#663)."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "repository": {
                   "type": [
                     "string",
                     "null"
                   ]
+                },
+                "resolution": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "How that attempt was resolved: `reconciled` or `absence`."
                 },
                 "sourceConnectionId": {
                   "type": [
@@ -18907,6 +19210,322 @@
           }
         }
       },
+      "RecoveryAction": {
+        "type": "string",
+        "enum": [
+          "refresh",
+          "sync",
+          "reconcile",
+          "resolve_absence",
+          "run",
+          "retry",
+          "requeue"
+        ]
+      },
+      "RecoveryAttempt": {
+        "type": "object",
+        "required": [
+          "runId",
+          "number",
+          "status",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "delivery": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "number": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "resolution": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "RecoveryHold": {
+        "type": "string",
+        "description": "Why new work on an item is held back until an operator resolves the last attempt.",
+        "enum": [
+          "write_attempted",
+          "write_unconfirmed"
+        ]
+      },
+      "RecoveryLink": {
+        "type": "object",
+        "required": [
+          "label",
+          "url"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "RecoveryPull": {
+        "type": "object",
+        "required": [
+          "number",
+          "state",
+          "head",
+          "base",
+          "sha"
+        ],
+        "properties": {
+          "base": {
+            "type": "string"
+          },
+          "head": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sha": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "description": "`open`, `closed` or `merged`."
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "On github.com only."
+          }
+        }
+      },
+      "RecoveryView": {
+        "type": "object",
+        "description": "What ORBIT recorded about an item's last attempt, what GitHub holds, and what an\noperator may do about it.",
+        "required": [
+          "item",
+          "attempts",
+          "unconfirmed",
+          "pulls",
+          "sync",
+          "links",
+          "actions"
+        ],
+        "properties": {
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActionState"
+            }
+          },
+          "attempts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecoveryAttempt"
+            },
+            "description": "Every attempt of the item, oldest first. Earlier ones keep their evidence."
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "checkedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "delivery": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deliveryReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expectedSha": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The commit the attempt pushed, from its receipts."
+          },
+          "hold": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RecoveryHold"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "issue": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "item": {
+            "$ref": "#/components/schemas/TeamQueueItem"
+          },
+          "lastConfirmed": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RecoveryWrite"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecoveryLink"
+            }
+          },
+          "observedSha": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The head of that branch on GitHub at the last read. Absent when the branch\ndoes not exist or was not read."
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The provider whose remote this view compares the attempt with: `github`, or\nabsent when the item has no such attempt (GitLab, generic, no policy). The\nremote actions are listed only when it is present."
+          },
+          "pulls": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecoveryPull"
+            },
+            "description": "Open, closed and merged pull requests of the attempt's branch."
+          },
+          "repository": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolution": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TeamRunResolution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The attempt this view is about."
+          },
+          "sync": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IssueSync"
+            }
+          },
+          "unconfirmed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecoveryWrite"
+            }
+          },
+          "verification": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`verified`, `missing`, `ambiguous`, `mismatched`, `stale`, `unreadable` or\n`unsupported`, with the reason and time of the last read."
+          },
+          "verificationReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "RecoveryWrite": {
+        "type": "object",
+        "required": [
+          "capability",
+          "repository",
+          "branch",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "capability": {
+            "type": "string",
+            "description": "`repo.push` or `pulls.create`."
+          },
+          "pull": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "repository": {
+            "type": "string"
+          },
+          "sha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "RepositorySpec": {
         "type": "object",
         "required": [
@@ -18967,6 +19586,23 @@
           "missing",
           "not_checked"
         ]
+      },
+      "ResolveRequest": {
+        "type": "object",
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`reconciled`: accept the existing pull request as the delivery.\n`absence`: record that GitHub holds nothing of the attempt."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why, in the operator's words. Stored with the resolution and the audit entry."
+          }
+        }
       },
       "ResourceLimits": {
         "type": "object",
@@ -19879,6 +20515,14 @@
           "externalKey": {
             "type": "string"
           },
+          "heldRunId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The attempt the hold, or the last resolution, is about."
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -19903,11 +20547,29 @@
             "format": "uuid"
           },
           "payload": {},
+          "recoveryHold": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RecoveryHold",
+                "description": "Why new work is held until an operator resolves the last attempt (#663)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "repository": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "resolution": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "How that attempt was resolved: `reconciled` or `absence`."
           },
           "sourceConnectionId": {
             "type": [
@@ -20258,6 +20920,68 @@
           "total": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "TeamRunResolution": {
+        "type": "object",
+        "description": "An operator's decision about an attempt that wrote to GitHub without completing.",
+        "required": [
+          "teamRunId",
+          "kind",
+          "reason",
+          "verification",
+          "outcome",
+          "createdAt"
+        ],
+        "properties": {
+          "actorUserId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "consumedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the one new start an absence resolution allows was used."
+          },
+          "consumedByRunId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`reconciled`: the existing pull request was accepted as the delivery.\n`absence`: GitHub held nothing of the attempt, so new work was allowed."
+          },
+          "outcome": {},
+          "queueItemId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "teamRunId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "verification": {
+            "description": "The comparison with GitHub the decision rests on, as read at that moment."
           }
         }
       },
