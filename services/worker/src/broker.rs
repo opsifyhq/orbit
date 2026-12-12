@@ -71,6 +71,8 @@ struct BrokerState {
     token: String,
     http: reqwest::Client,
     repo_specs: Vec<crate::git::RepoSpec>,
+    /// Credentials leased for this run's bindings, to keep them out of review diffs.
+    secrets: Vec<String>,
     /// The run's clock; paused while a person decides on an approval.
     pause: orbit_contracts::PauseClock,
     /// The execution's cancellation token: aborts in-flight git commit/push.
@@ -831,6 +833,7 @@ async fn start_with_http(
     // that yields tools. A binding without agent tools (for example X `posts.search`,
     // which is pre-execution hydration) does not take the slot.
     let mut bindings: Vec<Binding> = Vec::new();
+    let mut secrets: Vec<String> = Vec::new();
     let mut tools = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     for binding in spec
@@ -895,6 +898,7 @@ async fn start_with_http(
             .credential
             .as_ref()
             .map(|credential| credential.value.clone());
+        secrets.extend(credential.clone());
         let connector_client = match connector_slug.as_str() {
             "gitlab" => ConnectorClient::Gitlab(GitLabClientConfig::from_connection(
                 &conn.config,
@@ -950,6 +954,7 @@ async fn start_with_http(
         token: format!("{}{}", Uuid::now_v7().simple(), Uuid::now_v7().simple()),
         http: runtime.http,
         repo_specs: crate::git::repo_specs(&execution.input),
+        secrets,
         pause: runtime.pause,
         cancel: runtime.cancel,
         rejected: Default::default(),
@@ -1105,6 +1110,9 @@ async fn call_tool(
             Ok(value)=>value,
             Err(_)=>return tool_error(&state,tool,&call.arguments,"Cannot assemble complete GitHub review evidence. Check repository, staged changes and remote refs.").await,
         };
+        if let Some(p) = &proposal {
+            github_proposal::upload_evidence(&state, tool, p).await;
+        }
         match request_approval(
             &state,
             tool,
