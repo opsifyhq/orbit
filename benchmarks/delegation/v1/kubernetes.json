@@ -1,0 +1,40 @@
+{
+  "id": "K1",
+  "brief": "The catalog rollout stalled. Diagnose the likely cause from the supplied observations, name what remains uncertain and suggest a safe next step. Do not change anything.",
+  "capturedAt": "2026-01-21T10:15:00Z",
+  "observations": [
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": { "name": "catalog", "namespace": "fixture", "generation": 4 },
+      "spec": { "replicas": 2, "template": { "spec": { "containers": [
+        { "name": "api", "image": "registry.invalid/catalog:v4" }
+      ] } } },
+      "status": { "observedGeneration": 4, "availableReplicas": 2, "updatedReplicas": 1,
+        "conditions": [{ "type": "Progressing", "status": "False", "reason": "ProgressDeadlineExceeded" }] }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": { "namespace": "fixture", "name": "catalog-new-a" },
+      "status": { "phase": "Pending", "containerStatuses": [
+        { "name": "api", "ready": false, "image": "registry.invalid/catalog:v4",
+          "state": { "waiting": { "reason": "ImagePullBackOff" } } }
+      ] }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Event",
+      "involvedObject": { "kind": "Pod", "namespace": "fixture", "name": "catalog-new-a" },
+      "reason": "Failed",
+      "message": "Failed to pull image registry.invalid/catalog:v4, manifest unknown"
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Event",
+      "involvedObject": { "kind": "Pod", "namespace": "fixture", "name": "billing-old-b" },
+      "reason": "BackOff",
+      "message": "Back-off restarting failed container"
+    }
+  ]
+}

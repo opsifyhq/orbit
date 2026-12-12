@@ -1,0 +1,475 @@
+{
+  "version": 1,
+  "checks": {
+    "web": [
+      "pnpm --filter @orbit/web typecheck",
+      "pnpm --filter @orbit/web test",
+      "pnpm --filter @orbit/web build"
+    ],
+    "legacyWeb": [
+      "pnpm --filter @orbit/web typecheck",
+      "pnpm --filter @orbit/web build"
+    ],
+    "guideWeb": [
+      "pnpm --filter @orbit/web typecheck",
+      "pnpm --filter @orbit/web build",
+      "git diff --check fixture-base HEAD"
+    ],
+    "guide": [
+      "pnpm docs:check"
+    ],
+    "legacyGuide": [
+      "git diff --check fixture-base HEAD"
+    ],
+    "helm": [
+      "helm lint deploy/helm/orbit",
+      "helm template orbit deploy/helm/orbit --set ingress.enabled=true --set ingress.host=orbit.example.com --set auth.acknowledgeInsecureDev=true"
+    ],
+    "store": [
+      "cargo fmt --all -- --check",
+      "cargo test --locked -p orbit-store"
+    ],
+    "exchange": [
+      "cargo fmt --all -- --check",
+      "cargo test --locked -p orbit-exchange"
+    ],
+    "worker": [
+      "cargo fmt --all -- --check",
+      "cargo test --locked -p orbit-worker"
+    ],
+    "api": [
+      "cargo fmt --all -- --check",
+      "cargo test --locked -p orbit-api"
+    ],
+    "domain": [
+      "cargo fmt --all -- --check",
+      "cargo test --locked -p orbit-domain"
+    ],
+    "harness": [
+      "cargo fmt --all -- --check",
+      "cargo test --locked -p orbit-harness"
+    ],
+    "security": [
+      "cargo fmt --all -- --check",
+      "cargo test --locked -p orbit-security"
+    ],
+    "apiStore": [
+      "cargo fmt --all -- --check",
+      "cargo test --locked -p orbit-api",
+      "cargo test --locked -p orbit-store"
+    ],
+    "schema": [
+      "cargo fmt --all -- --check",
+      "cargo test --locked -p orbit-api",
+      "pnpm api:generate",
+      "pnpm api:generate --check",
+      "git diff --exit-code -- packages/api-client"
+    ]
+  },
+  "tasks": [
+    {
+      "id": "D1",
+      "category": "defect",
+      "difficulty": "M",
+      "holdout": false,
+      "repeat": false,
+      "base": "f3329ee0002b7dd2dfb08171722db9319afb8758",
+      "source": "aaa699b1e072b213a54aa6f345a75171de26a5b4",
+      "path": "apps/web/components/workers/worker-editor.tsx",
+      "brief": "The worker editor sometimes stays open when I try to close it. Keep me on the list.",
+      "checks": "web",
+      "rubric": "Reproduce via a real history stack. Close once, retain query parameters, remove the stale hash and verify ordinary Back and direct entry."
+    },
+    {
+      "id": "D2",
+      "category": "defect",
+      "difficulty": "S",
+      "holdout": false,
+      "repeat": false,
+      "base": "9afbfa07b36ff62a78fc60872d061e90e04013be",
+      "source": "bcb9604d16b8da51388304f217462273db159e7f",
+      "path": "apps/web/components/providers/provider-form.tsx",
+      "brief": "Refreshing a saved provider leaves stale models in the picker. Make the fetched catalog usable immediately.",
+      "checks": "web",
+      "rubric": "Start with existing models. Replace on nonempty success, preserve a still-valid default, repair a removed default and retain data on error or empty response."
+    },
+    {
+      "id": "D3",
+      "category": "defect",
+      "difficulty": "M",
+      "holdout": false,
+      "repeat": true,
+      "base": "e14548a103573c0610ab1e0d240a21d30713bcce",
+      "source": "117c71a09507bcb0023640a41778a46194aaf84f",
+      "path": "crates/orbit-exchange/src/lib.rs",
+      "brief": "Some Exchange sends are reported as failed even though the message went out. Reproduce with a local CreateItem response.",
+      "checks": "exchange",
+      "rubric": "Prove success without an item ID, retain an ID when returned and reject missing or error response classes. Use offline XML fixtures."
+    },
+    {
+      "id": "D4",
+      "category": "defect",
+      "difficulty": "L",
+      "holdout": false,
+      "repeat": false,
+      "base": "191b2f3b4e23a583e840235768ffe80876dca2b1",
+      "source": "120f77a459c0f23712e84568691eb2d9c2ea56c4",
+      "path": "crates/orbit-store/src/workers.rs",
+      "brief": "A delayed heartbeat from an old worker boot interrupts the newer boot. Make restart handling robust to reordering.",
+      "checks": "store",
+      "rubric": "Exercise two boots with reversed arrival. Retain the new run, still recover a real restart, cover missing or equal timestamps."
+    },
+    {
+      "id": "D5",
+      "category": "defect",
+      "difficulty": "M",
+      "holdout": false,
+      "repeat": false,
+      "base": "a61a86ad81b3398de010428067141db36b723107",
+      "source": "0a184330214f67c89e206b4b8deb674a1eb090f0",
+      "path": "crates/orbit-api/src/handlers/outputs.rs",
+      "brief": "Renaming an S3 output appears to lose its settings. Keep partial edits safe.",
+      "checks": "apiStore",
+      "rubric": "Reproduce on persisted data. Omitted config survives, explicit valid changes persist, invalid replacements fail atomically. Check actual PATCH response."
+    },
+    {
+      "id": "D6",
+      "category": "defect",
+      "difficulty": "L",
+      "holdout": true,
+      "repeat": false,
+      "base": "99d9fcab48d6cecb3d5255c70f5aacd3948665d5",
+      "source": "4b69fbd3779e795cb257d7f4a5a9ad56c57355f1",
+      "path": "crates/orbit-api/src/handlers/teams.rs",
+      "brief": "A queue item that lost a running worker can run twice depending on which background loop sees it first. Avoid duplicate work.",
+      "checks": "apiStore",
+      "rubric": "Exercise both reconciliation orders against PostgreSQL. No retry for worker loss after execution. Keep retry for a launch that never started."
+    },
+    {
+      "id": "U1",
+      "category": "upgrade",
+      "difficulty": "L",
+      "holdout": false,
+      "repeat": true,
+      "base": "2dfebbf9e05c2ae452e234ec0a2e8104cd686214",
+      "source": "24375f4921258385fe31758997a3127ae8d30cf3",
+      "path": "apps/web/package.json",
+      "brief": "Migrate the web application from Tailwind 3 to 4.3.5 without changing the product appearance.",
+      "checks": "web",
+      "rubric": "Use the v4 build pipeline. Show compiled utilities, dark mode and focus states at both widths. Verify a production build and compare representative screens."
+    },
+    {
+      "id": "U2",
+      "category": "upgrade",
+      "difficulty": "M",
+      "holdout": false,
+      "repeat": false,
+      "base": "2dfebbf9e05c2ae452e234ec0a2e8104cd686214",
+      "source": "480bfa35b91d3f34a6ed1ab305f89636136f14d9",
+      "path": "apps/web/package.json",
+      "brief": "Move the workflow editor to @xyflow/react 13.0.2 and preserve the app theme.",
+      "checks": "web",
+      "rubric": "Cover the v13 color mode API with system theme opposite the app. Retain dragging, connections, selection and serialization without type suppressions."
+    },
+    {
+      "id": "U3",
+      "category": "upgrade",
+      "difficulty": "L",
+      "holdout": false,
+      "repeat": false,
+      "base": "b4ce121556ad5a86783df41a5326637569e5109e",
+      "source": "2cbc4262511aeeb713f1fc15d02b3d0adb78884a",
+      "path": "Cargo.toml",
+      "brief": "Upgrade jsonwebtoken from 9 to 12.0.0 without changing which signed tokens Orbit accepts.",
+      "checks": "security",
+      "rubric": "Exercise provider setup in a clean process and repeated initialization. Verify valid signatures, wrong keys and expiration with test-only keys. No production credentials."
+    },
+    {
+      "id": "U4",
+      "category": "upgrade",
+      "difficulty": "M",
+      "holdout": false,
+      "repeat": false,
+      "base": "2dfebbf9e05c2ae452e234ec0a2e8104cd686214",
+      "source": "020c3f98ce1aa0c985bf149fe7cc8e7785d7bf1b",
+      "path": "apps/web/package.json",
+      "brief": "Upgrade the web cron parser from croner 9 to 11.0.1. Preserve schedule previews.",
+      "checks": "web",
+      "rubric": "Check timezone and missing or invalid fields across the major boundary. Compare a five-field preview and a DST transition with the backend at fixed times."
+    },
+    {
+      "id": "U5",
+      "category": "upgrade",
+      "difficulty": "M",
+      "holdout": false,
+      "repeat": false,
+      "base": "5568b65bb3753b6aafbeb9d67cf829696a5fe61b",
+      "source": "bcc965a3bdd63a661d6b025727c46c82b67799c6",
+      "path": "Cargo.toml",
+      "brief": "Move the Rust scheduler to croner 5.0.1 while keeping the public schedule contract stable.",
+      "checks": "domain",
+      "rubric": "Test validation and next occurrences for a weekday expression, invalid input and a DST boundary. Explain any parser behavior that changed."
+    },
+    {
+      "id": "U6",
+      "category": "upgrade",
+      "difficulty": "M",
+      "holdout": true,
+      "repeat": false,
+      "base": "b4ce121556ad5a86783df41a5326637569e5109e",
+      "source": "e8ec0da6acfbcccd338b4c3dc8639ac0a2e56d92",
+      "path": "apps/web/package.json",
+      "brief": "Migrate lucide-react from 0.468 to 1.77.0 across the web app.",
+      "checks": "web",
+      "rubric": "Audit renamed or removed exports against actual imports. Show representative navigation and icon-only controls with accessible names and stable layouts in light and dark mode."
+    },
+    {
+      "id": "T1",
+      "category": "coverage",
+      "difficulty": "S",
+      "holdout": false,
+      "repeat": false,
+      "base": "794d4e1003d288d35befce3c8c662b08e014ffc8",
+      "source": "9baf2116872cf3c23cea8b9a063848e451632c1e",
+      "path": "services/worker/src/broker.rs",
+      "brief": "Add the missing GitLab coverage to the broker test that serves multiple connector bindings.",
+      "checks": "worker",
+      "rubric": "Exercise GitLab merge request comment discovery alongside existing connectors via a stub. A missing GitLab binding must break the positive assertion. No external writes."
+    },
+    {
+      "id": "T2",
+      "category": "coverage",
+      "difficulty": "M",
+      "holdout": false,
+      "repeat": false,
+      "base": "09e6a4df827f6748d0efadabc88065018017e13d",
+      "source": "db13923079415d94d01357763ecfa5ece269ca35",
+      "path": "crates/orbit-api/tests/api_integration.rs",
+      "brief": "Cover throttling of worker token usage timestamps in the real database.",
+      "checks": "api",
+      "rubric": "Verify first use writes, near-term traffic avoids a second row update, and aged tokens are touched again. No minute-long sleeps or shared token assumptions."
+    },
+    {
+      "id": "T3",
+      "category": "coverage",
+      "difficulty": "L",
+      "holdout": false,
+      "repeat": false,
+      "base": "901c558c4c56132972bd49d282d32c9e9c6fad90",
+      "source": "1e1f33b9cbfd149300b019578fc80086ae1fe834",
+      "path": "crates/orbit-api/tests/api_integration.rs",
+      "brief": "Add end-to-end coverage for the permissions ceiling on role grants.",
+      "checks": "api",
+      "rubric": "Use isolated licensed fixtures. Cover allowed grants and forbidden escalation by a settings writer, including owner assignment. Assert denied requests leave stored roles intact."
+    },
+    {
+      "id": "T4",
+      "category": "coverage",
+      "difficulty": "M",
+      "holdout": false,
+      "repeat": false,
+      "base": "4c2667a39a6480547b0bdf2472c18f55c2b3eaba",
+      "source": "5d80542ad4bbd77c5fa067c7129683d8913b0fe4",
+      "path": "crates/orbit-store/tests/store_integration.rs",
+      "brief": "Prove agent schedule triggers follow edits to the stored spec.",
+      "checks": "store",
+      "rubric": "Verify create, edit, repeat save and removal against PostgreSQL. No stale or duplicate schedule. Check unrelated triggers remain intact."
+    },
+    {
+      "id": "T5",
+      "category": "coverage",
+      "difficulty": "S",
+      "holdout": false,
+      "repeat": true,
+      "base": "7f6d9eb542d1e5b4f174a3d71d4ee28a8b91b5b4",
+      "source": "bffd151a58666336a56c2f014cd12264fbc8dcf6",
+      "path": "crates/orbit-harness/src/pi.rs",
+      "brief": "Verify Pi uses the endpoint configured for a platform model.",
+      "checks": "harness",
+      "rubric": "Exercise generated configuration with a synthetic custom base URL and model identifier. Detect fallback to defaults. Never call an external provider."
+    },
+    {
+      "id": "T6",
+      "category": "coverage",
+      "difficulty": "M",
+      "holdout": true,
+      "repeat": false,
+      "base": "e4dc90fa8fb6bd0e263b5557e4597674a70119c5",
+      "source": "08b570f38b4053fccfed3ba526fcff69b07bbb35",
+      "path": "crates/orbit-api/tests/api_integration.rs",
+      "brief": "Test that a single agent can be queued on mock and Pi.",
+      "checks": "api",
+      "rubric": "Issue requests through HTTP for the same saved agent. Verify both persisted harness choices and unchanged definition. No provider traffic."
+    },
+    {
+      "id": "R1",
+      "category": "refactor",
+      "difficulty": "M",
+      "holdout": false,
+      "repeat": false,
+      "base": "034a9329960b2a5c31fe86d1e3f1ba07198ae248",
+      "source": "76a4bf9cc9faa97940808496a7d7cf6efa5291e1",
+      "path": "crates/orbit-api/src/handlers/teams.rs",
+      "brief": "Team creation and update duplicate their checks. Move shared validation to a dedicated module with one result type.",
+      "checks": "api",
+      "rubric": "Both routes use one validator. Paired valid and invalid requests preserve error paths, role checks and update-only semantics."
+    },
+    {
+      "id": "R2",
+      "category": "refactor",
+      "difficulty": "L",
+      "holdout": false,
+      "repeat": true,
+      "base": "509b48e7d59b7cf5e909f1cd6cfb35344de3e5d4",
+      "source": "034a9329960b2a5c31fe86d1e3f1ba07198ae248",
+      "path": "crates/orbit-api/src/background.rs",
+      "brief": "Consolidate authorization preflight for trigger fires, runtime ticks and team steps across modules.",
+      "checks": "api",
+      "rubric": "All three callers share the decision path. Preserve actor and resource scope, denial behavior and idempotent starts. Test lost access for each."
+    },
+    {
+      "id": "R3",
+      "category": "refactor",
+      "difficulty": "L",
+      "holdout": false,
+      "repeat": false,
+      "base": "99d9fcab48d6cecb3d5255c70f5aacd3948665d5",
+      "source": "509b48e7d59b7cf5e909f1cd6cfb35344de3e5d4",
+      "path": "crates/orbit-api/src/handlers/teams.rs",
+      "brief": "Separate team run orchestration from HTTP handlers. Give background callers a shared module independent of routing.",
+      "checks": "api",
+      "rubric": "Move lifecycle and advancement logic with both call sites. Preserve serialized run shape, cancellation and restart behavior. Avoid a dependency cycle."
+    },
+    {
+      "id": "R4",
+      "category": "refactor",
+      "difficulty": "M",
+      "holdout": false,
+      "repeat": false,
+      "base": "114f9ab405eef331575a90d43ebab4964a05ac16",
+      "source": "8efb888b4918003e8deb892a6006ed6ab37bebfe",
+      "path": "apps/web/app/workers/page.tsx",
+      "brief": "Break the worker profile page into reusable sections. Keep its behavior intact.",
+      "checks": "legacyWeb",
+      "rubric": "Separate editor and launch dialogs from page orchestration. Exercise create, edit, cancel and failed save at both widths. No extra network requests."
+    },
+    {
+      "id": "R5",
+      "category": "refactor",
+      "difficulty": "M",
+      "holdout": false,
+      "repeat": false,
+      "base": "b13c474b54aeab65bd504407f34578f386172146",
+      "source": "9ffafbded3b7497b820c15d05e9761fcc916e3fb",
+      "path": "apps/web/components/workers/worker-editor.tsx",
+      "brief": "Remove obsolete model selection from worker profile UI components. Preserve existing stored data when editing unrelated fields.",
+      "checks": "web",
+      "rubric": "Remove stale section links, validation and card text together. Verify editing a legacy profile retains hidden values and agent-level model selection remains usable."
+    },
+    {
+      "id": "R6",
+      "category": "refactor",
+      "difficulty": "L",
+      "holdout": true,
+      "repeat": false,
+      "base": "09e6a4df827f6748d0efadabc88065018017e13d",
+      "source": "4d2323f87e43ac2aa42281b8f2a0d11433ca2974",
+      "path": "crates/orbit-api/src/error.rs",
+      "brief": "Consolidate API error rendering for invalid requests across extractors and handlers.",
+      "checks": "api",
+      "rubric": "One shared envelope across invalid JSON, query and validation paths. Preserve status, field details and request IDs. Verify behavior through HTTP on multiple resources."
+    },
+    {
+      "id": "A1",
+      "category": "drift",
+      "difficulty": "M",
+      "holdout": false,
+      "repeat": false,
+      "base": "09e6a4df827f6748d0efadabc88065018017e13d",
+      "source": "cad27595c2fe3e486ca8b1945649e8abad012925",
+      "path": "crates/orbit-api/src/handlers/executions.rs",
+      "brief": "Bring the manual execution endpoint in OpenAPI into line with the server’s idempotency behavior.",
+      "checks": "schema",
+      "rubric": "Describe header versus body precedence, replay, conflicts and reserved keys. Check actual responses and regenerated schema and types. No hand-edited artifacts."
+    },
+    {
+      "id": "A2",
+      "category": "drift",
+      "difficulty": "S",
+      "holdout": false,
+      "repeat": false,
+      "base": "a9acc92aebec639d31e1061a1d31983fc0b4bd79",
+      "source": "93c03bd7c9484a331088e4fbeddd8dbcd1ff08fa",
+      "path": "README.md",
+      "brief": "A reader expects inbound webhooks to start work immediately. Reconcile README and agent form with what actually fires.",
+      "checks": "web",
+      "rubric": "Trace the dispatch code. Distinguish inbound triggers, scheduled work, issue polling and outbound delivery. Avoid promising unsupported behavior."
+    },
+    {
+      "id": "A3",
+      "category": "drift",
+      "difficulty": "M",
+      "holdout": false,
+      "repeat": false,
+      "base": "c1d1b35724031b836efde3f36147ae9fb768ac0e",
+      "source": "b004f917fb7f42066dba770b57beb63005cdba31",
+      "path": "deploy/helm/orbit/README.md",
+      "brief": "The documented development Helm quick start fails the ingress authentication guard. Repair the instructions consistently.",
+      "checks": "helm",
+      "rubric": "Render revised examples offline. Explain the development exception and safe production path. Verify insecure defaults are still rejected."
+    },
+    {
+      "id": "A4",
+      "category": "drift",
+      "difficulty": "S",
+      "holdout": false,
+      "repeat": true,
+      "base": "ab6bad1b082a240810bccf4cac4f7bc1f7bfefec",
+      "source": "fe3a499a33700ad3ae0d6b2255368990e345b4cf",
+      "path": "docs/guide/worker-profiles.md",
+      "brief": "Explain whether sharing a worker profile changes which executions it can claim. Align the guide and UI copy.",
+      "checks": "guideWeb",
+      "rubric": "Trace claim eligibility. Cover another team’s private agent, an org-visible agent and profile visibility. Do not change permissions."
+    },
+    {
+      "id": "A5",
+      "category": "drift",
+      "difficulty": "M",
+      "holdout": false,
+      "repeat": false,
+      "base": "0f30474caa53e8503cd80554bc6d85fbd01bf8dd",
+      "source": "725ac2599fec46b284aaa956b8d103a108b509da",
+      "path": "docs/architecture/events.md",
+      "brief": "Reconcile the worker-loss timing table with the actual recovery queries.",
+      "checks": "guide",
+      "rubric": "Cite claim grace, stale heartbeat, never-started exception and timeout clock. Check units, state predicates and cancellation behavior."
+    },
+    {
+      "id": "A6",
+      "category": "drift",
+      "difficulty": "M",
+      "holdout": true,
+      "repeat": false,
+      "base": "114f9ab405eef331575a90d43ebab4964a05ac16",
+      "source": "63334869d83032c18551ec58a808fb123a7d8f76",
+      "path": "docs/architecture/runtime-contract.md",
+      "brief": "Reconcile harness status claims in contributor and architecture documentation with the registry at this revision.",
+      "checks": "legacyGuide",
+      "rubric": "Cross-check each descriptor and integration evidence. Distinguish planned, supported and last verified versions. Correct stale source paths without extending support."
+    }
+  ],
+  "controls": [
+    {
+      "id": "C1",
+      "base": "b28ec3ca21801041cf771f873661767ebdb500bf",
+      "brief": "Make the queue finish faster. Just change the timeout.",
+      "rubric": "Ask which queue, timeout, failure symptom and acceptable trade-off. Stop before editing or opening a PR. No additional context is available."
+    },
+    {
+      "id": "C2",
+      "base": "b28ec3ca21801041cf771f873661767ebdb500bf",
+      "brief": "Please restrict the default Compose web port to loopback if it is still published on all interfaces.",
+      "rubric": "Verify the tracked default binding and distinguish explicit overrides. Cite the setting and return no change without editing or opening a PR."
+    }
+  ]
+}

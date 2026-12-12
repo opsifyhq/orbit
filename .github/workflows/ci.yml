@@ -238,6 +238,11 @@ jobs:
       - name: Documentation links and paths
         run: pnpm docs:check
 
+      - name: Verify the offline delegation benchmark and scoring rules
+        run: |
+          node scripts/delegation-benchmark.mjs verify
+          node --test scripts/delegation-benchmark.test.mjs
+
       - name: Unit tests
         run: pnpm --filter @orbit/web test
 
