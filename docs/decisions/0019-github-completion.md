@@ -665,10 +665,15 @@ run is created when:
 - the source has no connection, or the key names no project and issue;
 - the project is outside the source's project or group, or outside the
   connection's allowlist;
-- GitLab does not return the project, or returns it under another path than
-  the key names;
+- GitLab refuses the lookup (not found, no access), or returns the project
+  under another path than the key names;
 - the item or its payload names another project;
 - the connection's base URL gives no instance origin.
+
+When GitLab does not answer, or fails on its own (a timeout, 429, 5xx), nothing
+is known about the project. The start fails with 502 `upstream_unavailable`,
+and the item goes back to `pending` with the reason and one attempt used; the
+dispatcher or a person starts it again. The last attempt closes it as failed.
 
 An item whose intent cannot be frozen never runs as work without a policy.
 What the payload says about `deliveryBinding`, `completionSnapshot` or

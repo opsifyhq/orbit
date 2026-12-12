@@ -61,7 +61,19 @@ pub(crate) async fn freeze(
         project,
     )
     .await
-    .map_err(|error| refuse(format!("project {project} could not be resolved ({error})")))?;
+    .map_err(|error| {
+        // GitLab said no (not found, no access): the item cannot start as it is. No
+        // answer, or a failure of GitLab's own, says nothing about the project: the
+        // item stays queued and is tried again, within its attempts.
+        if error.is::<crate::work_sources::ProviderRefusal>() {
+            refuse(format!("project {project} could not be resolved ({error})"))
+        } else {
+            ApiError::upstream_unavailable(format!(
+                "The completion policy cannot be frozen yet: project {project} could not be \
+                 read ({error})"
+            ))
+        }
+    })?;
     // A group source lists by path. The project GitLab returns for that path must
     // still be one of the group's, and still allowed, under the name it has now.
     if !project.eq_ignore_ascii_case(&path)

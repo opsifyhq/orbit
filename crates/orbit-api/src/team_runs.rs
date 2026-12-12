@@ -1365,6 +1365,18 @@ pub(crate) async fn start_queue_item(
     }
     .await;
     if let Err(error) = authorized {
+        // The code host did not answer (#695): nothing is known about the item, so it
+        // goes back to the queue, one attempt poorer, and not to `failed`.
+        if error.code == crate::error::UPSTREAM_UNAVAILABLE {
+            if let Err(store_error) = state
+                .store
+                .requeue_unstarted_team_queue_item(auth.org_id, item.id, &error.message)
+                .await
+            {
+                tracing::warn!(error = %store_error, queue_item = %item.id, "failed to requeue queue item");
+            }
+            return Err(error);
+        }
         release_failed_claim(state, auth, &item, None, &error.message).await;
         return Err(error);
     }
