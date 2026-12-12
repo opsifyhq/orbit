@@ -21,3 +21,4 @@ new decision; do not edit an accepted one, supersede it.
 - [0016 — Keep chrono and chrono-tz, with a migration plan](0016-chrono-dependencies.md)
 - [0017 — OrbStack as the local test environment on macOS](0017-orbstack-test-environment.md)
 - [0018 — Worker tool palette: a pinned catalog delivered at launch](0018-worker-tool-palette.md)
+- [0019 — Freeze the expected result of GitHub queue work](0019-github-completion.md)

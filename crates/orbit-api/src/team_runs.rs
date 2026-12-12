@@ -1279,7 +1279,7 @@ pub(crate) async fn start_queue_item(
         release_failed_claim(state, auth, &item, None, &error.message).await;
         return Err(error);
     }
-    let input = serde_json::json!({
+    let mut input = serde_json::json!({
         "task": task,
         "instructions": definition.instructions,
         "payload": payload,
@@ -1291,6 +1291,25 @@ pub(crate) async fn start_queue_item(
     // Shared execution preflight (#140) before any run row is created. A refusal ends the
     // claim with the reason instead of leaving the item `running` without a run (#383).
     let authorized = async {
+        if let Some(source) = definition
+            .work_source
+            .as_ref()
+            .filter(|s| s.enabled && s.provider == "github")
+        {
+            if let Some(policy) = &source.completion_policy {
+                let snapshot = orbit_contracts::completion::GithubCompletionSnapshot::capture(
+                    source
+                        .connection_id
+                        .ok_or_else(|| ApiError::bad_request("missing GitHub connection"))?,
+                    source.repository.as_deref().unwrap_or_default(),
+                    &item.external_key,
+                    payload.get("repository").and_then(|v| v.as_str()),
+                    policy,
+                )
+                .map_err(ApiError::bad_request)?;
+                input["completionSnapshot"] = serde_json::json!(snapshot);
+            }
+        }
         let access = crate::access::AccessScope::load(state, auth).await?;
         let step_agent_ids: Vec<Uuid> = definition.steps.iter().map(|step| step.agent_id).collect();
         crate::preflight::authorize_team_run(

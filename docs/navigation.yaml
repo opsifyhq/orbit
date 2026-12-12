@@ -206,3 +206,5 @@ sections:
         title: 0017 OrbStack test environment
       - path: decisions/0018-worker-tool-palette.md
         title: 0018 Worker tool palette
+      - path: decisions/0019-github-completion.md
+        title: 0019 GitHub queue completion

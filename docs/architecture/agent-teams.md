@@ -214,6 +214,14 @@ team's own repositories, the same rule as `POST …/runs` (#384):
   `allowedRepositories` / `allowedProjects` (if set) includes it. Otherwise it skips the
   side effects and closes the item.
 
+### Declaring the expected result
+
+An enabled GitHub work source can record an optional `completionPolicy` for
+each new queue run. [ADR 0019](../decisions/0019-github-completion.md) gives
+both supported goals and their evidence requirements. This declaration only
+captures intent. It does **not** currently change permissions, execution
+success, automatic retries or issue labels.
+
 ## Closing the loop
 
 When a team run terminates (`teams::advance`), the outcome is mirrored to the source

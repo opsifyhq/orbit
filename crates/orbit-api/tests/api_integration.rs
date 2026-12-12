@@ -6129,6 +6129,91 @@ async fn github_outcome_fixture(app: &TestApp) -> (Uuid, RecordedIssueWrites) {
 }
 
 #[tokio::test]
+async fn github_completion_snapshot_survives_edits_and_rerun() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let (team, _) = github_outcome_fixture(&app).await;
+    let store = &app.store;
+    let org = app.org_id;
+    let path = format!("/api/v1/agent-teams/{team}");
+    let mut source =
+        store.get_agent_team(org, team).await.unwrap().definition["workSource"].clone();
+    assert!(source.get("completionPolicy").is_none());
+    let read = json!({"version":"v1","goal":{"kind":"read_only"}});
+    let change = json!({"version":"v1","goal":{"kind":"tested_pull_request","baseBranch":"main","headPrefix":"orbit/","requiredChecks":["unit"]}});
+    source["completionPolicy"] = change.clone();
+    source["completionPolicy"]["goal"]["requiredChecks"] = json!([]);
+    let (status, _) = send(&app.router, patch_json(&path, json!({"workSource":source}))).await;
+    assert!(status.is_client_error());
+    source["completionPolicy"] = change.clone();
+    let (status, body) = send(&app.router, patch_json(&path, json!({"workSource":source}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let manual = start_run(&app, team).await;
+    assert!(store
+        .get_team_run(org, manual)
+        .await
+        .unwrap()
+        .input
+        .get("completionSnapshot")
+        .is_none());
+    let mut original = None;
+    for (number, expected) in [(1, &change), (2, &read)] {
+        let item = store.try_enqueue_team_item(org,team,&format!("acme/app#{number}"),Some("acme/app"),
+            &json!({"task":"do it","completionSnapshot":{"policy":read},"completionPolicy":read}),3).await.unwrap().unwrap();
+        let (_, body) = send(
+            &app.router,
+            post(&format!("{path}/queue/{}/run", item.id), json!({})),
+        )
+        .await;
+        let id: Uuid = body["run"]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{body}"))
+            .parse()
+            .unwrap();
+        let input = store.get_team_run(org, id).await.unwrap().input;
+        let snapshot = json!({"connectionId":source["connectionId"],"repository":"acme/app","issue":number,"policy":expected});
+        assert_eq!(input["completionSnapshot"], snapshot);
+        if number == 1 {
+            original = Some((id, snapshot));
+            source["completionPolicy"] = read.clone();
+            let (status, body) =
+                send(&app.router, patch_json(&path, json!({"workSource":source}))).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+    }
+    let (id, frozen) = original.unwrap();
+    store
+        .update_team_run(id, "failed", None, Some("fixture"))
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{id}/rerun"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["run"]["input"]["completionSnapshot"], frozen);
+
+    let bad = store
+        .try_enqueue_team_item(org, team, "other/app#3", Some("acme/app"), &json!({}), 3)
+        .await
+        .unwrap()
+        .unwrap();
+    let (status, _) = send(
+        &app.router,
+        post(&format!("{path}/queue/{}/run", bad.id), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        store.get_team_queue_item(org, bad.id).await.unwrap().status,
+        "failed"
+    );
+}
+
+#[tokio::test]
 async fn github_queue_replays_refusals_and_comments_only_confirmed_pulls() {
     let Some(app) = test_app_allowing_loopback().await else {
         return;
