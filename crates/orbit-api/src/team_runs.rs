@@ -333,7 +333,7 @@ pub(crate) struct StepStart<'a> {
 /// Start step `step_index` of a pipeline or native run.
 /// A step agent whose current policy is stricter than the team's authorised elevation, so
 /// the step runs with the stricter policy (#385).
-struct AutonomyClamp {
+pub(crate) struct AutonomyClamp {
     agent_id: Uuid,
     agent_name: String,
     requested: orbit_domain::AutonomyPolicy,
@@ -373,9 +373,9 @@ impl AutonomyClamp {
 /// of every agent it governs: the step agent, and for a native team every subagent too,
 /// because subagents inherit the primary execution's policy. `None` when the team does not
 /// fix autonomy. An agent whose policy cannot be read fails the step.
-async fn effective_team_autonomy(
+pub(crate) async fn effective_team_autonomy(
     state: &AppState,
-    run: &TeamRun,
+    org_id: Uuid,
     definition: &TeamDefinition,
     agent_id: Uuid,
     spec: &orbit_domain::AgentSpec,
@@ -397,8 +397,8 @@ async fn effective_team_autonomy(
             if governed.iter().any(|(id, _, _)| *id == step.agent_id) {
                 continue;
             }
-            let agent = state.store.get_agent(run.org_id, step.agent_id).await?;
-            let version = state.store.get_current_version(run.org_id, &agent).await?;
+            let agent = state.store.get_agent(org_id, step.agent_id).await?;
+            let version = state.store.get_current_version(org_id, &agent).await?;
             let sub: orbit_domain::AgentSpec =
                 serde_json::from_value(version.spec).map_err(|error| {
                     ApiError::internal(format!("stored agent spec is invalid: {error}"))
@@ -428,7 +428,7 @@ async fn effective_team_autonomy(
                     agent_id: id,
                     agent_name: match name {
                         Some(name) => name,
-                        None => state.store.get_agent(run.org_id, id).await?.name,
+                        None => state.store.get_agent(org_id, id).await?.name,
                     },
                     requested,
                     agent,
@@ -706,7 +706,7 @@ pub(crate) async fn start_step_with(
     // so an agent made stricter after the team was saved is never run less strictly.
     let mut autonomy_clamps = Vec::new();
     if let Some((autonomy, clamps)) =
-        effective_team_autonomy(state, run, definition, agent.id, &spec, native).await?
+        effective_team_autonomy(state, run.org_id, definition, agent.id, &spec, native).await?
     {
         input[orbit_domain::TEAM_AUTONOMY_KEY] =
             serde_json::to_value(&autonomy).unwrap_or(serde_json::Value::Null);

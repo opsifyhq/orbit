@@ -1,0 +1,31 @@
+#!/usr/bin/env node
+// Deterministic CLI substitute. Only the worker provides these execution credentials.
+if (process.argv.includes("--version")) {
+  console.log("2.1.337 (fixture)");
+  process.exit(0);
+}
+async function run() {
+  const response = await fetch(process.env.ORBIT_BROKER_URL + "/tools/call", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + process.env.ORBIT_BROKER_TOKEN,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      name: "github_pulls_create",
+      arguments: {
+        owner: "sample",
+        repo: "docs",
+        head: "review",
+        base: "main",
+        title: "Improve docs",
+      },
+    }),
+  });
+  const result = await response.json();
+  if (!response.ok || result.isError) throw Error();
+  console.log(
+    JSON.stringify({ type: "result", subtype: "success", result: "Opened PR" }),
+  );
+}
+run().catch(() => process.exit(1));

@@ -37,6 +37,7 @@ import type { AgentDefinition } from "@orbit/contracts";
 import {
   AUTONOMY_LEVELS,
   agentDefinitionSchema,
+  hasUnsupportedNetwork,
   emptyAgentDefinition,
 } from "@orbit/contracts";
 import { cn, plural, timeoutMinutes, titleCase } from "@/lib/utils";
@@ -218,7 +219,7 @@ export function AgentForm({
   const [accessDirty, setAccessDirty] = useState(false);
   useUnsavedChanges({ definition, accessDirty });
   const [issues, setIssues] = useState<Array<{ path: string; message: string }>>([]);
-  const [limitsOpen, setLimitsOpen] = useState(false);
+  const [limitsOpen, setLimitsOpen] = useState(initial?.spec.resources.maxOutputTokens != null || hasUnsupportedNetwork(initial?.spec.resources.network));
   const meta = useMeta();
   const webhooksEnabled = Boolean((meta.data?.features as { webhookTriggers?: boolean } | undefined)?.webhookTriggers);
   const issuesRef = useRef<HTMLDivElement>(null);
@@ -1329,7 +1330,7 @@ export function AgentForm({
 
             <Disclosure
               title="Run limits"
-              summary="Timeout, concurrency, rate and tokens"
+              summary="Timeout, concurrency and rate"
               open={limitsOpen}
               onOpenChange={setLimitsOpen}
             >
@@ -1337,6 +1338,36 @@ export function AgentForm({
                 Limits apply to each run. Worker CPU and memory are set on the worker profile under
                 Workers.
               </p>
+              {hasUnsupportedNetwork(spec.resources.network) ? (
+                <Callout tone="warning" title="Unsupported network restrictions"
+                  action={<Button type="button" size="sm" variant="outline"
+                    onClick={() => updateSpec({ resources: { ...spec.resources, network: undefined } })}>
+                    Remove restriction
+                  </Button>}>
+                  The worker cannot enforce this agent’s egress policy. Configure and verify
+                  network isolation on the infrastructure before removing this setting.
+                  <p className="break-all">Mode {spec.resources.network?.mode ?? "default"} · Hosts {spec.resources.network?.allowedHosts.join(", ") || "none"}</p>
+                </Callout>
+              ) : null}
+              {spec.resources.maxOutputTokens != null ? (
+                <Callout
+                  tone="warning"
+                  title="Unsupported output token cap"
+                  action={
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => updateSpec({ resources: { ...spec.resources, maxOutputTokens: undefined } })}
+                    >
+                      Remove cap
+                    </Button>
+                  }
+                >
+                  No harness enforces the saved cap of {spec.resources.maxOutputTokens} tokens across a run.
+                  Remove it and save to allow runs without a token budget.
+                </Callout>
+              ) : null}
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field
                   label="Timeout (minutes)"
@@ -1402,28 +1433,6 @@ export function AgentForm({
                         autonomy: {
                           ...spec.autonomy,
                           maxExecutionsPerHour: event.target.value ? Number(event.target.value) : undefined,
-                        },
-                      })
-                    }
-                  />
-                </Field>
-                <Field
-                  label="Output tokens"
-                  htmlFor="agent-tokens"
-                  optional
-                  hint="Maximum tokens the model may write per run."
-                >
-                  <Input
-                    id="agent-tokens"
-                    type="number"
-                    min={1}
-                    value={spec.resources.maxOutputTokens ?? ""}
-                    placeholder="Provider default"
-                    onChange={(event) =>
-                      updateSpec({
-                        resources: {
-                          ...spec.resources,
-                          maxOutputTokens: event.target.value ? Number(event.target.value) : undefined,
                         },
                       })
                     }

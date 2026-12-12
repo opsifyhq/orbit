@@ -660,6 +660,21 @@ pub fn resolve_team_autonomy(
 /// Execution-input key carrying the server-created team autonomy snapshot.
 pub const TEAM_AUTONOMY_KEY: &str = "teamAutonomy";
 
+/// Shared by the worker and the dispatch manifest. The server-created team
+/// snapshot wins over a per-run request. Ignore legacy numeric overrides.
+pub fn apply_run_autonomy(spec: &mut crate::AutonomySpec, input: &serde_json::Value) {
+    apply_approval_override(
+        spec,
+        input.get(APPROVAL_OVERRIDE_KEY).and_then(|v| v.as_str()),
+    );
+    if let Some(team) = input
+        .get(TEAM_AUTONOMY_KEY)
+        .and_then(|v| serde_json::from_value::<TeamAutonomy>(v.clone()).ok())
+    {
+        apply_team_autonomy(spec, Some(&team));
+    }
+}
+
 /// Apply a fixed team autonomy policy to an execution's agent spec. Returns `true` when
 /// the spec changed. A missing/invalid level never changes anything.
 pub fn apply_team_autonomy(

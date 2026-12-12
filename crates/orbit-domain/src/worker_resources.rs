@@ -1,6 +1,6 @@
 //! Worker (execution-plane Pod/container) resource sizing.
 //!
-//! These are separate from agent execution limits (`timeoutSeconds`, `maxOutputTokens`):
+//! These are separate from agent execution limits such as `timeoutSeconds`:
 //! they size the worker container that runs a harness, not a single execution.
 
 use serde::{Deserialize, Serialize};

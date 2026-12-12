@@ -157,7 +157,9 @@ scrape_configs:
 |---|---|---|---|
 | `orbit_background_tick_duration_seconds` | histogram | `loop` | One pass of a control-plane loop: `license`, `outputs`, `scheduler`, `reaper`, `team_runs`, `dispatcher`, `worker_tags`, `runtime`, `memory_pruner`. |
 | `orbit_background_tick_errors_total` | counter | `loop` | Passes that ended in an error. |
-| `orbit_scheduler_triggers_fired_total` | counter | | Scheduled triggers fired. |
+| `orbit_scheduler_triggers_fired_total` | counter | | Confirmed execution or team starts only. Earlier versions included skipped ticks. |
+| `orbit_scheduler_triggers_skipped_total` | counter | `reason` | Skips by bounded reason (inactive, concurrency, no_harness, harness_unavailable, hourly_quota, license_limit, agent_limit, team_busy, target_changed). See `trigger.skipped` in the audit log. |
+| `orbit_scheduler_triggers_failed_total` | counter | | Start errors. A skip preserves the consecutive failure count. Only a start clears it. |
 | `orbit_team_runs_advanced_total` | counter | | Team run advance passes. |
 | `orbit_db_pool_connections` | gauge | `state` | This process's PostgreSQL pool: `idle`, `active`. |
 | `orbit_events_published_total` | counter | `subject` | Events published to the bus, by subject (a fixed set). |

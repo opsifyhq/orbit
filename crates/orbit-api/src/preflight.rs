@@ -124,7 +124,18 @@ pub async fn require_skills_use(
     }
 }
 
-/// Require use rights on every connection and the platform provider a spec references.
+/// Check only unsupported limits so other legacy fields retain their existing semantics.
+pub(crate) fn require_supported_limits(spec: &AgentSpec) -> Result<(), ApiError> {
+    if let Some(issue) = spec
+        .resources
+        .unsupported_output_cap()
+        .or_else(|| spec.resources.unsupported_network())
+    {
+        return Err(ApiError::validation(vec![issue]));
+    }
+    Ok(())
+}
+
 /// Used by agent create/update/import (the author must be able to use what they bind)
 /// and by the execution preflight (the runner must be able to use what the agent binds).
 /// Skills are checked at authoring time via [`require_spec_use`]: running a shared agent
@@ -135,6 +146,7 @@ pub async fn require_spec_references_use(
     access: &AccessScope,
     spec: &AgentSpec,
 ) -> Result<(), ApiError> {
+    require_supported_limits(spec)?;
     for (idx, binding) in spec.connectors.iter().enumerate() {
         if let Some(connection_id) = binding.connection_id {
             require_connection_use(
@@ -513,6 +525,10 @@ pub struct BackgroundPreflight<'a> {
 /// for it, then harness availability and the hourly quota. Unowned (legacy) resources skip
 /// the identity checks and run under platform authority.
 pub async fn evaluate_background(input: &BackgroundPreflight<'_>) -> BackgroundVerdict {
+    // Even legacy unowned schedules without an access scope must respect limits.
+    if let Err(error) = require_supported_limits(input.spec) {
+        return BackgroundVerdict::Denied(error);
+    }
     let access = match background_access(input.state, input.org_id, input.owners).await {
         Ok(access) => access,
         Err(error) => return BackgroundVerdict::Denied(error),

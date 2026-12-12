@@ -68,8 +68,9 @@ API answers `409` with the users in `details`, path `usedBy`).
   cannot.
 - **Models**: the catalog (one per line) and the default model. OpenAI-compatible and
   Anthropic providers need a default model.
-- **Limits**: context window (at least 128), max output tokens and, for OpenAI-compatible,
-  what the endpoint supports. Not shown for harness-managed providers.
+- **Limits**: context window (at least 128), max output tokens per response and, for OpenAI-compatible,
+  what the endpoint supports. A run can request many responses. This setting does
+  not cap total run usage. Hidden for harness-managed providers.
 - **Team & access**: only with a license for teams and resource permissions.
 
 Problems are shown on the field they belong to, and the section list counts them.

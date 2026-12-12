@@ -20,6 +20,8 @@ sections:
         title: How ORBIT fits together
       - path: development/local.md
         title: Run ORBIT locally
+      - path: development/github-smoke.md
+        title: Verify the GitHub issue-to-PR path
       - path: development/orbstack.md
         title: OrbStack test environment
 

@@ -145,3 +145,13 @@ was stopped".
 - `POST /api/v1/team-runs/{id}/cancel`: stops a running team run. Its live execution is
   asked to stop and the run's queue item, if any, is cancelled. Deleting an agent team
   does the same for all of its runs.
+
+## Dispatch history
+
+Open a run and expand **Version IDs and digests** to compare the resolved agent
+and subagent versions, skill hashes, policy IDs and digest, model and worker
+profile across runs. **Unknown** means the worker or platform did not establish
+the value. The record captures the first resolved context per dispatch attempt.
+It cannot prove which binary ran or what a remote service did. The CLI warning
+means a direct token was injected. Use broker-only profiles for governed writes.
+Older executions and work that never reached dispatch have no manifest.
