@@ -8,6 +8,7 @@ const api = "http://127.0.0.1:18266";
 const web = "http://127.0.0.1:13266";
 const children = [];
 const writes = [];
+const outcomes = [];
 const docker = (...args) =>
   execFileSync("docker", args, { encoding: "utf8" }).trim();
 const db = docker(
@@ -39,6 +40,18 @@ const github = createServer(async (req, res) => {
   if (req.url.startsWith("/sample/docs.git/")) return remote.handle(req, res);
   let body = "";
   for await (const chunk of req) body += chunk;
+  if (req.url.startsWith("/repos/sample/docs/issues")) {
+    if (req.method !== "GET")
+      outcomes.push([req.method, req.url, JSON.parse(body)]);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(
+      JSON.stringify(
+        req.url.includes("/issues/1")
+          ? { number: 1, labels: [{ name: "agent-in-progress" }] }
+          : [],
+      ),
+    );
+  }
   if (req.method === "POST") writes.push([req.url, JSON.parse(body)]);
   if (drop && req.method === "POST") return res.destroy();
   res.writeHead(201, { "Content-Type": "application/json" });
@@ -187,12 +200,25 @@ async function main() {
       server = apiStart();
       await ready();
     };
-    for (const mode of ["restart", "lost-response", "lost-worker"]) {
+    for (const mode of [
+      "refuse-shell",
+      "refuse-push",
+      "restart",
+      "lost-response",
+      "lost-worker",
+    ]) {
       console.log(mode);
       const team = await request("agent-teams", {
         name: mode,
         mode: "pipeline",
         instructions: "case-" + mode,
+        workSource: {
+          enabled: true,
+          provider: "github",
+          connectionId: connection.id,
+          repository: "sample/docs",
+          pollSeconds: 3600,
+        },
         steps: [{ agentId: agent.id }],
       });
       const path = "agent-teams/" + team.id + "/queue";
@@ -216,8 +242,20 @@ async function main() {
       assert.equal(sql(pending), id);
       drop = mode === "lost-response";
       const before = writes.length;
-      await request("approvals/" + id + "/approve", {});
-      if (mode === "lost-worker") {
+      const refused = mode.startsWith("refuse-");
+      await request("approvals/" + id + (refused ? "/reject" : "/approve"), {});
+      if (refused) {
+        await until(
+          () =>
+            sql(
+              "select status from executions where team_run_id=(select team_run_id " +
+                row +
+                ")",
+            ) === "succeeded",
+          "normal harness exit",
+        );
+        await restart();
+      } else if (mode === "lost-worker") {
         await until(
           () =>
             sql(
@@ -248,9 +286,36 @@ async function main() {
           (mode === "restart" ? "succeeded" : "failed"),
         "reconciliation",
       );
-      if (mode !== "restart")
-        assert.match(sql("select error " + row), /Inspect/);
-      assert.equal(writes.length - before, mode === "lost-worker" ? 0 : 1);
+      const issue = "/repos/sample/docs/issues/1";
+      const success = mode === "restart";
+      const expected = success
+        ? [
+            [
+              "POST",
+              issue + "/comments",
+              {
+                body: "ORBIT agent team completed this issue.\n\nLinked changes:\n- https://github.com/sample/docs/pull/1\n",
+              },
+            ],
+          ]
+        : [];
+      expected.push([
+        "PATCH",
+        issue,
+        { labels: [success ? "agent-done" : "agent-failed"] },
+      ]);
+      assert.deepEqual(outcomes.splice(0), expected);
+      if (refused) {
+        assert.match(
+          sql("select error " + row),
+          mode === "refuse-shell" ? /rejected bash/ : /rejected repo\.push/,
+        );
+        assert.equal(remote.pushes(), 0);
+      } else if (!success) assert.match(sql("select error " + row), /Inspect/);
+      assert.equal(
+        writes.length - before,
+        refused || mode === "lost-worker" ? 0 : 1,
+      );
       console.log(mode, "terminal, PR count", writes.length - before);
     }
     startWorker();

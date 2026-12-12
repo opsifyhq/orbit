@@ -530,7 +530,7 @@ impl Store {
         .ok_or_else(|| StoreError::NotFound("connection".into()))
     }
 
-    /// Delete a connection. Refused with [`StoreError::InUse`] while an agent binding, agent
+    /// Delete a connection. Refused with [`StoreError::InUse`] while an active execution, non-archived agent, agent
     /// team, environment mapping or worker profile still points at it (#434).
     pub async fn delete_connection(&self, org_id: Uuid, connection_id: Uuid) -> StoreResult<()> {
         let mut tx = self.begin().await?;
@@ -546,11 +546,33 @@ impl Store {
         }
         let used_by = crate::in_use::connection_used_by(&mut tx, org_id, connection_id).await?;
         StoreError::refuse_in_use("connection", used_by)?;
-        sqlx::query("DELETE FROM connections WHERE org_id = $1 AND id = $2")
+        let secret: Option<String> = sqlx::query_scalar(
+            "DELETE FROM connections WHERE org_id = $1 AND id = $2 RETURNING credential_ref",
+        )
+        .bind(org_id)
+        .bind(connection_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if let Some(reference) = secret {
+            // Serialize simultaneous removal of two owners of the same secret.
+            sqlx::query(
+                "SELECT reference FROM secrets WHERE org_id=$1 AND reference=$2 FOR UPDATE",
+            )
             .bind(org_id)
-            .bind(connection_id)
+            .bind(&reference)
             .execute(&mut *tx)
             .await?;
+            sqlx::query(
+                "DELETE FROM secrets WHERE org_id=$1 AND reference=$2
+                   AND NOT EXISTS (SELECT FROM connections WHERE credential_ref=$2)
+                   AND NOT EXISTS (SELECT FROM providers WHERE secret_ref=$2)
+                   AND NOT EXISTS (SELECT FROM outputs WHERE secret_ref=$2)",
+            )
+            .bind(org_id)
+            .bind(reference)
+            .execute(&mut *tx)
+            .await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -597,8 +619,16 @@ impl Store {
                 SELECT 'agent' AS kind, a.id, a.name, a.owner_user_id, a.owner_team_id, a.visibility
                 FROM agents a
                 JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
-                WHERE a.org_id = $1
+                WHERE a.org_id = $1 AND a.status <> 'archived'
                   AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.spec -> 'connectors') = 'array' THEN v.spec -> 'connectors' ELSE '[]'::jsonb END) b WHERE b ->> 'connectionId' = c.id::text)
+                UNION
+                SELECT DISTINCT 'agent', a.id, a.name, a.owner_user_id, a.owner_team_id, a.visibility
+                FROM executions x JOIN agent_versions v ON v.id=x.agent_version_id
+                JOIN agents a ON a.id=x.agent_id
+                WHERE x.org_id=$1 AND x.status IN ('queued','dispatched','running','awaiting_approval')
+                  AND (x.input->'team'->'connectionIds' ? c.id::text
+                    OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.spec->'connectors')='array'
+                        THEN v.spec->'connectors' ELSE '[]'::jsonb END) b WHERE b->>'connectionId'=c.id::text))
                 UNION ALL
                 SELECT 'agent_team', tm.id, tm.name, tm.owner_user_id, tm.owner_team_id, tm.visibility
                 FROM agent_teams tm
@@ -609,12 +639,16 @@ impl Store {
                 SELECT 'environment', e.id, e.name, e.owner_user_id, e.owner_team_id, e.visibility
                 FROM env_mappings e
                 WHERE e.org_id = $1
-                  AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(e.mappings) = 'array' THEN e.mappings ELSE '[]'::jsonb END) m WHERE m ->> 'connectionId' = c.id::text)
+                  AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(e.mappings) = 'array' THEN e.mappings ELSE '[]'::jsonb END) m
+                    WHERE m ->> 'connectionId' = c.id::text
+                       OR c.credential_ref IN (m->>'secretRef',m->>'secretKey'))
                 UNION ALL
                 SELECT 'worker_profile', p.id, p.name, p.owner_user_id, p.owner_team_id, p.visibility
                 FROM worker_profiles p
                 WHERE p.org_id = $1
-                  AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.env_mappings) = 'array' THEN p.env_mappings ELSE '[]'::jsonb END) m WHERE m ->> 'connectionId' = c.id::text)
+                  AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.env_mappings) = 'array' THEN p.env_mappings ELSE '[]'::jsonb END) m
+                    WHERE m ->> 'connectionId' = c.id::text
+                       OR c.credential_ref IN (m->>'secretRef',m->>'secretKey'))
             ) u ON true
             WHERE c.org_id = $1
             ORDER BY c.id, u.kind, u.name

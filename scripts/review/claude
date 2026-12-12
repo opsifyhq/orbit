@@ -17,8 +17,25 @@ async function call(name, args) {
 async function run() {
   const mode = process.argv
     .join(" ")
-    .match(/case-(restart|lost-response|lost-worker)/)?.[1];
-  if (mode === "lost-worker") {
+    .match(
+      /case-(restart|lost-response|lost-worker|refuse-shell|refuse-push)/,
+    )?.[1];
+  if (mode === "refuse-shell") {
+    const response = await fetch(process.env.ORBIT_BROKER_URL + "/policy", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + process.env.ORBIT_BROKER_TOKEN,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        tool: "bash",
+        arguments: { command: "sh check.sh" },
+      }),
+    });
+    if (response.status !== 403) throw Error();
+  } else if (mode === "refuse-push") {
+    if (await call("github_repo_push", { branch: "review" })) throw Error();
+  } else if (mode === "lost-worker") {
     const git = (...args) =>
       require("node:child_process").execFileSync("git", args, {
         stdio: "ignore",

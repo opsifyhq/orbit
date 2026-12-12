@@ -645,7 +645,17 @@ async fn secrets_are_encrypted_and_org_scoped_entities_work() {
     assert!(rows
         .iter()
         .any(|row| row.connection.id == connection.id && row.connector_slug == manifest.slug));
+    assert!(store
+        .delete_connection(uuid::Uuid::now_v7(), connection.id)
+        .await
+        .is_err());
     store.delete_connection(org, connection.id).await.unwrap();
+    // The provider above still owns the same reference.
+    assert!(store
+        .get_secret_value_for_org(org, reference)
+        .await
+        .unwrap()
+        .is_some());
     assert!(store.list_connections(org, None).await.unwrap().is_empty());
 }
 
