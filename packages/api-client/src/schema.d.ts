@@ -3547,6 +3547,21 @@ export interface components {
          * @enum {string}
          */
         ExecutionStatus: "queued" | "dispatched" | "running" | "awaiting_approval" | "succeeded" | "failed" | "timed_out" | "cancelled" | "rejected";
+        GithubCompletionPolicy: {
+            goal: components["schemas"]["GithubGoal"];
+            /** @enum {string} */
+            version: "v1";
+        };
+        GithubGoal: {
+            /** @enum {string} */
+            kind: "read_only";
+        } | {
+            baseBranch: string;
+            headPrefix: string;
+            /** @enum {string} */
+            kind: "tested_pull_request";
+            requiredChecks: string[];
+        };
         GithubPreview: {
             agent: string;
             bound: boolean;
@@ -5639,6 +5654,7 @@ export interface components {
             /** Format: int64 */
             boardId?: number | null;
             claimLabel?: string;
+            completionPolicy?: components["schemas"]["GithubCompletionPolicy"] | null;
             /** Format: uuid */
             connectionId?: string | null;
             doneLabel?: string;

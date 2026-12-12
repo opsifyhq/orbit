@@ -44,6 +44,9 @@ pub struct WorkSourceDefinition {
     pub connection_id: Option<Uuid>,
 
     // GitHub target.
+    /// Expected result captured on GitHub queue starts. Declaration only. Does not gate success or labels yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_policy: Option<orbit_domain::completion::GithubCompletionPolicy>,
     #[serde(default)]
     pub repository: Option<String>,
     #[serde(default)]
@@ -77,6 +80,7 @@ impl Default for WorkSourceDefinition {
         Self {
             provider: "github".into(),
             enabled: false,
+            completion_policy: None,
             connection_id: None,
             repository: None,
             labels: vec![],
@@ -114,6 +118,17 @@ pub fn validate_work_source(source: &WorkSourceDefinition) -> Vec<ValidationIssu
             "workSource.provider",
             "provider must be github or gitlab",
         ));
+    }
+    if let Some(policy) = &source.completion_policy {
+        if source.provider != "github" {
+            issues.push(ValidationIssue::new(
+                "workSource.completionPolicy",
+                "only GitHub supports completion policies",
+            ));
+        }
+        if let Err(message) = policy.validate() {
+            issues.push(ValidationIssue::new("workSource.completionPolicy", message));
+        }
     }
     if !source.enabled {
         return issues;

@@ -13825,6 +13825,75 @@
           "rejected"
         ]
       },
+      "GithubCompletionPolicy": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "goal",
+              "version"
+            ],
+            "properties": {
+              "goal": {
+                "$ref": "#/components/schemas/GithubGoal"
+              },
+              "version": {
+                "type": "string",
+                "enum": [
+                  "v1"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "GithubGoal": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "read_only"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "baseBranch",
+              "headPrefix",
+              "requiredChecks",
+              "kind"
+            ],
+            "properties": {
+              "baseBranch": {
+                "type": "string"
+              },
+              "headPrefix": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "tested_pull_request"
+                ]
+              },
+              "requiredChecks": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      },
       "GithubPreview": {
         "type": "object",
         "required": [
@@ -19799,6 +19868,17 @@
           },
           "claimLabel": {
             "type": "string"
+          },
+          "completionPolicy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GithubCompletionPolicy",
+                "description": "Expected result captured on GitHub queue starts. Declaration only. Does not gate success or labels yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "connectionId": {
             "type": [

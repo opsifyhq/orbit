@@ -3,6 +3,7 @@
 //! These types are deliberately independent of HTTP and SQL. Adapters implement the
 //! traits here; the control plane only ever sees these structures.
 
+pub mod completion;
 pub mod connector;
 pub mod events;
 pub mod harness;
