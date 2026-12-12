@@ -54,9 +54,8 @@ done
 3. The worker checks out the repository before OpenCode starts.
    Instruct the agent to use broker tools for commit, push and PR creation,
    run the supplied check before and after the edit, use the branch the issue names,
-   and stop on rejection. Also tell it to leave git's ignore settings and ORBIT's own
-   files (`.opencode`, `AGENTS.md`, `opencode.json`) alone: `repo.commit` leaves those
-   files out by itself and fails when they are git-ignored (see the recorded run).
+   and stop on rejection. The worker excludes generated harness paths even when
+   Git ignores them. Keep the policy plugin in place throughout the test.
 
 ## Exercise both decisions
 
