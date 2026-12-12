@@ -179,7 +179,8 @@ GitLab uses the same shape with `project`/`groupId` (and optional `boardId`) ins
 The API dispatcher (`dispatcher.rs`) runs every 15s:
 
 1. Takes a per-team Postgres advisory lock (replicas never double-dispatch).
-2. Lists matching open issues, skipping keys already in the queue.
+2. Scans matching open issues oldest first, page by page, skipping keys already in
+   the queue (see [Scanning order and bounds](#scanning-order-and-bounds)).
 3. Claims each issue by swapping the ready label for the claim label.
 4. Inserts a `team_queue_item` (unique per `team_id, external_key`).
 5. If `autoRun`, starts pending items via the same queue-item runner the UI uses.
@@ -195,6 +196,42 @@ as the team owner when the requester no longer exists.
 Claim failures skip the item without enqueueing. `lastPollAt` / `lastPollError` are
 visible in the UI. An issue whose repository or project is outside the connection's
 `allowedRepositories` / `allowedProjects` is not claimed; the poll error names it.
+
+### Scanning order and bounds
+
+`maxItems` is how many issues one poll may dispatch. It is not how many records a
+poll inspects (#660). The provider's listing also returns records that cannot be
+dispatched: pull requests carrying the labels (GitHub), and issues the team already
+queued or completed that still carry them. A poll reads past those.
+
+- **Order.** Issues are listed by creation time, oldest first, and dispatched in that
+  order. A new issue waits behind older eligible ones.
+- **Pages.** A poll requests pages of 50 records until it has dispatched `maxItems`
+  issues or the listing ends. It requests at most 5 pages (250 records) and scans for
+  at most 30 seconds.
+- **Across polls.** The team keeps the page the next poll starts at. A poll that
+  dispatched its budget stays on the same page, because claimed issues leave the
+  listing and the rest moves up. A poll that ran out of pages or time continues on
+  the next page. At the end of the listing the scan covers the pages before its
+  starting point once and then starts over at page 1. Every matching issue is
+  therefore reached within a bounded number of polls, also when the listing changes
+  between polls. An issue that regains its label on an earlier page waits until the
+  scan starts over.
+- **Deduplication** is unchanged: `(team_id, external_key)` is unique, so an issue is
+  queued at most once per team, across restarts and replicas. Two teams on the same
+  source each keep their own queue and cursor; the claim removes the source label, so
+  the second team normally no longer sees the issue.
+- **Failures.** A throttled answer (429, or 403 with `Retry-After` or an exhausted rate
+  limit) or a failed page stops the scan for this poll. Nothing is retried before the
+  next poll, which resumes at the same page. `lastPollError` names the page and the
+  reason. It also says when a poll inspected its 250 records without filling the
+  budget and where the scan continues.
+- **Other teams.** Up to four teams are polled at the same time and one team's poll is
+  cut off after 90 seconds, so a slow source does not hold up the rest.
+
+GitLab is listed and paged the same way (`order_by=created_at&sort=asc`). Two gaps
+remain there: `boardId` is stored but does not narrow the listing, and the paging has
+no multi-page test fixture of its own.
 
 ### Repository scope of queue items
 
