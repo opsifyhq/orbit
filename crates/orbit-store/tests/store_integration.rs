@@ -235,8 +235,43 @@ async fn execution_lifecycle_and_events() {
         .claim_execution(execution.id, "worker-b")
         .await
         .unwrap();
-    assert!(first.is_some());
+    let claimed = first.unwrap();
     assert!(second.is_none());
+    let mut snapshot = orbit_contracts::manifest::DispatchManifest {
+        agent_version_id: version.id,
+        subagents: vec![],
+        model: None,
+        skills: vec![],
+        policy_ids: vec![],
+        policy_sha256: "original".into(),
+        autonomy_level: 2,
+        approval_mode: orbit_domain::ApprovalMode::Auto,
+        worker_profile_id: None,
+        worker_version: None,
+        harness: "mock".into(),
+        harness_version: None,
+        image_digest: None,
+        direct_github_cli: false,
+        direct_gitlab_cli: false,
+    };
+    store.record_dispatch(&claimed, &snapshot).await.unwrap();
+    snapshot.policy_sha256 = "changed".into();
+    store.record_dispatch(&claimed, &snapshot).await.unwrap();
+    let history = store.dispatches(org, execution.id).await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].manifest.policy_sha256, "original");
+    assert!(store
+        .dispatches(uuid::Uuid::now_v7(), execution.id)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(
+        sqlx::query("UPDATE dispatch_manifests SET manifest='{}' WHERE execution_id=$1")
+            .bind(execution.id)
+            .execute(store.pool())
+            .await
+            .is_err()
+    );
 
     store
         .mark_execution_running(execution.id, Some("session-1"))

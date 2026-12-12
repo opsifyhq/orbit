@@ -156,6 +156,10 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::executions::get_execution),
         )
         .route(
+            "/api/v1/executions/{execution_id}/manifests",
+            get(handlers::executions::manifests),
+        )
+        .route(
             "/api/v1/executions/{execution_id}/events",
             get(handlers::executions::list_execution_events),
         )
