@@ -893,14 +893,18 @@ Rollout: upgrade workers before or together with the API. A worker from
 before #697 sends GitLab approvals without a proposal; a current API refuses
 them with 409, so its commit, push and merge request tools fail when an
 approval is required, instead of asking for an unbound one. Calls that policy
-allows without approval are unchanged. A newer worker with an older API has
-its version 2 proposals refused, with the same effect.
+allows without approval are unchanged. A newer worker with an older API was
+not run. From the code of the older API: it stores the request as a plain
+approval without reading the proposal, a person can approve it, and it then
+refuses to let the worker spend it, so the newer worker writes nothing and
+the tool call fails after the approval.
 
 ```sh
 cargo test --locked -p orbit-contracts proposal
 cargo test --locked -p orbit-contracts review
 cargo test --locked -p orbit-worker gitlab_
 cargo test --locked -p orbit-worker the_git_remote
+cargo test --locked -p orbit-store --test store_integration gitlab_and_github
 cargo test --locked -p orbit-api --test api_integration gitlab_proposals
 pnpm --filter @orbit/web test
 node scripts/review/gitlab-review.cjs
@@ -909,15 +913,17 @@ node scripts/review/browser.cjs
 
 The worker tests use a real bare repository served over smart HTTP by `git
 http-backend` and a counting GitLab stand-in: a push that leaves exactly the
-reviewed commit on the remote, a binary file that is withheld, conflicting
-branch arguments, a merge request whose `sha` arrives late, a target that
+reviewed commit on the remote, a binary file that is withheld, a file too
+large to show, a push the instance reports at another commit (spent, pushed
+once, reported as unconfirmed), conflicting branch arguments, a merge request whose `sha` arrives late, a target that
 moves while the request waits, a source that moves during creation, a
 rejected and an expired request, HEAD moved while pending, and a project
 whose id changed under the same path. `gitlab-review.cjs` runs the real API,
 PostgreSQL, worker and web app with a scripted harness: commit, push and
 merge request approved in a browser at 1280 and 360 pixels with the actual
 diff of the merge request, a refusal, changed HEAD, changed target branch,
-two reviewers at once, expiry and an API restart. `browser.cjs` gained a
+two reviewers at once, expiry and an API restart (a worker lost while a
+GitLab request waits is not exercised). `browser.cjs` gained a
 GitHub pull request between two commits the remote holds, so the reviewer
 reads its real diff (the fixture gap left by #688).
 
@@ -935,6 +941,8 @@ Limits of #697:
 - No write receipt is recorded and nothing is reserved before the write
   (#698). An unconfirmed write is reported to the agent and in the execution's
   events, and is not yet evidence the evaluator reads.
+- A project id given as a JSON number in the arguments (`projectId: 4711`) is
+  refused; the id is accepted as a string.
 - The worker does not yet declare `exact_review` for GitLab (#703), and a
   GitLab policy run is still capped at `unverified`.
 

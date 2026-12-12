@@ -4146,6 +4146,9 @@ mod tests {
         late_sha: std::sync::atomic::AtomicBool,
         /// Runs once when a merge request is created, before the answer.
         on_create: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        /// A branch the API reports at another commit than the repository holds, as
+        /// after somebody else's push or a project that moved under the path.
+        misreported: std::sync::Mutex<Option<String>>,
     }
 
     const GITLAB_PROJECT: &str = "acme/platform/app";
@@ -4259,6 +4262,10 @@ mod tests {
         }
         if let Some(name) = rest.strip_prefix(&format!("{id}/repository/branches/")) {
             let name = name.replace("%2F", "/");
+            if api.misreported.lock().unwrap().as_deref() == Some(name.as_str()) {
+                return Json(json!({"name": name, "commit": {"id": "e".repeat(40)}}))
+                    .into_response();
+            }
             return match api.head(&name) {
                 Some(head) => Json(json!({"name": name, "commit": {"id": head}})).into_response(),
                 None => StatusCode::NOT_FOUND.into_response(),
@@ -4338,6 +4345,7 @@ mod tests {
             merge_requests: Default::default(),
             late_sha: Default::default(),
             on_create: Default::default(),
+            misreported: Default::default(),
         });
         let app = Router::new()
             .fallback(gitlab_stand_in)
@@ -4670,6 +4678,51 @@ mod tests {
         assert_eq!((asked(), spent()), (before.0 + 1, before.1));
         assert_eq!(last_action()["proposal"]["change"]["head"], second);
         assert_eq!(gitlab.head("orbit/12").as_deref(), Some(head.as_str()));
+
+        // A push the instance does not confirm: the approval is spent, the push happened
+        // once, and the agent is told it is unconfirmed. The change holds a file too
+        // large to show, which the reviewer was told about.
+        std::fs::write(workspace.join("big.txt"), "line\n".repeat(250_000)).unwrap();
+        git(&workspace, &["add", "big.txt"]);
+        git(&workspace, &["commit", "-qm", "big"]);
+        let third = git(&workspace, &["rev-parse", "HEAD"]);
+        *gitlab.misreported.lock().unwrap() = Some("orbit/13".into());
+        let before = (
+            asked(),
+            spent(),
+            gitlab.count("POST /acme/platform/app.git/git-receive-pack"),
+        );
+        let unconfirmed =
+            broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/13"})).await;
+        assert_eq!(unconfirmed["isError"], true, "{unconfirmed}");
+        assert!(
+            unconfirmed["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("unconfirmed GitLab push"),
+            "{unconfirmed}"
+        );
+        assert_eq!(
+            (
+                asked(),
+                spent(),
+                gitlab.count("POST /acme/platform/app.git/git-receive-pack")
+            ),
+            (before.0 + 1, before.1 + 1, before.2 + 1)
+        );
+        assert_eq!(gitlab.head("orbit/13").as_deref(), Some(third.as_str()));
+        {
+            let uploads = api.uploads.lock().unwrap();
+            let files = uploads.last().unwrap()["evidence"]["files"]
+                .as_array()
+                .unwrap();
+            let big = files.iter().find(|file| file["path"] == "big.txt").unwrap();
+            assert_eq!(
+                json!([big["withheld"], big["patch"]]),
+                json!(["too_large", null])
+            );
+        }
+        *gitlab.misreported.lock().unwrap() = None;
 
         // The path now names another project: no reviewer is asked, nothing is sent.
         gitlab.project_id.store(4712, SeqCst);
