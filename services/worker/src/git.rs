@@ -862,6 +862,123 @@ mod tests {
         }
     }
 
+    /// #697: without a clone URL the remote is the connection's own instance. A
+    /// self-managed connection never clones from, pushes to, or offers its token to
+    /// the public host.
+    #[test]
+    fn the_git_remote_is_the_connections_own_instance() {
+        let connection = |slug: &str, config: Value| -> WorkerConnection {
+            let now = chrono::Utc::now();
+            serde_json::from_value(serde_json::json!({
+                "connection": orbit_store::Connection {
+                    id: uuid::Uuid::now_v7(),
+                    org_id: uuid::Uuid::now_v7(),
+                    owner_user_id: None,
+                    owner_team_id: None,
+                    visibility: "org".into(),
+                    connector_id: uuid::Uuid::now_v7(),
+                    name: slug.into(),
+                    status: "active".into(),
+                    credential_ref: None,
+                    config,
+                    scopes: vec![],
+                    created_by: None,
+                    last_checked_at: None,
+                    last_check_message: None,
+                    created_at: now,
+                    updated_at: now,
+                },
+                "connector": orbit_store::ConnectorRecord {
+                    id: uuid::Uuid::now_v7(),
+                    org_id: None,
+                    slug: slug.into(),
+                    name: slug.into(),
+                    version: "1".into(),
+                    description: String::new(),
+                    auth: serde_json::json!({}),
+                    capabilities: serde_json::json!([]),
+                    config_schema: serde_json::json!({}),
+                    webhooks: false,
+                    builtin: true,
+                    docs_url: None,
+                    created_at: now,
+                },
+                "credential": null,
+            }))
+            .unwrap()
+        };
+        let json = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        for (slug, config, repo, expected) in [
+            // A self-managed GitLab, also under a relative URL, with only its API base.
+            (
+                "gitlab",
+                r#"{"baseUrl":"https://gitlab.internal.example/api/v4"}"#,
+                "acme/platform/app",
+                Some("https://gitlab.internal.example/acme/platform/app.git"),
+            ),
+            (
+                "gitlab",
+                r#"{"baseUrl":"https://host.internal.example:8443/gitlab/api/v4/"}"#,
+                "acme/app",
+                Some("https://host.internal.example:8443/gitlab/acme/app.git"),
+            ),
+            // The clone URL, when given, decides.
+            (
+                "gitlab",
+                r#"{"baseUrl":"https://gitlab.internal.example/api/v4","cloneBaseUrl":"https://git.internal.example/"}"#,
+                "acme/app",
+                Some("https://git.internal.example/acme/app.git"),
+            ),
+            (
+                "gitlab",
+                r#"{"cloneBaseUrl":" ","baseUrl":"https://gitlab.internal.example/api/v4"}"#,
+                "acme/app",
+                Some("https://gitlab.internal.example/acme/app.git"),
+            ),
+            // No instance named at all: the documented default of the connector.
+            (
+                "gitlab",
+                "{}",
+                "acme/app",
+                Some("https://gitlab.com/acme/app.git"),
+            ),
+            (
+                "github",
+                "{}",
+                "acme/app",
+                Some("https://github.com/acme/app.git"),
+            ),
+            (
+                "github",
+                r#"{"baseUrl":"https://api.github.com"}"#,
+                "acme/app",
+                Some("https://github.com/acme/app.git"),
+            ),
+            (
+                "github",
+                r#"{"baseUrl":"https://github.internal.example/api/v3"}"#,
+                "acme/app",
+                Some("https://github.internal.example/acme/app.git"),
+            ),
+            // A base that names no host is refused, not replaced by the public host.
+            (
+                "gitlab",
+                r#"{"baseUrl":"gitlab.internal.example"}"#,
+                "acme/app",
+                None,
+            ),
+            (
+                "gitlab",
+                r#"{"baseUrl":"https://user:secret@gitlab.internal.example/api/v4"}"#,
+                "acme/app",
+                None,
+            ),
+        ] {
+            let url = repository_url(&connection(slug, json(config)), repo).ok();
+            assert_eq!(url.as_deref(), expected, "{slug} {config}");
+        }
+    }
+
     pub(super) fn git(workspace: &Path, args: &[&str]) -> std::process::Output {
         let output = StdCommand::new("git")
             .current_dir(workspace)
