@@ -46,6 +46,7 @@ pub mod executions;
 pub mod github_delivery;
 pub mod identity;
 pub mod in_use;
+pub mod issue_sync;
 pub mod metrics;
 pub mod models;
 pub mod observe;

@@ -1813,6 +1813,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/team-runs/{run_id}/issue-sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whether the run's source issue shows its outcome: one entry per operation (#662).
+         *     Empty when the run has no GitHub issue to update.
+         */
+        get: operations["get_run_issue_sync"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/team-runs/{run_id}/issue-sync/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Try the outstanding comment and label operations again, now. It only writes to the
+         *     issue: no execution starts, no branch is pushed and no pull request is created.
+         */
+        post: operations["retry_run_issue_sync"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/team-runs/{run_id}/rerun": {
         parameters: {
             query?: never;
@@ -3882,6 +3922,39 @@ export interface components {
             /** @description Trusted system instructions. Always transported separately from untrusted input. */
             system: string;
         };
+        /** @description One operation's progress, as the API returns it. */
+        IssueSync: {
+            /** Format: int32 */
+            attempts: number;
+            /** Format: int64 */
+            issue: number;
+            /** Format: date-time */
+            lastAttemptAt?: string | null;
+            /**
+             * Format: date-time
+             * @description Next automatic attempt. Absent once synchronized or when retries stopped.
+             */
+            nextAttemptAt?: string | null;
+            operation: components["schemas"]["SyncOperation"];
+            /** @description The outcome being shown: `done`, `failed`, `retry` or `cancelled`. */
+            outcome: string;
+            /**
+             * @description Why the last attempt did not finish. Fixed wording and an HTTP status only:
+             *     never a response body, a token or a URL.
+             */
+            reason?: string | null;
+            /**
+             * Format: int64
+             * @description GitHub's id of the completion comment, once known.
+             */
+            remoteId?: number | null;
+            repository: string;
+            state: components["schemas"]["SyncState"];
+            /** Format: uuid */
+            teamRunId: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
         IssuedWorkerToken: {
             harnesses: string[];
             name: string;
@@ -4738,6 +4811,7 @@ export interface components {
                 payload: unknown;
                 repository?: string | null;
                 status: string;
+                syncState?: components["schemas"]["SyncState"] | null;
                 /** Format: uuid */
                 teamId: string;
                 /** Format: uuid */
@@ -5472,6 +5546,10 @@ export interface components {
             /** Format: uuid */
             versionId: string;
         };
+        /** @enum {string} */
+        SyncOperation: "comment" | "labels";
+        /** @enum {string} */
+        SyncState: "pending" | "synchronized" | "failed" | "needs_review";
         TeamAccessSummary: {
             /** @description Whether the caller may change this team's membership. */
             canManageTeam: boolean;
@@ -5558,6 +5636,7 @@ export interface components {
             payload: unknown;
             repository?: string | null;
             status: string;
+            syncState?: components["schemas"]["SyncState"] | null;
             /** Format: uuid */
             teamId: string;
             /** Format: uuid */
@@ -10456,6 +10535,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GithubDeliveryVerification"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_run_issue_sync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssueSync"][];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    retry_run_issue_sync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssueSync"][];
                 };
             };
             400: components["responses"]["ErrorResponse"];

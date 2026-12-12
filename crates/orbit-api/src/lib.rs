@@ -20,6 +20,7 @@ pub mod extract;
 pub mod github_delivery;
 pub mod handlers;
 pub mod images;
+pub mod issue_sync;
 pub mod launches;
 pub mod metrics;
 pub mod openapi;

@@ -257,7 +257,7 @@ pub struct ExternalIssue {
 
 /// `owner/repo`: two non-empty segments with no whitespace and none of the characters
 /// that would end the path of a request URL (`?`, `#`) or add a segment (`/`).
-fn github_repo_segments(repository: &str) -> anyhow::Result<(&str, &str)> {
+pub(crate) fn github_repo_segments(repository: &str) -> anyhow::Result<(&str, &str)> {
     let invalid = || anyhow::anyhow!("repository must be owner/repo");
     let (owner, repo) = repository.split_once('/').ok_or_else(invalid)?;
     let segment_ok = |segment: &str| {
@@ -310,6 +310,10 @@ fn github_issues_url(
 
 /// Percent-encode everything but RFC 3986 unreserved characters (one path segment or
 /// one query value). Used for GitLab and GitHub requests alike.
+pub(crate) fn encode_segment(value: &str) -> String {
+    encode_gitlab_segment(value)
+}
+
 fn encode_gitlab_segment(value: &str) -> String {
     value
         .bytes()

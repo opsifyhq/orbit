@@ -27,6 +27,11 @@ pub struct TeamQueueItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<orbit_domain::completion::Delivery>)]
     pub delivery: Option<String>,
+    /// Whether the source issue shows the outcome yet (#662). Separate from delivery.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<orbit_contracts::issue_sync::SyncState>)]
+    pub sync_state: Option<String>,
     /// What an operator can safely do next for that result.
     #[sqlx(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]

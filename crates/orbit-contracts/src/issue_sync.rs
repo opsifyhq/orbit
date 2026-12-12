@@ -113,7 +113,10 @@ pub fn label_plan(
     failed: &str,
     ready: &[String],
 ) -> (Vec<String>, Vec<String>) {
-    let mut owned: Vec<String> = [claim, done, failed].iter().map(|s| s.to_string()).collect();
+    let mut owned: Vec<String> = [claim, done, failed]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     owned.extend(ready.iter().cloned());
     let add: Vec<String> = match outcome {
         "done" => vec![done.to_string()],
@@ -144,9 +147,21 @@ mod tests {
     fn label_plan_names_only_owned_labels() {
         let ready = vec!["agent-ready".to_string()];
         let plan = |outcome| label_plan(outcome, "claim", "done", "failed", &ready);
-        assert_eq!(plan("done"), (vec!["done".into()], vec!["agent-ready".into(), "claim".into(), "failed".into()]));
+        assert_eq!(
+            plan("done"),
+            (
+                vec!["done".into()],
+                vec!["agent-ready".into(), "claim".into(), "failed".into()]
+            )
+        );
         assert_eq!(plan("cancelled").0, vec!["failed".to_string()]);
-        assert_eq!(plan("retry"), (ready.clone(), vec!["claim".into(), "done".into(), "failed".into()]));
+        assert_eq!(
+            plan("retry"),
+            (
+                ready.clone(),
+                vec!["claim".into(), "done".into(), "failed".into()]
+            )
+        );
         assert!(plan("done").1.iter().all(|l| l != "bug"));
     }
 
@@ -154,7 +169,10 @@ mod tests {
     fn the_state_that_needs_attention_most_wins() {
         use SyncState::*;
         assert_eq!(SyncState::worst([Synchronized, Pending]), Some(Pending));
-        assert_eq!(SyncState::worst([Failed, NeedsReview, Pending]), Some(NeedsReview));
+        assert_eq!(
+            SyncState::worst([Failed, NeedsReview, Pending]),
+            Some(NeedsReview)
+        );
         assert_eq!(SyncState::worst([]), None);
     }
 }

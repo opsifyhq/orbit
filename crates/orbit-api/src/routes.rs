@@ -228,6 +228,14 @@ pub fn build_router(state: AppState) -> Router {
             post(handlers::teams::verify_run_delivery),
         )
         .route(
+            "/api/v1/team-runs/{run_id}/issue-sync",
+            get(handlers::teams::get_run_issue_sync),
+        )
+        .route(
+            "/api/v1/team-runs/{run_id}/issue-sync/retry",
+            post(handlers::teams::retry_run_issue_sync),
+        )
+        .route(
             "/api/v1/team-runs/{run_id}/cancel",
             post(handlers::teams::cancel_run),
         )
