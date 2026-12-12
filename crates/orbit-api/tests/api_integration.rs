@@ -23069,9 +23069,14 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     let remote: Arc<std::sync::Mutex<Value>> = Arc::default();
     let hits: Arc<std::sync::Mutex<Vec<(String, String, Value)>>> = Arc::default();
     let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (answers, recorded, broken) = (remote.clone(), hits.clone(), down.clone());
+    // Labels and comments of each issue, as GitHub would hold them.
+    type Issues = std::collections::HashMap<String, (Vec<String>, Vec<Value>)>;
+    let issues: Arc<std::sync::Mutex<Issues>> = Arc::default();
+    let (answers, recorded, broken, held) =
+        (remote.clone(), hits.clone(), down.clone(), issues.clone());
     let mock = axum::Router::new().fallback(move |request: axum::extract::Request| {
-        let (answers, recorded, broken) = (answers.clone(), recorded.clone(), broken.clone());
+        let (answers, recorded, broken, held) =
+            (answers.clone(), recorded.clone(), broken.clone(), held.clone());
         async move {
             let method = request.method().to_string();
             let path = request.uri().path().to_string();
@@ -23079,17 +23084,56 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
                 .await
                 .unwrap_or_default();
             let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            recorded.lock().unwrap().push((method, path.clone(), body));
+            recorded
+                .lock()
+                .unwrap()
+                .push((method.clone(), path.clone(), body.clone()));
             if path == "/graphql" {
                 return (StatusCode::OK, axum::Json(answers.lock().unwrap().clone()));
             }
             if broken.load(std::sync::atomic::Ordering::SeqCst) {
                 return (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(Value::Null));
             }
-            (
-                StatusCode::OK,
-                axum::Json(json!({"number":1,"labels":[{"name":"agent-in-progress"}]})),
-            )
+            let parts: Vec<&str> = path.split('/').collect();
+            let key = parts[..parts.len().min(6)].join("/");
+            let mut held = held.lock().unwrap();
+            let (labels, comments) = held
+                .entry(key)
+                .or_insert_with(|| (vec!["agent-in-progress".into()], vec![]));
+            let answer = match (method.as_str(), parts.get(6).copied()) {
+                ("GET", Some("comments")) => json!(comments),
+                ("POST", Some("comments")) => {
+                    let comment = json!({"id": comments.len() + 1, "body": body["body"]});
+                    comments.push(comment.clone());
+                    comment
+                }
+                ("POST", Some("labels")) => {
+                    for label in body["labels"].as_array().unwrap() {
+                        let label = label.as_str().unwrap().to_owned();
+                        if !labels.contains(&label) {
+                            labels.push(label);
+                        }
+                    }
+                    json!([])
+                }
+                ("DELETE", Some("labels")) => {
+                    labels.retain(|label| Some(label.as_str()) != parts.get(7).copied());
+                    json!([])
+                }
+                // The whole-set update that runs without a completion policy still use.
+                ("PATCH", None) => {
+                    *labels = body["labels"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|l| l.as_str().unwrap().to_owned())
+                        .collect();
+                    json!({})
+                }
+                ("GET", None) => json!({"number": 1, "labels": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()}),
+                other => panic!("unexpected request {other:?} {path}"),
+            };
+            (StatusCode::OK, axum::Json(answer))
         }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -23504,12 +23548,8 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             if path.ends_with("/comments") {
                 comments.push(body["body"].as_str().unwrap().to_owned());
             } else {
-                labels = body["labels"]
-                    .as_array()
-                    .unwrap_or_else(|| panic!("{method} {path} {body}"))
-                    .iter()
-                    .map(|l| l.as_str().unwrap().to_owned())
-                    .collect();
+                // The labels the issue holds after the writes.
+                labels = issues.lock().unwrap()[&prefix].0.clone();
             }
         }
         (labels, comments, reads)
@@ -24188,9 +24228,10 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         (Some("succeeded"), Some("completed"))
     );
 
-    // A restart between team completion and queue synchronization: the issue could
-    // not be labelled, the decision is already stored, and the replay applies that
-    // decision once without reading GitHub again, whatever GitHub says by then.
+    // A restart between team completion and issue synchronization (#662): the issue
+    // could not be read, so the item closes on the stored decision and the comment and
+    // labels stay outstanding on their own. Two reconcilers then write them once,
+    // without reading the pull request again, whatever GitHub says by then.
     issue += 1;
     let restart = Case {
         name: "restart",
@@ -24207,16 +24248,57 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         "{labels:?} {comments:?}"
     );
     assert_eq!(reads, 1);
-    assert_eq!(queue_item(change_team, item_id).await["status"], "running");
+    let item = queue_item(change_team, item_id).await;
+    assert_eq!(
+        (item["status"].as_str(), item["syncState"].as_str()),
+        (Some("succeeded"), Some("pending")),
+        "{item}"
+    );
     let stored = store.get_team_run(org, run).await.unwrap();
     assert_eq!(stored.delivery.as_ref().unwrap()["result"], "completed");
+    let (_, sync) = send(
+        &app.router,
+        get(&format!("/api/v1/team-runs/{run}/issue-sync")),
+    )
+    .await;
+    let sync = sync.as_array().unwrap().clone();
+    assert_eq!(sync.len(), 2, "{sync:?}");
+    for operation in &sync {
+        assert_eq!(operation["state"], "pending", "{operation}");
+        assert_eq!(operation["attempts"], 1);
+        assert!(operation["nextAttemptAt"].is_string());
+        let reason = operation["reason"].as_str().unwrap();
+        assert!(
+            reason.starts_with("GitHub answered 500 to the "),
+            "{reason}"
+        );
+    }
     *remote.lock().unwrap() = listed(issue, "none");
     down.store(false, std::sync::atomic::Ordering::SeqCst);
     let restarted = build_router(app.state.clone());
+    // Not due yet: neither a replay of the outcome nor the schedule writes anything.
     replay(run).await.unwrap();
+    orbit_api::issue_sync::run_due(&app.state).await.unwrap();
     let (labels, comments, reads) = writes(issue);
-    assert_eq!((reads, comments.len()), (0, 1));
-    assert!(labels.iter().any(|l| l == "agent-done"));
+    assert!(labels.is_empty() && comments.is_empty() && reads == 0);
+    sqlx::query("UPDATE team_issue_sync SET next_attempt_at = now() WHERE team_run_id = $1")
+        .bind(run)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (first, second) = tokio::join!(
+        orbit_api::issue_sync::run_due(&app.state),
+        orbit_api::issue_sync::run_due(&app.state)
+    );
+    first.unwrap();
+    second.unwrap();
+    let (labels, comments, reads) = writes(issue);
+    assert_eq!((reads, comments.len()), (0, 1), "{comments:?}");
+    assert_eq!(labels, vec!["agent-done".to_string()]);
+    assert_eq!(
+        queue_item(change_team, item_id).await["syncState"],
+        "synchronized"
+    );
     let (_, body) = send(&restarted, get(&format!("/api/v1/team-runs/{run}"))).await;
     assert_eq!(
         body["run"]["delivery"]["decidedAt"],
