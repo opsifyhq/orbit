@@ -69,6 +69,8 @@ const github = createServer(async (req, res) => {
   res.end(
     JSON.stringify({
       number: 1,
+      // GitHub's database id. The worker needs it to confirm the creation (#657).
+      id: 2900000001,
       html_url: "https://github.com/sample/docs/pull/1",
       head: { ref: proposed.head, sha: revision("review"), repo: { full_name: "sample/docs" } },
       base: { ref: "main", sha: revision("main"), repo: { full_name: "sample/docs" } },
