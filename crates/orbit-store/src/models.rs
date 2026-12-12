@@ -513,6 +513,14 @@ pub struct AgentTeam {
     pub updated_at: DateTime<Utc>,
     pub last_poll_at: Option<DateTime<Utc>>,
     pub last_poll_error: Option<String>,
+    /// Page of the work source listing the next poll starts at (#660).
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub work_source_page: i32,
+    /// The provider asked to wait: the work source is not polled before this time.
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub work_source_not_before: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]

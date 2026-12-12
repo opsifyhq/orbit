@@ -6830,3 +6830,57 @@ async fn github_write_requires_a_matching_receipt_before_another_start() {
         Some(true)
     );
 }
+
+/// #660: the scan cursor is stored with the poll status and never drops below page 1.
+#[tokio::test]
+async fn team_scan_progress_keeps_the_next_page_with_the_poll_status() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(org, "scan", "", &serde_json::json!({}), Some(user))
+        .await
+        .unwrap();
+    assert_eq!((team.work_source_page, team.last_poll_at), (1, None));
+    let saved = store
+        .set_team_scan_progress(
+            org,
+            team.id,
+            Some("page 6 next"),
+            6,
+            Some(chrono::Utc::now()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved.work_source_page, 6);
+    assert_eq!(saved.last_poll_error.as_deref(), Some("page 6 next"));
+    assert!(saved.last_poll_at.is_some());
+    // The plain poll status keeps the cursor.
+    let status = store
+        .set_team_poll_status(org, team.id, None)
+        .await
+        .unwrap();
+    assert_eq!((status.work_source_page, status.last_poll_error), (6, None));
+    assert!(status.work_source_not_before.is_some());
+    let reset = store
+        .set_team_scan_progress(org, team.id, None, 0, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        (reset.work_source_page, reset.work_source_not_before),
+        (1, None)
+    );
+    assert_eq!(
+        store
+            .get_agent_team(org, team.id)
+            .await
+            .unwrap()
+            .work_source_page,
+        1
+    );
+    assert!(store
+        .set_team_scan_progress(uuid::Uuid::now_v7(), team.id, None, 2, None)
+        .await
+        .is_err());
+}

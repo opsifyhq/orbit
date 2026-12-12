@@ -17,16 +17,48 @@ use crate::state::AppState;
 use crate::team_runs::parse_definition;
 use crate::work_sources::{self, WorkSourceDefinition};
 
+/// Pages one poll may request from a source. With [`work_sources::SCAN_PAGE_SIZE`]
+/// this bounds the records inspected per poll.
+pub const MAX_PAGES_PER_POLL: usize = 5;
+/// Time one poll may spend scanning before it stops and resumes at the next poll.
+const SCAN_TIME_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+/// Hard limit for one team's poll, so a hanging source cannot stall the tick.
+const TEAM_POLL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(90);
+/// Auto-run stops starting items this long after the poll began.
+const POLL_WORK_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
+/// Teams polled at the same time. Each poll holds one pooled connection for its lock
+/// and uses a second for its queries, so this stays small next to the pool (10).
+const CONCURRENT_TEAM_POLLS: usize = 2;
+/// Wait after a throttled answer that names no delay, and the longest wait honoured.
+const THROTTLE_DEFAULT_SECONDS: u64 = 60;
+const THROTTLE_MAX_SECONDS: u64 = 3600;
+
 pub async fn dispatch_tick(state: &AppState) -> anyhow::Result<()> {
+    use futures::StreamExt;
     let teams = state
         .store
         .list_agent_teams_with_enabled_work_source()
         .await?;
-    for team in teams {
-        if let Err(error) = dispatch_team(state, team).await {
-            tracing::warn!(error = %error, "work source dispatch failed");
-        }
-    }
+    futures::stream::iter(teams)
+        .for_each_concurrent(CONCURRENT_TEAM_POLLS, |team| async move {
+            let (org_id, team_id) = (team.org_id, team.id);
+            match tokio::time::timeout(TEAM_POLL_DEADLINE, dispatch_team(state, team)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(error = %error, "work source dispatch failed"),
+                Err(_) => {
+                    tracing::warn!(%team_id, "work source dispatch timed out");
+                    let _ = state
+                        .store
+                        .set_team_poll_status(
+                            org_id,
+                            team_id,
+                            Some("The work source did not answer in time. The poll is retried."),
+                        )
+                        .await;
+                }
+            }
+        })
+        .await;
     Ok(())
 }
 
@@ -43,7 +75,17 @@ async fn try_team_lock(
     Ok(locked.then_some(tx))
 }
 
+/// Poll one team's work source now, whether or not its interval has passed. For
+/// tests and operator tooling: it takes the same lock and follows the same rules.
+pub async fn dispatch_team_now(state: &AppState, team: AgentTeam) -> anyhow::Result<()> {
+    poll_team(state, team, true).await
+}
+
 async fn dispatch_team(state: &AppState, team: AgentTeam) -> anyhow::Result<()> {
+    poll_team(state, team, false).await
+}
+
+async fn poll_team(state: &AppState, team: AgentTeam, now: bool) -> anyhow::Result<()> {
     let definition = parse_definition(&team).map_err(|error| anyhow::anyhow!(error.message))?;
     let Some(source) = definition.work_source.clone() else {
         return Ok(());
@@ -51,7 +93,15 @@ async fn dispatch_team(state: &AppState, team: AgentTeam) -> anyhow::Result<()> 
     if !source.enabled {
         return Ok(());
     }
-    if !poll_due(&team, &source) {
+    if !now && !poll_due(&team, &source) {
+        return Ok(());
+    }
+    // A throttled provider is left alone until the time it named, also when asked to
+    // poll now.
+    if team
+        .work_source_not_before
+        .is_some_and(|not_before| not_before > Utc::now())
+    {
         return Ok(());
     }
 
@@ -93,91 +143,168 @@ async fn dispatch_team_locked(
     let base_url = connector.base_url.clone();
     let token = connector.token.clone();
 
-    let issues = match source.provider.as_str() {
-        "github" => {
-            work_sources::list_github_issues(&client, &base_url, token.as_deref(), source).await?
-        }
-        "gitlab" => {
-            work_sources::list_gitlab_issues(&client, &base_url, token.as_deref(), source).await?
-        }
-        other => anyhow::bail!("unsupported work source provider '{other}'"),
-    };
-
+    // Scan oldest first from where the last poll stopped. `maxItems` limits what is
+    // dispatched, not what is inspected: records that cannot be dispatched (pull
+    // requests, issues already queued) must not hide the eligible ones behind them.
+    let budget = source.max_items.max(1) as usize;
+    let start_page = team.work_source_page.max(1) as u32;
+    let started = std::time::Instant::now();
+    let mut page = start_page;
+    let mut wrapped = false;
+    let mut pages = 0usize;
+    let mut inspected = 0usize;
+    let mut seen = std::collections::HashSet::new();
     let mut last_error: Option<String> = None;
+    let mut not_before = None;
     let mut dispatched = 0usize;
-    for issue in issues {
-        if existing.contains(&issue.key) {
-            continue;
+    // The page the next poll starts at.
+    let next_page = loop {
+        if dispatched >= budget {
+            break page;
         }
-        if dispatched >= source.max_items.max(1) as usize {
-            break;
+        if pages >= MAX_PAGES_PER_POLL || started.elapsed() >= SCAN_TIME_BUDGET {
+            last_error.get_or_insert_with(|| {
+                format!(
+                    "Inspected {inspected} records on {pages} pages without filling the queue \
+                     budget. The scan continues from page {page} at the next poll."
+                )
+            });
+            break page;
         }
-        let payload = serde_json::json!({
-            "task": issue.title,
-            "url": issue.url,
-            "provider": source.provider,
-            "number": issue.number,
-            "labels": issue.labels,
-        });
-        let repository = issue
-            .repository
-            .clone()
-            .or_else(|| issue.project.clone())
-            .or_else(|| source.repository.clone())
-            .or_else(|| source.project.clone());
-        // Claiming writes labels with the connection's credential: stay inside its
-        // allowlist, the rule the worker applies to checkouts (#384).
-        if let Some(target) = repository.as_deref() {
-            if !work_sources::connection_allows_target(&connector.config, target) {
-                last_error = Some(format!(
-                    "{target} is not in the work source connection's allowedRepositories/allowedProjects"
-                ));
+        let fetched = match source.provider.as_str() {
+            "github" => {
+                work_sources::github_issue_page(&client, &base_url, token.as_deref(), source, page)
+                    .await
+            }
+            "gitlab" => {
+                work_sources::gitlab_issue_page(&client, &base_url, token.as_deref(), source, page)
+                    .await
+            }
+            other => anyhow::bail!("unsupported work source provider '{other}'"),
+        };
+        pages += 1;
+        let listing = match fetched {
+            Ok(listing) => listing,
+            // Stop for this poll and resume at the same page. No retry within the poll.
+            Err(error) => {
+                if let work_sources::PageError::Throttled(seconds) = &error {
+                    let wait = seconds
+                        .unwrap_or(THROTTLE_DEFAULT_SECONDS)
+                        .min(THROTTLE_MAX_SECONDS);
+                    not_before = Some(Utc::now() + chrono::Duration::seconds(wait as i64));
+                }
+                last_error = Some(format!("Page {page} of the work source: {error}"));
+                break page;
+            }
+        };
+        inspected += listing.records.len();
+        // A provider that ignores the page number would repeat itself forever.
+        let known = seen.len();
+        seen.extend(listing.records.iter().cloned());
+        if seen.len() == known && !listing.records.is_empty() {
+            break 1;
+        }
+        for issue in listing.issues {
+            if existing.contains(&issue.key) {
                 continue;
             }
-        }
-        // Enqueue first, claim second: a database error before the claim leaves the issue
-        // untouched (it still matches the source labels and is picked up on the next poll).
-        let claimed = enqueue_then_claim(
-            &state.store,
-            team,
-            &issue.key,
-            repository.as_deref(),
-            &payload,
-            source.max_attempts.clamp(1, 10) as i32,
-            || async {
-                match source.provider.as_str() {
-                    "github" => {
-                        claim_github(&client, &base_url, token.as_deref(), source, &issue).await
-                    }
-                    "gitlab" => {
-                        claim_gitlab(&client, &base_url, token.as_deref(), source, &issue).await
-                    }
-                    _ => unreachable!(),
+            // The time budget is checked before every claim, so the hard cutoff of the
+            // tick never interrupts one between its database write and its label write.
+            if dispatched >= budget || started.elapsed() >= SCAN_TIME_BUDGET {
+                break;
+            }
+            let payload = serde_json::json!({
+                "task": issue.title,
+                "url": issue.url,
+                "provider": source.provider,
+                "number": issue.number,
+                "labels": issue.labels,
+            });
+            let repository = issue
+                .repository
+                .clone()
+                .or_else(|| issue.project.clone())
+                .or_else(|| source.repository.clone())
+                .or_else(|| source.project.clone());
+            // Claiming writes labels with the connection's credential: stay inside its
+            // allowlist, the rule the worker applies to checkouts (#384).
+            if let Some(target) = repository.as_deref() {
+                if !work_sources::connection_allows_target(&connector.config, target) {
+                    last_error = Some(format!(
+                        "{target} is not in the work source connection's allowedRepositories/allowedProjects"
+                    ));
+                    continue;
                 }
-            },
+            }
+            // Enqueue first, claim second: a database error before the claim leaves the issue
+            // untouched (it still matches the source labels and is picked up on the next poll).
+            let claimed = enqueue_then_claim(
+                &state.store,
+                team,
+                &issue.key,
+                repository.as_deref(),
+                &payload,
+                source.max_attempts.clamp(1, 10) as i32,
+                || async {
+                    match source.provider.as_str() {
+                        "github" => {
+                            claim_github(&client, &base_url, token.as_deref(), source, &issue).await
+                        }
+                        "gitlab" => {
+                            claim_gitlab(&client, &base_url, token.as_deref(), source, &issue).await
+                        }
+                        _ => unreachable!(),
+                    }
+                },
+            )
+            .await?;
+            match claimed {
+                EnqueueOutcome::Enqueued => dispatched += 1,
+                EnqueueOutcome::AlreadyQueued => {}
+                EnqueueOutcome::ClaimFailed(error) => last_error = Some(error),
+            }
+        }
+        if dispatched >= budget || started.elapsed() >= SCAN_TIME_BUDGET {
+            // Claimed issues leave the listing, so the rest of this page moves up. Out
+            // of time: the same page is read again at the next poll.
+            if dispatched < budget {
+                last_error.get_or_insert_with(|| {
+                    format!(
+                        "The scan ran out of time on page {page} after {inspected} records. \
+                         It continues there at the next poll."
+                    )
+                });
+            }
+            break page;
+        }
+        if listing.last {
+            // The end. Cover the pages before the starting point once, then start over.
+            if start_page > 1 && !wrapped {
+                wrapped = true;
+                page = 1;
+                continue;
+            }
+            break 1;
+        }
+        page += 1;
+        if wrapped && page >= start_page {
+            break 1;
+        }
+    };
+
+    state
+        .store
+        .set_team_scan_progress(
+            team.org_id,
+            team.id,
+            last_error.as_deref(),
+            next_page as i32,
+            not_before,
         )
         .await?;
-        match claimed {
-            EnqueueOutcome::Enqueued => dispatched += 1,
-            EnqueueOutcome::AlreadyQueued => {}
-            EnqueueOutcome::ClaimFailed(error) => last_error = Some(error),
-        }
-    }
-
-    if let Some(error) = last_error.as_deref() {
-        state
-            .store
-            .set_team_poll_status(team.org_id, team.id, Some(error))
-            .await?;
-    } else {
-        state
-            .store
-            .set_team_poll_status(team.org_id, team.id, None)
-            .await?;
-    }
 
     if source.auto_run {
-        auto_run_pending(state, team, source).await?;
+        auto_run_until(state, team, source, started + POLL_WORK_BUDGET).await?;
     }
     Ok(())
 }
@@ -188,6 +315,22 @@ pub async fn auto_run_pending(
     state: &AppState,
     team: &AgentTeam,
     source: &WorkSourceDefinition,
+) -> anyhow::Result<()> {
+    auto_run_until(
+        state,
+        team,
+        source,
+        std::time::Instant::now() + POLL_WORK_BUDGET,
+    )
+    .await
+}
+
+/// Start pending items until `deadline`. The rest waits for the next poll.
+async fn auto_run_until(
+    state: &AppState,
+    team: &AgentTeam,
+    source: &WorkSourceDefinition,
+    deadline: std::time::Instant,
 ) -> anyhow::Result<()> {
     let max = source.max_items.clamp(1, 100) as usize;
     let pending = state
@@ -228,7 +371,7 @@ pub async fn auto_run_pending(
     };
     let mut started = 0usize;
     for item in pending {
-        if started >= max {
+        if started >= max || std::time::Instant::now() >= deadline {
             break;
         }
         // `start_queue_item` claims the item atomically and, on failure, records the error
@@ -530,6 +673,8 @@ mod tests {
             updated_at: Utc::now(),
             last_poll_at: None,
             last_poll_error: None,
+            work_source_page: 1,
+            work_source_not_before: None,
         };
         let source = WorkSourceDefinition {
             poll_seconds: 60,

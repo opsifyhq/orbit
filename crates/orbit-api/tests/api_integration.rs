@@ -20420,3 +20420,297 @@ async fn archived_connection_cleanup_preserves_history_and_protects_live_work() 
         .unwrap()
         .contains("choose another connection"));
 }
+
+/// #660: `maxItems` limits what a poll dispatches, not what it inspects. Records
+/// that cannot be dispatched must not hide the eligible issues listed after them.
+#[tokio::test]
+async fn work_source_scan_pages_past_ineligible_records_within_bounds() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+
+    // A deterministic GitHub listing: records in creation order, filtered by the
+    // `ready` label and served in pages. Label writes change what later pages hold.
+    #[derive(Default)]
+    struct Source {
+        records: Vec<(u64, bool, Vec<String>)>,
+        pages: Vec<u32>,
+        throttle: bool,
+        ignore_page: bool,
+    }
+    let source: Arc<std::sync::Mutex<Source>> = Arc::default();
+    let shared = source.clone();
+    let mock = axum::Router::new().fallback(move |request: axum::extract::Request| {
+        let shared = shared.clone();
+        async move {
+            let method = request.method().clone();
+            let path = request.uri().path().to_string();
+            let query = request.uri().query().unwrap_or_default().to_string();
+            let body = axum::body::to_bytes(request.into_body(), 1 << 20)
+                .await
+                .unwrap_or_default();
+            let mut source = shared.lock().unwrap();
+            if method == axum::http::Method::GET && path == "/repos/acme/app/issues" {
+                let value = |name: &str| {
+                    query
+                        .split('&')
+                        .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+                        .unwrap_or_default()
+                        .to_string()
+                };
+                assert_eq!(
+                    (value("labels"), value("direction"), value("per_page")),
+                    ("ready".into(), "asc".into(), "50".into()),
+                    "{query}"
+                );
+                let page: u32 = value("page").parse().unwrap();
+                source.pages.push(page);
+                if source.throttle {
+                    return (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [("retry-after", "120")],
+                        axum::Json(json!({"message":"slow down"})),
+                    );
+                }
+                let page = if source.ignore_page { 1 } else { page } as usize;
+                let listed: Vec<Value> = source
+                    .records
+                    .iter()
+                    .filter(|(_, _, labels)| labels.iter().any(|label| label == "ready"))
+                    .skip((page - 1) * 50)
+                    .take(50)
+                    .map(|(number, pull, labels)| {
+                        let mut record = json!({"number":number,"title":format!("t{number}"),
+                            "labels":labels.iter().map(|l| json!({"name":l})).collect::<Vec<_>>()});
+                        if *pull {
+                            record["pull_request"] = json!({});
+                        }
+                        record
+                    })
+                    .collect();
+                return (
+                    StatusCode::OK,
+                    [("retry-after", "0")],
+                    axum::Json(json!(listed)),
+                );
+            }
+            // A claim replaces the issue's labels.
+            let number: u64 = path.rsplit('/').next().unwrap().parse().unwrap();
+            let labels: Vec<String> = serde_json::from_slice::<Value>(&body).unwrap()["labels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l.as_str().unwrap().to_string())
+                .collect();
+            let record = source.records.iter_mut().find(|r| r.0 == number).unwrap();
+            record.2 = labels;
+            (
+                StatusCode::OK,
+                [("retry-after", "0")],
+                axum::Json(json!({"number":number})),
+            )
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let github = store
+        .get_connector_by_slug(org, "github")
+        .await
+        .unwrap()
+        .unwrap();
+    let connection = store
+        .create_connection(
+            org,
+            github.id,
+            &format!("scan-{}", Uuid::now_v7()),
+            &json!({ "baseUrl": format!("http://{addr}") }),
+            &[],
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .id;
+    // Created disabled and marked as just polled, so another test's global tick never
+    // polls these teams. Every poll here is explicit.
+    let pool = raw_pool().await;
+    let new_team = || {
+        let (app, pool) = (&app, pool.clone());
+        async move {
+            let team = make_team(
+                app,
+                vec![app.agent_id],
+                json!({ "workSource": {
+                    "provider": "github", "enabled": false, "connectionId": connection,
+                    "repository": "acme/app", "labels": ["ready"], "maxItems": 1,
+                    "pollSeconds": 86400
+                } }),
+            )
+            .await;
+            sqlx::query(
+                "UPDATE agent_teams SET last_poll_at = now(),
+                 definition = jsonb_set(definition, '{workSource,enabled}', 'true') WHERE id = $1",
+            )
+            .bind(team)
+            .execute(&pool)
+            .await
+            .unwrap();
+            team
+        }
+    };
+    let ready =
+        |number: u64, pull: bool| (number, pull, vec!["ready".to_string(), "keep".to_string()]);
+    // One poll: the pages it requested, and the team's note and cursor afterwards.
+    let poll = |state: &AppState, team: Uuid| {
+        let (state, source) = (state.clone(), source.clone());
+        let store = store.clone();
+        async move {
+            source.lock().unwrap().pages.clear();
+            let record = store.get_agent_team(org, team).await.unwrap();
+            orbit_api::dispatcher::dispatch_team_now(&state, record)
+                .await
+                .unwrap();
+            let after = store.get_agent_team(org, team).await.unwrap();
+            let pages = source.lock().unwrap().pages.clone();
+            (pages, after.last_poll_error, after.work_source_page)
+        }
+    };
+    let queued = |team: Uuid| {
+        let store = store.clone();
+        async move {
+            let mut keys: Vec<String> = store
+                .list_team_queue(org, team, 100, None)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|item| item.external_key)
+                .collect();
+            keys.sort();
+            keys
+        }
+    };
+
+    // Sixty pull requests carry the label, then an issue this team already queued, one
+    // it completed earlier, and three eligible issues.
+    let team = new_team().await;
+    source.lock().unwrap().records = (1..=60)
+        .map(|n| ready(n, true))
+        .chain((61..=65).map(|n| ready(n, false)))
+        .collect();
+    for (key, done) in [("acme/app#61", false), ("acme/app#62", true)] {
+        let item = store
+            .try_enqueue_team_item(org, team, key, Some("acme/app"), &json!({}), 3)
+            .await
+            .unwrap()
+            .unwrap();
+        if done {
+            sqlx::query("UPDATE team_queue_items SET status='succeeded' WHERE id=$1")
+                .bind(item.id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    }
+    let known = vec!["acme/app#61".to_string(), "acme/app#62".to_string()];
+    let with = |extra: &[u64]| {
+        let mut keys = known.clone();
+        keys.extend(extra.iter().map(|n| format!("acme/app#{n}")));
+        keys.sort();
+        keys
+    };
+    // One issue per poll, oldest first, each exactly once. The cursor stays on the page
+    // that still holds eligible issues.
+    assert_eq!(poll(&app.state, team).await, (vec![1, 2], None, 2));
+    assert_eq!(queued(team).await, with(&[63]));
+    assert_eq!(poll(&app.state, team).await, (vec![2], None, 2));
+    assert_eq!(queued(team).await, with(&[63, 64]));
+    // A label removed at the source takes the issue out of scope before it is seen.
+    source.lock().unwrap().records[64]
+        .2
+        .retain(|label| label != "ready");
+    assert_eq!(poll(&app.state, team).await, (vec![2, 1], None, 1));
+    assert_eq!(queued(team).await, with(&[63, 64]));
+    // The claim replaced the source label and kept the unrelated one.
+    assert_eq!(
+        source.lock().unwrap().records[62].2,
+        ["agent-in-progress", "keep"]
+    );
+    // After a restart the same durable state gives the same answer: nothing new.
+    let restarted = app.state.clone();
+    assert_eq!(poll(&restarted, team).await, (vec![1, 2], None, 1));
+    assert_eq!(queued(team).await, with(&[63, 64]));
+
+    // A second team on the same source has its own queue and cursor. The issue the
+    // first team claimed left the listing, so it gets the next one.
+    let other = new_team().await;
+    source.lock().unwrap().records.push(ready(66, false));
+    assert_eq!(poll(&app.state, other).await, (vec![1, 2], None, 2));
+    assert_eq!(queued(other).await, ["acme/app#61"]);
+    assert_eq!(poll(&app.state, other).await, (vec![2], None, 2));
+    assert_eq!(queued(other).await, ["acme/app#61", "acme/app#62"]);
+    assert_eq!(poll(&app.state, other).await, (vec![2], None, 2));
+    assert_eq!(
+        queued(other).await,
+        ["acme/app#61", "acme/app#62", "acme/app#66"]
+    );
+    assert_eq!(queued(team).await, with(&[63, 64]));
+
+    // A long run of ineligible records: each poll is bounded, says so, and the next
+    // poll continues where this one stopped until the eligible issue is reached.
+    let team = new_team().await;
+    source.lock().unwrap().records = (1..=360)
+        .map(|n| ready(n, true))
+        .chain([ready(361, false)])
+        .collect();
+    let (pages, note, cursor) = poll(&app.state, team).await;
+    assert_eq!((pages, cursor), (vec![1, 2, 3, 4, 5], 6));
+    let note = note.unwrap();
+    assert!(
+        note.contains("250 records on 5 pages") && note.contains("page 6"),
+        "{note}"
+    );
+    assert!(queued(team).await.is_empty());
+    assert_eq!(poll(&app.state, team).await, (vec![6, 7, 8], None, 8));
+    assert_eq!(queued(team).await, ["acme/app#361"]);
+
+    // Throttled: one request, no retry within the poll, the cursor is kept.
+    source.lock().unwrap().throttle = true;
+    let (pages, note, cursor) = poll(&app.state, team).await;
+    assert_eq!((pages, cursor), (vec![8], 8));
+    let note = note.unwrap();
+    assert!(
+        note.contains("throttled") && note.contains("120 seconds"),
+        "{note}"
+    );
+    source.lock().unwrap().throttle = false;
+    // The provider's delay outlives the poll: nothing is requested before it has
+    // passed, however soon the next poll comes.
+    assert_eq!(poll(&app.state, team).await.0, Vec::<u32>::new());
+    let wait: f64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM work_source_not_before - now())::float8 FROM agent_teams WHERE id = $1",
+    )
+    .bind(team)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!((100.0..=120.0).contains(&wait), "{wait}");
+    sqlx::query("UPDATE agent_teams SET work_source_not_before = now() WHERE id = $1")
+        .bind(team)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // A source that repeats one page forever is read twice, then left for the next poll.
+    source.lock().unwrap().ignore_page = true;
+    sqlx::query("UPDATE agent_teams SET work_source_page = 1 WHERE id = $1")
+        .bind(team)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(poll(&app.state, team).await, (vec![1, 2], None, 1));
+    assert_eq!(queued(team).await, ["acme/app#361"]);
+}

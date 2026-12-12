@@ -256,7 +256,11 @@ fn github_repo_segments(repository: &str) -> anyhow::Result<(&str, &str)> {
 
 /// The GitHub request that lists a source's open issues. Every part is percent-encoded,
 /// so a label such as `c#` or `c++` is sent as written (#438).
-fn github_issues_url(base_url: &str, source: &WorkSourceDefinition) -> anyhow::Result<String> {
+fn github_issues_url(
+    base_url: &str,
+    source: &WorkSourceDefinition,
+    page: u32,
+) -> anyhow::Result<String> {
     let repository = source
         .repository
         .as_deref()
@@ -264,11 +268,12 @@ fn github_issues_url(base_url: &str, source: &WorkSourceDefinition) -> anyhow::R
         .ok_or_else(|| anyhow::anyhow!("GitHub work source has no repository"))?;
     let (owner, repo) = github_repo_segments(repository)?;
     let mut url = format!(
-        "{}/repos/{}/{}/issues?state=open&per_page={}",
+        "{}/repos/{}/{}/issues?state=open&sort=created&direction=asc&per_page={}&page={}",
         base_url.trim_end_matches('/'),
         encode_gitlab_segment(owner),
         encode_gitlab_segment(repo),
-        source.max_items.clamp(1, 100)
+        SCAN_PAGE_SIZE,
+        page.max(1)
     );
     if !source.labels.is_empty() {
         url.push_str("&labels=");
@@ -499,150 +504,254 @@ pub(crate) async fn work_source_connection(
     Ok(connection)
 }
 
-pub async fn list_github_issues(
-    client: &reqwest::Client,
-    base_url: &str,
-    token: Option<&str>,
-    source: &WorkSourceDefinition,
-) -> anyhow::Result<Vec<ExternalIssue>> {
-    let url = github_issues_url(base_url, source)?;
-    let repository = source.repository.as_deref().unwrap_or_default().trim();
+/// Records requested per page while scanning a source. Independent of `maxItems`,
+/// which only limits how many issues one poll dispatches (#660).
+pub const SCAN_PAGE_SIZE: usize = 50;
 
-    let payload = http_json(client, reqwest::Method::GET, &url, token, None, "github").await?;
-    let items = payload
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|item| item.get("pull_request").is_none())
-        .filter_map(|item| {
-            let number = item.get("number").and_then(serde_json::Value::as_u64)?;
-            Some(ExternalIssue {
-                key: format!("{repository}#{number}"),
-                repository: Some(repository.to_string()),
-                project: None,
-                number,
-                title: item
-                    .get("title")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                labels: item
-                    .get("labels")
-                    .and_then(serde_json::Value::as_array)
-                    .map(|labels| {
-                        labels
-                            .iter()
-                            .filter_map(|label| {
-                                label
-                                    .get("name")
-                                    .and_then(serde_json::Value::as_str)
-                                    .map(str::to_string)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                url: item
-                    .get("html_url")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string),
-            })
-        })
-        .collect();
-    Ok(items)
+/// One page of a source's open issues, oldest first.
+#[derive(Debug, Default)]
+pub struct IssuePage {
+    /// Issues on this page. Pull requests are inspected but never returned.
+    pub issues: Vec<ExternalIssue>,
+    /// Every record on the page, pull requests included, to detect a repeated page.
+    pub records: Vec<String>,
+    /// Fewer records than requested: the source has no further page.
+    pub last: bool,
 }
 
-pub async fn list_gitlab_issues(
+/// Why a page could not be read. Neither case is retried within the same poll.
+#[derive(Debug)]
+pub enum PageError {
+    /// The provider asked to slow down (429, or a rate limit answered as 403), with
+    /// the seconds it asked to wait when it said so.
+    Throttled(Option<u64>),
+    Failed(String),
+}
+
+impl std::fmt::Display for PageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Throttled(Some(seconds)) => {
+                write!(
+                    f,
+                    "throttled by the provider: retry after {seconds} seconds"
+                )
+            }
+            Self::Throttled(None) => f.write_str("throttled by the provider"),
+            Self::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+async fn fetch_page(
+    client: &reqwest::Client,
+    url: &str,
+    token: Option<&str>,
+    provider: &str,
+) -> Result<Vec<serde_json::Value>, PageError> {
+    let mut request = client.get(url);
+    if let Some(token) = token {
+        request = if provider == "gitlab" {
+            request.header("PRIVATE-TOKEN", token)
+        } else {
+            request
+                .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(reqwest::header::USER_AGENT, "orbit-agent-platform")
+                .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        };
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|error| PageError::Failed(format!("connector request failed: {error}")))?;
+    let status = response.status();
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    let retry_after = header("retry-after");
+    let exhausted = header("x-ratelimit-remaining").or_else(|| header("ratelimit-remaining"));
+    let throttled = status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || (status == reqwest::StatusCode::FORBIDDEN
+            && (retry_after.is_some() || exhausted.as_deref() == Some("0")));
+    let payload: serde_json::Value = response.json().await.unwrap_or(serde_json::Value::Null);
+    if throttled {
+        return Err(PageError::Throttled(
+            retry_after.and_then(|seconds| seconds.trim().parse().ok()),
+        ));
+    }
+    if !status.is_success() {
+        let message = payload
+            .get("message")
+            .or_else(|| payload.get("error"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("connector API error");
+        return Err(PageError::Failed(format!(
+            "connector returned {status}: {message}"
+        )));
+    }
+    payload
+        .as_array()
+        .cloned()
+        .ok_or_else(|| PageError::Failed("connector returned an unexpected answer".into()))
+}
+
+/// Page `page` (from 1) of the source's open issues carrying its labels, oldest first.
+pub async fn github_issue_page(
     client: &reqwest::Client,
     base_url: &str,
     token: Option<&str>,
     source: &WorkSourceDefinition,
-) -> anyhow::Result<Vec<ExternalIssue>> {
+    page: u32,
+) -> Result<IssuePage, PageError> {
+    let url = github_issues_url(base_url, source, page)
+        .map_err(|error| PageError::Failed(error.to_string()))?;
+    let repository = source.repository.as_deref().unwrap_or_default().trim();
+    let items = fetch_page(client, &url, token, "github").await?;
+    let mut result = IssuePage {
+        last: items.len() < SCAN_PAGE_SIZE,
+        ..Default::default()
+    };
+    for item in items {
+        let Some(number) = item.get("number").and_then(serde_json::Value::as_u64) else {
+            continue;
+        };
+        let key = format!("{repository}#{number}");
+        result.records.push(key.clone());
+        // The issues endpoint also returns pull requests that carry the labels.
+        if item.get("pull_request").is_some() {
+            continue;
+        }
+        result.issues.push(ExternalIssue {
+            key,
+            repository: Some(repository.to_string()),
+            project: None,
+            number,
+            title: item
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            labels: item
+                .get("labels")
+                .and_then(serde_json::Value::as_array)
+                .map(|labels| {
+                    labels
+                        .iter()
+                        .filter_map(|label| {
+                            label
+                                .get("name")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_string)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            url: item
+                .get("html_url")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
+        });
+    }
+    Ok(result)
+}
+
+fn gitlab_issues_url(
+    base_url: &str,
+    source: &WorkSourceDefinition,
+    page: u32,
+) -> anyhow::Result<(String, Option<String>)> {
     let base = base_url.trim_end_matches('/');
-    let per_page = source.max_items.clamp(1, 100);
     let labels = labels_to_string(&source.labels);
-    let (url, default_project) = if let Some(project) = source
+    let query = format!(
+        "issues?state=opened&order_by=created_at&sort=asc&per_page={SCAN_PAGE_SIZE}&page={}{}",
+        page.max(1),
+        if labels.is_empty() {
+            String::new()
+        } else {
+            format!("&labels={}", encode_gitlab_segment(&labels))
+        }
+    );
+    if let Some(project) = source
         .project
         .as_deref()
         .map(str::trim)
         .filter(|v| !v.is_empty())
     {
-        (
-            format!(
-                "{base}/projects/{}/issues?state=opened&per_page={per_page}{}",
-                encode_gitlab_segment(project),
-                if labels.is_empty() {
-                    String::new()
-                } else {
-                    format!("&labels={}", encode_gitlab_segment(&labels))
-                }
-            ),
+        return Ok((
+            format!("{base}/projects/{}/{query}", encode_gitlab_segment(project)),
             Some(project.to_string()),
-        )
-    } else {
-        let group = source
-            .group_id
-            .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("GitLab work source has no groupId or project"))?;
-        (
-            format!(
-                "{base}/groups/{}/issues?state=opened&per_page={per_page}{}",
-                encode_gitlab_segment(group),
-                if labels.is_empty() {
-                    String::new()
-                } else {
-                    format!("&labels={}", encode_gitlab_segment(&labels))
-                }
-            ),
-            None,
-        )
-    };
+        ));
+    }
+    let group = source
+        .group_id
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("GitLab work source has no groupId or project"))?;
+    Ok((
+        format!("{base}/groups/{}/{query}", encode_gitlab_segment(group)),
+        None,
+    ))
+}
 
-    let payload = http_json(client, reqwest::Method::GET, &url, token, None, "gitlab").await?;
-    let items = payload
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|item| {
-            let iid = item.get("iid").and_then(serde_json::Value::as_u64)?;
-            let project = default_project.clone().or_else(|| {
-                item.get("references")
-                    .and_then(|references| references.get("full"))
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(|reference| reference.split('#').next())
-                    .map(str::to_string)
-            });
-            let key = format!("{}#{iid}", project.as_deref().unwrap_or("gitlab-issue"));
-            Some(ExternalIssue {
-                key,
-                repository: project.clone(),
-                project,
-                number: iid,
-                title: item
-                    .get("title")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                labels: item
-                    .get("labels")
-                    .and_then(serde_json::Value::as_array)
-                    .map(|labels| {
-                        labels
-                            .iter()
-                            .filter_map(serde_json::Value::as_str)
-                            .map(str::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                url: item
-                    .get("web_url")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string),
-            })
-        })
-        .collect();
-    Ok(items)
+/// Page `page` (from 1) of the source's opened issues carrying its labels, oldest first.
+pub async fn gitlab_issue_page(
+    client: &reqwest::Client,
+    base_url: &str,
+    token: Option<&str>,
+    source: &WorkSourceDefinition,
+    page: u32,
+) -> Result<IssuePage, PageError> {
+    let (url, default_project) = gitlab_issues_url(base_url, source, page)
+        .map_err(|error| PageError::Failed(error.to_string()))?;
+    let items = fetch_page(client, &url, token, "gitlab").await?;
+    let mut result = IssuePage {
+        last: items.len() < SCAN_PAGE_SIZE,
+        ..Default::default()
+    };
+    for item in items {
+        let Some(iid) = item.get("iid").and_then(serde_json::Value::as_u64) else {
+            continue;
+        };
+        let project = default_project.clone().or_else(|| {
+            item.get("references")
+                .and_then(|references| references.get("full"))
+                .and_then(serde_json::Value::as_str)
+                .and_then(|reference| reference.split('#').next())
+                .map(str::to_string)
+        });
+        let key = format!("{}#{iid}", project.as_deref().unwrap_or("gitlab-issue"));
+        result.records.push(key.clone());
+        result.issues.push(ExternalIssue {
+            key,
+            repository: project.clone(),
+            project,
+            number: iid,
+            title: item
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            labels: item
+                .get("labels")
+                .and_then(serde_json::Value::as_array)
+                .map(|labels| {
+                    labels
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            url: item
+                .get("web_url")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
+        });
+    }
+    Ok(result)
 }
 
 pub async fn get_github_issue(
@@ -862,9 +971,24 @@ mod tests {
             ..WorkSourceDefinition::default()
         };
         assert_eq!(
-            github_issues_url("https://api.github.com/", &source).unwrap(),
-            "https://api.github.com/repos/acme/app/issues?state=open&per_page=10\
-             &labels=c%23,good%20first%20issue,c%2B%2B"
+            github_issues_url("https://api.github.com/", &source, 3).unwrap(),
+            "https://api.github.com/repos/acme/app/issues?state=open&sort=created\
+             &direction=asc&per_page=50&page=3&labels=c%23,good%20first%20issue,c%2B%2B"
+        );
+        // The page size does not follow `maxItems`, and GitLab is listed the same way.
+        let gitlab = WorkSourceDefinition {
+            provider: "gitlab".into(),
+            project: Some("acme/app".into()),
+            labels: vec!["ready".into()],
+            max_items: 1,
+            ..WorkSourceDefinition::default()
+        };
+        assert_eq!(
+            gitlab_issues_url("https://gitlab.com/api/v4", &gitlab, 0)
+                .unwrap()
+                .0,
+            "https://gitlab.com/api/v4/projects/acme%2Fapp/issues?state=opened\
+             &order_by=created_at&sort=asc&per_page=50&page=1&labels=ready"
         );
     }
 

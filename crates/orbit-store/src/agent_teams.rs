@@ -118,6 +118,35 @@ impl Store {
         .ok_or_else(|| StoreError::NotFound("agent team".into()))
     }
 
+    /// Record a finished work source scan: its note for the operator and the page
+    /// the next poll resumes at.
+    pub async fn set_team_scan_progress(
+        &self,
+        org_id: Uuid,
+        team_id: Uuid,
+        last_error: Option<&str>,
+        next_page: i32,
+        not_before: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> StoreResult<AgentTeam> {
+        sqlx::query_as::<_, AgentTeam>(
+            r#"
+            UPDATE agent_teams
+            SET last_poll_at = now(), last_poll_error = $3, work_source_page = $4,
+                work_source_not_before = $5, updated_at = now()
+            WHERE org_id = $1 AND id = $2
+            RETURNING *
+            "#,
+        )
+        .bind(org_id)
+        .bind(team_id)
+        .bind(last_error)
+        .bind(next_page.max(1))
+        .bind(not_before)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| StoreError::NotFound("agent team".into()))
+    }
+
     pub async fn get_agent_team(&self, org_id: Uuid, team_id: Uuid) -> StoreResult<AgentTeam> {
         sqlx::query_as::<_, AgentTeam>("SELECT * FROM agent_teams WHERE org_id = $1 AND id = $2")
             .bind(org_id)
