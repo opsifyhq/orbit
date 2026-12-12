@@ -53,11 +53,59 @@ decisions** shows the 30 latest decisions, loaded apart from the queue, with the
 (Approved, Rejected or Expired), the agent, the time, the comment if there is one, and a
 link to the execution.
 
-You can also decide on the execution page, in the "Paused: waiting for approval" notice
-([Executions](executions.md)).
+You can also decide on the [execution page](executions.md). For GitHub changes
+choose **Review change** there to open the corresponding request in Approvals.
+The web app records a comment for Git confirmations. For other decisions use
+the API to add an optional comment.
 
-The web app sends no comment. To record one, call the API with `comment`; it appears in
-Recent decisions and the audit log (`approval.approved`, `approval.rejected`).
+## Review a GitHub change
+
+When policy requires approval for `repo.commit`, `repo.push` or `pulls.create`,
+the broker binds one decision to a versioned proposal. This does not turn
+automatic calls into approval requests. Configure the approval mode and tool
+rules before the run if human review is required.
+
+1. Open **Git proposal and review digest**. Check the execution, connection ID,
+   full repository, operation, base, destination, full arguments and Git IDs.
+   The path list for a commit or push is a summary. For a PR inspect the
+   actual remote commits. Never rely on a model summary.
+2. Use an authorized checkout containing the exact objects. For a pending
+   commit this requires operator access to the execution checkout or its
+   read-only copy while the worker waits. For a push use the worker checkout.
+   For a PR use a trusted checkout of the remote containing both revisions.
+   Run the displayed Git diff with the two full IDs. Inspect binary changes,
+   file modes and submodules separately where needed. Disable replacement
+   objects with `GIT_NO_REPLACE_OBJECTS=1`. Never execute repository code
+   during review. A person without access to the complete change must reject.
+3. Confirm the full SHA you inspected. For a commit use the staged tree ID
+   from `git write-tree` on a disposable copy. For a push or PR use the
+   reviewed commit ID. The API requires `comment` to equal `reviewed <SHA>`.
+   This is a reviewer attestation. ORBIT cannot establish that someone actually
+   read the diff. The proposal records object IDs and digests without copying
+   a patch or credentials into the approval.
+4. If the worker reports a stale or consumed grant, reconcile any external
+   effects before requesting a fresh review. Never repeat an uncertain write.
+
+Only complete SHA-1 proposals are supported. GitHub approvals with legacy
+metadata, truncated arguments, more than 64 KiB of arguments, more than 128
+changed paths, unsupported paths or more than 32 KiB of proposal data cannot
+be granted. Drain older workers before rollout. Old refusals remain readable
+and legacy requests can still be rejected. Reconnecting to an identical
+pending action on the same dispatch preserves its original expiry. A changed
+proposal supersedes the pending request for that operation. PostgreSQL records
+one consumption timestamp. Rejection, expiry, cancellation and another
+dispatch prevent use. Changed policy, permissions or connection configuration
+require a fresh request and may require a new execution.
+
+The broker commits the reviewed tree with its expected parent and updates the
+named ref conditionally. It pushes the full reviewed SHA. Push review requires
+a local remote-tracking ref for the configured base (default `main`). A PR
+requires permission to read the head and base on the same GitHub repository.
+GitHub accepts mutable branch names when creating a PR. The worker checks
+both revisions immediately before submission and checks the response.
+A server-side race can still create an unexpected PR. A mismatch is an
+unconfirmed write and requires remote inspection. No automatic retry or
+cleanup is performed by this approval flow.
 
 ## Who can decide
 
@@ -95,5 +143,5 @@ at level 3 or 4; it never raises the level. See [Agent teams](agent-teams.md#aut
 - `GET /api/v1/approvals`: query `status` (`pending`, `approved`, `rejected`, `expired`,
   or `decided` for every status but `pending`, newest decision first), `executionId` and
   `limit` (50 by default, at most 200).
-- `POST /api/v1/approvals/{id}/approve` and `.../reject`: optional body `{"comment": "..."}`.
+- `POST /api/v1/approvals/{id}/approve` and `.../reject` accept `{"comment": "..."}`. GitHub change approvals require the confirmation above.
 - `GET/PUT /api/v1/settings/approvals`: the four-eyes setting.

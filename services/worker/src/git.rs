@@ -14,6 +14,8 @@ use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 use crate::client::{WorkerClient, WorkerConnection};
+#[path = "git_review.rs"]
+pub(crate) mod review;
 
 /// Paths ORBIT writes into a workspace, or removes from a checkout before a run
 /// (`harness_files::REMOVED_PATHS`). `repo.commit` never stages them, so neither ORBIT's
@@ -288,13 +290,13 @@ fn commit_command(workspace: &Path, message: &str) -> Command {
 
 /// Push to an explicit URL. The workspace's `remote.*` config is agent-writable, so the
 /// push target must never be taken from it (#301).
-fn push_command(workspace: &Path, url: &str, branch: &str) -> Command {
+fn push_command(workspace: &Path, url: &str, branch: &str, source: &str) -> Command {
     let mut command = git_command(workspace);
     command.args([
         "push",
         "--no-verify",
         url,
-        &format!("HEAD:refs/heads/{branch}"),
+        &format!("{source}:refs/heads/{branch}"),
     ]);
     command
 }
@@ -408,7 +410,7 @@ fn git_username(connection: &WorkerConnection) -> String {
         })
 }
 
-fn input_string(input: &Value, key: &str) -> Option<String> {
+pub(crate) fn input_string(input: &Value, key: &str) -> Option<String> {
     input
         .get(key)
         .and_then(Value::as_str)
@@ -697,6 +699,7 @@ pub async fn push(
     input: &Value,
     workspace: &Path,
     branch: &str,
+    approved: Option<(&orbit_contracts::proposal::GitProposal, &Value)>,
     cancel: &CancellationToken,
 ) -> anyhow::Result<Value> {
     if branch.is_empty()
@@ -713,6 +716,22 @@ pub async fn push(
         .or_else(|| repo_name(&connection, input))
         .ok_or_else(|| anyhow::anyhow!("no repository is configured for this workspace"))?;
     validate_repo(&connection, &repo)?;
+    let source = if let Some((proposal, config)) = approved {
+        anyhow::ensure!(
+            proposal.operation == "repo.push"
+                && proposal.connection_id == connection_id
+                && connection.connector.slug == "github"
+                && connection.connection.is_usable()
+                && connection.connection.config == *config
+                && repo == proposal.repository
+                && branch == proposal.branch,
+            "push destination changed"
+        );
+        review::recheck(workspace, proposal, cancel).await?;
+        proposal.head.as_str()
+    } else {
+        "HEAD"
+    };
     let username = git_username(&connection);
     let token = connection
         .credential
@@ -721,7 +740,13 @@ pub async fn push(
         .ok_or_else(|| anyhow::anyhow!("connection has no token"))?;
     ensure_safe_repo_config(workspace, cancel).await?;
     let askpass = write_askpass()?;
-    let mut command = push_command(workspace, &repository_url(&connection, &repo), branch);
+    let mut command = push_command(
+        workspace,
+        &repository_url(&connection, &repo),
+        branch,
+        source,
+    );
+    command.env("GIT_NO_REPLACE_OBJECTS", "1");
     command.env("ORBIT_GIT_TOKEN", &token);
     apply_git_auth(&mut command, askpass.as_ref(), &username);
     let output = run_git(command, cancel, GIT_PUSH_TIMEOUT, "push").await?;
@@ -739,7 +764,7 @@ mod tests {
     use super::*;
     use std::process::Command as StdCommand;
 
-    fn git(workspace: &Path, args: &[&str]) -> std::process::Output {
+    pub(super) fn git(workspace: &Path, args: &[&str]) -> std::process::Output {
         let output = StdCommand::new("git")
             .current_dir(workspace)
             .args(args)
@@ -908,7 +933,8 @@ mod tests {
     /// A local HTTP listener that answers every request with a Basic 401 and records
     /// whether the request carried an `Authorization` header.
     #[cfg(unix)]
-    async fn recording_git_host() -> (String, std::sync::Arc<std::sync::Mutex<Vec<bool>>>) {
+    pub(super) async fn recording_git_host() -> (String, std::sync::Arc<std::sync::Mutex<Vec<bool>>>)
+    {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -941,7 +967,7 @@ mod tests {
 
     /// A fake worker API that serves one connection with a dummy token.
     #[cfg(unix)]
-    async fn fake_connection_api(clone_base: &str) -> (WorkerClient, uuid::Uuid) {
+    pub(super) async fn fake_connection_api(clone_base: &str) -> (WorkerClient, uuid::Uuid) {
         use axum::routing::get;
         let connection_id = uuid::Uuid::now_v7();
         let now = chrono::Utc::now();
@@ -1001,7 +1027,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn committed_repo(name: &str) -> std::path::PathBuf {
+    pub(super) fn committed_repo(name: &str) -> std::path::PathBuf {
         let workspace = init_repo(name);
         git(
             &workspace,
@@ -1042,6 +1068,7 @@ mod tests {
             &serde_json::json!({}),
             &workspace,
             "orbit/test",
+            None,
             &CancellationToken::new(),
         )
         .await;
@@ -1082,6 +1109,7 @@ mod tests {
             &serde_json::json!({}),
             &workspace,
             "orbit/test",
+            None,
             &CancellationToken::new(),
         )
         .await
@@ -1099,6 +1127,7 @@ mod tests {
             &serde_json::json!({}),
             &workspace,
             "orbit/test",
+            None,
             &CancellationToken::new(),
         )
         .await

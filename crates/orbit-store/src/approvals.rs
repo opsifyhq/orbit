@@ -13,6 +13,67 @@ impl Store {
         requested_action: serde_json::Value,
         expires_at: Option<chrono::DateTime<chrono::Utc>>,
     ) -> StoreResult<Approval> {
+        // Reconnecting a pending approval is safe only for the same dispatch and
+        // complete proposal. Serialize competing requests with cancellation.
+        // Preserve the ability to record and replay historical refusals without
+        // a proposal. Such a record can never be approved or consumed.
+        let bound = if requested_action.get("proposal").is_some() {
+            orbit_contracts::proposal::GitProposal::read(&requested_action)
+                .map_err(|e| StoreError::Invalid(e.into()))?
+        } else {
+            None
+        };
+        if let Some(proposal) = bound {
+            let mut tx = self.pool.begin().await?;
+            let active: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM executions WHERE id=$1 AND org_id=$2 AND started_at=$3
+                 AND NOT cancel_requested AND status IN ('running','awaiting_approval') FOR UPDATE",
+            )
+            .bind(execution_id)
+            .bind(org_id)
+            .bind(proposal.dispatched_at)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if active.is_none() {
+                return Err(StoreError::Conflict("inactive dispatch".into()));
+            }
+            if let Some(existing) = sqlx::query_as::<_, Approval>(
+                "SELECT * FROM approvals WHERE org_id=$1 AND execution_id=$2 AND status='pending'
+                  AND expires_at>clock_timestamp() AND requested_action=$3 LIMIT 1 FOR UPDATE",
+            )
+            .bind(org_id)
+            .bind(execution_id)
+            .bind(&requested_action)
+            .fetch_optional(&mut *tx)
+            .await?
+            {
+                tx.commit().await?;
+                return Ok(existing);
+            }
+            sqlx::query(
+                "UPDATE approvals SET status='expired',decided_at=clock_timestamp()
+                WHERE org_id=$1 AND execution_id=$2 AND status='pending'
+                AND requested_action->>'capability'=$3 AND requested_action->>'connector'='github'",
+            )
+            .bind(org_id)
+            .bind(execution_id)
+            .bind(&proposal.operation)
+            .execute(&mut *tx)
+            .await?;
+            let created = sqlx::query_as::<_, Approval>(
+                "INSERT INTO approvals(id,org_id,execution_id,status,requested_action,expires_at)
+                 VALUES($1,$2,$3,'pending',$4,$5) RETURNING *",
+            )
+            .bind(new_id())
+            .bind(org_id)
+            .bind(execution_id)
+            .bind(requested_action)
+            .bind(expires_at)
+            .fetch_one(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            return Ok(created);
+        }
         sqlx::query_as::<_, Approval>(
             r#"
             INSERT INTO approvals (id, org_id, execution_id, status, requested_action, expires_at)
@@ -28,6 +89,48 @@ impl Store {
         .fetch_one(&self.pool)
         .await
         .map_err(Into::into)
+    }
+
+    /// One-shot grant. Lock the execution first, in the same order as cancellation.
+    /// Never retry an unknown consume result. The proposal itself remains immutable.
+    pub async fn consume_git_approval(
+        &self,
+        approval: &Approval,
+        token: Uuid,
+        digest: &str,
+    ) -> StoreResult<()> {
+        use orbit_contracts::proposal::GitProposal;
+        let conflict =
+            || StoreError::Conflict("approval is unavailable or the proposal changed".into());
+        let p = GitProposal::read(&approval.requested_action)
+            .ok()
+            .flatten()
+            .ok_or_else(conflict)?;
+        if p.digest() != digest {
+            return Err(conflict());
+        }
+        let mut tx = self.pool.begin().await?;
+        let active:Option<Uuid>=sqlx::query_scalar(
+            "SELECT id FROM executions WHERE id=$1 AND org_id=$2 AND worker_token_id=$3
+              AND started_at=$4 AND NOT cancel_requested AND status IN ('running','awaiting_approval') FOR UPDATE")
+            .bind(approval.execution_id).bind(approval.org_id).bind(token).bind(p.dispatched_at)
+            .fetch_optional(&mut *tx).await?;
+        if active.is_none() {
+            return Err(conflict());
+        }
+        let consumed=sqlx::query(
+            "UPDATE approvals SET requested_action=requested_action || jsonb_build_object('consumedAt',clock_timestamp())
+             WHERE id=$1 AND org_id=$2 AND execution_id=$3 AND status='approved'
+               AND expires_at>clock_timestamp() AND comment=$4 AND requested_action=$5
+               AND NOT requested_action ? 'consumedAt'")
+            .bind(approval.id).bind(approval.org_id).bind(approval.execution_id)
+            .bind(p.review_comment()).bind(&approval.requested_action)
+            .execute(&mut *tx).await?;
+        if consumed.rows_affected() != 1 {
+            return Err(conflict());
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn get_approval(&self, org_id: Uuid, approval_id: Uuid) -> StoreResult<Approval> {
@@ -99,6 +202,17 @@ impl Store {
             return Err(StoreError::Invalid(
                 "decision must be approved or rejected".into(),
             ));
+        }
+        if decision == "approved" {
+            let original = self.get_approval(org_id, approval_id).await?;
+            if let Some(proposal) =
+                orbit_contracts::proposal::GitProposal::read(&original.requested_action)
+                    .map_err(|e| StoreError::Conflict(e.into()))?
+            {
+                if comment != Some(proposal.review_comment().as_str()) {
+                    return Err(StoreError::Conflict("review confirmation required".into()));
+                }
+            }
         }
         // A pending approval of a run that already ended is dead: expire it so the UI stops
         // showing it, then refuse the decision. `finish_execution` and cancel normally do
