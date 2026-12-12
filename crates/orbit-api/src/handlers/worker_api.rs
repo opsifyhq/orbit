@@ -772,7 +772,16 @@ async fn merge_team_connections(
     execution: &ExecutionRecord,
     spec: &mut AgentSpec,
 ) {
-    for connection_id in team_ids(execution, "connectionIds") {
+    merge_connections(state, org_id, team_ids(execution, "connectionIds"), spec).await;
+}
+
+pub(super) async fn merge_connections(
+    state: &AppState,
+    org_id: Uuid,
+    connections: Vec<Uuid>,
+    spec: &mut AgentSpec,
+) {
+    for connection_id in connections {
         if spec
             .connectors
             .iter()
@@ -1677,7 +1686,11 @@ fn capability_effect(catalog: &serde_json::Value, capability: &str) -> Option<Ca
         .and_then(CapabilityEffect::parse)
 }
 
-async fn resolve_grants(store: &Store, org_id: Uuid, spec: &AgentSpec) -> Vec<GrantedCapability> {
+pub(super) async fn resolve_grants(
+    store: &Store,
+    org_id: Uuid,
+    spec: &AgentSpec,
+) -> Vec<GrantedCapability> {
     let mut grants = Vec::new();
     for binding in &spec.connectors {
         let connector = match store

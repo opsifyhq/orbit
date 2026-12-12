@@ -1024,13 +1024,6 @@ async fn call_tool(
         })
         .filter(|granted| granted.connection_id == connection.id)
         .collect();
-    let platform = evaluate_capability(
-        state.autonomy,
-        state.approval_mode,
-        &tool.capability,
-        tool.effect,
-        &grants,
-    );
     let tool_call = ToolCall {
         tool: call.name.clone(),
         capability: Some(tool.capability.clone()),
@@ -1039,7 +1032,13 @@ async fn call_tool(
         arguments: call.arguments.clone(),
         cwd: None,
     };
-    let policy = evaluate_tool_call(platform, platform, &state.tool_policies, &tool_call);
+    let policy = orbit_contracts::connector_decision(
+        state.autonomy,
+        state.approval_mode,
+        &grants,
+        &state.tool_policies,
+        &tool_call,
+    );
     let decision = policy.decision;
 
     let mut approval_id: Option<Uuid> = None;

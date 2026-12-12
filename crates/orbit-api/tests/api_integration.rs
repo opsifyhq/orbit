@@ -10888,6 +10888,129 @@ async fn provider_probe_requires_manage_and_refuses_metadata_addresses() {
 }
 
 #[tokio::test]
+async fn github_preview_distinguishes_broker_and_cli_for_agent_and_team() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let user = owner_user(&app).await;
+    let (status, result) = send(
+        &app.router,
+        post("/api/v1/github-preview", json!({"agentId":app.agent_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result[0]["bound"], false);
+    assert_eq!(result[0]["push"], "deny");
+    let github = app
+        .store
+        .get_connector_by_slug(app.org_id, "github")
+        .await
+        .unwrap()
+        .unwrap();
+    let reference = orbit_security::new_secret_ref("connection");
+    app.store
+        .put_secret(
+            Some(app.org_id),
+            &reference,
+            &orbit_security::SecretValue::new("sentinel-token"),
+            "test",
+        )
+        .await
+        .unwrap();
+    let caps = vec!["issues.get".to_string(), "repo.push".to_string()];
+    let conn = app
+        .store
+        .create_connection(
+            app.org_id,
+            github.id,
+            "GH",
+            &json!({"allowedRepositories":["example/test"]}),
+            &caps,
+            Some(&reference),
+            Some(user.id),
+        )
+        .await
+        .unwrap();
+    let mut def = definition();
+    def["metadata"]["name"] = json!("Preview");
+    def["spec"]["autonomy"]["level"] = json!(3);
+    def["spec"]["connectors"] =
+        json!([{"connector":"github","connectionId":conn.id,"capabilities":caps}]);
+    let (agent, _) = app
+        .store
+        .create_agent(
+            app.org_id,
+            Some(user.id),
+            &serde_json::from_value(def).unwrap(),
+        )
+        .await
+        .unwrap();
+    let team = app
+        .store
+        .create_agent_team(
+            app.org_id,
+            "Preview",
+            "",
+            &json!({"steps":[{"agentId":app.agent_id}],"connectionIds":[conn.id]}),
+            Some(user.id),
+        )
+        .await
+        .unwrap();
+    for enabled in [false, true] {
+        let profile = app
+            .store
+            .create_worker_profile(
+                app.org_id,
+                &format!("preview-{enabled}"),
+                "mock",
+                "local",
+                "process",
+                "orbit-worker",
+                "dev",
+                "all",
+                &[],
+                &[],
+                None,
+                None,
+                None,
+                &json!({}),
+                &json!([]),
+                &json!({}),
+                false,
+                false,
+                false,
+                enabled,
+                &json!({}),
+            )
+            .await
+            .unwrap();
+        for mut body in [json!({"agentId":agent.id}), json!({"teamId":team.id})] {
+            let (_, unknown) =
+                send(&app.router, post("/api/v1/github-preview", body.clone())).await;
+            assert!(unknown[0]["directCli"].is_null());
+            body["profileId"] = json!(profile.id);
+            let (status, result) =
+                send(&app.router, post("/api/v1/github-preview", body.clone())).await;
+            assert_eq!(status, StatusCode::OK, "{result}");
+            assert!(!result.to_string().contains("sentinel-token"));
+            let row = &result[0];
+            assert_eq!(row["directCli"], enabled, "{result}");
+            assert_eq!(row["repositories"], json!(["example/test"]));
+            assert_eq!(row["readIssue"], "allow");
+            assert_eq!(
+                row["push"],
+                if body.get("teamId").is_some() {
+                    "deny"
+                } else {
+                    "require_approval"
+                }
+            );
+            assert_eq!(row["createPr"], "deny");
+        }
+    }
+}
+
+#[tokio::test]
 async fn worker_context_injects_gh_token_from_agent_connection() {
     let Some(app) = test_app(false).await else {
         return;
