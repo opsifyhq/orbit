@@ -1218,6 +1218,12 @@ pub async fn reconcile_team_outcomes(state: &AppState) -> anyhow::Result<()> {
             tracing::warn!(%error, run_id = %run.id, "retrying queue outcome failed");
         }
     }
+    // A pending delivery result without an open queue item, such as a direct rerun.
+    for run in state.store.list_team_runs_pending_delivery(50).await? {
+        if let Err(error) = crate::delivery_result::decide(state, &run, None, false).await {
+            tracing::warn!(%error, run_id = %run.id, "deciding a pending delivery failed");
+        }
+    }
     let released = state.store.release_stale_team_queue_claims(600).await?;
     if released > 0 {
         tracing::warn!(released, "released stale team queue claims");

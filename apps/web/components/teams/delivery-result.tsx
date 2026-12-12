@@ -3,6 +3,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   deliveryView,
   nextStep,
+  ranButNotDelivered,
   requirementLabel,
   requirementState,
   type DeliveryResult,
@@ -23,6 +24,8 @@ export function DeliveryBadge({ result, className }: { result?: string | null; c
 /** Result, reason, next step and each requirement with the evidence that decided it. */
 export function DeliveryPanel({ delivery }: { delivery: DeliveryResult }) {
   const next = nextStep(delivery.nextAction, delivery.retry);
+  // The page already states the reason in a callout for this case.
+  const notDelivered = ranButNotDelivered(delivery.executionStatus, delivery.result);
   return (
     <Card>
       <CardHeader className="gap-2">
@@ -30,7 +33,9 @@ export function DeliveryPanel({ delivery }: { delivery: DeliveryResult }) {
           <CardTitle as="h2">Delivery</CardTitle>
           <DeliveryBadge result={delivery.result} />
         </div>
-        <p className="break-words text-sm text-muted-foreground">{delivery.reason}</p>
+        {notDelivered ? null : (
+          <p className="break-words text-sm text-muted-foreground">{delivery.reason}</p>
+        )}
         {next ? <p className="break-words text-sm">{next}</p> : null}
       </CardHeader>
       {delivery.requirements.length ? (

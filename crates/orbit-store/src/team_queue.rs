@@ -422,7 +422,11 @@ impl Store {
     ) -> StoreResult<orbit_contracts::delivery::DeliveryResult> {
         let value = serde_json::to_value(result).map_err(|e| StoreError::Invalid(e.to_string()))?;
         let stored: Value = sqlx::query_scalar(
-            r#"UPDATE team_runs SET delivery = CASE
+            // A pending result moves the run to the back of the reconciler's oldest-first
+            // window, so runs waiting on GitHub never hold up other outcomes.
+            r#"UPDATE team_runs SET
+                   updated_at = CASE WHEN $2->>'result' = 'pending' THEN now() ELSE updated_at END,
+                   delivery = CASE
                    WHEN delivery IS NULL OR delivery->>'result' = 'pending' THEN $2
                    ELSE delivery END
                WHERE id = $1 RETURNING delivery"#,
@@ -433,6 +437,25 @@ impl Store {
         .await?
         .ok_or_else(|| StoreError::NotFound("team run".into()))?;
         serde_json::from_value(stored).map_err(|e| StoreError::Invalid(e.to_string()))
+    }
+
+    /// Terminal runs whose delivery result is still pending and that no open queue
+    /// item brings back to the reconciler, such as a direct rerun.
+    pub async fn list_team_runs_pending_delivery(
+        &self,
+        limit: i64,
+    ) -> StoreResult<Vec<crate::TeamRun>> {
+        Ok(sqlx::query_as::<_, crate::TeamRun>(
+            r#"SELECT r.* FROM team_runs r
+               WHERE r.delivery->>'result' = 'pending'
+                 AND r.status IN ('succeeded', 'failed', 'cancelled')
+                 AND NOT EXISTS (SELECT 1 FROM team_queue_items q
+                                 WHERE q.team_run_id = r.id AND q.status = 'running')
+               ORDER BY r.updated_at ASC LIMIT $1"#,
+        )
+        .bind(limit.clamp(1, 500))
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     /// Mirror the run's delivery result onto its queue item before the item closes.

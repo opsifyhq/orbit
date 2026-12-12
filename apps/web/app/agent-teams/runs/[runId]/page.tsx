@@ -24,6 +24,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ExecutionStatusBadge } from "@/components/ui/status-badge";
 import { useConfirm } from "@/components/ui/confirm";
 import { queryKeys, useAgentTeam, useAllAgents, useMe, useTeamRun } from "@/lib/queries";
+import { ranButNotDelivered } from "@/lib/delivery-result";
 import { canStopTeamRun } from "@/lib/run-controls";
 import { cancelTeamRun, rerunTeamRun } from "@/lib/teams";
 import { cn, formatDateTime, formatDuration, relativeTime } from "@/lib/utils";
@@ -165,6 +166,12 @@ export default function TeamRunPage() {
       ) : detail.error ? (
         <Callout tone="danger" title="The run failed">
           {detail.error}
+        </Callout>
+      ) : null}
+
+      {ranButNotDelivered(detail.status, detail.delivery?.result) ? (
+        <Callout tone="warning" title="The run finished, but the work was not delivered">
+          {detail.delivery?.reason}
         </Callout>
       ) : null}
 

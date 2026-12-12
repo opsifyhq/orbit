@@ -155,17 +155,18 @@ impl Delivery {
         self == Self::Incomplete && !write_attempted
     }
 
-    /// What an operator can safely do next. Data only; nothing acts on it.
-    pub fn next_action(self) -> NextAction {
+    /// What an operator can safely do next. Data only; nothing acts on it. Once a
+    /// write reached GitHub, the answer is never to simply start the work again.
+    pub fn next_action(self, write_observed: bool) -> NextAction {
         match self {
             Self::Completed => NextAction::None,
             Self::Pending => NextAction::Wait,
-            Self::Incomplete => NextAction::Requeue,
-            Self::Partial => NextAction::InspectRemote,
-            Self::ValidationFailed => NextAction::ReviewChecks,
-            Self::Rejected => NextAction::ReviewRejection,
-            Self::Cancelled => NextAction::Requeue,
             Self::Uncertain => NextAction::ReconcileWrites,
+            Self::ValidationFailed => NextAction::ReviewChecks,
+            Self::Partial => NextAction::InspectRemote,
+            _ if write_observed => NextAction::InspectRemote,
+            Self::Rejected => NextAction::ReviewRejection,
+            Self::Incomplete | Self::Cancelled => NextAction::Requeue,
         }
     }
 }
@@ -870,9 +871,20 @@ mod tests {
             assert_eq!(Delivery::parse(d.as_str()), Some(d));
             assert_eq!(d.may_retry(false), d == Incomplete);
             assert!(!d.may_retry(true));
-            assert_eq!(d.next_action() == NextAction::None, d == Completed);
+            for wrote in [false, true] {
+                assert_eq!(d.next_action(wrote) == NextAction::None, d == Completed);
+                // Starting again is only ever offered when nothing reached GitHub.
+                assert!(
+                    !(wrote && d.next_action(wrote) == NextAction::Requeue),
+                    "{d:?}"
+                );
+            }
         }
-        assert_eq!(Uncertain.next_action(), NextAction::ReconcileWrites);
-        assert_eq!(Partial.next_action().as_str(), "inspect_remote");
+        assert_eq!(Uncertain.next_action(true), NextAction::ReconcileWrites);
+        assert_eq!(Partial.next_action(false).as_str(), "inspect_remote");
+        assert_eq!(Cancelled.next_action(false), NextAction::Requeue);
+        assert_eq!(Cancelled.next_action(true), NextAction::InspectRemote);
+        assert_eq!(Rejected.next_action(true), NextAction::InspectRemote);
+        assert_eq!(Rejected.next_action(false), NextAction::ReviewRejection);
     }
 }

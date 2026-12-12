@@ -44,6 +44,9 @@ and direct non-queue starts have no snapshot.
 
 ## Decision table
 
+This table states the rule. The table under "Delivery result (#658)" below is
+the implemented one, with the pending result, automatic retry and next action.
+
 Record execution independently, including failure and cancellation. The first
 matching delivery row wins. A shortfall is partial when a write was observed
 and incomplete otherwise. Retain all observed effects even after cancellation.
@@ -272,8 +275,8 @@ and incomplete otherwise.
 | Evidence | Result | Automatic retry | Next action |
 | --- | --- | --- | --- |
 | A write without a confirmed result, even on cancellation | `uncertain` | Never | `reconcile_writes` |
-| Cancelled | `cancelled` | Never | `requeue` |
-| Required action rejected | `rejected` | Never | `review_rejection` |
+| Cancelled | `cancelled` | Never | `requeue`, or `inspect_remote` after a write |
+| Required action rejected | `rejected` | Never | `review_rejection`, or `inspect_remote` after a write |
 | Run failed or timed out | Shortfall | Only `incomplete` | See below |
 | Read-only: answer stored, no write, writes accounted for | `completed` | | `none` |
 | Read-only: no answer, or a write | Shortfall | Only `incomplete` | See below |
@@ -286,8 +289,16 @@ and incomplete otherwise.
 
 `incomplete` is retried only when no write was attempted at all, no refusal
 stands, no execution lost its worker and attempts remain. Its next action is
-`requeue` when it is not retried. `partial` asks for `inspect_remote`. The next
-action is data for the operator; nothing acts on it. Guided handling is #663.
+`requeue` when it is not retried. `partial` asks for `inspect_remote`. No
+result offers `requeue` once a write reached GitHub. The next action is data
+for the operator; nothing acts on it. Guided handling is #663.
+
+An intent without a confirmation is a write whose answer was lost or that
+failed outright; the broker records nothing for a failed write. It stops being
+uncertain when the control plane has the answer from elsewhere: the remote
+verification shows this attempt's pull request, the verified head is the
+commit the push named, or a later push to the same branch was confirmed.
+Anything else stays `uncertain`.
 
 ### Pending
 
@@ -326,8 +337,10 @@ run. Issue synchronization errors still retry only synchronization (#662).
 
 ### Limits
 
-- A push that Git refused leaves an intent without a confirmation and reads
-  as `uncertain`, like a push whose answer was lost.
+- A push that Git refused and that nothing later settles reads as `uncertain`,
+  like a push whose answer was lost.
+- A pending result of a run without an open queue item, such as a direct
+  rerun, is decided again by the reconciler but changes no label.
 - A read-only run that wrote through a shell outside the broker leaves no
   receipt. The result relies on the broker being the only write path.
 - An open item waits up to the verification's retry schedule, a little under

@@ -21599,14 +21599,18 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         name: &'static str,
         read_only: bool,
         exit: &'static str,
-        /// "" none, "ok" confirmed, "lost" intent without a confirmation.
+        /// "" none, "ok" confirmed, "lost" intent without a confirmation, "retried" a
+        /// failed push followed by a confirmed one.
         push: &'static str,
-        pull: bool,
+        /// "" none, "ok" confirmed, "lost" intent without a confirmation.
+        pull: &'static str,
+        /// Attempts the queue item allows.
+        max: i32,
         /// (commit, result) of the final check receipt.
         check: Option<(&'static str, &'static str)>,
         /// What GitHub lists: "ok", "other issue", "moved", "foreign", "none".
         remote: &'static str,
-        /// "", "push", "bash", "push then approved".
+        /// "", "push", "pulls", "bash", "push then approved".
         refused: &'static str,
         delivery: &'static str,
         item: (&'static str, i32),
@@ -21618,7 +21622,8 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         read_only: false,
         exit: "succeeded",
         push: "ok",
-        pull: true,
+        pull: "ok",
+        max: 3,
         check: Some((SHA, "passed")),
         remote: "ok",
         refused: "",
@@ -21641,7 +21646,8 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             read_only: false,
             exit: "succeeded",
             push: "ok",
-            pull: true,
+            pull: "ok",
+            max: 3,
             check: Some(("0123456789abcdef0123456789abcdef01234567", "passed")),
             remote: "ok",
             refused: "",
@@ -21683,12 +21689,12 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         },
         Case {
             remote: "none",
-            pull: false,
+            pull: "",
             ..failed("only a branch pushed", "partial", "inspect_remote")
         },
         Case {
             push: "",
-            pull: false,
+            pull: "",
             check: None,
             remote: "none",
             item: ("pending", 1),
@@ -21699,7 +21705,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         Case {
             exit: "failed",
             push: "",
-            pull: false,
+            pull: "",
             check: None,
             remote: "none",
             item: ("pending", 1),
@@ -21714,7 +21720,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         Case {
             refused: "push",
             push: "",
-            pull: false,
+            pull: "",
             check: None,
             remote: "none",
             ..failed("required rejection", "rejected", "review_rejection")
@@ -21722,7 +21728,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         Case {
             refused: "bash",
             push: "",
-            pull: false,
+            pull: "",
             check: None,
             remote: "none",
             ..failed(
@@ -21752,7 +21758,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         Case {
             exit: "cancelled",
             push: "",
-            pull: false,
+            pull: "",
             check: None,
             remote: "none",
             item: ("cancelled", 0),
@@ -21761,7 +21767,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         Case {
             exit: "cancelled",
             push: "lost",
-            pull: false,
+            pull: "",
             check: None,
             remote: "none",
             ..failed(
@@ -21772,7 +21778,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         },
         Case {
             push: "lost",
-            pull: false,
+            pull: "",
             check: None,
             remote: "none",
             ..failed("uncertain write", "uncertain", "reconcile_writes")
@@ -21781,7 +21787,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             name: "read-only answer",
             read_only: true,
             push: "",
-            pull: false,
+            pull: "",
             check: None,
             remote: "none",
             delivery: "completed",
@@ -21791,8 +21797,75 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             ..base_like()
         },
         Case {
+            name: "pull request created, answer lost",
+            pull: "lost",
+            delivery: "completed",
+            item: ("succeeded", 0),
+            label: "agent-done",
+            next: "none",
+            ..base_like()
+        },
+        Case {
+            name: "push answer lost, head verified on GitHub",
+            push: "lost",
+            delivery: "completed",
+            item: ("succeeded", 0),
+            label: "agent-done",
+            next: "none",
+            ..base_like()
+        },
+        Case {
+            name: "failed push, then a confirmed one",
+            push: "retried",
+            delivery: "completed",
+            item: ("succeeded", 0),
+            label: "agent-done",
+            next: "none",
+            ..base_like()
+        },
+        Case {
+            pull: "lost",
+            remote: "none",
+            ..failed(
+                "pull request answer lost, nothing on GitHub",
+                "uncertain",
+                "reconcile_writes",
+            )
+        },
+        Case {
+            exit: "cancelled",
+            item: ("cancelled", 0),
+            ..failed("cancelled after delivering", "cancelled", "inspect_remote")
+        },
+        Case {
+            refused: "pulls",
+            pull: "",
+            remote: "none",
+            ..failed(
+                "pull request rejected after a push",
+                "rejected",
+                "inspect_remote",
+            )
+        },
+        Case {
+            exit: "lost",
+            push: "",
+            pull: "",
+            check: None,
+            remote: "none",
+            ..failed("worker lost before writing", "incomplete", "requeue")
+        },
+        Case {
+            max: 1,
+            push: "",
+            pull: "",
+            check: None,
+            remote: "none",
+            ..failed("nothing written, attempts used up", "incomplete", "requeue")
+        },
+        Case {
             read_only: true,
-            pull: false,
+            pull: "",
             check: None,
             remote: "none",
             ..failed("read-only task that pushed", "partial", "inspect_remote")
@@ -21879,6 +21952,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             case.remote,
             case.refused,
         );
+        let max = case.max;
         async move {
             let item = app
                 .store
@@ -21888,7 +21962,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
                     &format!("acme/app#{issue}"),
                     Some("acme/app"),
                     &json!({"task":"change"}),
-                    3,
+                    max,
                 )
                 .await
                 .unwrap()
@@ -21934,6 +22008,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             for capability in match refused {
                 "" => vec![],
                 "bash" => vec![("harness", "bash")],
+                "pulls" => vec![("github", "pulls.create")],
                 _ => vec![("github", "repo.push")],
             } {
                 let approval = app
@@ -21976,17 +22051,28 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             if !push.is_empty() {
                 post_worker(execution, "github-writes", intent("repo.push", push_id)).await;
             }
-            if push == "ok" {
+            if push == "retried" {
+                // The first push failed outright: an intent and nothing else.
+                post_worker(
+                    execution,
+                    "github-writes",
+                    intent("repo.push", Uuid::now_v7()),
+                )
+                .await;
+            }
+            if push == "ok" || push == "retried" {
                 post_worker(execution, "github-writes", json!({"phase":"confirmation","writeId":push_id,
                     "capability":"repo.push","repository":"acme/app","branch":"orbit/issue","sha":SHA})).await;
             }
-            if pull {
+            if !pull.is_empty() {
                 post_worker(
                     execution,
                     "github-writes",
                     intent("pulls.create", create_id),
                 )
                 .await;
+            }
+            if pull == "ok" {
                 post_worker(execution, "github-writes", json!({"phase":"confirmation","writeId":create_id,
                     "capability":"pulls.create","repository":"acme/app","branch":"orbit/issue","sha":SHA,
                     "pull":{"number":7,"id":2_900_000_007_u64,"base":"main","baseSha":"1".repeat(40)}})).await;
@@ -22011,14 +22097,17 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
                 .await;
                 assert_eq!(status, StatusCode::OK, "{body}");
             } else {
-                let status = if exit == "failed" {
-                    orbit_domain::ExecutionStatus::Failed
-                } else {
+                let status = if exit == "succeeded" {
                     orbit_domain::ExecutionStatus::Succeeded
+                } else {
+                    orbit_domain::ExecutionStatus::Failed
                 };
+                // The platform ended the execution: its worker stopped answering.
+                let lost =
+                    json!({"code":"harness_unresponsive","message":"worker stopped answering"});
                 // The agent's own claim of success is never evidence.
                 app.store
-                    .finish_execution(execution, status, Some(&json!({"summary":"done, see https://github.com/acme/app/pull/4242424"})), None, None, None)
+                    .finish_execution(execution, status, Some(&json!({"summary":"done, see https://github.com/acme/app/pull/4242424"})), (exit == "lost").then_some(&lost), None, None)
                     .await
                     .unwrap()
                     .unwrap();
@@ -22104,8 +22193,13 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             "{name}"
         );
         // How the run itself ended stays visible next to the delivery result.
-        assert_eq!(body["run"]["status"], case.exit, "{name}");
-        assert_eq!(delivery["executionStatus"], case.exit, "{name}");
+        let ended = if case.exit == "lost" {
+            "failed"
+        } else {
+            case.exit
+        };
+        assert_eq!(body["run"]["status"], ended, "{name}");
+        assert_eq!(delivery["executionStatus"], ended, "{name}");
         assert!(
             !delivery.to_string().contains("4242424"),
             "{name}: {delivery}"
@@ -22181,7 +22275,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         );
     }
     assert_eq!(done_labels, expected_done);
-    assert_eq!(expected_done, 4);
+    assert_eq!(expected_done, 7);
 
     // History lists the same result as the run and the queue.
     let (_, history) = send(
@@ -22201,9 +22295,188 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             .filter(|r| r["delivery"]["result"] == result)
             .count()
     };
-    assert_eq!(count("completed"), 3, "{history}");
-    assert_eq!(count("uncertain"), 2);
-    assert_eq!(count("rejected"), 1);
+    assert_eq!(count("completed"), 6, "{history}");
+    assert_eq!(count("uncertain"), 3);
+    assert_eq!(count("rejected"), 2);
+
+    // GitHub cannot be read: the result stays pending and the item open, with no
+    // label, comment or retry, until a scheduled read answers.
+    let unreadable = json!({"data":{"repository":null},"errors":[{"type":"NOT_FOUND"}]});
+    for (name, exhausted, delivery, status, label) in [
+        (
+            "unreadable, then verified",
+            false,
+            "completed",
+            "succeeded",
+            "agent-done",
+        ),
+        (
+            "unreadable, reads used up",
+            true,
+            "partial",
+            "failed",
+            "agent-failed",
+        ),
+    ] {
+        issue += 1;
+        let case = Case {
+            name,
+            ..base_like()
+        };
+        let (run, item_id) = attempt(&case, issue, false).await;
+        *remote.lock().unwrap() = unreadable.clone();
+        // `attempt` listed a good pull request; replace the first read with an unreadable one.
+        sqlx::query("UPDATE github_delivery_verifications SET status='unreadable', reason='GitHub could not be read.', next_check_at=now() + interval '1 hour', observed = observed - 'pull' WHERE team_run_id=$1")
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE team_runs SET delivery = NULL WHERE id=$1")
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE team_queue_items SET status='running', delivery=NULL, next_action=NULL, error=NULL WHERE id=$1")
+            .bind(item_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        writes(issue);
+        orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+            .await
+            .unwrap();
+        let (_, body) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
+        assert_eq!(
+            body["run"]["delivery"]["result"], "pending",
+            "{name}: {body}"
+        );
+        assert_eq!(body["run"]["delivery"]["nextAction"], "wait", "{name}");
+        let (labels, comments, reads) = writes(issue);
+        assert!(
+            labels.is_empty() && comments.is_empty() && reads == 0,
+            "{name}"
+        );
+        let item = queue_item(change_team, item_id).await;
+        assert_eq!(
+            (item["status"].as_str(), item["attempts"].as_i64()),
+            (Some("running"), Some(0)),
+            "{name}"
+        );
+        if exhausted {
+            // The bounded retries ran out without an answer.
+            sqlx::query(
+                "UPDATE github_delivery_verifications SET next_check_at=NULL WHERE team_run_id=$1",
+            )
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+        } else {
+            *remote.lock().unwrap() = listed(issue, "ok");
+            sqlx::query(
+                "UPDATE github_delivery_verifications SET next_check_at=now() WHERE team_run_id=$1",
+            )
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+            orbit_api::github_delivery::retry_unreadable(&app.state)
+                .await
+                .unwrap();
+        }
+        orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+            .await
+            .unwrap();
+        let (_, body) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
+        assert_eq!(
+            body["run"]["delivery"]["result"], delivery,
+            "{name}: {body}"
+        );
+        let item = queue_item(change_team, item_id).await;
+        assert_eq!(
+            (item["status"].as_str(), item["attempts"].as_i64()),
+            (Some(status), Some(0)),
+            "{name}"
+        );
+        let (labels, comments, _) = writes(issue);
+        assert!(labels.iter().any(|l| l == label), "{name}: {labels:?}");
+        assert_eq!(comments.len(), usize::from(!exhausted), "{name}");
+    }
+
+    // A team without a completion policy keeps the earlier behaviour and claims no result.
+    issue += 1;
+    let legacy_team = make_team(
+        &app,
+        vec![app.agent_id],
+        json!({ "workSource": {
+            "provider": "github", "enabled": true, "connectionId": connection,
+            "repository": "acme/app", "pollSeconds": 3600
+        } }),
+    )
+    .await;
+    let item = store
+        .try_enqueue_team_item(
+            org,
+            legacy_team,
+            &format!("acme/app#{issue}"),
+            Some("acme/app"),
+            &json!({"task":"change"}),
+            3,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let (_, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{legacy_team}/queue/{}/run", item.id),
+            json!({}),
+        ),
+    )
+    .await;
+    let run: Uuid = body["run"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{body}"))
+        .parse()
+        .unwrap();
+    let execution = store
+        .current_team_step(run)
+        .await
+        .unwrap()
+        .unwrap()
+        .execution_id
+        .unwrap();
+    store
+        .claim_execution(execution, "result-worker")
+        .await
+        .unwrap()
+        .unwrap();
+    store.mark_execution_running(execution, None).await.unwrap();
+    store
+        .finish_execution(
+            execution,
+            orbit_domain::ExecutionStatus::Succeeded,
+            Some(&json!({"summary":"ok"})),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let finished = store.get_team_run(org, run).await.unwrap();
+    orbit_api::team_runs::advance(&app.state, finished)
+        .await
+        .unwrap();
+    let (_, body) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
+    assert!(body["run"].get("delivery").is_none(), "{body}");
+    let item = queue_item(legacy_team, item.id).await;
+    assert_eq!(item["status"], "succeeded");
+    assert!(
+        item.get("delivery").is_none() && item.get("nextAction").is_none(),
+        "{item}"
+    );
+    assert!(writes(issue).0.iter().any(|l| l == "agent-done"));
 
     // The issue link shows up a moment after the pull request: read again, then done.
     issue += 1;
