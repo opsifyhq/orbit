@@ -37,10 +37,87 @@ const sql = (query) =>
 const remote = require("./git.cjs");
 const revision = (name) => (name === "main" ? "a" : "b").repeat(40);
 let drop = false;
+// The policy pass (#663): issues with labels and comments, pull requests per branch,
+// and what happens to the next creation: "after" loses the answer of a pull request
+// that was created, "before" loses the request itself.
+const issues = new Map();
+const pulls = [];
+let lose = null;
+const json = (res, status, value) => {
+  res.writeHead(status, { "Content-Type": "application/json" });
+  res.end(JSON.stringify(value));
+};
+function tracked(req, res, body) {
+  const match = req.url.match(
+    /^\/repos\/sample\/docs\/issues\/(\d+)(?:\/(labels|comments)(?:\/([^?]+))?)?(?:\?.*)?$/,
+  );
+  if (!match || Number(match[1]) < 2) return false;
+  const number = Number(match[1]);
+  if (!issues.has(number)) issues.set(number, { labels: ["ready"], comments: [] });
+  const issue = issues.get(number);
+  const labels = () => issue.labels.map((name) => ({ name }));
+  if (match[2] === "labels") {
+    if (req.method === "POST")
+      for (const name of JSON.parse(body).labels)
+        if (!issue.labels.includes(name)) issue.labels.push(name);
+    if (req.method === "DELETE")
+      issue.labels = issue.labels.filter((name) => name !== decodeURIComponent(match[3]));
+    json(res, 200, labels());
+  } else if (match[2] === "comments") {
+    if (req.method === "POST") {
+      issue.comments.push({
+        id: issue.comments.length + 1,
+        body: JSON.parse(body).body,
+        created_at: new Date().toISOString(),
+      });
+      json(res, 201, issue.comments.at(-1));
+    } else json(res, 200, issue.comments);
+  } else
+    json(res, 200, {
+      number,
+      state: "open",
+      title: "Issue " + number,
+      html_url: "https://github.com/sample/docs/issues/" + number,
+      labels: labels(),
+    });
+  return true;
+}
 const github = createServer(async (req, res) => {
   if (req.url.startsWith("/sample/docs.git/")) return remote.handle(req, res);
   let body = "";
   for await (const chunk of req) body += chunk;
+  if (tracked(req, res, body)) return;
+  if (req.method === "POST" && req.url === "/graphql") {
+    const { branch } = JSON.parse(body).variables;
+    const head = remote.head(branch);
+    const repository = { nameWithOwner: "sample/docs" };
+    const nodes = pulls
+      .filter((pull) => pull.head === branch)
+      .map((pull) => ({
+        number: pull.number,
+        fullDatabaseId: String(pull.id),
+        state: "OPEN",
+        createdAt: pull.createdAt,
+        baseRefName: "main",
+        headRefName: pull.head,
+        headRefOid: pull.sha,
+        baseRepository: repository,
+        headRepository: repository,
+        closingIssuesReferences: {
+          totalCount: 1,
+          nodes: [{ number: pull.issue, repository }],
+        },
+      }));
+    return json(res, 200, {
+      data: {
+        repository: {
+          ...repository,
+          branch: head ? { target: { oid: head } } : null,
+          pullRequests: { totalCount: nodes.length, nodes },
+        },
+      },
+    });
+  }
   if (req.url.startsWith("/repos/sample/docs/issues")) {
     if (req.method !== "GET")
       outcomes.push([req.method, req.url, JSON.parse(body)]);
@@ -54,10 +131,10 @@ const github = createServer(async (req, res) => {
     );
   }
   if (req.url.startsWith("/repos/sample/docs/branches/")) {
-    const name = decodeURIComponent(req.url.split("/").pop());
+    const name = decodeURIComponent(req.url.split("/branches/").pop());
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({
-      name, commit: { sha: revision(name), commit: { tree: { sha: "c".repeat(40) } } },
+      name, commit: { sha: remote.head(name) ?? revision(name), commit: { tree: { sha: "c".repeat(40) } } },
     }));
   }
   if (req.method !== "POST" || req.url !== "/repos/sample/docs/pulls")
@@ -65,6 +142,28 @@ const github = createServer(async (req, res) => {
   const proposed = JSON.parse(body);
   writes.push([req.url, proposed]);
   if (drop && req.method === "POST") return res.destroy();
+  if (proposed.head.startsWith("orbit/")) {
+    const fate = lose;
+    lose = null;
+    if (fate === "before") return res.destroy();
+    const pull = {
+      number: 100 + pulls.length,
+      id: 2900000100 + pulls.length,
+      head: proposed.head,
+      sha: remote.head(proposed.head),
+      issue: Number(proposed.body.match(/#(\d+)/)[1]),
+      createdAt: new Date().toISOString(),
+    };
+    pulls.push(pull);
+    if (fate === "after") return res.destroy();
+    return json(res, 201, {
+      number: pull.number,
+      id: pull.id,
+      html_url: "https://github.com/sample/docs/pull/" + pull.number,
+      head: { ref: pull.head, sha: pull.sha, repo: { full_name: "sample/docs" } },
+      base: { ref: "main", sha: revision("main"), repo: { full_name: "sample/docs" } },
+    });
+  }
   res.writeHead(201, { "Content-Type": "application/json" });
   res.end(
     JSON.stringify({
@@ -91,7 +190,7 @@ function start(bin, args, env) {
   return child;
 }
 async function until(test, label) {
-  for (let i = 0; i < 150; i++) {
+  for (let i = 0; i < (process.env.HOLD ? 450 : 150); i++) {
     if (await test()) return;
     await sleep(200);
   }
@@ -207,6 +306,7 @@ async function main() {
     console.log("Upgraded the previous API database");
   }
   const worker = startWorker();
+  if (process.env.HOLD) return held({ connection, agent });
   if (process.env.RECOVERY) {
     const restart = async () => {
       server.kill("SIGKILL");
@@ -591,6 +691,273 @@ async function main() {
       }
       await page.close();
     }
+  } finally {
+    await browser.close();
+  }
+}
+// #663: an attempt under a completion policy wrote to GitHub and did not complete.
+// Real API, worker and broker; the stand-in loses an answer or a request.
+async function held({ connection, agent }) {
+  remote.seed();
+  start(
+    "apps/web/node_modules/.bin/next",
+    ["start", "apps/web", "-H", "127.0.0.1", "-p", "13266"],
+    { ORBIT_API_INTERNAL_URL: api },
+  );
+  await until(
+    () =>
+      fetch(web + "/approvals")
+        .then((r) => r.ok)
+        .catch(() => false),
+    "web",
+  );
+  const post = async (path, body = {}) => {
+    const r = await fetch(api + "/api/v1/" + path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return [r.status, await r.json().catch(() => null)];
+  };
+  const begin = async (name, issue) => {
+    const team = await request("agent-teams", {
+      name,
+      mode: "pipeline",
+      instructions: "policy",
+      workSource: {
+        enabled: true,
+        provider: "github",
+        connectionId: connection.id,
+        repository: "sample/docs",
+        pollSeconds: 3600,
+        completionPolicy: {
+          version: "v1",
+          goal: {
+            kind: "tested_pull_request",
+            baseBranch: "main",
+            headPrefix: "orbit/",
+            requiredChecks: ["node-test-v1"],
+          },
+        },
+      },
+      steps: [{ agentId: agent.id }],
+    });
+    const branch = "orbit/issue-" + issue;
+    const queue = "agent-teams/" + team.id + "/queue";
+    const [item] = await request(queue, {
+      items: [
+        {
+          externalKey: "sample/docs#" + issue,
+          repository: "sample/docs",
+          payload: { task: "case-policy policy-branch=" + branch + " policy-closes=" + issue },
+        },
+      ],
+    });
+    sql("update team_queue_items set max_attempts=3 where id='" + item.id + "'");
+    const row = async () =>
+      (await request(queue + "?limit=200")).items.find((i) => i.id === item.id);
+    // Approve what the attempt asks for, as a reviewer who read it, until it ends.
+    const attempt = async () => {
+      const started = await request(queue + "/" + item.id + "/run", {});
+      const run = started.run.id;
+      const pending =
+        "select a.id from approvals a join executions e on e.id=a.execution_id where a.status='pending' and e.team_run_id='" +
+        run +
+        "'";
+      await until(async () => {
+        const id = sql(pending).split("\n")[0];
+        if (id) {
+          const sha = sql(
+            "select requested_action->'proposal'->>'head' from approvals where id='" + id + "'",
+          );
+          await post("approvals/" + id + "/approve", { comment: "reviewed " + sha });
+        }
+        // An unconfirmed write keeps the result open for two minutes in case its
+        // confirmation still arrives. The journey does not wait that long.
+        sql("update team_runs set finished_at=now()-interval '10 minutes' where id='" + run + "' and finished_at is not null");
+        return ["succeeded", "failed"].includes((await row()).status);
+      }, "the attempt of issue " + issue).catch((error) => {
+        // What the run reached, without payloads.
+        console.error(
+          sql("select status, error->>'code', error->>'message' from executions where team_run_id='" + run + "'"),
+        );
+        console.error(
+          sql("select level, left(message, 160) from execution_events ev join executions e on e.id=ev.execution_id where e.team_run_id='" + run + "' order by ev.created_at desc limit 12"),
+        );
+        console.error(sql("select a.status, requested_action->>'capability' from approvals a join executions e on e.id=a.execution_id where e.team_run_id='" + run + "'"));
+        throw error;
+      });
+      return run;
+    };
+    return { team, branch, queue, item, row, attempt, issue };
+  };
+  const refusedEverywhere = async (t, run) => {
+    const [requests, created] = [writes.length, pulls.length];
+    for (const path of [
+      t.queue + "/" + t.item.id + "/run",
+      t.queue + "/" + t.item.id + "/retry",
+      t.queue + "/" + t.item.id + "/requeue",
+      "team-runs/" + run + "/rerun",
+    ]) {
+      const [status, body] = await post(path);
+      assert.equal(status, 409, path);
+      assert.match(body.error.message, /GitHub/);
+    }
+    // The worker is running and the work source is on: nothing starts by itself either.
+    await sleep(2500);
+    assert.deepEqual([writes.length, pulls.length], [requests, created]);
+    assert.equal(
+      sql("select count(*) from team_runs where input->>'queueItemId'='" + t.item.id + "'"),
+      "1",
+    );
+  };
+  const browser = await chromium.launch({ executablePath: process.env.CHROME });
+  const open = async (width, t) => {
+    const page = await browser.newPage({ viewport: { width, height: 820 } });
+    page.setDefaultTimeout(9000);
+    await page.goto(web + "/agent-teams/" + t.team.id + "#queue");
+    // Keyboard only from here: open the recovery view from the queue row.
+    const recover = page.getByRole("button", { name: "Recover", exact: true });
+    await recover.focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("heading", { name: "Recover sample/docs#" + t.issue }).waitFor();
+    await page.getByRole("heading", { name: /^What GitHub holds/ }).waitFor();
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      true,
+      "page scrolls sideways",
+    );
+    return page;
+  };
+  const shot = async (page, name) => {
+    if (process.env.SHOTS)
+      await page.screenshot({ path: process.env.SHOTS + "/hold-" + name + ".png" });
+  };
+  const resolve = async (page, action, reason) => {
+    await page.getByRole("button", { name: action, exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await page.getByLabel("Reason").waitFor();
+    await page.keyboard.type(reason);
+    await page.getByRole("button", { name: "Read GitHub and record", exact: true }).focus();
+    await page.keyboard.press("Enter");
+  };
+  try {
+    // 1. The pull request was created and its answer was lost. Recovered in the browser.
+    console.log("lost answer, browser");
+    let t = await begin("hold-lost", 2);
+    lose = "after";
+    let run = await t.attempt();
+    assert.equal((await t.row()).status, "failed");
+    assert.equal((await t.row()).recoveryHold, "write_unconfirmed");
+    assert.equal(pulls.filter((p) => p.head === t.branch).length, 1);
+    await refusedEverywhere(t, run);
+    let page = await open(1280, t);
+    await page.getByText("#100").first().waitFor();
+    await page.getByText(/the commit this attempt pushed/).waitFor();
+    await page.getByText(/Pull request creation to orbit\/issue-2/).waitFor();
+    // Absence is refused while the pull request exists, and the refusal stays visible.
+    await resolve(page, "Confirm nothing exists", "nothing there");
+    await page.getByText("Nothing was changed").waitFor();
+    await page.getByText(/1 pull request\(s\) of the branch orbit\/issue-2 exist/).waitFor();
+    await shot(page, "1280-refused");
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await resolve(page, "Accept the pull request", "pull request 100 is the reviewed change");
+    await page.getByText("Pull request accepted").first().waitFor().catch(async (error) => {
+      console.error(await page.getByRole("alert").allInnerTexts());
+      throw error;
+    });
+    await shot(page, "1280-reconciled");
+    await page.close();
+    let row = await t.row();
+    assert.deepEqual([row.status, row.recoveryHold ?? null, row.resolution], ["succeeded", null, "reconciled"]);
+    await until(() => issues.get(2).labels.includes("agent-done"), "the issue label");
+    assert.equal(issues.get(2).labels.includes("agent-failed"), false);
+    assert.equal(issues.get(2).comments.length, 1);
+    assert.match(issues.get(2).comments[0].body, /#100/);
+    assert.equal(pulls.filter((p) => p.head === t.branch).length, 1);
+    assert.equal(
+      sql("select count(*) from audit_logs where action='team_queue.recovery_resolved' and metadata->>'itemId'='" + t.item.id + "'"),
+      "1",
+    );
+
+    // 2. The same loss, recovered through the API alone.
+    console.log("lost answer, API");
+    t = await begin("hold-api", 3);
+    lose = "after";
+    run = await t.attempt();
+    await refusedEverywhere(t, run);
+    const recovery = t.queue + "/" + t.item.id + "/recovery";
+    const view = await request(recovery);
+    assert.equal(view.hold, "write_unconfirmed");
+    assert.equal(view.pulls.length, 1);
+    assert.equal(view.expectedSha, remote.head(t.branch));
+    assert.equal(view.observedSha, view.expectedSha);
+    assert.equal((await post(recovery + "/resolve", { kind: "reconciled", reason: "" }))[0], 400);
+    const [first, second] = await Promise.all([
+      post(recovery + "/resolve", { kind: "reconciled", reason: "the pull request is the work" }),
+      post(recovery + "/resolve", { kind: "reconciled", reason: "the pull request is the work" }),
+    ]);
+    assert.deepEqual([first[0], second[0]].sort(), [200, 409]);
+    assert.equal((await t.row()).status, "succeeded");
+    assert.equal(pulls.filter((p) => p.head === t.branch).length, 1);
+
+    // 3. The creation request never arrived. The branch is there, so absence is refused
+    // until it is removed; then one new attempt creates exactly one pull request.
+    console.log("lost request, 360px");
+    t = await begin("hold-absent", 4);
+    lose = "before";
+    run = await t.attempt();
+    assert.equal((await t.row()).recoveryHold, "write_unconfirmed");
+    assert.equal(pulls.filter((p) => p.head === t.branch).length, 0);
+    await refusedEverywhere(t, run);
+    page = await open(360, t);
+    await page.getByText("None at the last read.").waitFor();
+    await resolve(page, "Confirm nothing exists", "the request never arrived");
+    await page.getByText(/the branch orbit\/issue-4 exists at/).waitFor();
+    await shot(page, "360-branch");
+    assert.equal((await t.row()).recoveryHold, "write_unconfirmed");
+    remote.remove(t.branch);
+    await page.getByRole("button", { name: "Read GitHub and record", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await page.getByText("Confirmed absent").first().waitFor();
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      true,
+    );
+    await shot(page, "360-absent");
+    row = await t.row();
+    assert.deepEqual([row.status, row.recoveryHold ?? null, row.resolution], ["failed", null, "absence"]);
+    // Resolving started nothing.
+    await sleep(1500);
+    assert.equal(sql("select count(*) from team_runs where input->>'queueItemId'='" + t.item.id + "'"), "1");
+    await page.getByRole("button", { name: "Retry", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("heading", { name: "Recover sample/docs#4" }).waitFor({ state: "detached" });
+    await page.close();
+    // The new attempt asks for its own approvals; the first attempt's are not reused.
+    const approvals = () =>
+      sql("select count(*) from approvals a join executions e on e.id=a.execution_id join team_runs r on r.id=e.team_run_id where r.input->>'queueItemId'='" + t.item.id + "'");
+    const before = Number(approvals());
+    const again = await t.attempt();
+    assert.notEqual(again, run);
+    assert.equal(Number(approvals()), before * 2);
+    if ((await t.row()).status !== "succeeded") {
+      console.error(JSON.stringify(await t.row()));
+      console.error(sql("select level, left(message, 200) from execution_events ev join executions e on e.id=ev.execution_id where e.team_run_id='" + again + "' order by ev.created_at desc limit 10"));
+      console.error(sql("select delivery from team_runs where id='" + again + "'"));
+    }
+    assert.equal((await t.row()).status, "succeeded");
+    assert.equal(pulls.filter((p) => p.head === t.branch).length, 1);
+    // The first attempt keeps its receipts and its resolution.
+    assert.notEqual(sql("select count(*) from github_write_receipts where team_run_id='" + run + "'"), "0");
+    const after = await request(recovery.replace(/queue\/[^/]+/, "queue/" + t.item.id));
+    assert.deepEqual(after.attempts.map((a) => a.resolution ?? null), ["absence", null]);
+    // Every attempt ran the required check on its own commit, and it passed.
+    assert.equal(
+      sql("select string_agg(c.report->>'result', ',') from execution_checks c where c.phase='final'"),
+      "passed,passed,passed,passed",
+    );
+    console.log("pull requests per branch", pulls.map((p) => p.head).sort().join(" "));
   } finally {
     await browser.close();
   }

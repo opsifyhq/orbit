@@ -24,9 +24,6 @@ use uuid::Uuid;
 use crate::error::ApiError;
 use crate::state::AppState;
 
-/// Requirements an operator may waive when reconciling: how the run itself ended.
-/// Everything about the delivered work must still hold on the fresh read.
-const WAIVABLE: [&str; 2] = ["execution", "answer"];
 const MAX_REASON: usize = 500;
 
 /// The hold a finished attempt under a completion policy leaves on its item.
@@ -508,37 +505,40 @@ async fn evidence_for(
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?
         .ok_or_else(|| ApiError::conflict("this attempt ran without a completion policy"))?;
-    let unmet: Vec<&str> = decided
-        .result
-        .requirements
-        .iter()
-        .filter(|requirement| {
-            requirement.state != orbit_domain::completion::RequirementState::Satisfied
-                && !WAIVABLE.contains(&requirement.id.as_str())
-        })
-        .map(|requirement| requirement.id.as_str())
-        .collect();
-    if !unmet.is_empty() {
+    // The evaluator's own verdict, with only the run's ending set aside: the commit,
+    // its required checks, the write accounting, the pull request and the issue link
+    // must all hold. Nothing here is decided by this handler.
+    if decided.result.result != orbit_domain::completion::Delivery::Completed {
+        let unmet: Vec<String> = decided
+            .result
+            .requirements
+            .iter()
+            .filter(|requirement| {
+                requirement.state != orbit_domain::completion::RequirementState::Satisfied
+            })
+            .map(|requirement| format!("{} ({})", requirement.id, requirement.detail))
+            .collect();
         return Err(ApiError::conflict(format!(
-            "the pull request cannot be accepted as the delivery; not met: {}",
-            unmet.join(", ")
+            "the pull request cannot be accepted as the delivery: {}{}",
+            decided.result.reason,
+            if unmet.is_empty() {
+                String::new()
+            } else {
+                format!(" Not met: {}.", unmet.join("; "))
+            }
         )));
     }
     let Some(pull) = decided.pull.or(fresh.observed["pull"].as_u64()) else {
         return Err(ApiError::conflict("no verified pull request was found"));
     };
-    let waived: Vec<&str> = decided
-        .result
-        .requirements
-        .iter()
-        .filter(|requirement| {
-            requirement.state != orbit_domain::completion::RequirementState::Satisfied
-        })
-        .map(|requirement| requirement.id.as_str())
-        .collect();
     Ok((
         fresh,
-        json!({ "pull": pull, "waived": waived, "freshResult": decided.result.result.as_str() }),
+        json!({
+            "pull": pull,
+            "runEnded": run.status,
+            "workerLost": decided.result.evidence["workerLost"],
+            "requirements": decided.result.requirements,
+        }),
     ))
 }
 

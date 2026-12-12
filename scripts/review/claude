@@ -18,7 +18,7 @@ async function run() {
   const mode = process.argv
     .join(" ")
     .match(
-      /case-(restart|lost-response|lost-worker|refuse-shell|refuse-push|web-push|web-binary|web-moved)/,
+      /case-(restart|lost-response|lost-worker|refuse-shell|refuse-push|web-push|web-binary|web-moved|policy)/,
     )?.[1];
   if (mode === "refuse-shell") {
     const response = await fetch(process.env.ORBIT_BROKER_URL + "/policy", {
@@ -33,6 +33,35 @@ async function run() {
       }),
     });
     if (response.status !== 403) throw Error();
+  } else if (mode === "policy") {
+    // A tested change under a completion policy (#663): commit, push, open the pull
+    // request for the issue. Whatever happens to the answers is the fixture's doing.
+    const fs = require("node:fs");
+    const git = (...args) =>
+      require("node:child_process").execFileSync(
+        "git",
+        ["-c", "user.email=test@example.org", "-c", "user.name=test", ...args],
+        { stdio: "ignore" },
+      );
+    const text = process.argv.join(" ");
+    const branch = text.match(/policy-branch=([a-z0-9/-]+)/)[1];
+    const issue = text.match(/policy-closes=(\d+)/)[1];
+    // The worker cloned the repository: the change goes on top of its main branch.
+    if (!fs.existsSync(".git")) throw Error("no checkout");
+    fs.writeFileSync("ok.test.js", 'require("node:test")("ok", () => {});\n');
+    fs.writeFileSync("README.md", "# Docs\n\nFixed.\n");
+    git("add", "-A");
+    git("commit", "-qm", "fix");
+    if (!(await call("github_repo_push", { branch }))) throw Error();
+    const created = await call("github_pulls_create", {
+      owner: "sample",
+      repo: "docs",
+      head: branch,
+      base: "main",
+      title: "Fix issue " + issue,
+      body: "Closes #" + issue,
+    });
+    if (!created) throw Error();
   } else if (mode?.startsWith("web-")) {
     // A real change for the web review (#659): edited, removed, moved, added and
     // generated files, optionally one binary file or a HEAD that moves while it waits.

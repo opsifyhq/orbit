@@ -188,7 +188,9 @@ async fn decide_with(
     });
     let mut facts = DeliveryEvidence {
         result_recorded: run.output.as_ref().is_some_and(|o| !o.is_null()),
-        writes_accounted_for: unconfirmed == 0 && legacy != Some(true) && !lost,
+        // A lost worker is part of how the run ended. Its intents were recorded before
+        // each write, so a reconciliation (#663) judges the receipts as they stand.
+        writes_accounted_for: unconfirmed == 0 && legacy != Some(true) && !(lost && !fresh),
         write_observed: confirmed > 0 || open.len() > unconfirmed || legacy.is_some(),
         uncertain_write: unconfirmed > 0 || legacy == Some(true),
         ..Default::default()
@@ -339,10 +341,20 @@ async fn decide_with(
                     && v.next_check_at.is_some());
         }
     }
+    // A reconciliation asks what the evidence proves about the work, however the run
+    // itself ended (#663): a run that failed or was cancelled after its pull request
+    // was created is judged as one that finished. A reviewer's rejection still counts,
+    // and so does every requirement about the commit, its checks and its pull request.
+    let judged = if fresh && matches!(status, ExecutionStatus::Failed | ExecutionStatus::Cancelled)
+    {
+        ExecutionStatus::Succeeded
+    } else {
+        status
+    };
     let mut assessment =
         snapshot
             .policy
-            .evaluate(&snapshot.repository, snapshot.issue, status, &facts);
+            .evaluate(&snapshot.repository, snapshot.issue, judged, &facts);
     // A read of GitHub that is still due may settle a write whose answer was lost.
     if assessment.delivery == Delivery::Uncertain && facts.remote_unread {
         assessment.delivery = Delivery::Pending;

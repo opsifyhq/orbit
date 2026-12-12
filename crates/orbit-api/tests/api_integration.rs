@@ -24792,6 +24792,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     assert_eq!(view["resolution"]["kind"], "reconciled");
     assert_eq!(view["resolution"]["reason"], "pull request 7 is the work");
     assert_eq!(view["resolution"]["outcome"]["pull"], 7);
+    assert_eq!(view["resolution"]["outcome"]["runEnded"], "failed");
     assert_eq!(view["attempts"][0]["resolution"], "reconciled");
     assert_eq!(
         resolve(item_id, "reconciled", "again").await.0,
@@ -24806,6 +24807,32 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     .await
     .unwrap();
     assert_eq!(audited, 1);
+
+    // The same loss without a passing required check: the pull request is there and
+    // matches, but it is not accepted as the delivery.
+    issue += 1;
+    let untested = Case {
+        exit: "lost",
+        pull: "lost",
+        check: None,
+        ..completed()
+    };
+    let (run, item_id) = attempt(&untested, issue, false).await;
+    settle(run).await;
+    assert_eq!(
+        queue_item(change_team, item_id).await["recoveryHold"],
+        "write_unconfirmed"
+    );
+    let (status, body) = resolve(item_id, "reconciled", "it is there").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("check:"),
+        "{body}"
+    );
+    assert_eq!(queue_item(change_team, item_id).await["status"], "failed");
 
     // 2. The push never arrived: nothing exists, which GitHub must confirm.
     issue += 1;
