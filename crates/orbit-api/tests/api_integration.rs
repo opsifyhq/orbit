@@ -21016,7 +21016,15 @@ async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
 
     // (name, pull requests listed, creation confirmed, receipt base, expected, remote count)
     type Edit = fn(&mut Value);
-    let cases: Vec<(&str, Vec<(u64, Edit)>, bool, &str, &str, u64)> = vec![
+    type Case = (
+        &'static str,
+        Vec<(u64, Edit)>,
+        bool,
+        &'static str,
+        &'static str,
+        u64,
+    );
+    let cases: Vec<Case> = vec![
         ("correct", vec![(7, |_| {})], true, "main", "verified", 1),
         (
             "unrelated",

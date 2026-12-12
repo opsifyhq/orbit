@@ -457,7 +457,8 @@ mod tests {
         assert_eq!(check(&done, &[fork]), (Missing, Some(7)));
         assert_eq!(check(&done, &[]), (Missing, Some(7)));
 
-        let cases: [(fn(&mut RemotePull), DeliveryVerification); 9] = [
+        type Edit = fn(&mut RemotePull);
+        let cases: [(Edit, DeliveryVerification); 9] = [
             (|p| p.base = "release".into(), Stale),
             (|p| p.sha = OTHER.into(), Stale),
             (|p| p.open = false, Stale),

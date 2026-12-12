@@ -203,7 +203,7 @@ impl Store {
         observed: &serde_json::Value,
     ) -> StoreResult<GithubDeliveryVerification> {
         let unreadable = status == DeliveryVerification::Unreadable;
-        Ok(sqlx::query_as(
+        sqlx::query_as(
             "INSERT INTO github_delivery_verifications AS v
                  (team_run_id, org_id, status, reason, observed, unreadable_attempts, next_check_at)
              SELECT r.id, r.org_id, $3, $4, $5, $6::int,
@@ -231,7 +231,7 @@ impl Store {
         )
         .fetch_optional(&self.pool)
         .await?
-        .ok_or_else(|| StoreError::NotFound("team run".into()))?)
+        .ok_or_else(|| StoreError::NotFound("team run".into()))
     }
 
     pub async fn get_delivery_verification(
