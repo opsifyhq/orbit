@@ -525,9 +525,16 @@ async function main() {
           await page.getByText(/“not this one”/).first().waitFor();
           continue;
         }
-        const run = await asked("case-web-" + scenario + " branch-" + branch);
+        const signal = require("node:os").tmpdir() + "/orbit-review-moved-" + branch;
+        const run = await asked(
+          "case-web-" + scenario + " branch-" + branch + " signal-" + signal,
+        );
         assert.match(run.sha, /^[0-9a-f]{40}$/);
-        if (scenario === "moved") await sleep(3000);
+        if (scenario === "moved") {
+          // Only now, with the request pending, does the fixture move HEAD.
+          require("node:fs").writeFileSync(signal, "");
+          await until(() => !require("node:fs").existsSync(signal), "moved HEAD");
+        }
         await page.goto(web + "/approvals");
         await page.getByText("Push branch " + branch, { exact: true }).first().waitFor();
         // Resolved target, both sides of the edit, the removal, the move and the folded

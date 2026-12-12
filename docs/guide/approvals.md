@@ -105,6 +105,7 @@ Some changes cannot be shown in full, and the card says which files and why:
 
 | What you see | Meaning |
 | --- | --- |
+| A submodule and a file were swapped here | A submodule became a file or the reverse; the file's content is not shown. A changed submodule pointer alone is shown by its two commit IDs. |
 | Binary content cannot be shown here | An added or changed file is not text. Removing a binary file needs no content and counts as shown. |
 | This file is too large to show here | A file over 1 MiB, or a diff of one file over 96 KiB. |
 | The change as a whole is too large | More than 640 KiB of diff in total, or more than 300 files in a pull request. |
@@ -212,5 +213,6 @@ at level 3 or 4; it never raises the level. See [Agent teams](agent-teams.md#aut
   (at most 2000 characters) is the reviewer's own text and is returned as `reviewNote`.
 - `GET /api/v1/approvals/{id}/review`: the review of a GitHub change request (target,
   checks, diff, whether it is still current, what replaced it, when it was used). It needs
-  the same access as deciding and returns 404 for other kinds of request.
+  the same access as deciding and returns 404 for other kinds of request. `?evidence=false`
+  leaves the diff out; it never changes for a request.
 - `GET/PUT /api/v1/settings/approvals`: the four-eyes setting.

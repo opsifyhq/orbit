@@ -2989,6 +2989,17 @@ async fn git_review_shows_the_diff_checks_and_the_actual_decision() {
         json!({"policy":"none","applicable":true,"items":[]})
     );
 
+    // A client that polls for state leaves the unchanging diff out.
+    let (_, light) = send(
+        &app.router,
+        get(&format!("/api/v1/approvals/{first}/review?evidence=false")),
+    )
+    .await;
+    assert_eq!(
+        (&light["evidence"], &light["evidenceComplete"]),
+        (&Value::Null, &json!(true))
+    );
+
     // The patch stays in its own record: not in the queue, the events or the audit log.
     let (_, queue) = send(&app.router, get("/api/v1/approvals?status=pending")).await;
     assert!(queue.to_string().contains(&first));

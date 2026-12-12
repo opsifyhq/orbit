@@ -3080,6 +3080,15 @@
         "operationId": "review",
         "parameters": [
           {
+            "name": "evidence",
+            "in": "query",
+            "description": "`false` leaves the diff out. The diff of a request never changes, so a client\nthat polls for state asks for it once.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "approval_id",
             "in": "path",
             "required": true,
@@ -11498,7 +11507,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ReviewEvidence",
-                "description": "The diff from the worker that holds the objects; absent when it supplied none."
+                "description": "The diff from the worker that holds the objects; absent when it supplied none or\nthe request asked to leave it out."
               },
               {
                 "type": "null"
@@ -18471,7 +18480,7 @@
           },
           "policy": {
             "type": "string",
-            "description": "`required` when the run's completion policy names checks for this repository,\nelse `none`."
+            "description": "`required` when the run's completion policy names checks for this repository,\n`none` when it names none, `unavailable` when the policy could not be read."
           }
         }
       },

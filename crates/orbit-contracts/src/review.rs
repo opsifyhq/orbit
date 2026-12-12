@@ -97,8 +97,18 @@ impl ReviewFile {
         // described by the path, the modes and the IDs.
         self.patch.is_some()
             || self.change == FileChange::Deleted
-            || self.kind == FileKind::Submodule
+            || self.pointer_only()
             || (self.old_id.is_some() && self.old_id == self.new_id)
+    }
+
+    /// A submodule pointer on every side that exists. A submodule replaced by a file (or
+    /// the reverse) has content that the IDs alone do not show.
+    fn pointer_only(&self) -> bool {
+        self.kind == FileKind::Submodule
+            && [&self.old_mode, &self.new_mode]
+                .into_iter()
+                .flatten()
+                .all(|mode| mode == "160000")
     }
 
     fn well_formed(&self) -> bool {
@@ -288,6 +298,13 @@ mod tests {
         mode_only.new_id = mode_only.old_id.clone();
         mode_only.new_mode = Some("100755".into());
         assert!(mode_only.complete());
+        // A submodule pointer needs no content; a submodule turned into a file does.
+        let mut pointer = binary.clone();
+        (pointer.kind, pointer.withheld) = (FileKind::Submodule, None);
+        (pointer.old_mode, pointer.new_mode) = (Some("160000".into()), Some("160000".into()));
+        assert!(pointer.complete());
+        pointer.new_mode = Some("100644".into());
+        assert!(!pointer.complete());
         let mut redacted = file("a");
         redacted.redacted = true;
         assert!(!redacted.complete());

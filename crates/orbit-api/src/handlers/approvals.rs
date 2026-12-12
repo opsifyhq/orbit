@@ -74,7 +74,7 @@ pub struct ReviewCheck {
 #[serde(rename_all = "camelCase")]
 pub struct ReviewChecks {
     /// `required` when the run's completion policy names checks for this repository,
-    /// else `none`.
+    /// `none` when it names none, `unavailable` when the policy could not be read.
     pub policy: String,
     /// False for a commit request: checks are recorded for a commit, and this one does
     /// not exist until the request is approved.
@@ -116,7 +116,8 @@ pub struct ApprovalReview {
     pub superseded_by: Option<Uuid>,
     /// When the worker used the approval. An approved request without it was not used.
     pub consumed_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// The diff from the worker that holds the objects; absent when it supplied none.
+    /// The diff from the worker that holds the objects; absent when it supplied none or
+    /// the request asked to leave it out.
     pub evidence: Option<orbit_contracts::review::ReviewEvidence>,
     /// True when every changed file is listed and shown in full.
     pub evidence_complete: bool,
@@ -154,6 +155,15 @@ pub async fn list_approvals(
         )
         .await?;
     Ok(Json(Page::from_window(approvals, &query.page(), 100)?))
+}
+
+#[derive(Debug, Clone, Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct ReviewQuery {
+    /// `false` leaves the diff out. The diff of a request never changes, so a client
+    /// that polls for state asks for it once.
+    pub evidence: Option<bool>,
 }
 
 /// Strip what a decided approval gained, so its proposal still parses.
@@ -194,11 +204,12 @@ async fn require_decider(
     Ok(execution)
 }
 
-#[utoipa::path(get, path = "/api/v1/approvals/{approval_id}/review", tag = "approvals", responses((status = 200, body = ApprovalReview), (status = 404, description = "The approval has no GitHub change proposal")))]
+#[utoipa::path(get, path = "/api/v1/approvals/{approval_id}/review", tag = "approvals", params(ReviewQuery), responses((status = 200, body = ApprovalReview), (status = 404, description = "The approval has no GitHub change proposal")))]
 pub async fn review(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(approval_id): Path<Uuid>,
+    Query(query): Query<ReviewQuery>,
 ) -> Result<Json<ApprovalReview>, ApiError> {
     use orbit_contracts::checks::{command, Phase};
     use orbit_contracts::review::ReviewEvidence;
@@ -226,13 +237,14 @@ pub async fn review(
         // record can never be shown for another change.
         .filter(|evidence| evidence.valid_for(&p));
 
-    let plan = state
-        .store
-        .check_plan(&execution)
-        .await
-        .ok()
-        .flatten()
-        .filter(|plan| plan.repository.eq_ignore_ascii_case(&p.repository));
+    // A plan that cannot be read is not "no required checks".
+    let (plan, plan_known) = match state.store.check_plan(&execution).await {
+        Ok(plan) => (
+            plan.filter(|plan| plan.repository.eq_ignore_ascii_case(&p.repository)),
+            true,
+        ),
+        Err(_) => (None, false),
+    };
     let mut items = Vec::new();
     if let Some(plan) = &plan {
         let reports = state
@@ -268,20 +280,7 @@ pub async fn review(
     }
 
     let source_issue = match execution.team_run_id {
-        Some(run) => state
-            .store
-            .get_team_run(auth.org_id, run)
-            .await
-            .ok()
-            .and_then(|run| {
-                orbit_contracts::completion::GithubCompletionSnapshot::from_run_input(&run.input)
-                    .ok()
-                    .flatten()
-            })
-            .map(|snapshot| SourceIssue {
-                repository: snapshot.repository,
-                number: snapshot.issue,
-            }),
+        Some(run) => source_issue(&state, auth.org_id, run).await,
         None => None,
     };
     let requested_by = match execution.requested_by {
@@ -319,13 +318,48 @@ pub async fn review(
             .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
             .map(|at| at.with_timezone(&chrono::Utc)),
         evidence_complete: evidence.as_ref().is_some_and(ReviewEvidence::complete),
-        evidence,
+        evidence: evidence.filter(|_| query.evidence != Some(false)),
         checks: ReviewChecks {
-            policy: if plan.is_some() { "required" } else { "none" }.into(),
+            policy: match (&plan, plan_known) {
+                (Some(_), _) => "required",
+                (None, true) => "none",
+                (None, false) => "unavailable",
+            }
+            .into(),
             applicable: !commit,
             items,
         },
     }))
+}
+
+/// The issue a team run works on: from its completion snapshot, else from the key of the
+/// queue item it was started for (`owner/repo#number`).
+async fn source_issue(state: &AppState, org: Uuid, run: Uuid) -> Option<SourceIssue> {
+    let snapshot = state
+        .store
+        .get_team_run(org, run)
+        .await
+        .ok()
+        .and_then(|run| {
+            orbit_contracts::completion::GithubCompletionSnapshot::from_run_input(&run.input)
+                .ok()
+                .flatten()
+        });
+    if let Some(snapshot) = snapshot {
+        return Some(SourceIssue {
+            repository: snapshot.repository,
+            number: snapshot.issue,
+        });
+    }
+    let item = state.store.get_team_queue_item_by_run(run).await.ok()??;
+    if item.org_id != org {
+        return None;
+    }
+    let (repository, number) = item.external_key.rsplit_once('#')?;
+    Some(SourceIssue {
+        repository: repository.to_owned(),
+        number: number.parse().ok()?,
+    })
 }
 
 /// What happened to a request someone tried to decide after it was no longer pending.

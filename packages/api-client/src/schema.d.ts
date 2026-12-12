@@ -5180,7 +5180,7 @@ export interface components {
             items: components["schemas"]["ReviewCheck"][];
             /**
              * @description `required` when the run's completion policy names checks for this repository,
-             *     else `none`.
+             *     `none` when it names none, `unavailable` when the policy could not be read.
              */
             policy: string;
         };
@@ -7723,7 +7723,13 @@ export interface operations {
     };
     review: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description `false` leaves the diff out. The diff of a request never changes, so a client
+                 *     that polls for state asks for it once.
+                 */
+                evidence?: boolean;
+            };
             header?: never;
             path: {
                 approval_id: string;

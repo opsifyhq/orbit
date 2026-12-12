@@ -59,8 +59,16 @@ async function run() {
       fs.writeFileSync("logo.png", Buffer.from([0x89, 0x50, 0, 1, 2, 3]));
     git("add", "-A");
     git("commit", "-qm", "change");
-    if (mode === "web-moved")
-      setTimeout(() => git("commit", "-q", "--allow-empty", "-m", "moved"), 1500);
+    if (mode === "web-moved") {
+      // Move HEAD when the harness says the request is pending, then say it is done.
+      const signal = process.argv.join(" ").match(/signal-(\S+)/)[1];
+      const timer = setInterval(() => {
+        if (!fs.existsSync(signal)) return;
+        clearInterval(timer);
+        git("commit", "-q", "--allow-empty", "-m", "moved");
+        fs.rmSync(signal);
+      }, 100);
+    }
     if (!(await call("github_repo_push", { branch }))) throw Error();
   } else if (mode === "refuse-push" || mode === "lost-worker") {
     const git = (...args) =>

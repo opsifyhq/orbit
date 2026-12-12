@@ -91,7 +91,11 @@ impl Store {
         &self,
         approval: &crate::Approval,
     ) -> StoreResult<Option<Uuid>> {
-        if approval.status != "expired" {
+        let early = approval
+            .decided_at
+            .zip(approval.expires_at)
+            .is_some_and(|(decided, expires)| decided < expires);
+        if approval.status != "expired" || !early {
             return Ok(None);
         }
         Ok(sqlx::query_scalar(

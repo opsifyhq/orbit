@@ -98,7 +98,12 @@ export function fileGap(file: ReviewFile): string | null {
     return "A credential ORBIT holds appeared in this file and was removed from the view, so the text here is not the text that would be written.";
   }
   if (file.patch !== null && file.patch !== undefined) return null;
-  if (file.change === "deleted" || file.kind === "submodule") return null;
+  if (file.change === "deleted") return null;
+  if (file.kind === "submodule") {
+    // A pointer on every side is described by its IDs; a submodule replaced by a file is not.
+    const pointer = [file.oldMode, file.newMode].every((mode) => !mode || mode === "160000");
+    return pointer ? null : "A submodule and a file were swapped here; the file's content is not shown.";
+  }
   if (file.oldId && file.oldId === file.newId) return null;
   switch (file.withheld) {
     case "binary":
@@ -206,7 +211,7 @@ export function reviewGaps(review: ApprovalReview): string[] {
   if (omitted) gaps.push(`${omitted} changed ${omitted === 1 ? "file is" : "files are"} not listed.`);
   for (const file of review.evidence.files) {
     const gap = fileGap(file);
-    if (gap) gaps.push(`${file.path}: ${gap}`);
+    if (gap) gaps.push(`${visibleText(file.path).text}: ${gap}`);
   }
   return gaps;
 }

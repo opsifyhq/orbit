@@ -251,6 +251,8 @@ pub(crate) async fn evidence(
             _ => None,
         };
         if matches!(old, Side::Module) || matches!(new, Side::Module) {
+            // A pointer change is described by its IDs. A submodule replaced by a file is
+            // not: `complete` then needs the content, which this view does not carry.
             file.kind = FileKind::Submodule;
         } else if matches!(old, Side::Large) || matches!(new, Side::Large) {
             (file.kind, file.withheld) = (FileKind::Unread, Some(Withheld::TooLarge));
@@ -284,7 +286,7 @@ pub(crate) async fn evidence(
         }
         files.push(file);
     }
-    let evidence = ReviewEvidence {
+    let mut evidence = ReviewEvidence {
         version: 1,
         digest: p.digest(),
         base: p.base_sha.clone(),
@@ -292,6 +294,14 @@ pub(crate) async fn evidence(
         files,
         files_omitted,
     };
+    // The limits above count patch bytes; JSON escaping can add to them. Give up patches
+    // from the end, visibly, rather than lose the whole record at the API's size limit.
+    while serde_json::to_vec(&evidence)?.len() > MAX_EVIDENCE_BYTES {
+        let Some(file) = evidence.files.iter_mut().rev().find(|f| f.patch.is_some()) else {
+            break;
+        };
+        (file.patch, file.withheld, file.redacted) = (None, Some(Withheld::Budget), false);
+    }
     anyhow::ensure!(evidence.valid_for(p), "change does not match the proposal");
     Ok(evidence)
 }
@@ -568,6 +578,52 @@ mod tests {
             (FileKind::Symlink, Some("120000"))
         );
         assert!(!evidence.complete());
+
+        // A staged, uncommitted change is reviewed by its tree; a submodule pointer that
+        // becomes a file is listed but its content is not shown, so it is not complete.
+        git(
+            &root,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{},dep", p.head),
+            ],
+        );
+        git(
+            &root,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "pointer",
+            ],
+        );
+        git(&root, &["rm", "-q", "--cached", "dep"]);
+        write("dep", b"now a file\n");
+        write("kept.txt", b"one\n2\nthree\nfour\n");
+        let mut staged = proposal(uuid::Uuid::now_v7());
+        snapshot(&root, &mut staged, &cancel).await.unwrap();
+        let shown = super::evidence(&root, &staged, &[], &cancel).await.unwrap();
+        assert_eq!(
+            (shown.base.as_str(), shown.target.as_str()),
+            (staged.head.as_str(), staged.tree.as_str())
+        );
+        assert_ne!(staged.tree, staged.head);
+        let of = |name: &str| shown.files.iter().find(|f| f.path == name).unwrap();
+        assert_eq!(
+            of("kept.txt").patch.as_deref(),
+            Some("@@ -1,3 +1,4 @@\n one\n 2\n three\n+four\n")
+        );
+        let dep = of("dep");
+        assert_eq!(
+            (dep.kind, dep.old_mode.as_deref(), dep.new_mode.as_deref()),
+            (FileKind::Submodule, Some("160000"), Some("100644"))
+        );
+        assert!(dep.patch.is_none() && !dep.complete());
 
         // Evidence built for one proposal is not evidence for another.
         let mut other = p.clone();

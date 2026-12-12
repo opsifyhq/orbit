@@ -19,6 +19,7 @@ import {
   patchRows,
   reviewGaps,
   totalsLine,
+  visibleText,
   type ApprovalReview,
   type ReviewFile,
 } from "@/lib/git-review";
@@ -34,19 +35,35 @@ export type GitReviewFallback = {
   baseSha: string;
 };
 
+/**
+ * The review of one request. Its state (still current, checks, used) is polled without
+ * the diff; the diff never changes for a request and is fetched once.
+ */
 export function useApprovalReview(approvalId: string) {
-  return useQuery<ApprovalReview>({
+  const load = async (evidence: boolean) =>
+    unwrap(
+      await api.GET("/api/v1/approvals/{approval_id}/review", {
+        params: { path: { approval_id: approvalId }, query: { evidence } },
+      }),
+    );
+  const state = useQuery<ApprovalReview>({
     // Under the approvals prefix, so a decision anywhere refreshes it.
     queryKey: [...queryKeys.approvalLists, "review", approvalId],
-    queryFn: async () =>
-      unwrap(
-        await api.GET("/api/v1/approvals/{approval_id}/review", {
-          params: { path: { approval_id: approvalId } },
-        }),
-      ),
+    queryFn: () => load(false),
     // Checks arrive and policy can change while the request waits.
     refetchInterval: 15_000,
   });
+  const diff = useQuery<ApprovalReview>({
+    queryKey: ["approval-evidence", approvalId],
+    queryFn: () => load(true),
+    staleTime: Infinity,
+  });
+  const data = state.data && diff.data ? { ...state.data, evidence: diff.data.evidence } : undefined;
+  return {
+    data,
+    isLoading: state.isLoading || diff.isLoading,
+    error: state.error ?? diff.error,
+  };
 }
 
 /**
@@ -195,7 +212,11 @@ function Checks({ review }: { review: ApprovalReview }) {
   return (
     <div className="space-y-1.5">
       <p className="text-[13px] font-medium">Required checks</p>
-      {checks.policy === "none" ? (
+      {checks.policy === "unavailable" ? (
+        <p className="text-[13px] text-warning">
+          The run&apos;s check policy could not be read, so it is unknown which checks this change needs.
+        </p>
+      ) : checks.policy === "none" ? (
         <p className="text-[13px] text-muted-foreground">
           This run has no required checks, so ORBIT ran nothing against this change.
         </p>
@@ -273,8 +294,11 @@ function FileDiff({ file }: { file: ReviewFile }) {
   const mode = modeChange(file);
   const hidden = rows.reduce((sum, row) => sum + row.hidden, 0);
   const change = CHANGE[file.change];
+  // A file name can carry invisible or text-reordering characters too.
+  const name = visibleText(file.path).text;
+  const source = file.sameContentAs ? visibleText(file.sameContentAs).text : null;
   const notes = [
-    file.sameContentAs ? `Same content as ${file.sameContentAs}, which this change removes: a move or rename.` : null,
+    source ? `Same content as ${source}, which this change removes: a move or rename.` : null,
     mode ? `File mode: ${mode}.` : null,
     file.kind === "symlink" ? "Symbolic link; the lines are its target." : null,
     file.kind === "submodule" ? `Submodule pointer ${file.oldId ?? "none"} → ${file.newId ?? "none"}.` : null,
@@ -290,7 +314,7 @@ function FileDiff({ file }: { file: ReviewFile }) {
       <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
         <summary className="flex min-h-10 cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 hover:bg-muted/50">
           <Badge variant={change.variant}>{change.label}</Badge>
-          <span className="min-w-0 flex-1 basis-40 break-all font-mono text-xs">{file.path}</span>
+          <span className="min-w-0 flex-1 basis-40 break-all font-mono text-xs">{name}</span>
           {gap ? <Badge variant="warning">Not shown in full</Badge> : null}
           <span className="tabular text-xs text-muted-foreground">
             {typeof file.additions === "number" ? (
@@ -316,7 +340,7 @@ function FileDiff({ file }: { file: ReviewFile }) {
             {rows.length ? (
               <div
                 role="group"
-                aria-label={`Changes in ${file.path}`}
+                aria-label={`Changes in ${name}`}
                 tabIndex={0}
                 className="max-h-[32rem] overflow-auto border-t bg-subtle font-mono text-xs leading-relaxed"
               >

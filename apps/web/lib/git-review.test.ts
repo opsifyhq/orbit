@@ -77,7 +77,8 @@ test("only a fully shown file has no gap", () => {
   // Removing a file, a mode change and a submodule pointer need no content.
   assert.equal(fileGap(file({ change: "deleted", kind: "binary", patch: null, withheld: "binary", newId: null })), null);
   assert.equal(fileGap(file({ patch: null, newId: "a".repeat(40) })), null);
-  assert.equal(fileGap(file({ kind: "submodule", patch: null })), null);
+  assert.equal(fileGap(file({ kind: "submodule", patch: null, oldMode: "160000", newMode: "160000" })), null);
+  assert.match(fileGap(file({ kind: "submodule", patch: null, oldMode: "160000" })) ?? "", /swapped/);
 });
 
 test("mode changes are named", () => {
@@ -115,6 +116,11 @@ test("gaps list everything a reviewer was not shown", () => {
       review({ ...base, files: [file(), file({ path: "logo.png", kind: "binary", patch: null, withheld: "binary" })], filesOmitted: 1 }),
     ),
     ["1 changed file is not listed.", "logo.png: Binary content cannot be shown here."],
+  );
+  // A file name cannot hide characters either.
+  assert.deepEqual(
+    reviewGaps(review({ ...base, files: [file({ path: "a\u202egnp.sh", kind: "binary", patch: null, withheld: "binary" })], filesOmitted: 0 })),
+    ["a⟨U+202E⟩gnp.sh: Binary content cannot be shown here."],
   );
 });
 
