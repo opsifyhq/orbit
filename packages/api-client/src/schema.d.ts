@@ -1068,6 +1068,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/executions/{execution_id}/manifests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["manifests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/executions/{execution_id}/rerun": {
         parameters: {
             query?: never;
@@ -1094,6 +1110,22 @@ export interface paths {
         get: operations["export_resource"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/github-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["preview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3324,6 +3356,26 @@ export interface components {
             op: string;
             text: string;
         };
+        DispatchManifest: {
+            /** Format: uuid */
+            agentVersionId: string;
+            approvalMode: components["schemas"]["ApprovalMode"];
+            /** Format: int32 */
+            autonomyLevel: number;
+            directGithubCli: boolean;
+            directGitlabCli: boolean;
+            harness: string;
+            harnessVersion?: string | null;
+            imageDigest?: string | null;
+            model?: components["schemas"]["ModelIdentity"] | null;
+            policyIds: string[];
+            policySha256: string;
+            skills: components["schemas"]["SkillIdentity"][];
+            subagents: components["schemas"]["SubagentVersion"][];
+            /** Format: uuid */
+            workerProfileId?: string | null;
+            workerVersion?: string | null;
+        };
         DocCategory: {
             id: string;
             pages: components["schemas"]["DocSummary"][];
@@ -3353,9 +3405,7 @@ export interface components {
         /**
          * @description Requested network egress mode.
          *
-         *     **Not yet enforced by the platform.** The value is validated and recorded on the
-         *     agent spec only; no ORBIT component restricts outbound traffic. Enforce egress at
-         *     the network layer (for example a Kubernetes NetworkPolicy).
+         *     Only the deployment default is supported. Restrictive legacy values block starts.
          * @enum {string}
          */
         EgressMode: "default" | "allowlist" | "denied";
@@ -3497,6 +3547,25 @@ export interface components {
          * @enum {string}
          */
         ExecutionStatus: "queued" | "dispatched" | "running" | "awaiting_approval" | "succeeded" | "failed" | "timed_out" | "cancelled" | "rejected";
+        GithubPreview: {
+            agent: string;
+            bound: boolean;
+            createPr: components["schemas"]["PolicyDecision"];
+            directCli?: boolean | null;
+            profile?: string | null;
+            push: components["schemas"]["PolicyDecision"];
+            readIssue: components["schemas"]["PolicyDecision"];
+            repositories: string[];
+        };
+        GithubPreviewRequest: {
+            /** Format: uuid */
+            agentId?: string | null;
+            autoApprove?: boolean;
+            /** Format: uuid */
+            profileId?: string | null;
+            /** Format: uuid */
+            teamId?: string | null;
+        };
         /**
          * @description Capabilities a harness advertises. The UI and dispatch logic must branch on these,
          *     never on a hardcoded harness name.
@@ -3762,6 +3831,11 @@ export interface components {
             license: components["schemas"]["PublicLicense"];
             version: string;
         };
+        ModelIdentity: {
+            model?: string | null;
+            /** Format: uuid */
+            providerId?: string | null;
+        };
         /** @enum {string} */
         ModelManagement: "harness" | "platform";
         ModelSpec: {
@@ -3776,12 +3850,10 @@ export interface components {
         /**
          * @description Desired network egress policy for an agent.
          *
-         *     **Recorded but not yet enforced by the platform.** Neither the worker nor any
-         *     harness adapter reads these values; enforce egress at the network layer (for
-         *     example a Kubernetes NetworkPolicy).
+         *     Restrictive settings remain readable for migration but fail validation.
          */
         NetworkPolicy: {
-            /** @description Hostnames or `*.suffix` patterns. A bare `*` is rejected. Recorded but not yet enforced. */
+            /** @description Legacy host patterns. Nonempty lists are unsupported. */
             allowedHosts?: string[];
             mode?: components["schemas"]["EgressMode"] | null;
         };
@@ -4777,6 +4849,8 @@ export interface components {
          * @enum {string}
          */
         PlacementTarget: "auto" | "local" | "docker" | "kubernetes";
+        /** @enum {string} */
+        PolicyDecision: "allow" | "require_approval" | "deny";
         /** @description The generic envelope. `spec` is validated against the typed spec of `kind`. */
         PortableDocument: {
             apiVersion: string;
@@ -4938,6 +5012,13 @@ export interface components {
             payload?: unknown;
             repository?: string | null;
         };
+        RecordedDispatch: {
+            /** Format: date-time */
+            capturedAt: string;
+            /** Format: date-time */
+            dispatchedAt: string;
+            manifest: components["schemas"]["DispatchManifest"];
+        };
         RepositorySpec: {
             branch?: string | null;
             /** Format: uuid */
@@ -4952,7 +5033,10 @@ export interface components {
             cpuMillis?: number;
             /** Format: int32 */
             maxConcurrentExecutions?: number;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Legacy read-only field. Remove it before saving or running an agent. No harness enforces a run-wide token cap.
+             */
             maxOutputTokens?: number | null;
             /** Format: int32 */
             memoryMb?: number;
@@ -5028,6 +5112,13 @@ export interface components {
             version: number;
             visibility: string;
         };
+        SkillIdentity: {
+            /** Format: uuid */
+            id: string;
+            sha256: string;
+            /** Format: int32 */
+            version: number;
+        };
         /** @description One immutable skill version. */
         SkillVersion: {
             checksum: string;
@@ -5080,6 +5171,13 @@ export interface components {
              */
             intervalSeconds?: number | null;
             task?: string | null;
+        };
+        SubagentVersion: {
+            /** Format: uuid */
+            agentId: string;
+            model?: components["schemas"]["ModelIdentity"] | null;
+            /** Format: uuid */
+            versionId: string;
         };
         TeamAccessSummary: {
             /** @description Whether the caller may change this team's membership. */
@@ -8268,6 +8366,34 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    manifests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                execution_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordedDispatch"][];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     rerun_execution: {
         parameters: {
             query?: never;
@@ -8318,6 +8444,36 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GithubPreviewRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GithubPreview"][];
+                };
             };
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];

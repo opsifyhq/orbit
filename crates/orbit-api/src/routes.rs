@@ -16,6 +16,10 @@ pub fn build_router(state: AppState) -> Router {
     let cors = build_cors(&state);
 
     let protected = Router::new()
+        .route(
+            "/api/v1/github-preview",
+            post(handlers::github_preview::preview),
+        )
         .route("/api/v1/docs", get(handlers::docs::index))
         .route("/api/v1/docs/{*path}", get(handlers::docs::get_doc))
         .route("/api/v1/me", get(handlers::account::me))
@@ -154,6 +158,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/executions/{execution_id}",
             get(handlers::executions::get_execution),
+        )
+        .route(
+            "/api/v1/executions/{execution_id}/manifests",
+            get(handlers::executions::manifests),
         )
         .route(
             "/api/v1/executions/{execution_id}/events",

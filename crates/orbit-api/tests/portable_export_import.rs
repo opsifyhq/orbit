@@ -798,6 +798,80 @@ async fn unresolved_references_are_reported_and_nothing_is_written() {
 }
 
 #[tokio::test]
+async fn portable_import_rejects_unsupported_output_cap() {
+    let Some(env) = env().await else { return };
+    let org = owner_org(&env, "unsupported-cap").await;
+    let agent = "apiVersion: orbit.io/v1
+kind: Agent
+metadata:
+  name: Old agent
+spec:
+  instructions:
+    system: hi
+  resources:
+    maxOutputTokens: 42
+";
+    let dry = call(
+        &env,
+        import_request(&org, "?dryRun=true", agent, "agent.yaml"),
+    )
+    .await;
+    assert_eq!(
+        dry.json()["items"][0]["issues"][0]["path"],
+        "spec.resources.maxOutputTokens",
+        "{}",
+        dry.text
+    );
+    let reply = call(&env, import_request(&org, "", agent, "agent.yaml")).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        reply.text
+    );
+    assert!(reply.text.contains("spec.resources.maxOutputTokens"));
+}
+
+#[tokio::test]
+async fn portable_import_blocks_restrictive_egress_but_accepts_default() {
+    let Some(env) = env().await else { return };
+    let org = owner_org(&env, "network-restrictions").await;
+    for mode in ["denied", "allowlist", "default"] {
+        let hosts = if mode == "allowlist" {
+            "[example.org]"
+        } else {
+            "[]"
+        };
+        let agent = format!(
+            "apiVersion: orbit.io/v1
+kind: Agent
+metadata:
+  name: Network
+spec:
+  instructions:
+    system: Check a repository
+  resources:
+    network:
+      mode: {mode}
+      allowedHosts: {hosts}
+"
+        );
+        let reply = call(&env, import_request(&org, "", &agent, "agent.yaml")).await;
+        if mode == "default" {
+            assert!(reply.status.is_success(), "{}", reply.text);
+        } else {
+            assert_eq!(
+                reply.status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{}",
+                reply.text
+            );
+            assert!(reply.text.contains("spec.resources.network.mode"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn portable_import_rejects_connectors_without_connections() {
     let Some(env) = env().await else { return };
     let org = owner_org(&env, "connector-required").await;

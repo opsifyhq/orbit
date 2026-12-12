@@ -244,3 +244,12 @@ as a model tool. Outbound result delivery uses Outputs (`/api/v1/outputs`), not 
 Not yet implemented: Telegram `messages.send` invocation, OAuth flows, webhook
 verification, and a third-party connector SDK. X posting is implemented and covered by
 mock-server tests; the live X check is opt-in because it publishes a real post.
+
+## GitHub run preview
+
+The run dialogs estimate GitHub permissions using the same connection-scoped
+capability and policy decision as the broker. The estimate uses empty arguments.
+The worker repeats the check with the actual arguments and current dispatch context.
+Automatic placement leaves CLI exposure unknown. A profile simulation does not pin
+placement. Direct CLI credentials can bypass broker approvals and audit. Disable
+GitHub CLI credentials on the worker profile to keep writes brokered.

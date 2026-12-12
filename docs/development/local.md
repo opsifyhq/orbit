@@ -51,7 +51,18 @@ workers.
 
 The first `--build` takes a few minutes (Rust release build); later restarts are seconds.
 Migrations and demo seeding are automatic. `localhost` is a secure context, so the web
-UI (Web Crypto, clipboard, service worker) works over HTTP. Use TLS for a LAN hostname.
+UI (Web Crypto, clipboard, service worker) works over HTTP. All published ports bind to IPv4 loopback. For remote development, tunnel
+the web port over SSH (for example `ssh -L 3000:127.0.0.1:3000 dev-host`).
+Anyone with access to this development UI has owner privileges. Use authenticated
+deployment with TLS for shared access.
+
+The Compose worker and launcher-created Docker workers contact `http://api:8080`
+over the project's dedicated workers network. Compose sets
+`ORBIT_LAUNCHER_DOCKER_NETWORK` for the launcher. Rebuild the launcher and
+recreate existing Docker workers when upgrading. Stop launched workers before
+bringing the stack down so Docker can remove the network. Native launchers
+without this setting keep the default Docker network. Run
+`./scripts/check-compose.sh` to check the rendered defaults.
 
 Common commands:
 

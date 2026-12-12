@@ -77,8 +77,11 @@ ORBIT is pre-1.0. Minor releases may change the API and the database schema; rea
 | Where runs execute | A local worker, Docker, Kubernetes (long-lived workers or a Job per run) | |
 | Enterprise features | Custom roles, access teams, resource sharing ([licensed](#editions-and-license)) | Shared connections, quotas, marketplace |
 
-GitHub read access and approvals are verified end to end. GitHub writes are implemented
-but have not been verified against a live repository yet.
+GitHub read access and approvals are verified end to end. The path from a labelled
+issue to a pull request (claim, commit, push, pull request, each approved or refused) has
+been run once against a live repository with OpenCode 2.3.0; see
+[the recorded run](docs/development/github-smoke.md#recorded-run-12-december-2026) for
+what it covers. Other GitHub writes have not been verified against a live repository.
 
 ## Quick start
 
