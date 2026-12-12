@@ -703,6 +703,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/approvals/{approval_id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["review"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/audit-logs": {
         parameters: {
             query?: never;
@@ -2718,6 +2734,7 @@ export interface components {
             tokenPrefix: string;
         };
         Approval: {
+            /** @description For a GitHub change approval this is the confirmation `reviewed <object ID>`. */
             comment?: string | null;
             /** Format: date-time */
             createdAt: string;
@@ -2739,14 +2756,67 @@ export interface components {
             /** Format: uuid */
             orgId: string;
             requestedAction: unknown;
+            /** @description The reviewer's own words on a GitHub change approval (#659). */
+            reviewNote?: string | null;
             status: string;
         };
         ApprovalDecisionRequest: {
+            /** @description For a GitHub change approval: the confirmation `reviewed <object ID>`. */
             comment?: string | null;
+            /** @description The reviewer's own words, kept with the decision. At most 2000 characters. */
+            note?: string | null;
         };
         /** @enum {string} */
         ApprovalMode: "auto" | "always" | "writes";
+        /** @description Everything a reviewer needs to decide one GitHub change request in the web app. */
+        ApprovalReview: {
+            agentName: string;
+            /** Format: uuid */
+            approvalId: string;
+            base: string;
+            baseSha: string;
+            /** @description The branch that is committed to, pushed, or proposed as the pull request head. */
+            branch: string;
+            checks: components["schemas"]["ReviewChecks"];
+            connectionName?: string | null;
+            /**
+             * Format: date-time
+             * @description When the worker used the approval. An approved request without it was not used.
+             */
+            consumedAt?: string | null;
+            digest: string;
+            effect?: string | null;
+            evidence?: components["schemas"]["ReviewEvidence"] | null;
+            /** @description True when every changed file is listed and shown in full. */
+            evidenceComplete: boolean;
+            /** Format: uuid */
+            executionId: string;
+            head: string;
+            /** @description `repo.commit`, `repo.push` or `pulls.create`. */
+            operation: string;
+            /** @description The repository the broker resolved, not the one the agent named. */
+            repository: string;
+            /** @description Who started the run, when a person did. */
+            requestedBy?: string | null;
+            /** @description The object the decision is bound to: `tree` for a commit, else `commit`. */
+            reviewedKind: string;
+            reviewedObject: string;
+            sourceIssue?: components["schemas"]["SourceIssue"] | null;
+            /**
+             * @description Why a pending request can no longer be approved: the execution, policy, connection
+             *     or target changed since it was made. Absent while it is still current.
+             */
+            staleReason?: string | null;
+            status: string;
+            /**
+             * Format: uuid
+             * @description The newer request that replaced this one.
+             */
+            supersededBy?: string | null;
+            tree: string;
+        };
         ApprovalWithExecution: {
+            /** @description For a GitHub change approval this is the confirmation `reviewed <object ID>`. */
             comment?: string | null;
             /** Format: date-time */
             createdAt: string;
@@ -2768,6 +2838,8 @@ export interface components {
             /** Format: uuid */
             orgId: string;
             requestedAction: unknown;
+            /** @description The reviewer's own words on a GitHub change approval (#659). */
+            reviewNote?: string | null;
             status: string;
         } & {
             /** Format: uuid */
@@ -3578,6 +3650,30 @@ export interface components {
          * @enum {string}
          */
         ExecutionStatus: "queued" | "dispatched" | "running" | "awaiting_approval" | "succeeded" | "failed" | "timed_out" | "cancelled" | "rejected";
+        /** @enum {string} */
+        FileChange: "added" | "modified" | "deleted";
+        /**
+         * @description What the entry is, read from Git's file mode and the content itself. Attributes in the
+         *     repository (`binary`, `-diff`, `linguist-generated`) are not consulted: the agent can
+         *     write them.
+         * @enum {string}
+         */
+        FileKind: "text" | "binary" | "symlink" | "submodule" | "unread";
+        GithubCompletionPolicy: {
+            goal: components["schemas"]["GithubGoal"];
+            /** @enum {string} */
+            version: "v1";
+        };
+        GithubGoal: {
+            /** @enum {string} */
+            kind: "read_only";
+        } | {
+            baseBranch: string;
+            headPrefix: string;
+            /** @enum {string} */
+            kind: "tested_pull_request";
+            requiredChecks: string[];
+        };
         GithubPreview: {
             agent: string;
             bound: boolean;
@@ -4175,6 +4271,7 @@ export interface components {
         Page_ApprovalWithExecution: {
             /** @description Items on this page, in the endpoint's documented order. */
             items: ({
+                /** @description For a GitHub change approval this is the confirmation `reviewed <object ID>`. */
                 comment?: string | null;
                 /** Format: date-time */
                 createdAt: string;
@@ -4196,6 +4293,8 @@ export interface components {
                 /** Format: uuid */
                 orgId: string;
                 requestedAction: unknown;
+                /** @description The reviewer's own words on a GitHub change approval (#659). */
+                reviewNote?: string | null;
                 status: string;
             } & {
                 /** Format: uuid */
@@ -5107,6 +5206,86 @@ export interface components {
              */
             expectedVersion?: number | null;
         };
+        /** @description One required check and what is known about it for the reviewed revision. */
+        ReviewCheck: {
+            /** @description The versioned check ID of the completion policy. */
+            check: string;
+            /** @description The fixed command the ID stands for; absent when this version does not know the ID. */
+            command?: string[] | null;
+            /** @description The commit the check ran on. */
+            commit?: string | null;
+            /** Format: int32 */
+            exitCode?: number | null;
+            /** Format: date-time */
+            finishedAt?: string | null;
+            /**
+             * @description `passed` (ran on exactly this commit and tree), `other_revision` (ran, on another
+             *     commit), `missing` (no result for this dispatch), or the result that was recorded:
+             *     `failed`, `skipped`, `timed_out`, `cancelled`, `stale`, `terminated`.
+             */
+            state: string;
+        };
+        ReviewChecks: {
+            /**
+             * @description False for a commit request: checks are recorded for a commit, and this one does
+             *     not exist until the request is approved.
+             */
+            applicable: boolean;
+            items: components["schemas"]["ReviewCheck"][];
+            /**
+             * @description `required` when the run's completion policy names checks for this repository,
+             *     `none` when it names none, `unavailable` when the policy could not be read.
+             */
+            policy: string;
+        };
+        ReviewEvidence: {
+            /** @description The commit the change is compared with. */
+            base: string;
+            /** @description Digest of the proposal this was built for. */
+            digest: string;
+            files: components["schemas"]["ReviewFile"][];
+            /**
+             * Format: int32
+             * @description Changed files beyond [`MAX_FILES`], not listed.
+             */
+            filesOmitted?: number;
+            /** @description The reviewed object: the staged tree of a commit, else the head commit. */
+            target: string;
+            /** Format: int32 */
+            version: number;
+        };
+        ReviewFile: {
+            /**
+             * Format: int32
+             * @description Line counts from the content itself. Absent when the content was not read as text.
+             */
+            additions?: number | null;
+            change: components["schemas"]["FileChange"];
+            /** Format: int32 */
+            deletions?: number | null;
+            kind: components["schemas"]["FileKind"];
+            /** Format: int64 */
+            newBytes?: number | null;
+            newId?: string | null;
+            newMode?: string | null;
+            /** Format: int64 */
+            oldBytes?: number | null;
+            /** @description Blob IDs, or commit IDs for a submodule. */
+            oldId?: string | null;
+            /** @description Git file modes, such as `100644` or `100755`. A changed mode is a permission change. */
+            oldMode?: string | null;
+            /** @description Unified diff with three lines of context, without a file header. */
+            patch?: string | null;
+            path: string;
+            /** @description A credential held by the worker was replaced in `patch`. */
+            redacted?: boolean;
+            /**
+             * @description For an added file: a file removed by this change with exactly the same content,
+             *     which is how a rename or move appears here.
+             */
+            sameContentAs?: string | null;
+            withheld?: components["schemas"]["Withheld"] | null;
+        };
         RoleRequest: {
             name: string;
             permissions?: string[];
@@ -5216,6 +5395,12 @@ export interface components {
             name: string;
             /** Format: int32 */
             version: number;
+        };
+        /** @description The issue a team run works on. */
+        SourceIssue: {
+            /** Format: int64 */
+            number: number;
+            repository: string;
         };
         StartRuntimeRequest: {
             harness?: string | null;
@@ -5711,11 +5896,19 @@ export interface components {
             message: string;
             path: string;
         };
+        /**
+         * @description Why a file has no patch.
+         * @enum {string}
+         */
+        Withheld: "binary" | "too_large" | "budget";
         WorkSourceDefinition: {
             autoRun?: boolean;
             /** Format: int64 */
             boardId?: number | null;
+            /** @description Also run required GitHub checks on the initial checkout, before the harness. */
+            checkBaseline?: boolean | null;
             claimLabel?: string;
+            completionPolicy?: components["schemas"]["GithubCompletionPolicy"] | null;
             /** Format: uuid */
             connectionId?: string | null;
             doneLabel?: string;
@@ -7627,6 +7820,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Approval"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    review: {
+        parameters: {
+            query?: {
+                /**
+                 * @description `false` leaves the diff out. The diff of a request never changes, so a client
+                 *     that polls for state asks for it once.
+                 */
+                evidence?: boolean;
+            };
+            header?: never;
+            path: {
+                approval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalReview"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

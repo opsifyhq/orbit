@@ -2917,6 +2917,128 @@ async fn terminal_launch_cannot_regress_and_error_is_kept() {
 }
 
 #[tokio::test]
+async fn git_approval_never_survives_rejection_expiry_or_cancellation() {
+    use orbit_contracts::proposal::GitProposal;
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("review"))
+        .await
+        .unwrap();
+    let execution = queued_execution(&store, org, user, &agent, &version).await;
+    let issued = orbit_security::issue_worker_token();
+    let worker = store
+        .create_worker_token(org, None, "review", &issued.prefix, &issued.hash, &[])
+        .await
+        .unwrap();
+    store.claim_execution(execution.id, "review").await.unwrap();
+    store
+        .bind_execution_worker_token(execution.id, worker.id)
+        .await
+        .unwrap();
+    let running = store
+        .mark_execution_running(execution.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let args = json!({"branch":"orbit/12"});
+    let proposal = GitProposal {
+        version: 1,
+        operation: "repo.push".into(),
+        connection_id: uuid::Uuid::now_v7(),
+        repository: "acme/app".into(),
+        base: "main".into(),
+        branch: "orbit/12".into(),
+        head: "a".repeat(40),
+        tree: "b".repeat(40),
+        base_sha: "c".repeat(40),
+        paths: vec![],
+        dispatched_at: running.started_at.unwrap(),
+        arguments_hash: orbit_domain::canonical_checksum(&args),
+        policy_hash: "d".repeat(64),
+    };
+    let action = json!({"capability":"repo.push","connector":"github","connectionId":proposal.connection_id,
+        "arguments":args,"argumentsTruncated":false,"proposal":proposal,"proposalDigest":proposal.digest()});
+    let legacy = store
+        .create_approval(
+            org,
+            execution.id,
+            json!({"capability":"repo.push","connector":"github"}),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(store
+        .decide_approval(org, legacy.id, "approved", user, None)
+        .await
+        .is_err());
+    store
+        .decide_approval(org, legacy.id, "rejected", user, None)
+        .await
+        .unwrap();
+    for reason in ["rejected", "expired", "cancelled"] {
+        let pending = store
+            .create_approval(
+                org,
+                execution.id,
+                action.clone(),
+                Some(chrono::Utc::now() + chrono::Duration::minutes(1)),
+            )
+            .await
+            .unwrap();
+        let reconnect = test_store().await.unwrap();
+        let resumed = reconnect
+            .create_approval(
+                org,
+                execution.id,
+                action.clone(),
+                Some(chrono::Utc::now() + chrono::Duration::minutes(2)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resumed.id, pending.id);
+        let decision = if reason == "rejected" {
+            "rejected"
+        } else {
+            "approved"
+        };
+        let decided = store
+            .decide_approval(
+                org,
+                pending.id,
+                decision,
+                user,
+                Some(&proposal.review_comment()),
+            )
+            .await
+            .unwrap();
+        if reason == "expired" {
+            sqlx::query("UPDATE approvals SET expires_at=now()-interval '1 second' WHERE id=$1")
+                .bind(pending.id)
+                .execute(store.pool())
+                .await
+                .unwrap();
+        }
+        if reason == "cancelled" {
+            store
+                .request_execution_cancel(org, execution.id)
+                .await
+                .unwrap();
+        }
+        assert!(
+            store
+                .consume_git_approval(&decided, worker.id, &proposal.digest())
+                .await
+                .is_err(),
+            "{reason}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn expired_approvals_cannot_be_decided() {
     let Some(store) = test_store().await else {
         return;
@@ -6829,6 +6951,176 @@ async fn github_write_requires_a_matching_receipt_before_another_start() {
         store.github_write_uncertain(run.id).await.unwrap(),
         Some(true)
     );
+}
+
+#[tokio::test]
+async fn check_history_survives_reconnect_and_separates_dispatches() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Receipts"))
+        .await
+        .unwrap();
+    let execution = queued_execution(&store, org, user, &agent, &version).await;
+    assert!(store.check_plan(&execution).await.unwrap().is_none());
+    for day in [1, 2] {
+        let at = chrono::DateTime::from_timestamp(day * 86400, 0).unwrap();
+        let data = serde_json::json!({"check":"node-test-v1","phase":"final","dispatchedAt":at,
+            "startedAt":at,"finishedAt":at,"result":"cancelled"});
+        sqlx::query("INSERT INTO execution_checks (execution_id,dispatched_at,repository,report) VALUES ($1,$2,'acme/app',$3)")
+            .bind(execution.id).bind(at).bind(data).execute(store.pool()).await.unwrap();
+    }
+    drop(store);
+    let reopened = test_store().await.unwrap();
+    let rows = reopened.execution_checks(org, execution.id).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].1.dispatched_at < rows[1].1.dispatched_at);
+    assert_eq!(
+        rows[1].1.result,
+        orbit_contracts::checks::ResultKind::Cancelled
+    );
+}
+
+/// #659: review evidence is written once, by the worker holding the dispatch, for the
+/// proposal it describes, and read only inside its organisation.
+#[tokio::test]
+async fn review_evidence_is_bound_to_the_dispatch_and_written_once() {
+    use orbit_contracts::proposal::GitProposal;
+    use orbit_contracts::review::{ReviewEvidence, ReviewUpload};
+    use uuid::Uuid;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Evidence"))
+        .await
+        .unwrap();
+    let run = queued_execution(&store, org, user, &agent, &version).await;
+    let token = store
+        .create_worker_token(org, None, "evidence", "pre", "hash-evidence", &[])
+        .await
+        .unwrap();
+    store.claim_execution(run.id, "evidence").await.unwrap();
+    store
+        .bind_execution_worker_token(run.id, token.id)
+        .await
+        .unwrap();
+    store.mark_execution_running(run.id, None).await.unwrap();
+    let execution = store.get_execution(org, run.id).await.unwrap();
+    let proposal = GitProposal {
+        version: 1,
+        operation: "repo.push".into(),
+        connection_id: Uuid::now_v7(),
+        repository: "acme/app".into(),
+        base: "main".into(),
+        base_sha: "1".repeat(40),
+        branch: "orbit/1".into(),
+        head: "2".repeat(40),
+        tree: "3".repeat(40),
+        paths: vec!["a.txt".into()],
+        arguments_hash: "a".repeat(64),
+        policy_hash: "b".repeat(64),
+        dispatched_at: execution.started_at.unwrap(),
+    };
+    let evidence = |patch: &str| -> ReviewEvidence {
+        serde_json::from_value(serde_json::json!({"version":1,"digest":proposal.digest(),
+            "base":proposal.base_sha,"target":proposal.head,"filesOmitted":0,"files":[
+            {"path":"a.txt","change":"added","kind":"text","oldMode":null,"newMode":"100644","oldId":null,
+             "newId":"4".repeat(40),"oldBytes":null,"newBytes":2,"additions":1,"deletions":0,
+             "sameContentAs":null,"patch":patch,"withheld":null,"redacted":false}]}))
+        .unwrap()
+    };
+    let upload = |patch: &str| ReviewUpload {
+        proposal: proposal.clone(),
+        evidence: evidence(patch),
+    };
+    let first = upload("@@ -0,0 +1 @@\n+a\n");
+    // Another worker's token and another dispatch are refused.
+    assert!(matches!(
+        store
+            .record_review_evidence(&execution, Uuid::now_v7(), &first)
+            .await,
+        Err(orbit_store::StoreError::Conflict(_))
+    ));
+    let mut earlier = first.clone();
+    earlier.proposal.dispatched_at -= chrono::Duration::seconds(5);
+    earlier.evidence.digest = earlier.proposal.digest();
+    assert!(matches!(
+        store
+            .record_review_evidence(&execution, token.id, &earlier)
+            .await,
+        Err(orbit_store::StoreError::Conflict(_))
+    ));
+    // Evidence that does not describe its proposal never reaches the table.
+    let mut wrong = first.clone();
+    wrong.evidence.files.clear();
+    assert!(matches!(
+        store
+            .record_review_evidence(&execution, token.id, &wrong)
+            .await,
+        Err(orbit_store::StoreError::Invalid(_))
+    ));
+    for _ in 0..2 {
+        store
+            .record_review_evidence(&execution, token.id, &first)
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        store
+            .record_review_evidence(&execution, token.id, &upload("@@ -0,0 +1 @@\n+b\n"))
+            .await,
+        Err(orbit_store::StoreError::Conflict(_))
+    ));
+    let digest = proposal.digest();
+    let saved = store
+        .review_evidence(org, run.id, &digest)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved, first.evidence);
+    assert!(saved.valid_for(&proposal));
+    assert!(store
+        .review_evidence(Uuid::now_v7(), run.id, &digest)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store
+        .review_evidence(org, run.id, &"0".repeat(64))
+        .await
+        .unwrap()
+        .is_none());
+
+    // A reviewer's note is kept with the decision, beside the comment.
+    let approval = store
+        .create_approval(org, run.id, serde_json::json!({"capability":"bash"}), None)
+        .await
+        .unwrap();
+    let decided = store
+        .decide_approval_noted(org, approval.id, "rejected", user, None, Some("not today"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (decided.comment.as_deref(), decided.review_note.as_deref()),
+        (None, Some("not today"))
+    );
+    assert_eq!(
+        store
+            .get_approval(org, approval.id)
+            .await
+            .unwrap()
+            .review_note
+            .as_deref(),
+        Some("not today")
+    );
+    assert!(store
+        .approval_superseded_by(&decided)
+        .await
+        .unwrap()
+        .is_none());
 }
 
 /// #660: the scan cursor is stored with the poll status and never drops below page 1.

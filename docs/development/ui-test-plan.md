@@ -407,3 +407,13 @@ requests. Only approval may send one request. Rejection, advancing the stored
 deadline and cancellation must send none. Reload and a stale decision exercise
 both the UI and API. The fixture discards service logs and uses dummy secrets.
 This checks the broker path, leaving real CLI and live GitHub verification separate.
+
+At both widths it then reviews a change in the web app alone (#659). The fixture
+commits an edit, a removal, a move and a lockfile and asks to push them to a
+disposable Git remote. The journey reads both sides of the edit, opens the
+folded lockfile from the keyboard, checks that the page does not scroll
+sideways, and confirms, adds a note and approves with the keyboard only. The
+remote branch must then be at the proposed commit. Three more cases follow: a
+binary file withholds the web confirmation and is rejected; a HEAD that moves
+after the request leaves the approval unused and the remote untouched; and a
+second reviewer who approves after a rejection is told who rejected it.

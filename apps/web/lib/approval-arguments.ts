@@ -41,3 +41,26 @@ export function rowValue(value: unknown, limit = 1000): string {
   const text = String(value);
   return text.length <= limit ? text : `${text.slice(0, limit)}… (truncated; see Full arguments)`;
 }
+
+/** Missing evidence blocks only the GitHub operations that need reviewed objects. */
+export function gitReview(raw: unknown) {
+  const action = (raw ?? {}) as Record<string, unknown>;
+  const op = String(action.capability);
+  if (!["repo.commit", "repo.push", "pulls.create"].includes(op) ||
+      action.connector === "harness" || (action.connector === "gitlab" && op !== "pulls.create")) return null;
+  const proposal = (action.proposal ?? {}) as Record<string, unknown>;
+  const tree = op === "repo.commit";
+  const oid = tree ? proposal.tree : proposal.head;
+  if (action.connector !== "github" || proposal.version !== 1 || proposal.operation !== op ||
+      action.argumentsTruncated !== false || typeof action.proposalDigest !== "string" ||
+      !/^[0-9a-f]{64}$/.test(action.proposalDigest) ||
+      ![proposal.baseSha, proposal.head, proposal.tree].every((v) => typeof v === "string" && /^[0-9a-f]{40}$/.test(v)) ||
+      typeof oid !== "string" || typeof proposal.repository !== "string" ||
+      typeof proposal.branch !== "string" || typeof proposal.base !== "string") {
+    return { blocked: true } as const;
+  }
+  return {
+    blocked: false, tree, oid, repository: proposal.repository, branch: proposal.branch,
+    base: proposal.base, baseSha: String(proposal.baseSha), digest: action.proposalDigest,
+  } as const;
+}

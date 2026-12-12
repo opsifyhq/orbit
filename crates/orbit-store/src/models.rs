@@ -415,7 +415,12 @@ pub struct Approval {
     #[serde(default)]
     pub decided_by_email: Option<String>,
     pub decided_at: Option<DateTime<Utc>>,
+    /// For a GitHub change approval this is the confirmation `reviewed <object ID>`.
     pub comment: Option<String>,
+    /// The reviewer's own words on a GitHub change approval (#659).
+    #[sqlx(default)]
+    #[serde(default)]
+    pub review_note: Option<String>,
     pub expires_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }

@@ -35,6 +35,7 @@ const sql = (query) =>
     query,
   );
 const remote = require("./git.cjs");
+const revision = (name) => (name === "main" ? "a" : "b").repeat(40);
 let drop = false;
 const github = createServer(async (req, res) => {
   if (req.url.startsWith("/sample/docs.git/")) return remote.handle(req, res);
@@ -52,13 +53,25 @@ const github = createServer(async (req, res) => {
       ),
     );
   }
-  if (req.method === "POST") writes.push([req.url, JSON.parse(body)]);
+  if (req.url.startsWith("/repos/sample/docs/branches/")) {
+    const name = decodeURIComponent(req.url.split("/").pop());
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({
+      name, commit: { sha: revision(name), commit: { tree: { sha: "c".repeat(40) } } },
+    }));
+  }
+  if (req.method !== "POST" || req.url !== "/repos/sample/docs/pulls")
+    return res.writeHead(404).end();
+  const proposed = JSON.parse(body);
+  writes.push([req.url, proposed]);
   if (drop && req.method === "POST") return res.destroy();
   res.writeHead(201, { "Content-Type": "application/json" });
   res.end(
     JSON.stringify({
       number: 1,
       html_url: "https://github.com/sample/docs/pull/1",
+      head: { ref: proposed.head, sha: revision("review"), repo: { full_name: "sample/docs" } },
+      base: { ref: "main", sha: revision("main"), repo: { full_name: "sample/docs" } },
     }),
   );
 });
@@ -243,7 +256,17 @@ async function main() {
       drop = mode === "lost-response";
       const before = writes.length;
       const refused = mode.startsWith("refuse-");
-      await request("approvals/" + id + (refused ? "/reject" : "/approve"), {});
+      const proposal = () => sql(
+        "select requested_action->'proposal'->>'head' from approvals where id='" + id + "'",
+      );
+      const sha = proposal();
+      if (!refused) {
+        assert.match(sha, /^[0-9a-f]{40}$/);
+        if (mode !== "lost-worker") assert.equal(sha, revision(mode));
+      }
+      await request("approvals/" + id + (refused ? "/reject" : "/approve"),
+        refused ? {} : { comment: "reviewed " + sha });
+
       if (refused) {
         await until(
           () =>
@@ -263,7 +286,7 @@ async function main() {
             ) === "1",
           "push",
         );
-        assert.ok(remote.verify());
+        assert.ok(remote.verify(sha));
         worker.kill("SIGKILL");
         await require("node:events").once(worker, "exit");
         sql(
@@ -359,7 +382,7 @@ async function main() {
         }, "approval");
         const aid = sql("select id " + approval);
         await page.goto(web + "/approvals");
-        await page.getByText("sample/docs", { exact: true }).waitFor();
+        await page.getByRole("definition").filter({ hasText: /^sample\/docs$/ }).waitFor();
         await page
           .getByText("Open pull request: Improve docs", { exact: true })
           .first()
@@ -377,7 +400,16 @@ async function main() {
           await page.goto(web + "/executions/" + id);
           await button("Cancel").first().click();
           await button("Cancel execution").click();
-        } else await button(decision).click();
+        } else {
+          if (decision === "Approve") {
+            const field = page.getByLabel("Confirm the commit SHA you inspected");
+            assert.ok(await button("Approve").isDisabled());
+            await field.fill("e".repeat(40));
+            assert.ok(await button("Approve").isDisabled());
+            await field.fill(revision("review"));
+          }
+          await button(decision).click();
+        }
         const expected = {
           Approve: "succeeded",
           Reject: "failed",
@@ -422,6 +454,137 @@ async function main() {
             ),
             "1",
           );
+        }
+      }
+      // #659: decide from the web view alone. A real change is pushed by the fixture
+      // agent; the reviewer reads the diff here and the remote must end at that commit.
+      const shot = async (name) => {
+        if (process.env.SHOTS)
+          await page.screenshot({
+            path: process.env.SHOTS + "/" + width + "-" + name + ".png",
+            fullPage: true,
+          });
+      };
+      const fits = async () =>
+        assert.equal(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth <= innerWidth,
+          ),
+          true,
+          "page scrolls sideways",
+        );
+      const asked = async (task) => {
+        const { id } = await request("agents/" + agent.id + "/executions", { task });
+        const approval = "from approvals where execution_id='" + id + "'";
+        await until(async () => {
+          const run = await request("executions/" + id);
+          if (run.status === "failed")
+            throw Error("failed before approval " + run.error?.kind);
+          return sql("select status " + approval) === "pending";
+        }, "approval");
+        return {
+          id,
+          aid: sql("select id " + approval),
+          sha: sql("select requested_action->'proposal'->>'head' " + approval),
+          approval,
+        };
+      };
+      const ended = async (id, status) => {
+        await until(
+          async () => (await request("executions/" + id)).status === status,
+          status,
+        );
+        await page.goto(web + "/approvals");
+        await page.getByText("Nothing is waiting for you").waitFor();
+      };
+      const read = page.getByRole("checkbox", { name: /I read the whole change/ });
+      const typed = page.getByLabel("Confirm the commit SHA you inspected");
+      const note = page.getByLabel("Note");
+      for (const scenario of ["push", "binary", "moved", "race"]) {
+        console.log(width, scenario);
+        const branch = scenario + "-" + width;
+        if (scenario === "race") {
+          const run = await asked("Open PR");
+          const second = await browser.newPage({ viewport: { width, height: 820 } });
+          await page.goto(web + "/approvals");
+          await second.goto(web + "/approvals");
+          await second
+            .getByLabel("Confirm the commit SHA you inspected")
+            .fill(revision("review"));
+          await note.fill("not this one");
+          await Promise.all([
+            page.waitForResponse((r) => r.url().endsWith("/reject")),
+            button("Reject").click(),
+          ]);
+          await second.getByRole("button", { name: "Approve", exact: true }).click();
+          // The second reviewer is told what actually happened, by whom.
+          await second.getByText(/approval was already rejected by /).first().waitFor();
+          await second.close();
+          await ended(run.id, "failed");
+          assert.equal(sql("select status " + run.approval), "rejected");
+          await page.getByText(/“not this one”/).first().waitFor();
+          continue;
+        }
+        const signal = require("node:os").tmpdir() + "/orbit-review-moved-" + branch;
+        const run = await asked(
+          "case-web-" + scenario + " branch-" + branch + " signal-" + signal,
+        );
+        assert.match(run.sha, /^[0-9a-f]{40}$/);
+        if (scenario === "moved") {
+          // Only now, with the request pending, does the fixture move HEAD.
+          require("node:fs").writeFileSync(signal, "");
+          await until(() => !require("node:fs").existsSync(signal), "moved HEAD");
+        }
+        await page.goto(web + "/approvals");
+        await page.getByText("Push branch " + branch, { exact: true }).first().waitFor();
+        // Resolved target, both sides of the edit, the removal, the move and the folded
+        // generated file, without a terminal.
+        await page.getByRole("definition").filter({ hasText: /^sample\/docs$/ }).waitFor();
+        await page.getByText("New intro.", { exact: true }).waitFor();
+        await page.getByText("Old intro.", { exact: true }).waitFor();
+        await page.getByText("remove me", { exact: true }).waitFor();
+        await page.getByText("Deleted", { exact: true }).first().waitFor();
+        await page.getByText(/Same content as guide\.md/).waitFor();
+        assert.equal(await page.getByText("lockfileVersion: 9").count(), 0);
+        await page.locator("summary").filter({ hasText: "pnpm-lock.yaml" }).focus();
+        await page.keyboard.press("Enter");
+        await page.getByText("lockfileVersion: 9", { exact: true }).waitFor();
+        await page.getByText(run.sha, { exact: true }).first().waitFor();
+        await fits();
+        await shot(scenario);
+        assert.ok(await button("Approve").isDisabled());
+        assert.equal(sql("select count(*) from execution_events where data::text like '%New intro%' or message like '%New intro%'"), "0");
+        if (scenario === "binary") {
+          // A binary file cannot be shown, so the web confirmation is not offered.
+          await page.getByText("Binary content cannot be shown here.").first().waitFor();
+          assert.equal(await read.count(), 0);
+          await typed.waitFor();
+          await note.fill("binary not reviewed");
+          await button("Reject").click();
+          await ended(run.id, "failed");
+          assert.equal(remote.head(branch), null);
+          await page.getByText(/“binary not reviewed”/).first().waitFor();
+          continue;
+        }
+        assert.equal(await typed.count(), 0);
+        // Keyboard only: confirm, add a note, approve.
+        await read.focus();
+        await page.keyboard.press("Space");
+        await note.focus();
+        await page.keyboard.type("looks right");
+        await button("Approve").focus();
+        await page.keyboard.press("Enter");
+        if (scenario === "moved") {
+          // HEAD moved after the request: the approval is granted but never used.
+          await ended(run.id, "failed");
+          assert.equal(sql("select status " + run.approval), "approved");
+          assert.equal(remote.head(branch), null);
+          await page.getByText(/not used by the agent/).first().waitFor();
+        } else {
+          await ended(run.id, "succeeded");
+          assert.equal(remote.head(branch), run.sha);
+          await page.getByText(/used by the agent · reviewed [0-9a-f]{12} · “looks right”/).first().waitFor();
+          await shot("history");
         }
       }
       await page.close();

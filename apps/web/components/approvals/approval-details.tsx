@@ -14,13 +14,16 @@ export function ApprovalDetails({ approval }: { approval: ApprovalWithExecution 
     connectionName?: string;
     effect?: string;
     arguments?: unknown;
+    proposal?: unknown;
+    proposalDigest?: unknown;
+    consumedAt?: unknown;
     argumentsBytes?: unknown;
     argumentsTruncated?: unknown;
   };
   const shown = approvalArguments(action);
   const args = shown.args;
   const notice = truncationNotice(shown);
-  const rows = actionRows(action.capability, args);
+  const rows = actionRows(action.capability, args, Boolean(action.proposal && typeof action.proposal === "object"));
   const tone = effectTone(action.effect);
   return (
     <div className="space-y-3 rounded-lg border bg-subtle p-3 text-[13px]">
@@ -52,6 +55,14 @@ export function ApprovalDetails({ approval }: { approval: ApprovalWithExecution 
           ))}
         </dl>
       ) : null}
+      {action.proposal && typeof action.proposal === "object" ? (
+        <details>
+          <summary className="cursor-pointer">Git proposal and review digest</summary>
+          <pre className="code-block mt-1.5 whitespace-pre-wrap break-all">
+            {JSON.stringify({ proposal: action.proposal, digest: action.proposalDigest, consumedAt: action.consumedAt }, null, 2)}
+          </pre>
+        </details>
+      ) : null}
       {notice ? (
         <Callout tone="warning" title="Arguments truncated">
           {notice}
@@ -74,6 +85,7 @@ export function ApprovalDetails({ approval }: { approval: ApprovalWithExecution 
 function actionRows(
   capability: string | undefined,
   args: Record<string, unknown>,
+  resolved: boolean,
 ): Array<[string, string]> {
   const rows: Array<[string, string]> = [];
   const push = (label: string, value: unknown) => {
@@ -82,7 +94,8 @@ function actionRows(
     }
   };
   // Where it happens comes first: the same action on another repository is another decision.
-  push("repository", [args.owner, args.repo ?? args.project].filter(Boolean).join("/"));
+  // A reviewed GitHub change shows the repository the broker resolved instead (#659).
+  if (!resolved) push("repository", [args.owner, args.repo ?? args.project].filter(Boolean).join("/"));
   if (capability === "repo.commit") push("message", args.message);
   if (capability === "repo.push") push("branch", args.branch);
   if (capability === "pulls.create") {

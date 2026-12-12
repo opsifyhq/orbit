@@ -44,6 +44,13 @@ exports.handle = async (req, res) => {
   res.end(output.subarray(i + 4));
 };
 exports.pushes = () => pushes;
-exports.verify = () =>
-  pushes === 1 && !!git("rev-parse", "--verify", "refs/heads/review").length;
+exports.verify = (sha) =>
+  pushes === 1 && git("rev-parse", "--verify", "refs/heads/review").toString().trim() === sha;
+exports.head = (branch) => {
+  try {
+    return git("rev-parse", "--verify", "refs/heads/" + branch).toString().trim();
+  } catch {
+    return null;
+  }
+};
 exports.close = () => rmSync(root, { recursive: true });

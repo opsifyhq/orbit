@@ -404,7 +404,24 @@ impl PauseClock {
     ///
     /// Use in place of `tokio::time::sleep(timeout)` when enforcing an execution timeout.
     pub async fn deadline(&self, timeout: std::time::Duration) {
-        let started = std::time::Instant::now();
+        self.deadline_from(std::time::Instant::now(), timeout).await
+    }
+
+    /// Time left across several operations sharing the same approval budget.
+    pub fn remaining_from(
+        &self,
+        started: std::time::Instant,
+        timeout: std::time::Duration,
+    ) -> std::time::Duration {
+        let paused = self.total_paused();
+        timeout.saturating_sub(
+            started
+                .elapsed()
+                .saturating_sub(self.budget.map_or(paused, |b| paused.min(b))),
+        )
+    }
+
+    pub async fn deadline_from(&self, started: std::time::Instant, timeout: std::time::Duration) {
         loop {
             let excluded = match self.budget {
                 Some(budget) => self.total_paused().min(budget),
