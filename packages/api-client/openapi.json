@@ -3072,6 +3072,66 @@
         }
       }
     },
+    "/api/v1/approvals/{approval_id}/review": {
+      "get": {
+        "tags": [
+          "approvals"
+        ],
+        "operationId": "review",
+        "parameters": [
+          {
+            "name": "evidence",
+            "in": "query",
+            "description": "`false` leaves the diff out. The diff of a request never changes, so a client\nthat polls for state asks for it once.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "approval_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalReview"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/audit-logs": {
       "get": {
         "tags": [
@@ -11291,7 +11351,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "For a GitHub change approval this is the confirmation `reviewed <object ID>`."
           },
           "createdAt": {
             "type": "string",
@@ -11338,6 +11399,13 @@
             "format": "uuid"
           },
           "requestedAction": {},
+          "reviewNote": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reviewer's own words on a GitHub change approval (#659)."
+          },
           "status": {
             "type": "string"
           }
@@ -11350,7 +11418,15 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "For a GitHub change approval: the confirmation `reviewed <object ID>`."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reviewer's own words, kept with the decision. At most 2000 characters."
           }
         }
       },
@@ -11361,6 +11437,148 @@
           "always",
           "writes"
         ]
+      },
+      "ApprovalReview": {
+        "type": "object",
+        "description": "Everything a reviewer needs to decide one GitHub change request in the web app.",
+        "required": [
+          "approvalId",
+          "executionId",
+          "status",
+          "operation",
+          "agentName",
+          "repository",
+          "branch",
+          "base",
+          "baseSha",
+          "head",
+          "tree",
+          "reviewedKind",
+          "reviewedObject",
+          "digest",
+          "evidenceComplete",
+          "checks"
+        ],
+        "properties": {
+          "agentName": {
+            "type": "string"
+          },
+          "approvalId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "base": {
+            "type": "string"
+          },
+          "baseSha": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string",
+            "description": "The branch that is committed to, pushed, or proposed as the pull request head."
+          },
+          "checks": {
+            "$ref": "#/components/schemas/ReviewChecks"
+          },
+          "connectionName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "consumedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the worker used the approval. An approved request without it was not used."
+          },
+          "digest": {
+            "type": "string"
+          },
+          "effect": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "evidence": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReviewEvidence",
+                "description": "The diff from the worker that holds the objects; absent when it supplied none or\nthe request asked to leave it out."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidenceComplete": {
+            "type": "boolean",
+            "description": "True when every changed file is listed and shown in full."
+          },
+          "executionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "head": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string",
+            "description": "`repo.commit`, `repo.push` or `pulls.create`."
+          },
+          "repository": {
+            "type": "string",
+            "description": "The repository the broker resolved, not the one the agent named."
+          },
+          "requestedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who started the run, when a person did."
+          },
+          "reviewedKind": {
+            "type": "string",
+            "description": "The object the decision is bound to: `tree` for a commit, else `commit`."
+          },
+          "reviewedObject": {
+            "type": "string"
+          },
+          "sourceIssue": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SourceIssue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "staleReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why a pending request can no longer be approved: the execution, policy, connection\nor target changed since it was made. Absent while it is still current."
+          },
+          "status": {
+            "type": "string"
+          },
+          "supersededBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The newer request that replaced this one."
+          },
+          "tree": {
+            "type": "string"
+          }
+        }
       },
       "ApprovalWithExecution": {
         "allOf": [
@@ -11379,7 +11597,8 @@
                 "type": [
                   "string",
                   "null"
-                ]
+                ],
+                "description": "For a GitHub change approval this is the confirmation `reviewed <object ID>`."
               },
               "createdAt": {
                 "type": "string",
@@ -11426,6 +11645,13 @@
                 "format": "uuid"
               },
               "requestedAction": {},
+              "reviewNote": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The reviewer's own words on a GitHub change approval (#659)."
+              },
               "status": {
                 "type": "string"
               }
@@ -13825,6 +14051,94 @@
           "rejected"
         ]
       },
+      "FileChange": {
+        "type": "string",
+        "enum": [
+          "added",
+          "modified",
+          "deleted"
+        ]
+      },
+      "FileKind": {
+        "type": "string",
+        "description": "What the entry is, read from Git's file mode and the content itself. Attributes in the\nrepository (`binary`, `-diff`, `linguist-generated`) are not consulted: the agent can\nwrite them.",
+        "enum": [
+          "text",
+          "binary",
+          "symlink",
+          "submodule",
+          "unread"
+        ]
+      },
+      "GithubCompletionPolicy": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "goal",
+              "version"
+            ],
+            "properties": {
+              "goal": {
+                "$ref": "#/components/schemas/GithubGoal"
+              },
+              "version": {
+                "type": "string",
+                "enum": [
+                  "v1"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "GithubGoal": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "read_only"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "baseBranch",
+              "headPrefix",
+              "requiredChecks",
+              "kind"
+            ],
+            "properties": {
+              "baseBranch": {
+                "type": "string"
+              },
+              "headPrefix": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "tested_pull_request"
+                ]
+              },
+              "requiredChecks": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      },
       "GithubPreview": {
         "type": "object",
         "required": [
@@ -15595,7 +15909,8 @@
                       "type": [
                         "string",
                         "null"
-                      ]
+                      ],
+                      "description": "For a GitHub change approval this is the confirmation `reviewed <object ID>`."
                     },
                     "createdAt": {
                       "type": "string",
@@ -15642,6 +15957,13 @@
                       "format": "uuid"
                     },
                     "requestedAction": {},
+                    "reviewNote": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "The reviewer's own words on a GitHub change approval (#659)."
+                    },
                     "status": {
                       "type": "string"
                     }
@@ -18089,6 +18411,228 @@
           }
         }
       },
+      "ReviewCheck": {
+        "type": "object",
+        "description": "One required check and what is known about it for the reviewed revision.",
+        "required": [
+          "check",
+          "state"
+        ],
+        "properties": {
+          "check": {
+            "type": "string",
+            "description": "The versioned check ID of the completion policy."
+          },
+          "command": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The fixed command the ID stands for; absent when this version does not know the ID."
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The commit the check ran on."
+          },
+          "exitCode": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "finishedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "state": {
+            "type": "string",
+            "description": "`passed` (ran on exactly this commit and tree), `other_revision` (ran, on another\ncommit), `missing` (no result for this dispatch), or the result that was recorded:\n`failed`, `skipped`, `timed_out`, `cancelled`, `stale`, `terminated`."
+          }
+        }
+      },
+      "ReviewChecks": {
+        "type": "object",
+        "required": [
+          "policy",
+          "applicable",
+          "items"
+        ],
+        "properties": {
+          "applicable": {
+            "type": "boolean",
+            "description": "False for a commit request: checks are recorded for a commit, and this one does\nnot exist until the request is approved."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCheck"
+            }
+          },
+          "policy": {
+            "type": "string",
+            "description": "`required` when the run's completion policy names checks for this repository,\n`none` when it names none, `unavailable` when the policy could not be read."
+          }
+        }
+      },
+      "ReviewEvidence": {
+        "type": "object",
+        "required": [
+          "version",
+          "digest",
+          "base",
+          "target",
+          "files"
+        ],
+        "properties": {
+          "base": {
+            "type": "string",
+            "description": "The commit the change is compared with."
+          },
+          "digest": {
+            "type": "string",
+            "description": "Digest of the proposal this was built for."
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewFile"
+            }
+          },
+          "filesOmitted": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Changed files beyond [`MAX_FILES`], not listed.",
+            "minimum": 0
+          },
+          "target": {
+            "type": "string",
+            "description": "The reviewed object: the staged tree of a commit, else the head commit."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReviewFile": {
+        "type": "object",
+        "required": [
+          "path",
+          "change",
+          "kind"
+        ],
+        "properties": {
+          "additions": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Line counts from the content itself. Absent when the content was not read as text.",
+            "minimum": 0
+          },
+          "change": {
+            "$ref": "#/components/schemas/FileChange"
+          },
+          "deletions": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FileKind"
+          },
+          "newBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "newId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "newMode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oldBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "oldId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Blob IDs, or commit IDs for a submodule."
+          },
+          "oldMode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Git file modes, such as `100644` or `100755`. A changed mode is a permission change."
+          },
+          "patch": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Unified diff with three lines of context, without a file header."
+          },
+          "path": {
+            "type": "string"
+          },
+          "redacted": {
+            "type": "boolean",
+            "description": "A credential held by the worker was replaced in `patch`."
+          },
+          "sameContentAs": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For an added file: a file removed by this change with exactly the same content,\nwhich is how a rename or move appears here."
+          },
+          "withheld": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Withheld"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "RoleRequest": {
         "type": "object",
         "required": [
@@ -18386,6 +18930,24 @@
           "version": {
             "type": "integer",
             "format": "int32"
+          }
+        }
+      },
+      "SourceIssue": {
+        "type": "object",
+        "description": "The issue a team run works on.",
+        "required": [
+          "repository",
+          "number"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "repository": {
+            "type": "string"
           }
         }
       },
@@ -19781,6 +20343,15 @@
           }
         }
       },
+      "Withheld": {
+        "type": "string",
+        "description": "Why a file has no patch.",
+        "enum": [
+          "binary",
+          "too_large",
+          "budget"
+        ]
+      },
       "WorkSourceDefinition": {
         "type": "object",
         "required": [
@@ -19797,8 +20368,26 @@
             ],
             "format": "int64"
           },
+          "checkBaseline": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Also run required GitHub checks on the initial checkout, before the harness."
+          },
           "claimLabel": {
             "type": "string"
+          },
+          "completionPolicy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GithubCompletionPolicy",
+                "description": "Expected result captured on GitHub queue starts. Declaration only. Does not gate success or labels yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "connectionId": {
             "type": [

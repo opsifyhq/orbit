@@ -50,6 +50,7 @@ import { brandName, capabilityLabel, humanizeIdentifier } from "@/lib/presentati
 import { dispatchedModel, lastAgentMessage } from "@/lib/execution-events";
 import { Markdown } from "@/components/ui/markdown";
 import { ApprovalDetails } from "@/components/approvals/approval-details";
+import { gitReview } from "@/lib/approval-arguments";
 import type { ExecutionEventRecord, ExecutionRecord } from "@/lib/types";
 import { joinTools, unmetRequirement, type ToolReport } from "@/lib/worker-tools";
 
@@ -389,23 +390,29 @@ function ExecutionDetail() {
               >
                 <X /> Reject
               </Button>
-              <Button
-                size="sm"
-                loading={
-                  decideApproval.isPending &&
-                  decideApproval.variables?.approvalId === pendingApproval.id &&
-                  decideApproval.variables?.decision === "approved"
-                }
-                disabled={decideApproval.isPending}
-                onClick={() =>
-                  decideApproval.mutate({
-                    approvalId: pendingApproval.id,
-                    decision: "approved",
-                  })
-                }
-              >
-                <Check /> Approve
-              </Button>
+              {gitReview(pendingApproval.requestedAction) ? (
+                <Button asChild size="sm">
+                  <Link href={`/approvals#approval-${pendingApproval.id}`}>Review change</Link>
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  loading={
+                    decideApproval.isPending &&
+                    decideApproval.variables?.approvalId === pendingApproval.id &&
+                    decideApproval.variables?.decision === "approved"
+                  }
+                  disabled={decideApproval.isPending}
+                  onClick={() =>
+                    decideApproval.mutate({
+                      approvalId: pendingApproval.id,
+                      decision: "approved",
+                    })
+                  }
+                >
+                  <Check /> Approve
+                </Button>
+              )}
             </div>
           }
         >

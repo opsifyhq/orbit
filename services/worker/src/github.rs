@@ -43,7 +43,7 @@ impl GitHubClientConfig {
         }
     }
 
-    fn repo(&self, args: &Value) -> Result<(String, String), String> {
+    pub(crate) fn repo(&self, args: &Value) -> Result<(String, String), String> {
         let combined = match (
             args.get("owner").and_then(Value::as_str),
             args.get("repo").and_then(Value::as_str),
@@ -142,6 +142,82 @@ fn number(args: &Value) -> Result<u64, String> {
     args.get("number")
         .and_then(Value::as_u64)
         .ok_or_else(|| "issue number is required".to_string())
+}
+
+/// GitHub creates PRs from mutable branch names. Read both refs before asking
+/// and again immediately before POST. Never use text reported by a harness.
+pub(crate) async fn branch(
+    client: &reqwest::Client,
+    config: &GitHubClientConfig,
+    repository: &str,
+    name: &str,
+) -> anyhow::Result<(String, String)> {
+    use orbit_contracts::proposal::{branch_name, valid_oid};
+    anyhow::ensure!(branch_name(name), "invalid GitHub branch");
+    let mut url = reqwest::Url::parse(&format!("{}/repos/{repository}/branches", config.base_url))?;
+    url.path_segments_mut()
+        .map_err(|_| anyhow::anyhow!("invalid GitHub host"))?
+        .push(name);
+    let response = client
+        .get(url)
+        .bearer_auth(
+            config
+                .token
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("missing credential"))?,
+        )
+        .header(reqwest::header::USER_AGENT, "orbit-agent-platform")
+        .send()
+        .await?
+        .error_for_status()?;
+    let data: Value = response.json().await?;
+    let sha = data["commit"]["sha"].as_str().unwrap_or_default();
+    let tree = data
+        .pointer("/commit/commit/tree/sha")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    anyhow::ensure!(
+        data["name"] == name && valid_oid(sha) && valid_oid(tree),
+        "unverified branch"
+    );
+    Ok((sha.into(), tree.into()))
+}
+
+pub(crate) async fn reviewed_pull(
+    client: &reqwest::Client,
+    config: &GitHubClientConfig,
+    args: &Value,
+    p: &orbit_contracts::proposal::GitProposal,
+) -> Result<Value, String> {
+    let stale = "PR target changed or could not be verified";
+    let (owner, repo) = config.repo(args)?;
+    if format!("{owner}/{repo}") != p.repository
+        || p.operation != "pulls.create"
+        || args["head"] != p.branch
+        || args["base"].as_str().unwrap_or("main") != p.base
+        || branch(client, config, &p.repository, &p.base)
+            .await
+            .map_err(|_| stale)?
+            .0
+            != p.base_sha
+        || branch(client, config, &p.repository, &p.branch)
+            .await
+            .map_err(|_| stale)?
+            != (p.head.clone(), p.tree.clone())
+    {
+        return Err(stale.into());
+    }
+    let result = invoke(client, config, "pulls.create", args).await?;
+    if result["headSha"] != p.head
+        || result["baseSha"] != p.base_sha
+        || result["head"] != p.branch
+        || result["base"] != p.base
+        || result["headRepository"] != p.repository
+        || result["baseRepository"] != p.repository
+    {
+        return Err("unconfirmed GitHub PR identity".into());
+    }
+    Ok(result)
 }
 
 pub async fn invoke(
@@ -366,6 +442,10 @@ fn summarize_pull(pull: &Value) -> Value {
         "body": pull.get("body").and_then(Value::as_str).map(|b| b.chars().take(4000).collect::<String>()),
         "url": pull.get("html_url"),
         "head": pull.get("head").and_then(|h| h.get("ref")),
+        "headSha":pull.pointer("/head/sha"),
+        "baseSha":pull.pointer("/base/sha"),
+        "headRepository":pull.pointer("/head/repo/full_name"),
+        "baseRepository":pull.pointer("/base/repo/full_name"),
         "base": pull.get("base").and_then(|b| b.get("ref")),
         "author": pull.get("user").and_then(|u| u.get("login")),
         "mergeable": pull.get("mergeable"),
@@ -603,5 +683,76 @@ mod tests {
             .unwrap();
             assert!(url.contains("state=all&per_page=20"), "{url}");
         }
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    #[tokio::test]
+    async fn reviewed_pull_rejects_moved_refs_and_conflicting_targets_before_post() {
+        let posts = Arc::new(AtomicUsize::new(0));
+        let writes = posts.clone();
+        let server=axum::Router::new()
+            .route("/repos/acme/app/branches/{name}",axum::routing::get(|axum::extract::Path(name):axum::extract::Path<String>|async move{
+                let sha=if name=="main"{"a"}else{"b"};
+                axum::Json(json!({"name":name,"commit":{"sha":sha.repeat(40),"commit":{"tree":{"sha":"c".repeat(40)}}}}))
+            }))
+            .route("/repos/acme/app/pulls",axum::routing::post(move ||{
+                let n=writes.fetch_add(1,Ordering::SeqCst);
+                async move{
+                    axum::Json(json!({"number":12,"html_url":"https://github.com/acme/app/pull/12",
+                    "head":{"ref":"orbit/12","sha":if n==0{"b".repeat(40)}else{"e".repeat(40)},"repo":{"full_name":"acme/app"}},
+                    "base":{"ref":"main","sha":"a".repeat(40),"repo":{"full_name":"acme/app"}}}))
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let config = GitHubClientConfig::from_connection(
+            &json!({"baseUrl":format!("http://{base}")}),
+            Some("fixture".to_string()),
+        );
+        let http = reqwest::Client::new();
+        let args =
+            json!({"owner":"acme","repo":"app","head":"orbit/12","base":"main","title":"fixture"});
+        let p = orbit_contracts::proposal::GitProposal {
+            version: 1,
+            operation: "pulls.create".into(),
+            connection_id: uuid::Uuid::now_v7(),
+            repository: "acme/app".into(),
+            branch: "orbit/12".into(),
+            base: "main".into(),
+            base_sha: "a".repeat(40),
+            head: "b".repeat(40),
+            tree: "c".repeat(40),
+            paths: vec![],
+            arguments_hash: orbit_domain::canonical_checksum(&args),
+            policy_hash: "d".repeat(64),
+            dispatched_at: chrono::Utc::now(),
+        };
+        for key in ["head", "base", "repo"] {
+            let mut other = args.clone();
+            other[key] = json!("changed");
+            assert!(reviewed_pull(&http, &config, &other, &p).await.is_err());
+        }
+        let mut moved = p.clone();
+        moved.head = "d".repeat(40);
+        assert!(reviewed_pull(&http, &config, &args, &moved).await.is_err());
+        moved = p.clone();
+        moved.base_sha = "d".repeat(40);
+        assert!(reviewed_pull(&http, &config, &args, &moved).await.is_err());
+        assert_eq!(posts.load(Ordering::SeqCst), 0);
+        let pr = reviewed_pull(&http, &config, &args, &p).await.unwrap();
+        assert_eq!(pr["number"], 12);
+        assert_eq!(posts.load(Ordering::SeqCst), 1);
+        // A server-side race must never be reported as a verified write.
+        assert!(reviewed_pull(&http, &config, &args, &p).await.is_err());
+        assert_eq!(posts.load(Ordering::SeqCst), 2);
     }
 }

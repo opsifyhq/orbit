@@ -392,6 +392,10 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::approvals::list_approvals),
         )
         .route(
+            "/api/v1/approvals/{approval_id}/review",
+            get(handlers::approvals::review),
+        )
+        .route(
             "/api/v1/approvals/{approval_id}/approve",
             post(handlers::approvals::approve),
         )
@@ -563,6 +567,14 @@ pub fn build_router(state: AppState) -> Router {
             post(handlers::worker_api::running),
         )
         .route(
+            "/api/v1/worker/executions/{execution_id}/checks",
+            post(handlers::worker_api::check_receipt),
+        )
+        .route(
+            "/api/v1/worker/executions/{execution_id}/review-evidence",
+            post(handlers::worker_api::review_evidence),
+        )
+        .route(
             "/api/v1/worker/executions/{execution_id}/events",
             post(handlers::worker_api::event),
         )
@@ -586,6 +598,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/worker/approvals",
             post(handlers::worker_api::create_approval),
+        )
+        .route(
+            "/api/v1/worker/approvals/{approval_id}/consume",
+            post(handlers::worker_api::consume_approval),
         )
         .route(
             "/api/v1/worker/approvals/{approval_id}/wait",
