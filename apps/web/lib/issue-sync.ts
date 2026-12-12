@@ -65,3 +65,18 @@ function attempts(count: number): string {
 export function hasOutstanding(operations: IssueSync[]): boolean {
   return operations.some((operation) => operation.state !== "synchronized");
 }
+
+/**
+ * True while an empty list may still fill: the delivery result is final, and the run
+ * ended less than two minutes ago. Runs without a source issue stay empty for good.
+ */
+export function expectsPlan(
+  operations: number,
+  delivery: string | null | undefined,
+  finishedAt: string | null | undefined,
+  now: number,
+): boolean {
+  if (operations > 0 || !delivery || delivery === "pending" || !finishedAt) return false;
+  const age = now - new Date(finishedAt).getTime();
+  return Number.isFinite(age) && age < 120_000;
+}

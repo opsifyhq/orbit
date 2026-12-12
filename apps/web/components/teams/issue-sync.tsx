@@ -8,7 +8,7 @@ import { errorMessage } from "@orbit/api-client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { hasOutstanding, operationLabel, syncDetail, syncView } from "@/lib/issue-sync";
+import { expectsPlan, hasOutstanding, operationLabel, syncDetail, syncView, type IssueSync } from "@/lib/issue-sync";
 import { getIssueSync, retryIssueSync } from "@/lib/teams";
 import { cn, relativeTime } from "@/lib/utils";
 
@@ -17,14 +17,33 @@ import { cn, relativeTime } from "@/lib/utils";
  * delivery result: a retry here only writes the comment and labels that are missing.
  * Renders nothing for runs without a source issue.
  */
-export function IssueSyncPanel({ runId, finished, canRetry }: { runId: string; finished: boolean; canRetry: boolean }) {
+export function IssueSyncPanel({
+  runId,
+  finished,
+  delivery,
+  finishedAt,
+  canRetry,
+}: {
+  runId: string;
+  finished: boolean;
+  /** The run's delivery result. The plan for the issue is written when it turns final. */
+  delivery?: string | null;
+  finishedAt?: string | null;
+  canRetry: boolean;
+}) {
   const queryClient = useQueryClient();
-  const key = ["team-run-issue-sync", runId];
+  // Keyed by the delivery result, so the list is read again when that is decided.
+  const key = ["team-run-issue-sync", runId, delivery ?? "none"];
   const sync = useQuery({
     queryKey: key,
     queryFn: () => getIssueSync(runId),
     enabled: finished,
-    refetchInterval: (query) => (query.state.data?.some((operation) => operation.state === "pending") ? 15_000 : false),
+    refetchInterval: (query) => {
+      const operations = query.state.data;
+      if (operations?.some((operation) => operation.state === "pending")) return 15_000;
+      // The plan follows the decision by a moment: look again for a short while.
+      return expectsPlan(operations?.length ?? 0, delivery, finishedAt, Date.now()) ? 3_000 : false;
+    },
   });
   const retry = useMutation({
     mutationFn: () => retryIssueSync(runId),
@@ -35,7 +54,28 @@ export function IssueSyncPanel({ runId, finished, canRetry }: { runId: string; f
     },
     onError: (error) => toast.error(`The issue could not be updated: ${errorMessage(error)}`),
   });
-  const operations = sync.data ?? [];
+  return (
+    <IssueSyncCard
+      operations={sync.data ?? []}
+      canRetry={canRetry}
+      retrying={retry.isPending}
+      onRetry={() => retry.mutate()}
+    />
+  );
+}
+
+/** The card itself, without data loading. */
+export function IssueSyncCard({
+  operations,
+  canRetry,
+  retrying,
+  onRetry,
+}: {
+  operations: IssueSync[];
+  canRetry: boolean;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
   if (!operations.length) return null;
   const { repository, issue } = operations[0];
   return (
@@ -48,7 +88,7 @@ export function IssueSyncPanel({ runId, finished, canRetry }: { runId: string; f
           </p>
         </div>
         {canRetry && hasOutstanding(operations) ? (
-          <Button size="sm" variant="outline" loading={retry.isPending} onClick={() => retry.mutate()}>
+          <Button size="sm" variant="outline" loading={retrying} onClick={onRetry}>
             <RotateCw /> Update issue
           </Button>
         ) : null}

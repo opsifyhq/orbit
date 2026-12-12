@@ -181,6 +181,8 @@ export default function TeamRunPage() {
       <IssueSyncPanel
         runId={detail.id}
         finished={["succeeded", "failed", "cancelled"].includes(detail.status)}
+        delivery={detail.delivery?.result}
+        finishedAt={detail.finishedAt}
         canRetry={Boolean(me.data?.permissions?.includes("executions:create"))}
       />
 

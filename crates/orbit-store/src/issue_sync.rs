@@ -315,7 +315,8 @@ impl Store {
     }
 }
 
-/// Mirror the state that most needs attention onto the queue item.
+/// Mirror the state that most needs attention onto the queue item, while the item
+/// still belongs to this run. A later attempt of the task shows its own state.
 async fn mirror(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     team_run_id: Uuid,
@@ -327,7 +328,7 @@ async fn mirror(
                           CASE state WHEN 'needs_review' THEN 4 WHEN 'failed' THEN 3
                                      WHEN 'pending' THEN 2 ELSE 1 END)] AS state
                FROM team_issue_sync WHERE team_run_id = $1 GROUP BY queue_item_id) s
-         WHERE q.id = s.queue_item_id",
+         WHERE q.id = s.queue_item_id AND q.team_run_id = $1",
     )
     .bind(team_run_id)
     .execute(&mut **tx)

@@ -7907,4 +7907,19 @@ async fn issue_sync_is_claimed_once_bounded_and_mirrored() {
         .await
         .unwrap()
         .is_empty());
+
+    // Released for another attempt: the item no longer shows this run's state, and a
+    // late change of this run's operations does not put it back.
+    assert!(store
+        .release_team_queue_item_for_retry(run.id, None)
+        .await
+        .unwrap());
+    assert_eq!(mirrored().await, None);
+    sqlx::query("UPDATE team_issue_sync SET state = 'failed' WHERE team_run_id = $1")
+        .bind(run.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(store.retry_issue_sync(org, run.id).await.unwrap().len(), 2);
+    assert_eq!(mirrored().await, None);
 }

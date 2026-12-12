@@ -16,6 +16,11 @@ use crate::state::AppState;
 use crate::team_outcomes::WorkSourceConnector;
 use crate::work_sources::WorkSourceDefinition;
 
+/// Operations attempted per scheduled pass, and the time after which a pass stops
+/// starting new ones.
+const DUE_BATCH: i64 = 20;
+const DUE_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Pages of 100 comments read when looking for the completion comment.
 const COMMENT_PAGES: u32 = 10;
 
@@ -35,7 +40,11 @@ pub(crate) async fn plan(
     else {
         return Ok(());
     };
-    let number = crate::team_outcomes::parse_number(&item.external_key)?;
+    // A policy run cannot start for a key that names no issue, so this does not
+    // happen. If it ever does, there is nothing to update and the item must still close.
+    let Ok(number) = crate::team_outcomes::parse_number(&item.external_key) else {
+        return Ok(());
+    };
     let (add, remove) = label_plan(
         outcome,
         &source.claim_label,
@@ -89,9 +98,14 @@ pub(crate) async fn run_now(state: &AppState, run_id: Uuid) {
     }
 }
 
-/// Attempt the operations whose scheduled time has come.
+/// Attempt the operations whose scheduled time has come. Bounded per call, because
+/// the caller's tick also drives team runs: what is left stays due for the next call.
 pub async fn run_due(state: &AppState) -> anyhow::Result<()> {
-    for (run_id, operation) in state.store.due_issue_sync(50).await? {
+    let started = std::time::Instant::now();
+    for (run_id, operation) in state.store.due_issue_sync(DUE_BATCH).await? {
+        if started.elapsed() > DUE_BUDGET {
+            break;
+        }
         attempt_claimed(state, run_id, &operation, false).await;
     }
     Ok(())
@@ -352,6 +366,8 @@ async fn labels(state: &AppState, row: &IssueSyncRow, github: &Github<'_>) -> En
             }
         }
     }
+    // GitHub compares label names without regard to case.
+    let has = |current: &[&str], label: &str| current.iter().any(|c| c.eq_ignore_ascii_case(label));
     let outstanding = |issue: &Value| {
         let current: Vec<&str> = issue["labels"]
             .as_array()
@@ -365,13 +381,13 @@ async fn labels(state: &AppState, row: &IssueSyncRow, github: &Github<'_>) -> En
         let add: Vec<String> = row
             .add_labels
             .iter()
-            .filter(|label| !current.contains(&label.as_str()))
+            .filter(|label| !has(&current, label))
             .cloned()
             .collect();
         let remove: Vec<String> = row
             .remove_labels
             .iter()
-            .filter(|label| current.contains(&label.as_str()))
+            .filter(|label| has(&current, label))
             .cloned()
             .collect();
         (add, remove)
@@ -393,6 +409,9 @@ async fn labels(state: &AppState, row: &IssueSyncRow, github: &Github<'_>) -> En
             }
         }
     }
+    // Once one request of this attempt succeeded, a later refusal no longer means
+    // that nothing was written.
+    let mut wrote = false;
     if !add.is_empty() {
         if let Err(failed) = github
             .send(Method::POST, "/labels", Some(json!({ "labels": add })))
@@ -400,13 +419,23 @@ async fn labels(state: &AppState, row: &IssueSyncRow, github: &Github<'_>) -> En
         {
             return failed.ended("the label update");
         }
+        wrote = true;
     }
     for label in &remove {
         let path = format!("/labels/{}", crate::work_sources::encode_segment(label));
         match github.send(Method::DELETE, &path, None).await {
             // Already gone: someone removed it first.
-            Ok(_) | Err(Failed::Refused(StatusCode::NOT_FOUND)) => {}
-            Err(failed) => return failed.ended("the label update"),
+            Ok(_) => wrote = true,
+            Err(Failed::Refused(StatusCode::NOT_FOUND)) => {}
+            Err(failed) => {
+                return match failed.ended("the label update") {
+                    Ended::Retry { reason, settled } => Ended::Retry {
+                        reason,
+                        settled: settled && !wrote,
+                    },
+                    other => other,
+                }
+            }
         }
     }
     // Confirmed by a read, not by the answers.

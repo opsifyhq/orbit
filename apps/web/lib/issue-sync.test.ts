@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { hasOutstanding, operationLabel, queueSyncBadge, syncDetail, syncView, type IssueSync } from "./issue-sync.ts";
+import { expectsPlan, hasOutstanding, operationLabel, queueSyncBadge, syncDetail, syncView, type IssueSync } from "./issue-sync.ts";
 
 const base: IssueSync = {
   teamRunId: "r",
@@ -51,4 +51,14 @@ test("a retry is offered only while something is outstanding", () => {
   assert.equal(hasOutstanding([{ ...base, state: "synchronized" }, { ...base, state: "failed" }]), true);
   assert.equal(operationLabel("comment"), "Completion comment");
   assert.equal(operationLabel("labels"), "Labels");
+});
+
+test("an empty list is read again only shortly after a final delivery result", () => {
+  const now = Date.parse("2026-01-01T00:02:00Z");
+  assert.equal(expectsPlan(0, "completed", "2026-01-01T00:01:00Z", now), true);
+  assert.equal(expectsPlan(0, "completed", "2026-01-01T00:00:00Z", now), false);
+  assert.equal(expectsPlan(0, "pending", "2026-01-01T00:01:00Z", now), false);
+  assert.equal(expectsPlan(0, null, "2026-01-01T00:01:00Z", now), false);
+  assert.equal(expectsPlan(2, "completed", "2026-01-01T00:01:00Z", now), false);
+  assert.equal(expectsPlan(0, "completed", null, now), false);
 });

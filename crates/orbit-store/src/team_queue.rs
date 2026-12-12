@@ -588,7 +588,7 @@ impl Store {
         let result = sqlx::query(
             r#"
             UPDATE team_queue_items
-            SET status = 'pending', error = $2, attempts = attempts + 1,
+            SET status = 'pending', error = $2, attempts = attempts + 1, sync_state = NULL,
                 team_run_id = NULL, updated_at = now()
             WHERE team_run_id = $1 AND status = 'running'
             "#,
@@ -824,7 +824,7 @@ impl Store {
         Ok(sqlx::query_as::<_, TeamQueueItem>(
             r#"
             UPDATE team_queue_items q
-            SET status = 'pending', error = $3, attempts = attempts + 1,
+            SET status = 'pending', error = $3, attempts = attempts + 1, sync_state = NULL,
                 team_run_id = NULL, updated_at = now()
             WHERE q.org_id = $1 AND q.id = $2
               AND q.status IN ('failed', 'cancelled')
@@ -855,7 +855,7 @@ impl Store {
         Ok(sqlx::query_as::<_, TeamQueueItem>(
             r#"
             UPDATE team_queue_items q
-            SET status = 'pending', error = NULL, team_run_id = NULL, updated_at = now()
+            SET status = 'pending', error = NULL, team_run_id = NULL, updated_at = now(), sync_state = NULL
             WHERE q.org_id = $1 AND q.id = $2 AND q.status IN ('pending', 'failed', 'cancelled')
               -- Never start a second run while the previous run's execution is live.
               AND NOT EXISTS (

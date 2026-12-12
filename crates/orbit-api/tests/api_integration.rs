@@ -24526,6 +24526,14 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         (vec!["agent-done".to_string(), "bug".to_string()], 1)
     );
 
+    // One write in all: the comment. No label request was sent.
+    let sent: Vec<_> = std::mem::take(&mut *hits.lock().unwrap())
+        .into_iter()
+        .filter(|(method, path, _)| method != "GET" && path != "/graphql")
+        .collect();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].1.ends_with("/comments"));
+
     // 4. A crash between recording a write and its answer. The claim lapses, the next
     // attempt reads first and posts once.
     issue += 1;
