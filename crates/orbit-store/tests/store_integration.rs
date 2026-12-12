@@ -3158,6 +3158,19 @@ async fn claimed_schedule_trigger_always_has_next_run() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+    let pending = store.next_pending_fire(Some(org)).await.unwrap().unwrap();
+    assert_eq!(pending.trigger_id, trigger.id);
+    assert_eq!(Some(pending.scheduled_at), after.last_fired_at);
+    assert!(store.next_pending_fire(Some(org)).await.unwrap().is_none());
+    // Dropping the transaction simulates a process crash without committing a result.
+    drop(pending);
+    let recovered = store.next_pending_fire(Some(org)).await.unwrap().unwrap();
+    assert_eq!(recovered.agent_id, Some(agent.id));
+    store
+        .finish_fire(org, trigger.id, Some(recovered), None)
+        .await
+        .unwrap();
+    assert!(store.next_pending_fire(Some(org)).await.unwrap().is_none());
     assert!(after.enabled);
     assert!(after.last_fired_at.is_some(), "trigger was not claimed");
     let next = after.next_run_at.expect("next_run_at must never be NULL");

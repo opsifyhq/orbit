@@ -387,8 +387,7 @@ async fn archive_old_runs(state: &AppState) {
     }
 }
 
-/// A claimed trigger must be fired before shutdown interrupts the loop. The supervisor
-/// allows this long for the in-flight tick; it fits inside the API's shutdown deadline.
+/// Give the in-flight occurrence time to finish. Unfinished work remains durable.
 const SCHEDULER_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 /// Triggers claimed per store call (keeps lock/transaction time bounded).
 const TRIGGER_CLAIM_SIZE: i64 = 10;
@@ -403,44 +402,126 @@ async fn scheduler_tick(state: &AppState) -> anyhow::Result<()> {
         Err(error) => tracing::warn!(%error, "schedule trigger repair failed"),
     }
     for _ in 0..MAX_TRIGGER_BATCHES_PER_TICK {
-        let batch = state.store.claim_due_triggers(TRIGGER_CLAIM_SIZE).await?;
-        if batch.is_empty() {
-            break;
-        }
-        for trigger in batch {
-            if let Err(error) = fire_trigger(state, trigger).await {
-                tracing::warn!(%error, "scheduled trigger failed");
+        state.store.claim_due_triggers(TRIGGER_CLAIM_SIZE).await?;
+        // Drain even on a tick with no new claims. A previous replica may have
+        // advanced a whole batch without dispatching any of its occurrences.
+        for _ in 0..TRIGGER_CLAIM_SIZE {
+            if state.shutdown.is_cancelled() {
+                return Ok(());
             }
-        }
-        // Finish the claimed batch, then stop before claiming another one on shutdown.
-        if state.shutdown.is_cancelled() {
-            break;
+            let Some(pending) = state.store.next_pending_fire(None).await? else {
+                return Ok(());
+            };
+            if let Err(error) = dispatch_pending(state, pending).await {
+                tracing::warn!(%error,"scheduled trigger failed");
+            }
         }
     }
     Ok(())
 }
 
-/// Fire one due trigger and record success/failure on it. Public for integration tests.
-pub async fn fire_trigger(state: &AppState, trigger: Trigger) -> anyhow::Result<()> {
-    let result = fire_trigger_inner(state, trigger.clone()).await;
-    match &result {
-        Ok(()) => {
-            state.metrics.trigger_fired();
-            let _ = state.store.record_trigger_success(trigger.id).await;
-        }
-        Err(error) => {
-            tracing::warn!(%error, trigger_id = %trigger.id, "scheduled trigger failed");
-            if let Ok(disabled) = state.store.record_trigger_failure(trigger.id).await {
-                if disabled {
-                    tracing::warn!(trigger_id = %trigger.id, "trigger auto-disabled after consecutive failures");
-                }
-            }
-        }
+pub use orbit_store::triggers::FireOutcome;
+use orbit_store::triggers::PendingFire;
+
+fn count_fire(state: &AppState, result: &anyhow::Result<FireOutcome>) {
+    match result {
+        Ok(FireOutcome::Started(_)) => state.metrics.trigger_fired(),
+        Ok(FireOutcome::Skipped(reason)) => state.metrics.trigger_skipped(reason),
+        Err(_) => state.metrics.trigger_failed(),
     }
+}
+
+/// Direct invocation for single-trigger callers. The scheduler always dispatches
+/// from the durable queue via `dispatch_pending`.
+pub async fn fire_trigger(state: &AppState, trigger: Trigger) -> anyhow::Result<FireOutcome> {
+    let (org, id) = (trigger.org_id, trigger.id);
+    let result = fire_trigger_inner(state, trigger).await;
+    state
+        .store
+        .finish_fire(org, id, None, result.as_ref().ok())
+        .await?;
+    count_fire(state, &result);
     result
 }
 
-async fn fire_trigger_inner(state: &AppState, trigger: Trigger) -> anyhow::Result<()> {
+pub async fn dispatch_pending(
+    state: &AppState,
+    pending: PendingFire,
+) -> anyhow::Result<FireOutcome> {
+    let result = resume_fire(state, &pending).await;
+    // Do not turn temporary storage failures into a permanent missed run.
+    if let Err(error) = &result {
+        if error
+            .downcast_ref::<orbit_store::StoreError>()
+            .is_some_and(|e| e.is_transient())
+            || error
+                .downcast_ref::<crate::error::ApiError>()
+                .is_some_and(|e| e.is_transient())
+        {
+            return result;
+        }
+    }
+    state
+        .store
+        .finish_fire(
+            pending.org_id,
+            pending.trigger_id,
+            Some(pending),
+            result.as_ref().ok(),
+        )
+        .await?;
+    count_fire(state, &result);
+    result
+}
+
+async fn resume_fire(state: &AppState, p: &PendingFire) -> anyhow::Result<FireOutcome> {
+    let key = fire_key(p.trigger_id, p.scheduled_at);
+    // Reconcile before quota and contention checks. The already-created run
+    // can itself be the reason those checks would now refuse the occurrence.
+    if let Some(agent) = p.agent_id {
+        if let Some(run) = state
+            .store
+            .get_execution_by_idempotency_key(p.org_id, &key)
+            .await?
+        {
+            anyhow::ensure!(
+                run.agent_id == agent && run.trigger_id == Some(p.trigger_id),
+                "schedule key collision"
+            );
+            return Ok(FireOutcome::Started(run.id));
+        }
+    } else if let Some(run) = state
+        .store
+        .get_team_run_by_idempotency_key(p.org_id, &key)
+        .await?
+    {
+        anyhow::ensure!(
+            Some(run.team_id) == p.team_id
+                && run.input["payload"]["triggerId"] == serde_json::json!(p.trigger_id),
+            "team schedule key collision"
+        );
+        if run.status == "running" && state.store.list_team_steps(run.id).await?.is_empty() {
+            let definition = serde_json::from_value(run.input["definition"].clone())?;
+            return start_scheduled_team(state, p.trigger_id, run, &definition).await;
+        }
+        return Ok(FireOutcome::Started(run.id));
+    }
+    let mut trigger = match state.store.get_trigger(p.org_id, p.trigger_id).await {
+        Ok(t) if t.enabled && t.agent_id == p.agent_id && t.agent_team_id == p.team_id => t,
+        Ok(_) | Err(orbit_store::StoreError::NotFound(_)) => {
+            return Ok(FireOutcome::Skipped("target_changed"))
+        }
+        Err(e) => return Err(e.into()),
+    };
+    trigger.last_fired_at = Some(p.scheduled_at);
+    fire_trigger_inner(state, trigger).await
+}
+
+fn fire_key(id: Uuid, scheduled: chrono::DateTime<Utc>) -> String {
+    format!("trigger:{id}:{}", scheduled.timestamp_micros())
+}
+
+async fn fire_trigger_inner(state: &AppState, trigger: Trigger) -> anyhow::Result<FireOutcome> {
     if let Some(team_id) = trigger.agent_team_id {
         return fire_team_trigger(state, trigger, team_id).await;
     }
@@ -451,7 +532,7 @@ async fn fire_trigger_inner(state: &AppState, trigger: Trigger) -> anyhow::Resul
     let agent = state.store.get_agent(trigger.org_id, agent_id).await?;
     if AgentStatus::parse(&agent.status) != Some(AgentStatus::Active) {
         tracing::debug!(agent_id = %agent.id, "scheduled trigger skipped: agent is not active");
-        return Ok(());
+        return Ok(FireOutcome::Skipped("inactive"));
     }
     let version = state
         .store
@@ -465,7 +546,7 @@ async fn fire_trigger_inner(state: &AppState, trigger: Trigger) -> anyhow::Resul
         .await?;
     if active >= spec.resources.max_concurrent_executions as i64 {
         tracing::info!(agent_id = %agent.id, "scheduled trigger skipped: concurrency limit");
-        return Ok(());
+        return Ok(FireOutcome::Skipped("concurrency"));
     }
 
     let fired_at = trigger.last_fired_at.unwrap_or_else(Utc::now);
@@ -506,7 +587,7 @@ async fn fire_trigger_inner(state: &AppState, trigger: Trigger) -> anyhow::Resul
             Some(kind) => kind,
             None => {
                 tracing::warn!(trigger_id = %trigger.id, "scheduled trigger skipped: no harness configured");
-                return Ok(());
+                return Ok(FireOutcome::Skipped("no_harness"));
             }
         },
     };
@@ -552,17 +633,17 @@ async fn fire_trigger_inner(state: &AppState, trigger: Trigger) -> anyhow::Resul
             error,
         ) => {
             tracing::warn!(trigger_id = %trigger.id, error = %error.message, "scheduled trigger skipped: harness unavailable");
-            return Ok(());
+            return Ok(FireOutcome::Skipped("harness_unavailable"));
         }
         crate::preflight::BackgroundVerdict::Delayed(
             crate::preflight::DelayReason::HourlyQuota,
             error,
         ) => {
             tracing::info!(trigger_id = %trigger.id, error = %error.message, "scheduled trigger skipped: hourly quota reached");
-            return Ok(());
+            return Ok(FireOutcome::Skipped("hourly_quota"));
         }
     }
-    let idempotency_key = format!("trigger:{}:{}", trigger.id, fired_at.timestamp_millis());
+    let idempotency_key = fire_key(trigger.id, fired_at);
     // The checks above fail fast; this one holds the agent's lock across the insert (#433).
     let execution = match crate::preflight::create_execution_within_agent_limits(
         state,
@@ -592,13 +673,13 @@ async fn fire_trigger_inner(state: &AppState, trigger: Trigger) -> anyhow::Resul
         Ok(execution) => execution,
         Err(error) if error.code == "license_limit" => {
             audit_license_skip(state, trigger.org_id, "trigger", trigger.id, &error.message).await;
-            return Ok(());
+            return Ok(FireOutcome::Skipped("license_limit"));
         }
         // A parallel start reached the agent's concurrency limit or quota first: skip the
         // tick like the checks above do, without counting it as a failure.
         Err(error) if error.code == "rate_limited" => {
             tracing::info!(trigger_id = %trigger.id, error = %error.message, "scheduled trigger skipped: agent limit reached");
-            return Ok(());
+            return Ok(FireOutcome::Skipped("agent_limit"));
         }
         Err(error) => return Err(error.into()),
     };
@@ -624,7 +705,7 @@ async fn fire_trigger_inner(state: &AppState, trigger: Trigger) -> anyhow::Resul
         status = ExecutionStatus::Queued.as_str(),
         "scheduled execution queued"
     );
-    Ok(())
+    Ok(FireOutcome::Started(execution.id))
 }
 
 /// Fire a schedule trigger that targets a team. The team owner (or the trigger's owner)
@@ -634,7 +715,7 @@ async fn fire_team_trigger(
     state: &AppState,
     trigger: Trigger,
     team_id: Uuid,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<FireOutcome> {
     let team = state.store.get_agent_team(trigger.org_id, team_id).await?;
     if state
         .store
@@ -642,7 +723,7 @@ async fn fire_team_trigger(
         .await?
     {
         tracing::info!(team_id = %team_id, "scheduled team trigger skipped: a run is active");
-        return Ok(());
+        return Ok(FireOutcome::Skipped("team_busy"));
     }
     let owners = [trigger.owner_user_id, team.owner_user_id, team.created_by];
     let Some(access) = crate::preflight::background_access(state, trigger.org_id, &owners).await?
@@ -690,7 +771,7 @@ async fn fire_team_trigger(
         "definition": definition.clone(),
         "autoApprove": false,
     });
-    let idempotency_key = format!("trigger:{}:{}", trigger.id, fired_at.timestamp_millis());
+    let idempotency_key = fire_key(trigger.id, fired_at);
     let run = state
         .store
         .create_team_run_with_key(
@@ -702,10 +783,19 @@ async fn fire_team_trigger(
         )
         .await?;
 
+    start_scheduled_team(state, trigger.id, run, &definition).await
+}
+
+async fn start_scheduled_team(
+    state: &AppState,
+    trigger_id: Uuid,
+    run: orbit_store::TeamRun,
+    definition: &crate::team_runs::TeamDefinition,
+) -> anyhow::Result<FireOutcome> {
     let started = async {
-        let first = crate::team_runs::start_first_steps(state, &run, &definition).await?;
+        let first = crate::team_runs::start_first_steps(state, &run, definition).await?;
         for step in &first.started {
-            crate::team_runs::auto_launch_step(state, &run, &definition, step, None).await?;
+            crate::team_runs::auto_launch_step(state, &run, definition, step, None).await?;
         }
         Ok::<_, crate::error::ApiError>(first)
     }
@@ -725,12 +815,12 @@ async fn fire_team_trigger(
         return Err(error.into());
     }
     tracing::info!(
-        team_id = %team_id,
+        team_id = %run.team_id,
         team_run_id = %run.id,
-        trigger_id = %trigger.id,
+        trigger_id = %trigger_id,
         "scheduled team run started"
     );
-    Ok(())
+    Ok(FireOutcome::Started(run.id))
 }
 
 /// A worker whose heartbeat stops for this long is considered gone.
