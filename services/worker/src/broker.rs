@@ -1071,14 +1071,27 @@ async fn call_tool(
         && matches!(tool.capability.as_str(), "repo.push" | "pulls.create");
     let write_id = Uuid::now_v7();
     let broker = &state;
-    let checkpoint = |message: &'static str| async move {
-        broker.client.event(broker.execution.id, &crate::client::EventRequest {
-            kind:"tool_call", level:"info", message,
-            data:json!({"writeId":write_id,"capability":tool.capability,"approvalId":approval_id}),
-        }).await
+    let checkpoint = |message: &'static str, pull_url: Option<String>| async move {
+        let mut data =
+            json!({"writeId":write_id,"capability":tool.capability,"approvalId":approval_id});
+        if let Some(url) = pull_url {
+            data["pullUrl"] = json!(url);
+        }
+        broker
+            .client
+            .event(
+                broker.execution.id,
+                &crate::client::EventRequest {
+                    kind: "tool_call",
+                    level: "info",
+                    message,
+                    data,
+                },
+            )
+            .await
     };
     if guarded
-        && checkpoint(orbit_contracts::GITHUB_WRITE_START)
+        && checkpoint(orbit_contracts::GITHUB_WRITE_START, None)
             .await
             .is_err()
     {
@@ -1152,7 +1165,18 @@ async fn call_tool(
         }
     };
 
-    if guarded && (result.is_err() || checkpoint(orbit_contracts::GITHUB_WRITE_OK).await.is_err()) {
+    let pull_url = match (&state.binding(tool).client, &result) {
+        (ConnectorClient::Github(config), Ok(value)) if tool.capability == "pulls.create" => config
+            .confirmed_pull_url(&normalize_github_args(&call.arguments), value)
+            .map(str::to_owned),
+        _ => None,
+    };
+    if guarded
+        && (result.is_err()
+            || checkpoint(orbit_contracts::GITHUB_WRITE_OK, pull_url)
+                .await
+                .is_err())
+    {
         return tool_error(
             &state,
             tool,

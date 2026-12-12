@@ -2,7 +2,7 @@
 //!
 //! When a TeamRun terminates, mirror its outcome back to the source issue through the
 //! configured connector: remove the claim label, add a done/failed label and (on success)
-//! post a comment with any PR/MR links found in the execution output.
+//! post a comment with confirmed GitHub PRs or GitLab links from the output.
 
 use serde_json::Value;
 
@@ -68,6 +68,51 @@ pub(crate) async fn close_queue_loop_without_retry(
     close_queue_loop_inner(state, run, status, output, error, false).await
 }
 
+#[derive(Default)]
+pub(crate) struct GithubOutcome {
+    pub refusal: Option<String>,
+    links: Vec<String>,
+}
+
+/// The harness can exit normally after a refusal. Derive the delivery outcome
+/// from durable evidence both at finalization and when replaying a pending outcome.
+pub(crate) async fn github_outcome(
+    state: &AppState,
+    run: &TeamRun,
+    source: Option<&WorkSourceDefinition>,
+) -> anyhow::Result<GithubOutcome> {
+    let Some(source) = source.filter(|s| s.provider == "github") else {
+        return Ok(GithubOutcome::default());
+    };
+    let evidence = state.store.github_queue_evidence(run.id).await?;
+    let mut links = Vec::new();
+    let mut confirmed = false;
+    for url in evidence.pulls {
+        let Some(url) = url else {
+            confirmed = true;
+            continue;
+        };
+        if orbit_contracts::github_pull_url(source.repository.as_deref().unwrap_or_default(), &url)
+            .is_some()
+        {
+            confirmed = true;
+            if !links
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(&url))
+            {
+                links.push(url);
+            }
+        }
+    }
+    let refusal = evidence.rejected.filter(|_| !confirmed).map(|capability| {
+        format!(
+            "Reviewer rejected {capability}. No pull request was confirmed. \
+             Check remote state before retrying manually."
+        )
+    });
+    Ok(GithubOutcome { refusal, links })
+}
+
 async fn close_queue_loop_inner(
     state: &AppState,
     run: &TeamRun,
@@ -90,6 +135,7 @@ async fn close_queue_loop_inner(
     let source = definition
         .as_ref()
         .and_then(|definition| definition.work_source.clone());
+    let github = github_outcome(state, run, source.as_ref()).await?;
     let connector = match source {
         Some(source) => match connector_for_work_source(state, run, &source).await {
             Ok(connector) => connector,
@@ -118,17 +164,24 @@ async fn close_queue_loop_inner(
     };
 
     let writes = state.store.github_write_uncertain(run.id).await?;
-    let status = if writes == Some(true) && status == "succeeded" {
+    let refusal = github
+        .refusal
+        .as_deref()
+        .filter(|_| matches!(status, "succeeded" | "failed"));
+    let status = if (writes == Some(true) || refusal.is_some()) && status == "succeeded" {
         "failed"
     } else {
         status
     };
-    let error = if writes.is_some() && status != "succeeded" {
+    let error = if refusal.is_some() {
+        refusal
+    } else if writes.is_some() && status != "succeeded" {
         Some("GitHub write attempted. Inspect the remote branch and pull requests before manual retry.")
     } else {
         error
     };
-    let mut retry = writes.is_none()
+    let mut retry = refusal.is_none()
+        && writes.is_none()
         && retry_allowed
         && status == "failed"
         && item.max_attempts > item.attempts + 1;
@@ -157,6 +210,7 @@ async fn close_queue_loop_inner(
             &item,
             outcome,
             if outcome == "done" { output } else { None },
+            &github.links,
         )
         .await;
         match applied {
@@ -273,6 +327,7 @@ async fn apply_outcome(
     item: &TeamQueueItem,
     outcome: &str,
     output: Option<&Value>,
+    github_links: &[String],
 ) -> anyhow::Result<()> {
     let number = parse_number(&item.external_key)?;
     match connector.source.provider.as_str() {
@@ -291,7 +346,7 @@ async fn apply_outcome(
             }
             let labels = github_outcome_labels(&connector.source, &current, outcome);
             if outcome == "done" {
-                let body = success_comment(output);
+                let body = success_comment(github_links);
                 work_sources::comment_github(
                     &connector.client,
                     &connector.base_url,
@@ -327,7 +382,7 @@ async fn apply_outcome(
             }
             let (add, remove) = gitlab_outcome_labels(&connector.source, &current, outcome);
             if outcome == "done" {
-                let body = success_comment(output);
+                let body = success_comment(&collect_links(output));
                 work_sources::comment_gitlab(
                     &connector.client,
                     &connector.base_url,
@@ -409,7 +464,12 @@ fn github_outcome_labels(
 ) -> Vec<String> {
     let mut labels: Vec<String> = current
         .iter()
-        .filter(|label| *label != &source.claim_label && !source.labels.contains(label))
+        .filter(|label| {
+            *label != &source.claim_label
+                && *label != &source.done_label
+                && *label != &source.failed_label
+                && !source.labels.contains(label)
+        })
         .cloned()
         .collect();
     match outcome {
@@ -450,8 +510,7 @@ fn parse_number(external_key: &str) -> anyhow::Result<u64> {
         .ok_or_else(|| anyhow::anyhow!("external key has no numeric issue id"))
 }
 
-fn success_comment(output: Option<&Value>) -> String {
-    let links = collect_links(output);
+fn success_comment(links: &[String]) -> String {
     let mut body = "ORBIT agent team completed this issue.".to_string();
     if !links.is_empty() {
         body.push_str("\n\nLinked changes:\n");
@@ -511,7 +570,10 @@ mod tests {
         assert!(!done.contains(&"agent-ready".into()));
         assert!(!done.contains(&"agent-in-progress".into()));
 
-        let failed = github_outcome_labels(&source, &current, "failed");
+        let mut stale = current;
+        stale.push(source.done_label.clone());
+        let failed = github_outcome_labels(&source, &stale, "failed");
+        assert!(!failed.contains(&source.done_label));
         assert!(failed.contains(&"agent-failed".into()));
     }
 

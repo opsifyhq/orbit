@@ -31,11 +31,51 @@ pub struct NewQueueItem<'a> {
     pub payload: &'a Value,
 }
 
+/// Facts from the entire team run, including steps before the final summary.
+#[derive(Default, sqlx::FromRow)]
+pub struct GithubQueueEvidence {
+    pub rejected: Option<String>,
+    // A worker predating pullUrl still confirmed a PR.
+    pub pulls: Vec<Option<String>>,
+}
+
 impl Store {
     /// Some(false) means all attempted writes were acknowledged. Even then a
     /// failed run must not repeat a push or PR creation on automatic retry.
     pub async fn github_write_uncertain(&self, run: Uuid) -> StoreResult<Option<bool>> {
         github_write_state(&self.pool, run).await
+    }
+
+    pub async fn github_queue_evidence(&self, run: Uuid) -> StoreResult<GithubQueueEvidence> {
+        Ok(sqlx::query_as(
+            r#"SELECT (
+                SELECT lower(a.requested_action->>'capability')
+                FROM approvals a JOIN executions e ON e.id=a.execution_id
+                WHERE e.team_run_id=$1 AND a.status='rejected'
+                  AND ((a.requested_action->>'connector'='github'
+                        AND a.requested_action->>'capability' IN ('repo.commit','repo.push','pulls.create'))
+                    OR (a.requested_action->>'connector'='harness'
+                        AND lower(a.requested_action->>'capability') IN ('bash','shell','edit','write','apply_patch')))
+                ORDER BY a.created_at DESC, a.id DESC LIMIT 1
+            ) AS rejected, ARRAY(
+                SELECT receipt.data->>'pullUrl'
+                FROM executions e JOIN execution_events receipt ON receipt.execution_id=e.id
+                WHERE e.team_run_id=$1 AND receipt.kind='tool_call' AND receipt.message=$3
+                  AND receipt.data->>'capability'='pulls.create'
+                  AND EXISTS (
+                      SELECT FROM execution_events intent
+                      WHERE intent.execution_id=e.id AND intent.kind='tool_call' AND intent.message=$2
+                        AND intent.seq<receipt.seq AND intent.data->>'capability'='pulls.create'
+                        AND intent.data->>'writeId'=receipt.data->>'writeId')
+                ORDER BY e.created_at, e.id, receipt.seq
+            ) AS pulls
+            FROM team_queue_items q WHERE q.team_run_id=$1"#,
+        )
+        .bind(run)
+        .bind(orbit_contracts::GITHUB_WRITE_START)
+        .bind(orbit_contracts::GITHUB_WRITE_OK)
+        .fetch_optional(&self.pool)
+        .await?.unwrap_or_default())
     }
 
     /// Most recent `limit` items for a team, returned oldest-first.

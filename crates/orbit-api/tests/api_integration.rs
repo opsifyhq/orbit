@@ -6067,14 +6067,10 @@ async fn outcome_writer_never_contacts_a_foreign_repository() {
     );
 }
 
-/// #393: an operator cancel of a run or of a running queue item applies the cancelled
-/// outcome to the source issue: the claim label is removed and the failed label added.
-#[tokio::test]
-async fn operator_cancel_removes_the_claim_label_from_the_source_issue() {
-    let Some(app) = test_app_allowing_loopback().await else {
-        return;
-    };
-    let writes: Arc<std::sync::Mutex<Vec<(String, Value)>>> = Arc::default();
+type RecordedIssueWrites = Arc<std::sync::Mutex<Vec<(String, Value)>>>;
+
+async fn github_outcome_fixture(app: &TestApp) -> (Uuid, RecordedIssueWrites) {
+    let writes: RecordedIssueWrites = Arc::default();
     let recorded = writes.clone();
     let mock = axum::Router::new().fallback(move |request: axum::extract::Request| {
         let recorded = recorded.clone();
@@ -6084,7 +6080,7 @@ async fn operator_cancel_removes_the_claim_label_from_the_source_issue() {
             let body = axum::body::to_bytes(request.into_body(), 1 << 20)
                 .await
                 .unwrap_or_default();
-            if method == axum::http::Method::PATCH {
+            if method != axum::http::Method::GET {
                 recorded
                     .lock()
                     .unwrap()
@@ -6120,7 +6116,7 @@ async fn operator_cancel_removes_the_claim_label_from_the_source_issue() {
         .await
         .unwrap();
     let team = make_team(
-        &app,
+        app,
         vec![app.agent_id],
         json!({ "workSource": {
             "provider": "github", "enabled": true, "connectionId": connection.id,
@@ -6129,6 +6125,177 @@ async fn operator_cancel_removes_the_claim_label_from_the_source_issue() {
     )
     .await;
 
+    (team, writes)
+}
+
+#[tokio::test]
+async fn github_queue_replays_refusals_and_comments_only_confirmed_pulls() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let (team, writes) = github_outcome_fixture(&app).await;
+    let store = &app.store;
+    let org = app.org_id;
+    let user = owner_user(&app).await;
+    let url = "https://github.com/acme/app/pull/42";
+    for (number, refused, confirmed, replay) in [
+        (1, Some(("harness", "bash")), false, false),
+        (2, Some(("github", "repo.push")), false, true),
+        (3, Some(("harness", "bash")), true, true),
+        (4, None, false, true),
+        (5, None, true, false),
+    ] {
+        let item = store
+            .try_enqueue_team_item(
+                org,
+                team,
+                &format!("acme/app#{number}"),
+                Some("acme/app"),
+                &json!({"task":"change"}),
+                3,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let (_, body) = send(
+            &app.router,
+            post(
+                &format!("/api/v1/agent-teams/{team}/queue/{}/run", item.id),
+                json!({}),
+            ),
+        )
+        .await;
+        let run_id: Uuid = body["run"]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{body}"))
+            .parse()
+            .unwrap();
+        let run = store.get_team_run(org, run_id).await.unwrap();
+        let id = store
+            .current_team_step(run_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .execution_id
+            .unwrap();
+        store.claim_execution(id, "test-worker").await.unwrap();
+        store.mark_execution_running(id, None).await.unwrap();
+        if let Some((connector, capability)) = refused {
+            let approval = store
+                .create_approval(
+                    org,
+                    id,
+                    json!({"connector":connector,"capability":capability}),
+                    None,
+                )
+                .await
+                .unwrap();
+            store
+                .decide_approval(org, approval.id, "rejected", user.id, None)
+                .await
+                .unwrap();
+        }
+        if confirmed {
+            let mut data = json!({"writeId":Uuid::now_v7(),"capability":"pulls.create"});
+            store
+                .append_execution_event(
+                    org,
+                    id,
+                    "tool_call",
+                    orbit_domain::LogLevel::Info,
+                    orbit_contracts::GITHUB_WRITE_START,
+                    &data,
+                )
+                .await
+                .unwrap();
+            data["pullUrl"] = json!(url);
+            for _ in 0..2 {
+                store
+                    .append_execution_event(
+                        org,
+                        id,
+                        "tool_call",
+                        orbit_domain::LogLevel::Info,
+                        orbit_contracts::GITHUB_WRITE_OK,
+                        &data,
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+        let output = if number == 3 {
+            json!({"summary":"finished"})
+        } else {
+            json!({"summary":"finished","urls":[url,url,"https://github.com/acme/app/pull/7"]})
+        };
+        store
+            .finish_execution(
+                id,
+                orbit_domain::ExecutionStatus::Succeeded,
+                Some(&output),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        // Recreate a terminal run whose source update was interrupted.
+        if replay {
+            let mut offline = app.state.clone();
+            offline.outbound = orbit_security::OutboundPolicy::default();
+            assert!(orbit_api::team_runs::advance(&offline, run).await.is_err());
+            assert_eq!(
+                store
+                    .get_team_queue_item(org, item.id)
+                    .await
+                    .unwrap()
+                    .status,
+                "running"
+            );
+        } else {
+            orbit_api::team_runs::advance(&app.state, run)
+                .await
+                .unwrap();
+        }
+        for _ in 0..2 {
+            orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+                .await
+                .unwrap();
+        }
+        let stored = store.get_team_queue_item(org, item.id).await.unwrap();
+        let history = store.get_team_run(org, run_id).await.unwrap();
+        let path = format!("/repos/acme/app/issues/{number}");
+        let mut expected = Vec::new();
+        if let Some((_, action)) = refused.filter(|_| !confirmed) {
+            assert_eq!(history.status, "failed");
+            assert!(history.error.as_deref().unwrap().contains(action));
+            assert_eq!(stored.status, "failed");
+            assert_eq!(stored.error, history.error);
+            expected.push((path, json!({"labels":["agent-failed","keep-me"]})));
+        } else {
+            assert_eq!(history.status, "succeeded");
+            assert_eq!(stored.status, "succeeded");
+            let body = if confirmed {
+                "ORBIT agent team completed this issue.\n\nLinked changes:\n- https://github.com/acme/app/pull/42\n"
+            } else {
+                "ORBIT agent team completed this issue."
+            };
+            expected.push((format!("{path}/comments"), json!({"body":body})));
+            expected.push((path, json!({"labels":["agent-done","keep-me"]})));
+        }
+        assert_eq!(std::mem::take(&mut *writes.lock().unwrap()), expected);
+    }
+}
+
+/// #393: an operator cancel of a run or of a running queue item applies the cancelled
+/// outcome to the source issue: the claim label is removed and the failed label added.
+#[tokio::test]
+async fn operator_cancel_removes_the_claim_label_from_the_source_issue() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let (team, writes) = github_outcome_fixture(&app).await;
     // A claimed item with a running run, cancelled through the run or through the item.
     for (number, through_item) in [(1, false), (2, true)] {
         let key = format!("acme/app#{number}");

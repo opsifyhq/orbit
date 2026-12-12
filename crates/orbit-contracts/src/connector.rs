@@ -7,6 +7,25 @@ use orbit_domain::CapabilityEffect;
 pub const GITHUB_WRITE_START: &str = "GitHub write started; verify remote state if unconfirmed";
 pub const GITHUB_WRITE_OK: &str = "GitHub write confirmed";
 
+/// A pulls.create receipt may carry the exact URL returned by GitHub. Never
+/// forward arbitrary response text, credentials, query strings or foreign links.
+pub fn github_pull_url<'a>(repository: &str, url: &'a str) -> Option<&'a str> {
+    let (owner, repo) = repository.split_once('/')?;
+    for part in [owner, repo] {
+        if matches!(part, "" | "." | "..")
+            || !part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return None;
+        }
+    }
+    let number = url.rsplit_once('/')?.1.parse::<u64>().ok()?;
+    (number > 0
+        && url.eq_ignore_ascii_case(&format!("https://github.com/{repository}/pull/{number}")))
+    .then_some(url)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthMethod {
