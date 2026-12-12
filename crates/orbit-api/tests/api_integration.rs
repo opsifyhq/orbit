@@ -21389,13 +21389,14 @@ async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
     assert_eq!(reads(), 0);
     let (_, body) = delivery(run).await;
     assert_eq!(body["unreadableAttempts"], 3, "{body}");
-    // The queue item was closed by the existing outcome logic, never retried.
+    // While a read is still scheduled the item stays open: not done, not failed and
+    // not retried (#658).
     let item = store
         .get_team_queue_item_by_run(run)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!((item.status.as_str(), item.attempts), ("succeeded", 0));
+    assert_eq!((item.status.as_str(), item.attempts), ("running", 0));
 
     // Replay after a restart: a new router over the same database holds the stored
     // result, and an operator's check is one read that writes nothing.
@@ -21482,4 +21483,827 @@ async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(reads(), 0);
+}
+
+/// #658: one evaluator decides the delivery result from control-plane records, at
+/// finalization and on replay. Every row of the ADR 0019 decision table goes through
+/// HTTP and PostgreSQL here; labels, comments, history, queue and retry counts follow
+/// the stored result, and nothing short of every proof is reported as done.
+#[tokio::test]
+async fn delivery_result_decides_labels_comments_history_and_retries() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+    const MOVED: &str = "89abcdef0123456789abcdef0123456789abcdef";
+    const TREE: &str = "2222222222222222222222222222222222222222";
+    const CHECK: &str = "node-test-v1";
+
+    let remote: Arc<std::sync::Mutex<Value>> = Arc::default();
+    let hits: Arc<std::sync::Mutex<Vec<(String, String, Value)>>> = Arc::default();
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (answers, recorded, broken) = (remote.clone(), hits.clone(), down.clone());
+    let mock = axum::Router::new().fallback(move |request: axum::extract::Request| {
+        let (answers, recorded, broken) = (answers.clone(), recorded.clone(), broken.clone());
+        async move {
+            let method = request.method().to_string();
+            let path = request.uri().path().to_string();
+            let body = axum::body::to_bytes(request.into_body(), 1 << 20)
+                .await
+                .unwrap_or_default();
+            let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            recorded.lock().unwrap().push((method, path.clone(), body));
+            if path == "/graphql" {
+                return (StatusCode::OK, axum::Json(answers.lock().unwrap().clone()));
+            }
+            if broken.load(std::sync::atomic::Ordering::SeqCst) {
+                return (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(Value::Null));
+            }
+            (
+                StatusCode::OK,
+                axum::Json(json!({"number":1,"labels":[{"name":"agent-in-progress"}]})),
+            )
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let github = store
+        .get_connector_by_slug(org, "github")
+        .await
+        .unwrap()
+        .unwrap();
+    let reference = orbit_security::new_secret_ref("connection");
+    store
+        .put_secret(
+            Some(org),
+            &reference,
+            &orbit_security::SecretValue::new("dummy-token"),
+            "test",
+        )
+        .await
+        .unwrap();
+    let connection = store
+        .create_connection(
+            org,
+            github.id,
+            &format!("result-{}", Uuid::now_v7()),
+            &json!({ "baseUrl": format!("http://{addr}") }),
+            &[],
+            Some(&reference),
+            None,
+        )
+        .await
+        .unwrap()
+        .id;
+    let source = |goal: Value| {
+        json!({ "workSource": {
+            "provider": "github", "enabled": true, "connectionId": connection,
+            "repository": "acme/app", "pollSeconds": 3600,
+            "completionPolicy": {"version":"v1","goal":goal}
+        } })
+    };
+    let change_team = make_team(
+        &app,
+        vec![app.agent_id],
+        source(json!({"kind":"tested_pull_request","baseBranch":"main",
+            "headPrefix":"orbit/","requiredChecks":[CHECK]})),
+    )
+    .await;
+    let read_team = make_team(
+        &app,
+        vec![app.agent_id],
+        source(json!({"kind":"read_only"})),
+    )
+    .await;
+    let issued = orbit_security::issue_worker_token();
+    let worker = store
+        .create_worker_token(
+            org,
+            None,
+            "result-worker",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    let token = issued.token;
+    let user = owner_user(&app).await;
+    let pool = raw_pool().await;
+
+    struct Case {
+        name: &'static str,
+        read_only: bool,
+        exit: &'static str,
+        /// "" none, "ok" confirmed, "lost" intent without a confirmation.
+        push: &'static str,
+        pull: bool,
+        /// (commit, result) of the final check receipt.
+        check: Option<(&'static str, &'static str)>,
+        /// What GitHub lists: "ok", "other issue", "moved", "foreign", "none".
+        remote: &'static str,
+        /// "", "push", "bash", "push then approved".
+        refused: &'static str,
+        delivery: &'static str,
+        item: (&'static str, i32),
+        label: &'static str,
+        next: &'static str,
+    }
+    let base = Case {
+        name: "completed",
+        read_only: false,
+        exit: "succeeded",
+        push: "ok",
+        pull: true,
+        check: Some((SHA, "passed")),
+        remote: "ok",
+        refused: "",
+        delivery: "completed",
+        item: ("succeeded", 0),
+        label: "agent-done",
+        next: "none",
+    };
+    let failed = |name, delivery, next| Case {
+        name,
+        delivery,
+        item: ("failed", 0),
+        label: "agent-failed",
+        next,
+        ..Case { ..base_like() }
+    };
+    fn base_like() -> Case {
+        Case {
+            name: "",
+            read_only: false,
+            exit: "succeeded",
+            push: "ok",
+            pull: true,
+            check: Some(("0123456789abcdef0123456789abcdef01234567", "passed")),
+            remote: "ok",
+            refused: "",
+            delivery: "",
+            item: ("", 0),
+            label: "",
+            next: "",
+        }
+    }
+    let cases = vec![
+        base,
+        Case {
+            check: None,
+            ..failed("missing check", "partial", "inspect_remote")
+        },
+        Case {
+            check: Some((SHA, "failed")),
+            ..failed("failed check", "validation_failed", "review_checks")
+        },
+        Case {
+            check: Some((MOVED, "passed")),
+            ..failed("check on another commit", "partial", "inspect_remote")
+        },
+        Case {
+            check: Some((SHA, "skipped")),
+            ..failed("skipped check", "partial", "inspect_remote")
+        },
+        Case {
+            remote: "other issue",
+            ..failed("missing issue link", "partial", "inspect_remote")
+        },
+        Case {
+            remote: "moved",
+            ..failed("mismatched sha", "partial", "inspect_remote")
+        },
+        Case {
+            remote: "foreign",
+            ..failed("unrelated pull request", "partial", "inspect_remote")
+        },
+        Case {
+            remote: "none",
+            pull: false,
+            ..failed("only a branch pushed", "partial", "inspect_remote")
+        },
+        Case {
+            push: "",
+            pull: false,
+            check: None,
+            remote: "none",
+            item: ("pending", 1),
+            label: "",
+            next: "none",
+            ..failed("nothing written", "incomplete", "")
+        },
+        Case {
+            exit: "failed",
+            push: "",
+            pull: false,
+            check: None,
+            remote: "none",
+            item: ("pending", 1),
+            label: "",
+            next: "none",
+            ..failed("run failed before writing", "incomplete", "")
+        },
+        Case {
+            exit: "failed",
+            ..failed("run failed after delivering", "partial", "inspect_remote")
+        },
+        Case {
+            refused: "push",
+            push: "",
+            pull: false,
+            check: None,
+            remote: "none",
+            ..failed("required rejection", "rejected", "review_rejection")
+        },
+        Case {
+            refused: "bash",
+            push: "",
+            pull: false,
+            check: None,
+            remote: "none",
+            ..failed(
+                "optional refusal, nothing delivered",
+                "incomplete",
+                "requeue",
+            )
+        },
+        Case {
+            name: "optional refusal, delivered",
+            refused: "bash",
+            delivery: "completed",
+            item: ("succeeded", 0),
+            label: "agent-done",
+            next: "none",
+            ..base_like()
+        },
+        Case {
+            name: "rejected, then a revised push approved",
+            refused: "push then approved",
+            delivery: "completed",
+            item: ("succeeded", 0),
+            label: "agent-done",
+            next: "none",
+            ..base_like()
+        },
+        Case {
+            exit: "cancelled",
+            push: "",
+            pull: false,
+            check: None,
+            remote: "none",
+            item: ("cancelled", 0),
+            ..failed("cancelled", "cancelled", "requeue")
+        },
+        Case {
+            exit: "cancelled",
+            push: "lost",
+            pull: false,
+            check: None,
+            remote: "none",
+            ..failed(
+                "cancelled with an unconfirmed push",
+                "uncertain",
+                "reconcile_writes",
+            )
+        },
+        Case {
+            push: "lost",
+            pull: false,
+            check: None,
+            remote: "none",
+            ..failed("uncertain write", "uncertain", "reconcile_writes")
+        },
+        Case {
+            name: "read-only answer",
+            read_only: true,
+            push: "",
+            pull: false,
+            check: None,
+            remote: "none",
+            delivery: "completed",
+            item: ("succeeded", 0),
+            label: "agent-done",
+            next: "none",
+            ..base_like()
+        },
+        Case {
+            read_only: true,
+            pull: false,
+            check: None,
+            remote: "none",
+            ..failed("read-only task that pushed", "partial", "inspect_remote")
+        },
+    ];
+
+    let listed = |issue: u64, kind: &str| {
+        let mut pull = json!({"number":7,"fullDatabaseId":"2900000007",
+            "state":"OPEN","createdAt":"2999-01-01T00:00:00Z","baseRefName":"main",
+            "headRefName":"orbit/issue","headRefOid":SHA,
+            "baseRepository":{"nameWithOwner":"acme/app"},"headRepository":{"nameWithOwner":"acme/app"},
+            "closingIssuesReferences":{"totalCount":1,"nodes":[{"number":issue,"repository":{"nameWithOwner":"acme/app"}}]}});
+        match kind {
+            "other issue" => {
+                pull["closingIssuesReferences"]["nodes"][0]["number"] = json!(issue + 1000)
+            }
+            "moved" => pull["headRefOid"] = json!(MOVED),
+            "foreign" => pull["headRepository"]["nameWithOwner"] = json!("mallory/app"),
+            _ => {}
+        }
+        let pulls = if kind == "none" { vec![] } else { vec![pull] };
+        json!({"data":{"repository":{"nameWithOwner":"acme/app",
+            "pullRequests":{"totalCount":pulls.len(),"nodes":pulls}}}})
+    };
+    // Label and comment writes for one issue since the last call: (labels written, comments).
+    let writes = |issue: u64| {
+        let taken = std::mem::take(&mut *hits.lock().unwrap());
+        let prefix = format!("/repos/acme/app/issues/{issue}");
+        let (mut labels, mut comments, mut reads) = (Vec::<String>::new(), Vec::<String>::new(), 0);
+        for (method, path, body) in taken {
+            if path == "/graphql" {
+                assert!(body["query"].as_str().unwrap().starts_with("query("));
+                reads += 1;
+                continue;
+            }
+            assert!(path.starts_with(&prefix), "{method} {path}");
+            if method == "GET" {
+                continue;
+            }
+            if path.ends_with("/comments") {
+                comments.push(body["body"].as_str().unwrap().to_owned());
+            } else {
+                labels = body["labels"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{method} {path} {body}"))
+                    .iter()
+                    .map(|l| l.as_str().unwrap().to_owned())
+                    .collect();
+            }
+        }
+        (labels, comments, reads)
+    };
+    let post_worker = |execution: Uuid, path: &str, body: Value| {
+        let (app, token, path) = (&app, token.clone(), path.to_owned());
+        async move {
+            let (status, answer) = send(
+                &app.router,
+                worker_request(
+                    "POST",
+                    &format!("/api/v1/worker/executions/{execution}/{path}"),
+                    &token,
+                    Some(body),
+                ),
+            )
+            .await;
+            assert!(status.is_success(), "{path}: {status} {answer}");
+        }
+    };
+    // Start one queue attempt, record what the case says happened, end the run.
+    let attempt = |case: &Case, issue: u64, sync_down: bool| {
+        let (app, pool, user) = (&app, &pool, &user);
+        let (post_worker, listed) = (&post_worker, &listed);
+        let (remote, down) = (remote.clone(), down.clone());
+        let team = if case.read_only {
+            read_team
+        } else {
+            change_team
+        };
+        let (exit, push, pull, check, kind, refused) = (
+            case.exit,
+            case.push,
+            case.pull,
+            case.check,
+            case.remote,
+            case.refused,
+        );
+        async move {
+            let item = app
+                .store
+                .try_enqueue_team_item(
+                    org,
+                    team,
+                    &format!("acme/app#{issue}"),
+                    Some("acme/app"),
+                    &json!({"task":"change"}),
+                    3,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            let (_, body) = send(
+                &app.router,
+                post(
+                    &format!("/api/v1/agent-teams/{team}/queue/{}/run", item.id),
+                    json!({}),
+                ),
+            )
+            .await;
+            let run: Uuid = body["run"]["id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{body}"))
+                .parse()
+                .unwrap();
+            let execution = app
+                .store
+                .current_team_step(run)
+                .await
+                .unwrap()
+                .unwrap()
+                .execution_id
+                .unwrap();
+            app.store
+                .claim_execution(execution, "result-worker")
+                .await
+                .unwrap()
+                .unwrap();
+            app.store
+                .bind_execution_worker_token(execution, worker.id)
+                .await
+                .unwrap();
+            post_worker(execution, "running", json!({})).await;
+            let dispatched = app
+                .store
+                .get_execution(org, execution)
+                .await
+                .unwrap()
+                .started_at
+                .unwrap();
+            for capability in match refused {
+                "" => vec![],
+                "bash" => vec![("harness", "bash")],
+                _ => vec![("github", "repo.push")],
+            } {
+                let approval = app
+                    .store
+                    .create_approval(
+                        org,
+                        execution,
+                        json!({"connector":capability.0,"capability":capability.1}),
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                app.store
+                    .decide_approval(org, approval.id, "rejected", user.id, None)
+                    .await
+                    .unwrap();
+                if refused == "push then approved" {
+                    // A later request for the same action that a reviewer approved.
+                    sqlx::query("INSERT INTO approvals (id, org_id, execution_id, requested_action, status, decided_by, decided_at, created_at)
+                        SELECT $1, org_id, execution_id, requested_action, 'approved', decided_by, now(), created_at + interval '1 second'
+                        FROM approvals WHERE id=$2")
+                        .bind(Uuid::now_v7())
+                        .bind(approval.id)
+                        .execute(pool)
+                        .await
+                        .unwrap();
+                }
+            }
+            let (push_id, create_id) = (Uuid::now_v7(), Uuid::now_v7());
+            let intent = |capability: &str, write: Uuid| {
+                let mut body = json!({"phase":"intent","version":1,"writeId":write,"capability":capability,
+                    "dispatchedAt":dispatched,"connectionId":connection,"repository":"acme/app","branch":"orbit/issue"});
+                if capability == "repo.push" {
+                    body["sha"] = json!(SHA)
+                } else {
+                    body["base"] = json!("main")
+                }
+                body
+            };
+            if !push.is_empty() {
+                post_worker(execution, "github-writes", intent("repo.push", push_id)).await;
+            }
+            if push == "ok" {
+                post_worker(execution, "github-writes", json!({"phase":"confirmation","writeId":push_id,
+                    "capability":"repo.push","repository":"acme/app","branch":"orbit/issue","sha":SHA})).await;
+            }
+            if pull {
+                post_worker(
+                    execution,
+                    "github-writes",
+                    intent("pulls.create", create_id),
+                )
+                .await;
+                post_worker(execution, "github-writes", json!({"phase":"confirmation","writeId":create_id,
+                    "capability":"pulls.create","repository":"acme/app","branch":"orbit/issue","sha":SHA,
+                    "pull":{"number":7,"id":2_900_000_007_u64,"base":"main","baseSha":"1".repeat(40)}})).await;
+            }
+            if let Some((commit, result)) = check {
+                let now = chrono::Utc::now();
+                let exit_code = match result {
+                    "passed" => json!(0),
+                    "failed" => json!(1),
+                    _ => Value::Null,
+                };
+                post_worker(execution, "checks", json!({"check":CHECK,"phase":"final","dispatchedAt":dispatched,
+                    "startedAt":now,"finishedAt":now,"commit":commit,"tree":TREE,"exitCode":exit_code,"result":result})).await;
+            }
+            *remote.lock().unwrap() = listed(issue, kind);
+            down.store(sync_down, std::sync::atomic::Ordering::SeqCst);
+            if exit == "cancelled" {
+                let (status, body) = send(
+                    &app.router,
+                    post(&format!("/api/v1/team-runs/{run}/cancel"), json!({})),
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+            } else {
+                let status = if exit == "failed" {
+                    orbit_domain::ExecutionStatus::Failed
+                } else {
+                    orbit_domain::ExecutionStatus::Succeeded
+                };
+                // The agent's own claim of success is never evidence.
+                app.store
+                    .finish_execution(execution, status, Some(&json!({"summary":"done, see https://github.com/acme/app/pull/4242424"})), None, None, None)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let run = app.store.get_team_run(org, run).await.unwrap();
+                let _ = orbit_api::team_runs::advance(&app.state, run).await;
+            }
+            (run, item.id)
+        }
+    };
+    let settle = |run: Uuid| {
+        let (app, pool) = (&app, &pool);
+        async move {
+            sqlx::query(
+                "UPDATE team_runs SET finished_at = now() - interval '10 minutes' WHERE id=$1",
+            )
+            .bind(run)
+            .execute(pool)
+            .await
+            .unwrap();
+            orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+                .await
+                .unwrap();
+        }
+    };
+    let queue_item = |team: Uuid, id: Uuid| {
+        let app = &app;
+        async move {
+            let (status, body) = send(
+                &app.router,
+                get(&format!("/api/v1/agent-teams/{team}/queue?limit=200")),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let items = body
+                .get("items")
+                .unwrap_or(&body)
+                .as_array()
+                .unwrap_or_else(|| panic!("{body}"))
+                .clone();
+            items
+                .into_iter()
+                .find(|i| i["id"] == json!(id))
+                .unwrap_or_else(|| panic!("item {id} not listed"))
+        }
+    };
+
+    let mut issue = 200;
+    let (mut done_labels, mut expected_done) = (0, 0);
+    for case in &cases {
+        issue += 1;
+        let name = case.name;
+        let team = if case.read_only {
+            read_team
+        } else {
+            change_team
+        };
+        let (run, item_id) = attempt(case, issue, false).await;
+        let (_, first) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
+        if first["run"]["delivery"]["result"] == "pending" {
+            // A fresh mismatch may be GitHub catching up: nothing is written yet.
+            assert_eq!(case.remote, "other issue", "{name}: {first}");
+            let (labels, comments, _) = writes(issue);
+            assert!(labels.is_empty() && comments.is_empty(), "{name}");
+            assert_eq!(
+                queue_item(team, item_id).await["status"],
+                "running",
+                "{name}"
+            );
+            settle(run).await;
+        }
+        let (status, body) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
+        assert_eq!(status, StatusCode::OK, "{name}: {body}");
+        let delivery = &body["run"]["delivery"];
+        assert_eq!(delivery["result"], case.delivery, "{name}: {delivery}");
+        assert_eq!(delivery["nextAction"], case.next, "{name}: {delivery}");
+        assert_eq!(
+            delivery["retry"],
+            case.item.0 == "pending",
+            "{name}: {delivery}"
+        );
+        assert!(
+            delivery["reason"].as_str().is_some_and(|r| !r.is_empty()),
+            "{name}"
+        );
+        // How the run itself ended stays visible next to the delivery result.
+        assert_eq!(body["run"]["status"], case.exit, "{name}");
+        assert_eq!(delivery["executionStatus"], case.exit, "{name}");
+        assert!(
+            !delivery.to_string().contains("4242424"),
+            "{name}: {delivery}"
+        );
+        if case.delivery == "completed" {
+            assert!(
+                delivery["requirements"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|r| r["state"] == "satisfied"),
+                "{name}: {delivery}"
+            );
+        } else {
+            assert!(
+                delivery["requirements"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["state"] != "satisfied"),
+                "{name}: {delivery}"
+            );
+        }
+        let item = queue_item(team, item_id).await;
+        assert_eq!(
+            (
+                item["status"].as_str().unwrap(),
+                item["attempts"].as_i64().unwrap() as i32
+            ),
+            case.item,
+            "{name}: {item}"
+        );
+        assert_eq!(item["delivery"], case.delivery, "{name}: {item}");
+        assert_eq!(item["nextAction"], case.next, "{name}: {item}");
+        let (labels, comments, _) = writes(issue);
+        let done = labels.iter().any(|l| l == "agent-done");
+        done_labels += usize::from(done);
+        expected_done += usize::from(case.delivery == "completed");
+        assert_eq!(done, case.label == "agent-done", "{name}: {labels:?}");
+        assert_eq!(
+            labels.iter().any(|l| l == "agent-failed"),
+            case.label == "agent-failed",
+            "{name}: {labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|l| l == "agent-in-progress"),
+            "{name}: {labels:?}"
+        );
+        if case.delivery == "completed" {
+            assert_eq!(comments.len(), 1, "{name}: {comments:?}");
+            assert!(!comments[0].contains("4242424"), "{name}: {comments:?}");
+            assert_eq!(
+                comments[0].contains("#7"),
+                !case.read_only,
+                "{name}: {comments:?}"
+            );
+        } else {
+            assert!(comments.is_empty(), "{name}: {comments:?}");
+        }
+        // Replaying the outcome changes nothing: no second label, comment or attempt.
+        orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+            .await
+            .unwrap();
+        let (labels, comments, reads) = writes(issue);
+        assert!(
+            labels.is_empty() && comments.is_empty() && reads == 0,
+            "{name}"
+        );
+        assert_eq!(
+            queue_item(team, item_id).await["attempts"],
+            item["attempts"],
+            "{name}"
+        );
+    }
+    assert_eq!(done_labels, expected_done);
+    assert_eq!(expected_done, 4);
+
+    // History lists the same result as the run and the queue.
+    let (_, history) = send(
+        &app.router,
+        get(&format!("/api/v1/team-runs?teamId={change_team}&limit=100")),
+    )
+    .await;
+    let listed_runs = history
+        .get("items")
+        .unwrap_or(&history)
+        .as_array()
+        .unwrap()
+        .clone();
+    let count = |result: &str| {
+        listed_runs
+            .iter()
+            .filter(|r| r["delivery"]["result"] == result)
+            .count()
+    };
+    assert_eq!(count("completed"), 3, "{history}");
+    assert_eq!(count("uncertain"), 2);
+    assert_eq!(count("rejected"), 1);
+
+    // The issue link shows up a moment after the pull request: read again, then done.
+    issue += 1;
+    let late = Case {
+        name: "late link",
+        remote: "other issue",
+        delivery: "completed",
+        item: ("succeeded", 0),
+        label: "agent-done",
+        next: "none",
+        ..base_like()
+    };
+    let (run, item_id) = attempt(&late, issue, false).await;
+    assert_eq!(queue_item(change_team, item_id).await["status"], "running");
+    let (labels, comments, reads) = writes(issue);
+    assert!(labels.is_empty() && comments.is_empty() && reads == 1);
+    *remote.lock().unwrap() = listed(issue, "ok");
+    // Not yet due for another read.
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    assert_eq!(writes(issue).2, 0);
+    sqlx::query("UPDATE github_delivery_verifications SET checked_at = now() - interval '20 seconds' WHERE team_run_id=$1")
+        .bind(run)
+        .execute(&pool)
+        .await
+        .unwrap();
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    let (labels, comments, reads) = writes(issue);
+    assert_eq!((reads, comments.len()), (1, 1));
+    assert!(labels.iter().any(|l| l == "agent-done"));
+    let item = queue_item(change_team, item_id).await;
+    assert_eq!(
+        (item["status"].as_str(), item["delivery"].as_str()),
+        (Some("succeeded"), Some("completed"))
+    );
+
+    // A restart between team completion and queue synchronization: the issue could
+    // not be labelled, the decision is already stored, and the replay applies that
+    // decision once without reading GitHub again, whatever GitHub says by then.
+    issue += 1;
+    let restart = Case {
+        name: "restart",
+        delivery: "completed",
+        item: ("succeeded", 0),
+        label: "agent-done",
+        next: "none",
+        ..base_like()
+    };
+    let (run, item_id) = attempt(&restart, issue, true).await;
+    let (labels, comments, reads) = writes(issue);
+    assert!(
+        labels.is_empty() && comments.is_empty(),
+        "{labels:?} {comments:?}"
+    );
+    assert_eq!(reads, 1);
+    assert_eq!(queue_item(change_team, item_id).await["status"], "running");
+    let stored = store.get_team_run(org, run).await.unwrap();
+    assert_eq!(stored.delivery.as_ref().unwrap()["result"], "completed");
+    *remote.lock().unwrap() = listed(issue, "none");
+    down.store(false, std::sync::atomic::Ordering::SeqCst);
+    let restarted = build_router(app.state.clone());
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    let (labels, comments, reads) = writes(issue);
+    assert_eq!((reads, comments.len()), (0, 1));
+    assert!(labels.iter().any(|l| l == "agent-done"));
+    let (_, body) = send(&restarted, get(&format!("/api/v1/team-runs/{run}"))).await;
+    assert_eq!(
+        body["run"]["delivery"]["decidedAt"],
+        stored.delivery.as_ref().unwrap()["decidedAt"]
+    );
+    assert_eq!(
+        queue_item(change_team, item_id).await["status"],
+        "succeeded"
+    );
+
+    // An operator's later check may find the pull request gone. The stored result,
+    // the labels and the queue item do not move.
+    let (status, verified) = send(
+        &restarted,
+        post(
+            &format!("/api/v1/team-runs/{run}/delivery/verify"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        (status, &verified["status"]),
+        (StatusCode::OK, &json!("missing")),
+        "{verified}"
+    );
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    let (labels, comments, _) = writes(issue);
+    assert!(labels.is_empty() && comments.is_empty());
+    let (_, body) = send(&restarted, get(&format!("/api/v1/team-runs/{run}"))).await;
+    assert_eq!(body["run"]["delivery"]["result"], "completed");
 }

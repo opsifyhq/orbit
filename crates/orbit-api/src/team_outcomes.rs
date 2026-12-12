@@ -84,6 +84,10 @@ pub(crate) async fn github_outcome(
     let Some(source) = source.filter(|s| s.provider == "github") else {
         return Ok(GithubOutcome::default());
     };
+    // A run with a completion snapshot is decided by the one evaluator (#658).
+    if run.input.get("completionSnapshot").is_some() {
+        return Ok(GithubOutcome::default());
+    }
     let evidence = state.store.github_queue_evidence(run.id).await?;
     let mut links = Vec::new();
     let mut confirmed = false;
@@ -123,7 +127,12 @@ async fn close_queue_loop_inner(
 ) -> anyhow::Result<()> {
     // Recorded for #658. It does not change the outcome applied below.
     crate::github_delivery::verify_finished_run(state, run).await;
-    let Some(item) = state.store.get_team_queue_item_by_run(run.id).await? else {
+    let item = state.store.get_team_queue_item_by_run(run.id).await?;
+    // Decided and stored before the work source is even resolved, so a connector
+    // failure or a restart replays the same decision (#658). A direct rerun has no
+    // queue item and still gets its own result.
+    let decided = crate::delivery_result::decide(state, run, item.as_ref(), retry_allowed).await?;
+    let Some(item) = item else {
         return Ok(());
     };
     if item.status != "running" {
@@ -165,6 +174,9 @@ async fn close_queue_loop_inner(
         None => None,
     };
 
+    if let Some(decided) = decided {
+        return close_decided(state, run, &item, connector.as_ref(), decided, expired).await;
+    }
     let writes = state.store.github_write_uncertain(run.id).await?;
     let refusal = github
         .refusal
@@ -250,6 +262,75 @@ async fn close_queue_loop_inner(
             state
                 .store
                 .close_team_queue_item_by_run(run.id, "cancelled", error)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Apply a stored delivery result (#658): the done label and the completion comment
+/// only for a verified completion, a retry only when nothing was attempted, and the
+/// failed label with the reason otherwise. A pending result changes nothing; the
+/// outcome reconciler comes back to it.
+async fn close_decided(
+    state: &AppState,
+    run: &TeamRun,
+    item: &TeamQueueItem,
+    connector: Option<&WorkSourceConnector>,
+    decided: crate::delivery_result::Decided,
+    expired: bool,
+) -> anyhow::Result<()> {
+    use orbit_domain::completion::Delivery;
+    let result = &decided.result;
+    if result.pending() {
+        return Ok(());
+    }
+    let outcome = match result.result {
+        Delivery::Completed => "done",
+        Delivery::Cancelled => "cancelled",
+        _ if result.retry => "retry",
+        _ => "failed",
+    };
+    state
+        .store
+        .set_team_queue_delivery(run.id, result.result.as_str(), result.next_action.as_str())
+        .await?;
+    if let Some(connector) = connector {
+        // Only the verified pull request is linked, never a URL from agent output.
+        let links: Vec<String> = decided
+            .pull
+            .map(|number| format!("Pull request #{number}"))
+            .into_iter()
+            .collect();
+        match apply_outcome(connector, item, outcome, None, &links).await {
+            Ok(()) => {}
+            Err(error) if error.is::<crate::work_sources::WorkSourceTargetRefused>() => {
+                tracing::warn!(%error, queue_item = %item.id, "skipping outcome side effects");
+            }
+            Err(error) if expired => {
+                tracing::warn!(%error, queue_item = %item.id, "giving up on outcome side effects");
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let reason = Some(result.reason.as_str());
+    match outcome {
+        "done" => {
+            state
+                .store
+                .close_team_queue_item_by_run(run.id, "succeeded", None)
+                .await?;
+        }
+        "retry" => {
+            state
+                .store
+                .release_team_queue_item_for_retry(run.id, reason)
+                .await?;
+        }
+        other => {
+            state
+                .store
+                .close_team_queue_item_by_run(run.id, other, reason)
                 .await?;
         }
     }

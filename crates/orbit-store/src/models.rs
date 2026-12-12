@@ -536,6 +536,12 @@ pub struct TeamRun {
     #[sqlx(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
+    /// Delivery result under the source's completion policy (#658). Absent for runs
+    /// without one. `status` above is how the run itself ended.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<orbit_contracts::delivery::DeliveryResult>)]
+    pub delivery: Option<serde_json::Value>,
 }
 
 /// One incoming workflow edge that activated a team step. `step` is `null` for an

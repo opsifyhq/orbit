@@ -109,6 +109,11 @@ pub struct DeliveryEvidence<'a> {
     pub pushed_sha: Option<&'a str>,
     pub checks: Vec<CheckReceipt<'a>>,
     pub pull: Option<ConfirmedPull<'a>>,
+    /// GitHub has not been read conclusively yet and another read is scheduled.
+    /// Without a confirmed pull request the result stays pending instead of failing.
+    pub remote_unread: bool,
+    /// Why no pull request is confirmed, in the verifier's words.
+    pub pull_note: Option<&'a str>,
 }
 
 /// The delivery result of one attempt, separate from how its execution ended.
@@ -344,7 +349,10 @@ impl GithubCompletionPolicy {
                         }
                     }
                     match failed {
-                        None => (Completed, "A final answer is stored and nothing was written.".into()),
+                        None => (
+                            Completed,
+                            "A final answer is stored and nothing was written.".into(),
+                        ),
                         Some(reason) => (shortfall, reason.into()),
                     }
                 }
@@ -353,9 +361,9 @@ impl GithubCompletionPolicy {
                     head_prefix,
                     required_checks,
                 } => {
-                    let sha = facts
-                        .approved_sha
-                        .filter(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()));
+                    let sha = facts.approved_sha.filter(|sha| {
+                        sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())
+                    });
                     let Some(sha) = sha else {
                         note(
                             "approved_revision",
@@ -408,17 +416,24 @@ impl GithubCompletionPolicy {
                         );
                     }
                     let Some(pr) = &facts.pull else {
-                        note(
-                            "pull_request",
-                            Missing,
-                            "No verified pull request by this attempt.".into(),
-                        );
+                        let why = facts
+                            .pull_note
+                            .unwrap_or("No verified pull request by this attempt.");
+                        note("pull_request", Missing, why.into());
+                        if facts.remote_unread {
+                            break 'decide (
+                                Pending,
+                                format!("{why} ORBIT reads GitHub again before deciding."),
+                            );
+                        }
                         break 'decide (
                             shortfall,
                             if facts.pushed_sha.is_some() {
-                                "A branch was pushed, but no pull request by this attempt was verified.".into()
+                                format!(
+                                    "A branch was pushed, but no pull request was verified. {why}"
+                                )
                             } else {
-                                "No pull request by this attempt was verified.".into()
+                                why.into()
                             },
                         );
                     };
@@ -474,7 +489,10 @@ impl GithubCompletionPolicy {
                             "The pull request head is outside the allowed branch prefix.".into(),
                         ),
                     ];
-                    let failed = rules.iter().find(|(_, ok, _)| !ok).map(|(_, _, why)| why.clone());
+                    let failed = rules
+                        .iter()
+                        .find(|(_, ok, _)| !ok)
+                        .map(|(_, _, why)| why.clone());
                     for id in ["write_accounting", "push", "pull_request", "issue_link"] {
                         let broken = rules.iter().find(|(rule, ok, _)| *rule == id && !ok);
                         note(
@@ -483,12 +501,9 @@ impl GithubCompletionPolicy {
                             match (broken, id) {
                                 (Some((_, _, why)), _) => why.clone(),
                                 (None, "push") => format!("Pushed {}.", short(sha)),
-                                (None, "pull_request") => format!(
-                                    "{} into {} at {}.",
-                                    pr.head,
-                                    pr.base,
-                                    short(pr.sha)
-                                ),
+                                (None, "pull_request") => {
+                                    format!("{} into {} at {}.", pr.head, pr.base, short(pr.sha))
+                                }
                                 (None, "issue_link") => format!("Closes #{issue}."),
                                 (None, _) => "Every recorded write is confirmed.".into(),
                             },
@@ -736,5 +751,128 @@ mod tests {
                 "{field}"
             );
         }
+    }
+
+    /// #658: the reason and the per-requirement record come from the same pass as the
+    /// result, and nothing short of every proof reports success.
+    #[test]
+    fn evaluation_names_the_requirement_that_decided() {
+        use ExecutionStatus as Exit;
+        use RequirementState::*;
+        let policy: GithubCompletionPolicy = serde_json::from_value(change()).unwrap();
+        let state = |a: &Assessment, id: &str| {
+            a.requirements
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| r.state)
+                .unwrap_or_else(|| panic!("{id} missing in {a:?}"))
+        };
+        let run = |facts: &DeliveryEvidence<'_>| {
+            let a = policy.evaluate("acme/app", 12, Exit::Succeeded, facts);
+            assert_eq!(
+                a.delivery,
+                policy.assess("acme/app", 12, Exit::Succeeded, facts)
+            );
+            assert!(!a.reason.is_empty());
+            a
+        };
+        let done = run(&proven());
+        assert_eq!(done.delivery, Delivery::Completed);
+        assert!(
+            done.requirements.iter().all(|r| r.state == Satisfied),
+            "{done:?}"
+        );
+        for id in [
+            "execution",
+            "approved_revision",
+            "check:unit",
+            "check:build",
+            "push",
+            "pull_request",
+            "issue_link",
+            "write_accounting",
+        ] {
+            assert_eq!(state(&done, id), Satisfied);
+        }
+
+        let mut facts = proven();
+        facts.checks.remove(1);
+        let a = run(&facts);
+        assert_eq!(
+            (a.delivery, state(&a, "check:build")),
+            (Delivery::Partial, Missing)
+        );
+        assert!(a.reason.contains("build"), "{}", a.reason);
+
+        let mut facts = proven();
+        facts.checks[0].passed = false;
+        let a = run(&facts);
+        assert_eq!(
+            (a.delivery, state(&a, "check:unit")),
+            (Delivery::ValidationFailed, Failed)
+        );
+        assert_eq!(state(&a, "pull_request"), NotChecked);
+
+        let mut facts = proven();
+        facts.pull.as_mut().unwrap().linked_issue = 13;
+        let a = run(&facts);
+        assert_eq!(
+            (a.delivery, state(&a, "issue_link")),
+            (Delivery::Partial, Failed)
+        );
+        assert_eq!(state(&a, "pull_request"), Satisfied);
+
+        let mut facts = proven();
+        facts.pull.as_mut().unwrap().sha = "f123456789abcdef0123456789abcdef01234567";
+        let a = run(&facts);
+        assert_eq!(
+            (a.delivery, state(&a, "pull_request")),
+            (Delivery::Partial, Failed)
+        );
+
+        // No confirmed pull request: pending while a read is still scheduled, a
+        // shortfall with the verifier's reason once it is not.
+        let mut facts = proven();
+        facts.pull = None;
+        facts.pull_note = Some("The pull request closes another issue.");
+        facts.remote_unread = true;
+        assert_eq!(run(&facts).delivery, Delivery::Pending);
+        facts.remote_unread = false;
+        let a = run(&facts);
+        assert_eq!(
+            (a.delivery, state(&a, "pull_request")),
+            (Delivery::Partial, Missing)
+        );
+        assert!(a.reason.contains("closes another issue"));
+
+        let mut facts = proven();
+        facts.uncertain_write = true;
+        let a = policy.evaluate("acme/app", 12, Exit::Cancelled, &facts);
+        assert_eq!(
+            (a.delivery, state(&a, "write_accounting")),
+            (Delivery::Uncertain, Failed)
+        );
+    }
+
+    #[test]
+    fn only_work_that_never_wrote_is_retried_and_every_result_has_a_next_step() {
+        use Delivery::*;
+        for d in [
+            Pending,
+            Incomplete,
+            Partial,
+            ValidationFailed,
+            Rejected,
+            Cancelled,
+            Uncertain,
+            Completed,
+        ] {
+            assert_eq!(Delivery::parse(d.as_str()), Some(d));
+            assert_eq!(d.may_retry(false), d == Incomplete);
+            assert!(!d.may_retry(true));
+            assert_eq!(d.next_action() == NextAction::None, d == Completed);
+        }
+        assert_eq!(Uncertain.next_action(), NextAction::ReconcileWrites);
+        assert_eq!(Partial.next_action().as_str(), "inspect_remote");
     }
 }
