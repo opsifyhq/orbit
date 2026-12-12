@@ -6129,6 +6129,121 @@ async fn github_outcome_fixture(app: &TestApp) -> (Uuid, RecordedIssueWrites) {
 }
 
 #[tokio::test]
+async fn github_check_receipts_are_bound_to_the_claim_and_replay_once() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let (team, _) = github_outcome_fixture(&app).await;
+    let store = &app.store;
+    let org = app.org_id;
+    let mut source =
+        store.get_agent_team(org, team).await.unwrap().definition["workSource"].clone();
+    source["checkBaseline"] = json!(true);
+    source["completionPolicy"] = json!({"version":"v1","goal":{"kind":"tested_pull_request","baseBranch":"main","headPrefix":"orbit/","requiredChecks":["node-test-v1"]}});
+    let path = format!("/api/v1/agent-teams/{team}");
+    let (status, body) = send(&app.router, patch_json(&path, json!({"workSource":source}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let item = store
+        .try_enqueue_team_item(
+            org,
+            team,
+            "acme/app#12",
+            Some("acme/app"),
+            &json!({"checkBaseline":false}),
+            3,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        post(&format!("{path}/queue/{}/run", item.id), json!({})),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+    let token = worker_token(store, org, "check-worker").await;
+    let other = worker_token(store, org, "other-worker").await;
+    let id = claim_as(&app, &token, "check-worker").await.unwrap();
+    let base = format!("/api/v1/worker/executions/{id}");
+    let (_, context) = send(
+        &app.router,
+        worker_request("GET", &format!("{base}/context"), &token, None),
+    )
+    .await;
+    assert_eq!(context["checkPlan"]["baseline"], true, "{context}");
+    let (status, _) = send(
+        &app.router,
+        worker_request("POST", &format!("{base}/running"), &token, Some(json!({}))),
+    )
+    .await;
+    assert!(status.is_success());
+    let now = chrono::Utc::now();
+    let mut receipt = json!({"check":"node-test-v1","phase":"baseline","dispatchedAt":context["execution"]["startedAt"],
+        "startedAt":now,"finishedAt":now,"commit":"a".repeat(40),"tree":"b".repeat(40),"exitCode":1,"result":"failed"});
+    let route = format!("{base}/checks");
+    let submit = |key: &str, value: Value| worker_request("POST", &route, key, Some(value));
+    assert_eq!(
+        send(&app.router, submit(&other, receipt.clone())).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let mut unknown = receipt.clone();
+    unknown["check"] = json!("arbitrary");
+    assert!(send(&app.router, submit(&token, unknown))
+        .await
+        .0
+        .is_client_error());
+    for _ in 0..2 {
+        let (status, body) = send(&app.router, submit(&token, receipt.clone())).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+    receipt["result"] = json!("passed");
+    receipt["exitCode"] = json!(0);
+    assert_eq!(
+        send(&app.router, submit(&token, receipt.clone())).await.0,
+        StatusCode::CONFLICT
+    );
+    receipt["phase"] = json!("final");
+    receipt["commit"] = json!("c".repeat(40));
+    let forged = send(
+        &app.router,
+        worker_request(
+            "POST",
+            &format!("{base}/events"),
+            &token,
+            Some(json!({"level":"info","kind":"log","message":"passed","data":receipt})),
+        ),
+    )
+    .await;
+    assert!(forged.0.is_success());
+    assert_eq!(store.execution_checks(org, id).await.unwrap().len(), 1);
+    assert_eq!(
+        send(&app.router, submit(&token, receipt.clone())).await.0,
+        StatusCode::NO_CONTENT
+    );
+    receipt["stdout"] = json!("must never persist");
+    assert!(send(&app.router, submit(&token, receipt.clone()))
+        .await
+        .0
+        .is_client_error());
+    receipt.as_object_mut().unwrap().remove("stdout");
+    receipt["dispatchedAt"] = json!(now);
+    assert_eq!(
+        send(&app.router, submit(&token, receipt)).await.0,
+        StatusCode::CONFLICT
+    );
+    let saved = store.execution_checks(org, id).await.unwrap();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0].0, "acme/app");
+    assert_eq!(saved[0].1.exit_code, Some(1));
+    assert_eq!(saved[1].1.exit_code, Some(0));
+    assert!(store
+        .execution_checks(Uuid::now_v7(), id)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
 async fn github_completion_snapshot_survives_edits_and_rerun() {
     let Some(app) = test_app_allowing_loopback().await else {
         return;

@@ -6830,3 +6830,33 @@ async fn github_write_requires_a_matching_receipt_before_another_start() {
         Some(true)
     );
 }
+
+#[tokio::test]
+async fn check_history_survives_reconnect_and_separates_dispatches() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Receipts"))
+        .await
+        .unwrap();
+    let execution = queued_execution(&store, org, user, &agent, &version).await;
+    assert!(store.check_plan(&execution).await.unwrap().is_none());
+    for day in [1, 2] {
+        let at = chrono::DateTime::from_timestamp(day * 86400, 0).unwrap();
+        let data = serde_json::json!({"check":"node-test-v1","phase":"final","dispatchedAt":at,
+            "startedAt":at,"finishedAt":at,"result":"cancelled"});
+        sqlx::query("INSERT INTO execution_checks (execution_id,dispatched_at,repository,report) VALUES ($1,$2,'acme/app',$3)")
+            .bind(execution.id).bind(at).bind(data).execute(store.pool()).await.unwrap();
+    }
+    drop(store);
+    let reopened = test_store().await.unwrap();
+    let rows = reopened.execution_checks(org, execution.id).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].1.dispatched_at < rows[1].1.dispatched_at);
+    assert_eq!(
+        rows[1].1.result,
+        orbit_contracts::checks::ResultKind::Cancelled
+    );
+}

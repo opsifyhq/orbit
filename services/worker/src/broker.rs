@@ -144,6 +144,7 @@ impl BrokerState {
 }
 
 pub struct BrokerHandle {
+    state: Arc<BrokerState>,
     pub url: String,
     pub token: String,
     pub tool_count: usize,
@@ -155,6 +156,43 @@ pub struct BrokerHandle {
 }
 
 impl BrokerHandle {
+    /// Apply the same native command policy as a harness call, including approvals.
+    pub(crate) async fn allow_check(&self, argv: &[&str], sha: &str) -> bool {
+        let state = &self.state;
+        let request = PolicyCheck {
+            tool: "bash".into(),
+            arguments: json!({"command":argv.join(" "),"commit":sha}),
+            capability: None,
+            effect: None,
+            connection: None,
+            arguments_hash: None,
+            origin: None,
+        };
+        let (call, outcome) = evaluate_native_call(
+            state.autonomy,
+            state.approval_mode,
+            &state.tool_policies,
+            &state.workspace,
+            &request,
+            true,
+        );
+        match outcome.decision {
+            PolicyDecision::Deny => false,
+            PolicyDecision::Allow => true,
+            PolicyDecision::RequireApproval => {
+                let action = with_approval_arguments(
+                    json!({"capability":"bash","connector":"harness",
+                    "source":"operator_check","agentName":state.execution.agent_name,
+                    "effect":native_tool_effect("bash").as_str(),"reason":outcome.reason,"rule":outcome.rule_name}),
+                    &call.arguments,
+                );
+                request_approval_action(state, "bash", action, &call.arguments)
+                    .await
+                    .is_ok()
+            }
+        }
+    }
+
     pub fn mcp_command(&self) -> Vec<String> {
         let bin = std::env::var("ORBIT_MCP_BROKER_BIN")
             .unwrap_or_else(|_| "/usr/local/bin/orbit-worker".to_string());
@@ -946,6 +984,7 @@ async fn start_with_http(
         .await;
     }
     Ok(Some(BrokerHandle {
+        state: state.clone(),
         url: format!("http://{address}"),
         token: state.token.clone(),
         tool_count: state.tools.len(),

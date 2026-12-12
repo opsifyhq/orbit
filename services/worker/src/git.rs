@@ -186,7 +186,7 @@ fn is_git_inherited_name(name: &str) -> bool {
 /// are disabled, and hooks, fsmonitor, ssh command and external diff are overridden.
 /// Repository-local `filter.*` and similar drivers cannot be overridden by name ahead of
 /// time, so callers must run [`ensure_safe_repo_config`] before using a repository.
-fn git_command(workspace: &Path) -> Command {
+pub(crate) fn git_command(workspace: &Path) -> Command {
     let mut command = Command::new("git");
     command.env_clear();
     for (name, value) in std::env::vars_os() {
@@ -245,7 +245,7 @@ fn is_dangerous_config_key(key: &str) -> bool {
 /// robust: it covers every driver kind (filter, textconv, merge, credential helper,
 /// includes) and cannot miss a name. System and global config are disabled, so any hit
 /// comes from the workspace itself; legitimate clones define none of these keys.
-async fn ensure_safe_repo_config(
+pub(crate) async fn ensure_safe_repo_config(
     workspace: &Path,
     cancel: &CancellationToken,
 ) -> anyhow::Result<()> {
@@ -366,6 +366,18 @@ async fn stage_workspace_changes(
     }
 
     let mut command = git_command(workspace);
+    add_workspace_args(&mut command);
+    let add = run_git(command, cancel, GIT_LOCAL_TIMEOUT, "add").await?;
+    if !add.status.success() {
+        anyhow::bail!(
+            "git add failed: {}",
+            String::from_utf8_lossy(&add.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn add_workspace_args(command: &mut Command) {
     command.args(["add", "-A", "--", "."]);
     for path in ORBIT_GENERATED_PATHS {
         // Git treats even literal exclusions as explicitly requested ignored
@@ -375,14 +387,6 @@ async fn stage_workspace_changes(
         let pattern = format!(":(top,exclude,glob)[{first}]{rest}");
         command.arg(&pattern).arg(format!("{pattern}/**"));
     }
-    let add = run_git(command, cancel, GIT_LOCAL_TIMEOUT, "add").await?;
-    if !add.status.success() {
-        anyhow::bail!(
-            "git add failed: {}",
-            String::from_utf8_lossy(&add.stderr).trim()
-        );
-    }
-    Ok(())
 }
 
 fn apply_git_auth(command: &mut Command, askpass: &Path, username: &str) {
