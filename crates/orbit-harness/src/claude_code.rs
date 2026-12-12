@@ -150,6 +150,7 @@ fn require_supported_cli(output: &str) -> Result<(), HarnessError> {
     }
 }
 const MAX_ARG_CHARS: usize = 256;
+const MAX_SESSION_REF_CHARS: usize = 128;
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -371,8 +372,10 @@ impl ClaudeSettings {
             args.push(system_prompt.to_string());
         }
         if let Some(session) = session.filter(|value| !value.trim().is_empty()) {
-            args.push("--resume".into());
-            args.push(session.to_string());
+            // One argument: `--resume` takes an optional value, so the CLI reads a
+            // separate value that starts with `-` as a flag of its own (checked on
+            // 2.1.346: `claude --resume --version` prints the version).
+            args.push(format!("--resume={}", checked_session_ref(session)?));
         }
         if let Some(model) = model.filter(|value| !value.trim().is_empty()) {
             args.push("--model".into());
@@ -397,6 +400,30 @@ impl ClaudeSettings {
         args.push("--".into());
         args.push(prompt.to_string());
         Ok(args)
+    }
+}
+
+/// A session to resume, as Claude Code names one: an id of letters, digits, `-` and `_`
+/// that starts with a letter or digit. The value can come from the caller of the API
+/// (`sessionRef` on a new execution), so anything that could be read as a flag or split
+/// into arguments is refused.
+fn checked_session_ref(session: &str) -> Result<&str, HarnessError> {
+    let session = session.trim();
+    let valid = session.len() <= MAX_SESSION_REF_CHARS
+        && session
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        && session
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if valid {
+        Ok(session)
+    } else {
+        Err(HarnessError::new(
+            HarnessErrorKind::InvalidConfig,
+            "the session to resume is not a Claude Code session id (letters, digits, '-' and '_', starting with a letter or digit)",
+        ))
     }
 }
 
@@ -1017,7 +1044,7 @@ mod tests {
                 "{configured:?}"
             );
             assert_eq!(value_after(&args, "--permission-prompts"), "none");
-            assert_eq!(value_after(&args, "--resume"), "s1");
+            assert!(args.contains(&"--resume=s1".to_string()), "{args:?}");
             assert_eq!(value_after(&args, "--model"), "claude-sonnet");
             assert!(!args.iter().any(|arg| arg.contains("dangerously")));
             assert!(!args.iter().any(|arg| arg == "acceptEdits" || arg == "auto"));
@@ -1108,6 +1135,44 @@ mod tests {
             ..Default::default()
         };
         assert!(odd.cli_args("task", "sys", None, None).is_err());
+    }
+
+    #[test]
+    fn a_session_ref_cannot_be_read_as_a_flag() {
+        let settings = ClaudeSettings::default();
+        for session in [
+            "0f6e3c1a-9d2b-4c57-8e1f-3a5b7c9d0e12",
+            "s1",
+            " named_session-2 ",
+        ] {
+            let args = settings
+                .cli_args("task", "sys", Some(session), None)
+                .unwrap();
+            // One argument, never `--resume` followed by a value of its own.
+            assert!(
+                args.contains(&format!("--resume={}", session.trim())),
+                "{args:?}"
+            );
+            assert!(!args.contains(&"--resume".to_string()));
+        }
+        for session in [
+            "--settings={\"disableAllHooks\":true}",
+            "--bare",
+            "-c",
+            "a b",
+            "a=b",
+            "../x",
+            "_leading",
+            &"a".repeat(MAX_SESSION_REF_CHARS + 1),
+        ] {
+            let error = settings
+                .cli_args("task", "sys", Some(session), None)
+                .unwrap_err();
+            assert_eq!(error.kind, HarnessErrorKind::InvalidConfig, "{session}");
+        }
+        // No session: nothing is resumed.
+        let args = settings.cli_args("task", "sys", Some("  "), None).unwrap();
+        assert!(!args.iter().any(|arg| arg.starts_with("--resume")));
     }
 
     #[test]
