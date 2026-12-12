@@ -37,3 +37,8 @@ reqwest.workspace = true
 axum.workspace = true
 hex.workspace = true
 sha2.workspace = true
+
+[dev-dependencies]
+# The two-worker failover test runs the real control plane in-process.
+orbit-events.workspace = true
+sqlx.workspace = true

@@ -139,6 +139,10 @@ pub fn build_router(state: AppState) -> Router {
             post(handlers::runtime::stop),
         )
         .route(
+            "/api/v1/agents/{agent_id}/runtime/restart",
+            post(handlers::runtime::restart),
+        )
+        .route(
             "/api/v1/agents/{agent_id}/executions",
             get(handlers::executions::list_agent_executions)
                 .post(handlers::executions::execute_agent),

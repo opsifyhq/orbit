@@ -149,7 +149,7 @@ query string (path `path` or `query`) is a 422.
 | `GET /api/v1/change-proposals`, `GET /api/v1/change-proposals/{id}` | list (`status`, `resourceType`, `resourceId`, cursor) / read a proposal with its diff |
 | `POST /api/v1/change-proposals/{id}/{approve,reject,withdraw}` | decide or withdraw a proposal |
 | `GET /api/v1/agents/{id}/export` | YAML export (`orbit.io/v1`) |
-| `GET/POST /api/v1/agents/{id}/runtime`, `POST …/runtime/stop` | read / start / stop the agent's continuous runtime. `instance` names the worker that keeps a harness instance alive for it, when one does |
+| `GET/POST /api/v1/agents/{id}/runtime`, `POST …/runtime/stop`, `POST …/runtime/restart` | read / start / stop / restart the agent's continuous runtime. `phase` says what it is doing (`starting`, `running`, `degraded`, `stopping`, `stopped`) and `phaseReason` why it is starting or degraded. `instance` names the worker that keeps a harness instance alive for it, when one does. Restart needs `executions:cancel` and `executions:create`; it answers `409` for a runtime that is stopping and `404` when there is none |
 | **Executions and approvals** | |
 | `POST /api/v1/agents/{id}/executions` | start an execution (202); optional `placement`, `harness`, `idempotencyKey` |
 | `GET /api/v1/agents/{id}/executions` | executions of one agent |

@@ -25,7 +25,9 @@
 //!   when the control plane says the lease is no longer its own (the runtime stopped,
 //!   or a later grant fenced this one off) or when the lease ran out while the control
 //!   plane could not be reached. A run already on the instance finishes first; no new
-//!   one starts. Without the lease the execution runs on demand.
+//!   one starts. A run that finds its worker's lease gone asks for the lease once more:
+//!   after a restart of the runtime it is free, and the run gets a new instance.
+//!   Without the lease the execution runs on demand.
 //!
 //! The feature is off unless `ORBIT_WORKER_INSTANCES=true`.
 
@@ -464,11 +466,14 @@ impl InstanceSupervisor {
             let entry = route.entry.clone();
             drop(route);
             // Another run still on the entry keeps it; the renewal pass stops it later.
-            if self.forget_unused(&entry) {
-                self.retire(entry, "the instance lease is no longer held")
-                    .await;
+            if !self.forget_unused(&entry) {
+                return None;
             }
-            return None;
+            self.retire(entry, "the instance lease is no longer held")
+                .await;
+            // The old instance is gone, so this run may ask again. An operator's Restart
+            // took the lease to have the instance replaced: then it is free and granted.
+            // When the runtime stopped or another worker holds it, it is refused below.
         }
         if self.len() >= self.settings.max_instances {
             tracing::info!(%runtime_id, max = self.settings.max_instances,
@@ -1326,19 +1331,73 @@ mod tests {
         let instance = live_instance(&route).await;
         drop(route);
 
+        // Another worker holds the lease now: renewals fail and a new grant is refused.
         *leases.renewal.lock().unwrap() = Ok(None);
+        *leases.grant.lock().unwrap() = Err(LeaseRefusal::Refused("held elsewhere".into()));
         assert!(
             supervisor.route(runtime).await.is_none(),
             "the next run goes on demand"
         );
         assert_eq!(supervisor.len(), 0);
         assert!(instance.status().await.state.is_terminal());
+        assert_eq!(leases.count("acquire"), 2, "it asked once more");
 
         // Once the control plane grants it again, a fresh instance is started.
         *leases.renewal.lock().unwrap() = Ok(Some(90));
+        *leases.grant.lock().unwrap() = Ok(InstanceLeaseGrant {
+            fence: 9,
+            lease_seconds: 90,
+        });
         let route = supervisor.route(runtime).await.unwrap();
-        assert_eq!(leases.count("acquire"), 2);
+        assert_eq!(leases.count("acquire"), 3);
         assert!(route.entry.slot.lock().await.is_none());
+    }
+
+    /// An operator's Restart takes the lease from its holder and leaves it free. The
+    /// run that notices stops the old instance and gets a new one, instead of going on
+    /// demand.
+    #[tokio::test]
+    async fn a_lease_taken_by_a_restart_gives_the_same_run_a_new_instance() {
+        let leases = FakeLeases::granting(90);
+        let (supervisor, _root) = leased(&leases, patient());
+        let runtime = Uuid::now_v7();
+        let ids = (Uuid::now_v7(), Uuid::now_v7());
+        let route = supervisor.route(runtime).await.unwrap();
+        let workspace = route.workspace().to_path_buf();
+        tokio::fs::create_dir_all(&workspace).await.unwrap();
+        supervisor
+            .run_turn(&route, mock(), runtime_request(ids, "one", None), None)
+            .await
+            .unwrap();
+        let old = live_instance(&route).await;
+        drop(route);
+
+        // The renewal before the next turn says the lease is gone; a new one is granted.
+        *leases.renewal.lock().unwrap() = Ok(None);
+        let route = supervisor
+            .route(runtime)
+            .await
+            .expect("the free lease is granted again");
+        assert!(old.status().await.state.is_terminal());
+        assert!(
+            !workspace.exists(),
+            "the old instance's workspace went with it"
+        );
+        assert_eq!(
+            leases.calls()[leases.calls().len() - 3..],
+            ["renew 7 busy", "release 7", "acquire"]
+        );
+        assert_eq!(supervisor.len(), 1);
+
+        *leases.renewal.lock().unwrap() = Ok(Some(90));
+        let outcome = supervisor
+            .run_turn(&route, mock(), runtime_request(ids, "two", None), None)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, ExecutionStatus::Succeeded);
+        let new = live_instance(&route).await;
+        assert!(!Arc::ptr_eq(&old, &new));
+        assert_eq!(new.status().await.turns_completed, 1);
     }
 
     /// An unreachable control plane does not cost the instance while the lease is still
@@ -1680,5 +1739,420 @@ mod tests {
         // A turn without a broker refuses tool calls.
         let _turn = router.bind(None);
         assert_eq!(call("/tools/call", router.token.clone()).await.0, 409);
+    }
+
+    // ---- Two workers and the real control plane ------------------------------------
+
+    /// The control plane in this process: the real API on a loopback port over the
+    /// test database. The workers below use the lease as a deployed worker does:
+    /// [`crate::client::ClientLeases`] over HTTP, a worker token each, PostgreSQL.
+    struct ControlPlane {
+        base_url: String,
+        store: orbit_store::Store,
+        org_id: Uuid,
+        agent_id: Uuid,
+        runtime_id: Uuid,
+        shutdown: tokio_util::sync::CancellationToken,
+    }
+
+    impl Drop for ControlPlane {
+        fn drop(&mut self) {
+            self.shutdown.cancel();
+        }
+    }
+
+    /// One worker process: its supervisor, its workspace root and the token it uses.
+    struct Worker {
+        supervisor: Arc<InstanceSupervisor>,
+        token: String,
+        _root: tempfile::TempDir,
+    }
+
+    impl ControlPlane {
+        /// `None` without `ORBIT_TEST_DATABASE_URL`: the test is skipped. CI sets it.
+        async fn start() -> Option<Self> {
+            use base64::Engine;
+            use orbit_domain::UserRole;
+
+            let url = orbit_store::test_database_url()?;
+            let key = base64::engine::general_purpose::STANDARD.encode([9u8; 32]);
+            let cipher = Arc::new(orbit_security::SecretCipher::from_base64_key(&key).unwrap());
+            let store = orbit_store::Store::connect(&url, 5)
+                .await
+                .expect("connect")
+                .with_cipher(cipher);
+            store.migrate().await.expect("migrate");
+            let org = store
+                .create_organization(
+                    &format!("failover-{}", Uuid::now_v7()),
+                    "Failover",
+                    orbit_domain::OrganizationMode::Personal,
+                )
+                .await
+                .unwrap();
+            let user = store
+                .ensure_user(org.id, "failover@test.local", "Failover", UserRole::Owner)
+                .await
+                .unwrap();
+            let definition: orbit_domain::AgentDefinition = serde_json::from_value(serde_json::json!({
+                "apiVersion": "orbit.io/v1",
+                "kind": "Agent",
+                "metadata": { "name": "Failover agent" },
+                "spec": {
+                    "harness": { "type": "mock", "executionMode": "long_running", "config": {} },
+                    "model": { "management": "harness" },
+                    "instructions": { "system": "You are a test agent." },
+                    "connectors": [],
+                    "autonomy": { "level": 2 },
+                    "resources": { "timeoutSeconds": 30, "maxConcurrentExecutions": 1 }
+                }
+            }))
+            .unwrap();
+            let (agent, _) = store
+                .create_agent(org.id, Some(user.id), &definition)
+                .await
+                .unwrap();
+            store
+                .set_agent_status(org.id, agent.id, orbit_domain::AgentStatus::Active)
+                .await
+                .unwrap();
+            let runtime = store
+                .create_agent_runtime(org.id, agent.id, "watch", "mock", 3600, Some(user.id))
+                .await
+                .unwrap();
+
+            let shutdown = tokio_util::sync::CancellationToken::new();
+            let state = orbit_api::AppState {
+                store: store.clone(),
+                bus: Arc::new(orbit_events::MemoryEventBus::new(16)),
+                registry: Arc::new(orbit_harness::HarnessRegistry::builtin()),
+                auth: Arc::new(orbit_security::AuthConfig {
+                    mode: orbit_security::AuthMode::Dev,
+                    dev: orbit_security::DevAuthConfig {
+                        email: user.email.clone(),
+                        display_name: user.display_name.clone(),
+                        org_slug: org.slug.clone(),
+                        org_name: org.name.clone(),
+                        role: UserRole::Owner,
+                        allow_anonymous: false,
+                        dev_token: "failover-dev-token".into(),
+                    },
+                    oidc: None,
+                    allow_api_tokens: true,
+                }),
+                jwt: None,
+                default_org_id: org.id,
+                dev_identity: Some(Arc::new(orbit_api::DevIdentity {
+                    user_id: user.id,
+                    org_id: org.id,
+                    email: user.email.clone(),
+                    display_name: user.display_name.clone(),
+                    role: UserRole::Owner,
+                })),
+                environment: "test".into(),
+                events_driver: "memory".into(),
+                public_base_url: "http://localhost".into(),
+                metrics: Arc::new(orbit_api::metrics::Metrics::new()),
+                metrics_access: orbit_api::MetricsAccess::default(),
+                max_body_bytes: 2 * 1024 * 1024,
+                rate_limiter: Arc::new(orbit_api::rate_limit::RateLimiter::new(
+                    orbit_api::config::DEFAULT_ANON_RATE_LIMIT_PER_MINUTE,
+                )),
+                cors_origins: vec!["*".into()],
+                launcher_url: None,
+                launcher_token: None,
+                worker_api_url: "http://localhost:8080".into(),
+                ca_secret_name: None,
+                ca_secret_key: "ca-bundle.crt".into(),
+                archive_after_days: None,
+                output_delivery_retention_days: None,
+                shutdown: shutdown.clone(),
+                outbound: orbit_security::OutboundPolicy::default(),
+                license: orbit_security::LicenseHandle::load(orbit_security::LicenseSource {
+                    token: None,
+                    file: None,
+                }),
+            };
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base_url = format!("http://{}", listener.local_addr().unwrap());
+            let router = orbit_api::build_router(state);
+            let stop = shutdown.clone();
+            tokio::spawn(async move {
+                let _ = axum::serve(
+                    listener,
+                    router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .with_graceful_shutdown(async move { stop.cancelled().await })
+                .await;
+            });
+            Some(Self {
+                base_url,
+                store,
+                org_id: org.id,
+                agent_id: agent.id,
+                runtime_id: runtime.id,
+                shutdown,
+            })
+        }
+
+        /// A new worker with a worker token of its own.
+        async fn worker(&self, id: &str) -> Worker {
+            let issued = orbit_security::issue_worker_token();
+            self.store
+                .create_worker_token(
+                    self.org_id,
+                    None,
+                    id,
+                    &issued.prefix,
+                    &issued.hash,
+                    &["mock".to_string()],
+                )
+                .await
+                .expect("worker token");
+            self.process(id, &issued.token)
+        }
+
+        /// A worker process with this id and token: also how a restarted worker returns.
+        fn process(&self, id: &str, token: &str) -> Worker {
+            let root = tempfile::tempdir().unwrap();
+            let leases = Arc::new(crate::client::ClientLeases {
+                client: crate::client::WorkerClient::new(&self.base_url, token).unwrap(),
+                worker_id: id.to_string(),
+            });
+            Worker {
+                supervisor: InstanceSupervisor::with_leases(patient(), root.path(), leases),
+                token: token.to_string(),
+                _root: root,
+            }
+        }
+
+        /// Who holds the runtime's instance according to the runtime API, if anyone.
+        async fn holder(&self) -> Option<String> {
+            let shown: serde_json::Value = reqwest::Client::new()
+                .get(format!(
+                    "{}/api/v1/agents/{}/runtime",
+                    self.base_url, self.agent_id
+                ))
+                .bearer_auth("failover-dev-token")
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            shown["instance"]["workerId"].as_str().map(str::to_string)
+        }
+
+        /// Press Restart on the runtime, as an operator does.
+        async fn restart(&self) -> serde_json::Value {
+            reqwest::Client::new()
+                .post(format!(
+                    "{}/api/v1/agents/{}/runtime/restart",
+                    self.base_url, self.agent_id
+                ))
+                .bearer_auth("failover-dev-token")
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap()
+        }
+
+        async fn fence(&self) -> i64 {
+            self.store
+                .get_agent_runtime_by_id(self.org_id, self.runtime_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .instance_fence
+        }
+
+        /// End of a test: no runtime loop that visits this database later finds a
+        /// running runtime of this test.
+        async fn halt(&self) {
+            sqlx::query(
+                "UPDATE agent_runtimes SET status = 'stopped', stopped_at = now() WHERE id = $1",
+            )
+            .bind(self.runtime_id)
+            .execute(self.store.pool())
+            .await
+            .unwrap();
+        }
+
+        /// The holder went silent for longer than the lease lasts.
+        async fn let_the_lease_lapse(&self) {
+            sqlx::query(
+                "UPDATE agent_runtimes SET instance_lease_until = now() - interval '1 second' WHERE id = $1",
+            )
+            .bind(self.runtime_id)
+            .execute(self.store.pool())
+            .await
+            .unwrap();
+        }
+    }
+
+    impl Worker {
+        /// Claim the runtime's next execution and run it: on this worker's instance
+        /// when it gets the lease, otherwise `None` (the run would go on demand).
+        async fn run(
+            &self,
+            runtime: Uuid,
+            ids: (Uuid, Uuid),
+            task: &str,
+        ) -> Option<(Arc<dyn HarnessInstance>, PathBuf)> {
+            let route = self.supervisor.route(runtime).await?;
+            let workspace = route.workspace().to_path_buf();
+            tokio::fs::create_dir_all(&workspace).await.unwrap();
+            let outcome = self
+                .supervisor
+                .run_turn(&route, mock(), runtime_request(ids, task, None), None)
+                .await
+                .unwrap();
+            assert_eq!(outcome.status, ExecutionStatus::Succeeded, "{task}");
+            Some((live_instance(&route).await, workspace))
+        }
+    }
+
+    /// #88, failover between two workers against the real lease. At no point do two
+    /// workers hold the runtime's instance, and a worker that lost it stops its own.
+    ///
+    /// - While one worker holds the instance, the other is refused (its run goes on
+    ///   demand).
+    /// - A worker that shuts down gives the lease back, and the other is granted at once.
+    /// - A worker that vanishes keeps the lease until it lapses. Then the other takes
+    ///   over with a higher fence. When the first returns it is fenced off: it stops
+    ///   its instance and removes its workspace, and its release changes nothing.
+    /// - A restarted worker (same id and token, instance lost) is granted its own
+    ///   runtime again, and its earlier grant is fenced off.
+    ///
+    /// This shows that the instance fails over cleanly. Whether the new holder can
+    /// continue the previous session depends on the harness.
+    #[tokio::test]
+    async fn a_runtimes_instance_fails_over_between_two_workers() {
+        let Some(plane) = ControlPlane::start().await else {
+            return;
+        };
+        let runtime = plane.runtime_id;
+        let ids = (Uuid::now_v7(), Uuid::now_v7());
+        let a = plane.worker("worker-a").await;
+        let b = plane.worker("worker-b").await;
+        assert_eq!(plane.holder().await, None);
+
+        // A hosts the instance; B is refused while A holds it.
+        let (instance_a, workspace_a) = a.run(runtime, ids, "one").await.expect("A is granted");
+        assert_eq!(plane.holder().await.as_deref(), Some("worker-a"));
+        assert_eq!(plane.fence().await, 1);
+        assert!(b.run(runtime, ids, "refused").await.is_none());
+        assert_eq!(b.supervisor.len(), 0);
+        assert_eq!(a.supervisor.renew_leases().await, 0, "A keeps its instance");
+        assert_eq!(instance_a.status().await.turns_completed, 1);
+
+        // A shuts down: it stops its instance and gives the lease back. B gets it at once.
+        a.supervisor.stop_all().await;
+        assert!(instance_a.status().await.state.is_terminal());
+        assert!(!workspace_a.exists());
+        assert_eq!(plane.holder().await, None);
+        let (instance_b, workspace_b) = b.run(runtime, ids, "two").await.expect("B is granted");
+        assert_eq!(plane.holder().await.as_deref(), Some("worker-b"));
+        assert_eq!(plane.fence().await, 2);
+
+        // B vanishes without a word. Until its lease lapses nobody else gets the runtime.
+        assert!(a.run(runtime, ids, "too early").await.is_none());
+        plane.let_the_lease_lapse().await;
+        assert_eq!(
+            plane.holder().await,
+            None,
+            "a lapsed lease shows no instance"
+        );
+        let (instance_a2, _) = a.run(runtime, ids, "three").await.expect("A takes over");
+        assert_eq!(plane.holder().await.as_deref(), Some("worker-a"));
+        assert_eq!(plane.fence().await, 3);
+
+        // B returns with its old instance still alive. It is fenced off: the instance
+        // is stopped, the workspace removed, and A's lease is untouched.
+        assert!(!instance_b.status().await.state.is_terminal());
+        assert!(b.run(runtime, ids, "fenced off").await.is_none());
+        assert!(instance_b.status().await.state.is_terminal());
+        assert!(!workspace_b.exists());
+        assert_eq!(b.supervisor.len(), 0);
+        assert_eq!(plane.holder().await.as_deref(), Some("worker-a"));
+        assert_eq!(plane.fence().await, 3);
+        assert_eq!(a.supervisor.renew_leases().await, 0);
+        assert!(!instance_a2.status().await.state.is_terminal());
+        assert!(a.run(runtime, ids, "four").await.is_some());
+        assert_eq!(instance_a2.status().await.turns_completed, 2);
+
+        // A's process restarts: same id and token, the instance is lost with the
+        // process. It is granted its own runtime again, under a new fence.
+        let restarted = plane.process("worker-a", &a.token);
+        let (instance_a3, _) = restarted
+            .run(runtime, ids, "five")
+            .await
+            .expect("the same worker is granted again");
+        assert_eq!(plane.fence().await, 4);
+        assert_eq!(plane.holder().await.as_deref(), Some("worker-a"));
+        // What is left of the old process is fenced off like any other earlier grant.
+        assert_eq!(a.supervisor.renew_leases().await, 1);
+        assert!(instance_a2.status().await.state.is_terminal());
+        assert_eq!(restarted.supervisor.renew_leases().await, 0);
+        assert!(!instance_a3.status().await.state.is_terminal());
+        assert_eq!(plane.fence().await, 4);
+
+        restarted.supervisor.stop_all().await;
+        assert_eq!(plane.holder().await, None);
+        plane.halt().await;
+    }
+
+    /// #88: Restart, from the API to the harness. The worker that hosts the runtime's
+    /// instance stops it and starts a new one for the runtime's next execution, under
+    /// a new fence. The run does not fall back to on demand.
+    #[tokio::test]
+    async fn restarting_a_runtime_replaces_its_instance_on_the_worker() {
+        let Some(plane) = ControlPlane::start().await else {
+            return;
+        };
+        let runtime = plane.runtime_id;
+        let ids = (Uuid::now_v7(), Uuid::now_v7());
+        let worker = plane.worker("worker-a").await;
+        let (first, workspace) = worker.run(runtime, ids, "one").await.unwrap();
+        assert!(worker.run(runtime, ids, "two").await.is_some());
+        assert_eq!(first.status().await.turns_completed, 2);
+        assert_eq!(plane.fence().await, 1);
+
+        let shown = plane.restart().await;
+        assert_eq!(shown["status"], "running");
+        assert_eq!(shown["phase"], "starting");
+        assert!(shown.get("instance").is_none(), "{shown}");
+        assert_eq!(plane.holder().await, None);
+        // The worker has not noticed yet: its instance is still alive.
+        assert!(!first.status().await.state.is_terminal());
+
+        // The next execution of the runtime: the old instance goes, a new one runs it.
+        let (second, _) = worker
+            .run(runtime, ids, "three")
+            .await
+            .expect("the run gets a new instance instead of going on demand");
+        assert!(first.status().await.state.is_terminal());
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert_eq!(second.status().await.turns_completed, 1);
+        assert_eq!(plane.fence().await, 2);
+        assert_eq!(plane.holder().await.as_deref(), Some("worker-a"));
+        assert_eq!(worker.supervisor.len(), 1);
+        // The workspace path is the runtime's; the new instance has it now.
+        assert!(workspace.exists());
+
+        // Without a run, the renewal pass alone stops a restarted runtime's instance.
+        plane.restart().await;
+        assert_eq!(worker.supervisor.renew_leases().await, 1);
+        assert!(second.status().await.state.is_terminal());
+        assert!(!workspace.exists());
+        assert_eq!(worker.supervisor.len(), 0);
+        assert_eq!(plane.fence().await, 2, "a restart grants nothing");
+        plane.halt().await;
     }
 }

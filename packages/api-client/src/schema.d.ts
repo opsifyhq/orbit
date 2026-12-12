@@ -515,6 +515,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agents/{agent_id}/runtime/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restart a running runtime in place: it keeps its id and its task.
+         * @description The execution in progress is cancelled, the failure count and backoff are cleared,
+         *     the next execution is due at once, and a worker that keeps a harness instance for
+         *     the runtime loses its lease, so it stops that instance and the next execution starts
+         *     a new one. A runtime that is stopping is not revived (409); start it again once it
+         *     has stopped.
+         */
+        post: operations["restart"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agents/{agent_id}/runtime/stop": {
         parameters: {
             query?: never;
@@ -2497,6 +2521,14 @@ export interface components {
             nextRunAt: string;
             /** Format: uuid */
             orgId: string;
+            phase?: components["schemas"]["RuntimePhase"] | null;
+            /** @description Why the runtime is `starting` or `degraded`, in one sentence. */
+            phaseReason?: string | null;
+            /**
+             * Format: date-time
+             * @description When an operator last restarted the runtime in place.
+             */
+            restartedAt?: string | null;
             status: string;
             /** Format: date-time */
             stoppedAt?: string | null;
@@ -4962,6 +4994,11 @@ export interface components {
             /** @description The worker hosting the instance. */
             workerId: string;
         };
+        /**
+         * @description What a continuous runtime is doing.
+         * @enum {string}
+         */
+        RuntimePhase: "starting" | "running" | "degraded" | "stopping" | "stopped";
         ShareRequest: {
             /** Format: uuid */
             ownerTeamId?: string | null;
@@ -7030,6 +7067,35 @@ export interface operations {
             };
             /** @description A new continuous runtime was started */
             201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRuntime"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    restart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The runtime was restarted in place */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
