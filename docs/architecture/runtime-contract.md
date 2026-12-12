@@ -310,9 +310,8 @@ How it works, and what the tests found on this version:
   a broker) is retried at the next turn (tested). Tested through the worker's router:
   two turns of one instance reach two different brokers, and the policy plugin's
   `/policy` call reaches the broker of the turn that is running. As on demand, the
-  plugin is asked for OpenCode's own tools, also when code run by `execute` calls them;
-  a `fetch` made by that code is not put to it. OpenCode refuses such a `fetch` when
-  the worker does not allow web fetch, and lets it through unchecked when it does.
+  plugin is asked for OpenCode's own tools, also when code run by `execute` calls them,
+  and for a `fetch` made by that code (see "Tool policy layer").
 - **A replaced instance reuses the workspace.** ORBIT's own keys in `opencode.json`
   (`permission`, `tools`, `mcp`, `provider`, `websearch`) are written afresh at every
   start, and the ORBIT section of `AGENTS.md` is replaced, not appended.
@@ -758,6 +757,34 @@ What is enforced for native tools today:
     (`.opencode/tool[s]/orbit.*`, `orbit_*.*`) that OpenCode would name `orbit_...`.
     Workspace plugins (`.opencode/plugins/`) can register tools of any name and run code
     when OpenCode loads them; ORBIT does not inspect them.
+- OpenCode's `execute` tool (code mode) runs model-written JavaScript in a confined
+  runtime: no file system, process or timers, and of the modules tried only `crypto`
+  loads. The `execute` call itself is not put to `/policy` and has no effect of its
+  own. On 2.3.0 its code can reach OpenCode's own `tools.opencode.*`, ORBIT's
+  `tools.orbit.*`, an empty `browser` namespace and `fetch`; a test pins that list, so a
+  release that adds to it fails the suite until the addition is reviewed. Each is
+  checked:
+  - tools called from the code (`tools.orbit.*`, OpenCode's own) run through the same
+    wrapped tools as a direct call, so they reach `/policy` or the broker's
+    `/tools/call`;
+  - `fetch` is not a tool call. OpenCode asks only its own `webfetch` permission, which
+    the worker's web-fetch setting decides, so with web fetch allowed a request from
+    code used to go out unchecked, with any method. The plugin now answers that
+    permission question (`permission.hook("evaluate")`) by asking `/policy` as
+    `webfetch` with `{ url, method }`: denied at L1/L2, an approval at L3, and so on,
+    exactly as the `webfetch` tool. The request's body is not shown to a plugin, so no
+    approval could cover what is sent: any method but `GET` and `HEAD` is refused
+    outright. With web fetch off (the default), OpenCode refuses the `fetch` and the
+    broker is not asked. An approval that takes longer than a few seconds while the
+    code waits has not been tried.
+  Tested on 2.3.0 on both paths (`opencode run` and an instance) in
+  `crates/orbit-harness/tests/opencode_instance.rs`, and against the real broker at
+  every autonomy level in `opencode_code_fetch_obeys_this_broker_at_every_autonomy_level`
+  (`services/worker/src/broker.rs`).
+- Known limit, OpenCode 2.3.0: a plugin whose setup fails is skipped and the run goes
+  on without it. ORBIT does not detect that its policy plugin did not load, so a run
+  on a build where the plugin cannot load (for example one without a hook it uses)
+  would be unchecked. The pinned suite fails in that case; nothing at run time does.
 - Claude Code is `available` (tested with 2.1.337, see above). No built-in harness is
   scaffolded; a scaffolded harness could run for testing, a planned one cannot.
 

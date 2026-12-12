@@ -455,15 +455,62 @@ async function checkPolicy(tool: string, input: unknown): Promise<string | undef
   throw new Error(body.reason ?? body.error ?? `ORBIT policy denied ${tool}`)
 }
 
+// Calls of the native `webfetch` tool that passed the check below and are running now:
+// call -> the URL that was checked.
+const checkedFetches = new Map<string, string>()
+
+function callKey(sessionID: unknown, messageID: unknown, id: unknown): string | undefined {
+  if (typeof sessionID !== "string" || typeof messageID !== "string" || typeof id !== "string") return undefined
+  return `${sessionID}\u001f${messageID}\u001f${id}`
+}
+
+// Code run by OpenCode's `execute` tool can call `fetch`. That is not a tool call, so it
+// never reaches a wrapped tool; OpenCode only asks its own `webfetch` permission, which
+// the worker's web-fetch setting decides. The request is therefore put to the broker
+// here, as a `webfetch` call. Its body is not shown to a plugin, so nothing could approve
+// what is sent: anything but a read is refused.
+async function checkCodeFetch(request: any): Promise<void> {
+  if (request?.action !== "webfetch" || request.effect === "deny") return
+  const resources = Array.isArray(request.resources) ? request.resources : []
+  const url = typeof request.metadata?.url === "string" ? request.metadata.url : resources[0]
+  const declared = request.metadata?.method
+  if (declared === undefined && request.source?.type === "tool") {
+    // The native tool: its wrapper asked the broker for exactly this URL.
+    const key = callKey(request.sessionID, request.source.messageID, request.source.id)
+    if (key && typeof url === "string" && checkedFetches.get(key) === url) return
+  }
+  try {
+    if (typeof url !== "string" || resources.length !== 1 || resources[0] !== url) {
+      throw new Error("ORBIT policy: a fetch from code must name exactly one URL")
+    }
+    const method = String(declared ?? "GET").toUpperCase()
+    if (method !== "GET" && method !== "HEAD") {
+      throw new Error(`ORBIT policy: code may only read with fetch (GET or HEAD), not ${method}. Use an ORBIT tool to change something.`)
+    }
+    const input = { url, method }
+    const approved = await checkPolicy("webfetch", input)
+    if (!approved || approved !== callHash("webfetch", input)) {
+      throw new Error("ORBIT policy: arguments changed after approval for webfetch")
+    }
+  } catch (error) {
+    request.effect = "deny"
+    request.message = error instanceof Error && error.message ? error.message : "ORBIT policy denied this request"
+  }
+}
+
 export default Plugin.define({
   id: "orbit.policy",
   async setup(ctx) {
+    // Both checks or none: OpenCode skips a plugin whose setup fails and runs on.
+    await ctx.permission.hook("evaluate", checkCodeFetch)
     const tools = await ctx.tool.list()
     await ctx.tool.transform((editor) => {
       // Every tool is checked, including ones this file does not know by name (for
       // example multiedit, apply_patch or tools from other MCP servers): the broker
       // classifies unknown tools as writes, so new tools fail closed (#303). ORBIT's own
       // MCP tools are recognised by the broker and allowed here; it checks them itself.
+      // `execute` (code mode) is not in this list and has no effect of its own: the
+      // tools its code calls are the ones wrapped here, and its `fetch` is checked above.
       for (const tool of tools) {
         editor.update(tool.id, (draft: any) => {
           const original = draft.execute
@@ -474,7 +521,16 @@ export default Plugin.define({
             if (!approved || approved !== callHash(tool.id, input)) {
               throw new Error(`ORBIT policy: arguments changed after approval for ${tool.id}`)
             }
-            return original(input, context)
+            const key = tool.id === "webfetch" && typeof input?.url === "string"
+              ? callKey(context?.sessionID, context?.messageID, context?.id)
+              : undefined
+            if (!key) return original(input, context)
+            checkedFetches.set(key, input.url)
+            try {
+              return await original(input, context)
+            } finally {
+              checkedFetches.delete(key)
+            }
           }
         })
       }
@@ -1510,6 +1566,10 @@ mod tests {
         assert!(source.contains("for (const tool of tools)"));
         assert!(source.contains("checkPolicy(tool.id, input)"));
         assert!(source.contains("origin: originOf(tool)"));
+        // Code mode's `fetch` is not a tool call: it is checked where OpenCode asks its
+        // own permission.
+        assert!(source.contains(r#"ctx.permission.hook("evaluate", checkCodeFetch)"#));
+        assert!(source.contains(r#"checkPolicy("webfetch", input)"#));
     }
 
     /// #401: a workspace tool file that could produce an `orbit_...` id is found, so the
