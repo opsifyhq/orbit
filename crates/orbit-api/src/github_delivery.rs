@@ -2,8 +2,8 @@
 //!
 //! Compares a team run's broker receipts with what GitHub reports and stores the
 //! result. Performs one read-only GraphQL query per check, never a write, and
-//! never trusts agent output. Labels, retries and run status stay with the
-//! existing outcome logic until #658.
+//! never trusts agent output. The stored result is one input of the delivery
+//! result (`delivery_result`, #658), which decides labels and retries.
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};

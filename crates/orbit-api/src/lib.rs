@@ -11,6 +11,7 @@ pub mod bootstrap;
 pub mod changes;
 pub mod config;
 pub mod connectors;
+pub mod delivery_result;
 pub mod dispatcher;
 pub mod docs;
 pub mod dto;

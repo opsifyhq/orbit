@@ -22,6 +22,16 @@ pub struct TeamQueueItem {
     pub updated_at: DateTime<Utc>,
     pub attempts: i32,
     pub max_attempts: i32,
+    /// Delivery result of the last attempt under a completion policy (#658).
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<orbit_domain::completion::Delivery>)]
+    pub delivery: Option<String>,
+    /// What an operator can safely do next for that result.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<orbit_domain::completion::NextAction>)]
+    pub next_action: Option<String>,
     /// The claim at the work source (#661): `claiming` (the label write is not
     /// confirmed), `claimed`, or `ambiguous` (an operator must decide). Absent for
     /// items without a source claim. Only absent and `claimed` items can start.
@@ -50,6 +60,9 @@ pub enum SourceEnqueue {
     /// Another team holds an unfinished item for the same connection and key.
     OwnedElsewhere,
 }
+
+/// How long an outcome lease lasts when its holder never releases it.
+pub const OUTCOME_LEASE_SECS: i64 = 60;
 
 /// A manual queue item to insert (see [`Store::enqueue_team_items`]).
 pub struct NewQueueItem<'a> {
@@ -609,6 +622,136 @@ impl Store {
 
     /// Terminal runs whose queue item is still `running`: the outcome was never
     /// (fully) applied and must be retried.
+    /// Store the delivery result of a run. A final result is written once: a later
+    /// call returns the stored one unchanged. A pending result may be replaced.
+    pub async fn save_team_run_delivery(
+        &self,
+        run_id: Uuid,
+        result: &orbit_contracts::delivery::DeliveryResult,
+    ) -> StoreResult<orbit_contracts::delivery::DeliveryResult> {
+        let value = serde_json::to_value(result).map_err(|e| StoreError::Invalid(e.to_string()))?;
+        let stored: Value = sqlx::query_scalar(
+            // A pending result moves the run to the back of the reconciler's oldest-first
+            // window, so runs waiting on GitHub never hold up other outcomes.
+            r#"UPDATE team_runs SET
+                   updated_at = CASE WHEN $2->>'result' = 'pending' THEN now() ELSE updated_at END,
+                   delivery = CASE
+                   WHEN delivery IS NULL OR delivery->>'result' = 'pending' THEN $2
+                   ELSE delivery END
+               WHERE id = $1 RETURNING delivery"#,
+        )
+        .bind(run_id)
+        .bind(value)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| StoreError::NotFound("team run".into()))?;
+        serde_json::from_value(stored).map_err(|e| StoreError::Invalid(e.to_string()))
+    }
+
+    /// Take the lease for applying one run's outcome. The finalizer and the reconciler,
+    /// or two replicas, may reach the same run at once; the second must see what the
+    /// first decided and wrote. Holds no connection. A lease left by a crashed holder
+    /// expires after `OUTCOME_LEASE_SECS`.
+    pub async fn claim_team_run_outcome(&self, run_id: Uuid) -> StoreResult<bool> {
+        let claimed = sqlx::query(
+            "UPDATE team_runs SET outcome_claimed_at = now() WHERE id = $1
+             AND (outcome_claimed_at IS NULL
+                  OR outcome_claimed_at < now() - make_interval(secs => $2))",
+        )
+        .bind(run_id)
+        .bind(OUTCOME_LEASE_SECS as f64)
+        .execute(&self.pool)
+        .await?;
+        Ok(claimed.rows_affected() == 1)
+    }
+
+    pub async fn release_team_run_outcome(&self, run_id: Uuid) -> StoreResult<()> {
+        sqlx::query("UPDATE team_runs SET outcome_claimed_at = NULL WHERE id = $1")
+            .bind(run_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Terminal runs whose delivery result is still pending and that no open queue
+    /// item brings back to the reconciler, such as a direct rerun.
+    pub async fn list_team_runs_pending_delivery(
+        &self,
+        limit: i64,
+    ) -> StoreResult<Vec<crate::TeamRun>> {
+        Ok(sqlx::query_as::<_, crate::TeamRun>(
+            r#"SELECT r.* FROM team_runs r
+               WHERE r.delivery->>'result' = 'pending'
+                 AND r.status IN ('succeeded', 'failed', 'cancelled')
+                 AND NOT EXISTS (SELECT 1 FROM team_queue_items q
+                                 WHERE q.team_run_id = r.id AND q.status = 'running')
+               ORDER BY r.updated_at ASC LIMIT $1"#,
+        )
+        .bind(limit.clamp(1, 500))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Mirror the run's delivery result onto its queue item before the item closes.
+    pub async fn set_team_queue_delivery(
+        &self,
+        team_run_id: Uuid,
+        delivery: &str,
+        next_action: &str,
+    ) -> StoreResult<()> {
+        sqlx::query(
+            "UPDATE team_queue_items SET delivery = $2, next_action = $3 WHERE team_run_id = $1",
+        )
+        .bind(team_run_id)
+        .bind(delivery)
+        .bind(next_action)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Reviewer decisions of the run, oldest first: (status, connector, capability).
+    /// A superseded request is stored as `expired` and is not a refusal.
+    pub async fn team_run_decisions(
+        &self,
+        run: Uuid,
+    ) -> StoreResult<Vec<(String, String, String)>> {
+        Ok(sqlx::query_as(
+            r#"SELECT a.status, COALESCE(a.requested_action->>'connector', ''),
+                      lower(COALESCE(a.requested_action->>'capability', ''))
+               FROM approvals a JOIN executions e ON e.id = a.execution_id
+               WHERE e.team_run_id = $1 AND a.status IN ('approved', 'rejected')
+               ORDER BY a.created_at, a.id"#,
+        )
+        .bind(run)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Every check receipt of the run's executions, oldest first.
+    pub async fn team_run_checks(
+        &self,
+        run: Uuid,
+    ) -> StoreResult<Vec<sqlx::types::Json<orbit_contracts::checks::CheckReport>>> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT c.report FROM execution_checks c JOIN executions e ON e.id = c.execution_id
+               WHERE e.team_run_id = $1 ORDER BY c.dispatched_at, c.captured_at, c.check_id"#,
+        )
+        .bind(run)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Statuses of the run's executions.
+    pub async fn team_run_execution_statuses(&self, run: Uuid) -> StoreResult<Vec<String>> {
+        Ok(
+            sqlx::query_scalar("SELECT status FROM executions WHERE team_run_id = $1")
+                .bind(run)
+                .fetch_all(&self.pool)
+                .await?,
+        )
+    }
+
     pub async fn list_team_runs_pending_outcome(
         &self,
         limit: i64,

@@ -1202,20 +1202,31 @@ pub(crate) async fn fail_run_after_launch_error(
     }
 }
 
+/// Apply the outcome of one terminal run again, as the reconciler does for each run
+/// whose queue item is still open.
+pub async fn replay_outcome(state: &AppState, run: &TeamRun) -> anyhow::Result<()> {
+    crate::team_outcomes::close_queue_loop(
+        state,
+        run,
+        &run.status,
+        run.output.as_ref(),
+        run.error.as_deref(),
+    )
+    .await
+}
+
 /// Retry queue outcomes that were never applied (terminal run, item still `running`) and
 /// release queue claims that never got a run attached. Called from the team-run loop.
 pub async fn reconcile_team_outcomes(state: &AppState) -> anyhow::Result<()> {
     for run in state.store.list_team_runs_pending_outcome(50).await? {
-        if let Err(error) = crate::team_outcomes::close_queue_loop(
-            state,
-            &run,
-            &run.status,
-            run.output.as_ref(),
-            run.error.as_deref(),
-        )
-        .await
-        {
+        if let Err(error) = replay_outcome(state, &run).await {
             tracing::warn!(%error, run_id = %run.id, "retrying queue outcome failed");
+        }
+    }
+    // A pending delivery result without an open queue item, such as a direct rerun.
+    for run in state.store.list_team_runs_pending_delivery(50).await? {
+        if let Err(error) = crate::delivery_result::decide(state, &run, None, false).await {
+            tracing::warn!(%error, run_id = %run.id, "deciding a pending delivery failed");
         }
     }
     let released = state.store.release_stale_team_queue_claims(600).await?;

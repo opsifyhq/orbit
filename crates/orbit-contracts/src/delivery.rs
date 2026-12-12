@@ -244,3 +244,33 @@ mod tests {
         assert!(!created.answers(&reviewed));
     }
 }
+
+/// The delivery result of one team run (#658, ADR 0019): the decision the one
+/// evaluator made from control-plane records, stored before any label or comment is
+/// written and never recomputed once it is final. The run keeps its own status.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveryResult {
+    pub version: u8,
+    pub result: orbit_domain::completion::Delivery,
+    pub reason: String,
+    pub next_action: orbit_domain::completion::NextAction,
+    /// The queue item was released for another automatic attempt.
+    pub retry: bool,
+    /// How the run itself ended, unchanged by the delivery result.
+    pub execution_status: String,
+    pub requirements: Vec<orbit_domain::completion::Requirement>,
+    /// Identities the decision used: commits, branch, pull request, counts. No
+    /// credentials, no agent output.
+    pub evidence: serde_json::Value,
+    pub decided_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl DeliveryResult {
+    pub const VERSION: u8 = 1;
+
+    /// Still waiting for a conclusive read of GitHub.
+    pub fn pending(&self) -> bool {
+        self.result == orbit_domain::completion::Delivery::Pending
+    }
+}

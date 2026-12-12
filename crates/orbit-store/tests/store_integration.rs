@@ -7357,7 +7357,6 @@ async fn review_evidence_is_bound_to_the_dispatch_and_written_once() {
         .unwrap()
         .is_none());
 }
-
 /// #660: the scan cursor is stored with the poll status and never drops below page 1.
 #[tokio::test]
 async fn team_scan_progress_keeps_the_next_page_with_the_poll_status() {
@@ -7411,7 +7410,6 @@ async fn team_scan_progress_keeps_the_next_page_with_the_poll_status() {
         .await
         .is_err());
 }
-
 /// #661: source claims gate the start, belong to one team, and back off in bounds.
 #[tokio::test]
 async fn source_claims_gate_starts_and_have_one_owner() {
@@ -7561,4 +7559,93 @@ async fn source_claims_gate_starts_and_have_one_owner() {
         enqueue(second, connection, "r#1").await,
         SourceEnqueue::Stored(_)
     ));
+}
+
+/// #658: a final delivery result is written once; only a pending one is replaced.
+#[tokio::test]
+async fn delivery_result_is_stored_once_and_mirrored_to_the_queue_item() {
+    use orbit_contracts::delivery::DeliveryResult;
+    use orbit_domain::completion::{Delivery, NextAction};
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(org, "result", "", &json!({}), Some(user))
+        .await
+        .unwrap();
+    let run = store
+        .create_team_run(org, team.id, &json!({}), Some(user))
+        .await
+        .unwrap();
+    assert!(run.delivery.is_none());
+    let result = |result, reason: &str| DeliveryResult {
+        version: DeliveryResult::VERSION,
+        result,
+        reason: reason.into(),
+        next_action: NextAction::Wait,
+        retry: false,
+        execution_status: "succeeded".into(),
+        requirements: vec![],
+        evidence: json!({}),
+        decided_at: chrono::Utc::now(),
+    };
+    let save = |value: DeliveryResult| {
+        let store = &store;
+        async move { store.save_team_run_delivery(run.id, &value).await.unwrap() }
+    };
+    assert_eq!(
+        save(result(Delivery::Pending, "first")).await.reason,
+        "first"
+    );
+    assert_eq!(
+        save(result(Delivery::Pending, "second")).await.reason,
+        "second"
+    );
+    assert_eq!(
+        save(result(Delivery::Partial, "final")).await.result,
+        Delivery::Partial
+    );
+    // Neither a better nor a pending result replaces a final one.
+    for later in [Delivery::Completed, Delivery::Pending] {
+        let kept = save(result(later, "later")).await;
+        assert_eq!(
+            (kept.result, kept.reason.as_str()),
+            (Delivery::Partial, "final")
+        );
+    }
+    let stored = store.get_team_run(org, run.id).await.unwrap();
+    assert_eq!(stored.delivery.unwrap()["result"], "partial");
+    assert!(store
+        .save_team_run_delivery(uuid::Uuid::now_v7(), &result(Delivery::Pending, "x"))
+        .await
+        .is_err());
+
+    let item = store
+        .try_enqueue_team_item(org, team.id, "acme/app#1", Some("acme/app"), &json!({}), 3)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(item.delivery.is_none() && item.next_action.is_none());
+    sqlx::query("UPDATE team_queue_items SET status='running', team_run_id=$2 WHERE id=$1")
+        .bind(item.id)
+        .bind(run.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    store
+        .set_team_queue_delivery(run.id, "partial", "inspect_remote")
+        .await
+        .unwrap();
+    assert!(store
+        .release_team_queue_item_for_retry(run.id, Some("again"))
+        .await
+        .unwrap());
+    // The result of the last attempt stays on the item after it is released.
+    let listed = store.list_team_queue(org, team.id, 10, None).await.unwrap();
+    assert_eq!(listed[0].delivery.as_deref(), Some("partial"));
+    assert_eq!(listed[0].next_action.as_deref(), Some("inspect_remote"));
+    assert_eq!(store.team_run_decisions(run.id).await.unwrap().len(), 0);
+    assert!(store.team_run_checks(run.id).await.unwrap().is_empty());
 }

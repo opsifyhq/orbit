@@ -642,7 +642,8 @@ pub async fn fail_team_run(
     error: &ApiError,
 ) -> anyhow::Result<()> {
     let message = format!("next step could not start: {}", error.message);
-    state
+    // The delivery result reads the run's own status and error, so pass the updated run.
+    let run = &state
         .store
         .update_team_run(run.id, "failed", None, Some(&message))
         .await?;

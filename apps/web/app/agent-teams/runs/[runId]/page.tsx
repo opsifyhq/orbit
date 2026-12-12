@@ -10,6 +10,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { errorMessage } from "@orbit/api-client";
 
+import { DeliveryBadge, DeliveryPanel } from "@/components/teams/delivery-result";
 import { StepNumber, agentLookup, teamMode } from "@/components/teams/team-parts";
 import { WorkflowView } from "@/components/teams/workflow/workflow-view";
 import type { Workflow } from "@/lib/workflow";
@@ -23,6 +24,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ExecutionStatusBadge } from "@/components/ui/status-badge";
 import { useConfirm } from "@/components/ui/confirm";
 import { queryKeys, useAgentTeam, useAllAgents, useMe, useTeamRun } from "@/lib/queries";
+import { ranButNotDelivered } from "@/lib/delivery-result";
 import { canStopTeamRun } from "@/lib/run-controls";
 import { cancelTeamRun, rerunTeamRun } from "@/lib/teams";
 import { cn, formatDateTime, formatDuration, relativeTime } from "@/lib/utils";
@@ -148,6 +150,7 @@ export default function TeamRunPage() {
         meta={
           <>
             <ExecutionStatusBadge status={detail.status} />
+            <DeliveryBadge result={detail.delivery?.result} />
             <span className="text-[13px] text-muted-foreground">
               Started {relativeTime(detail.createdAt)}
               {total ? `, ${detail.finishedAt ? "took" : "running for"} ${total}` : ""}
@@ -165,6 +168,14 @@ export default function TeamRunPage() {
           {detail.error}
         </Callout>
       ) : null}
+
+      {ranButNotDelivered(detail.status, detail.delivery?.result) ? (
+        <Callout tone="warning" title="The run finished, but the work was not delivered">
+          {detail.delivery?.reason}
+        </Callout>
+      ) : null}
+
+      {detail.delivery ? <DeliveryPanel delivery={detail.delivery} /> : null}
 
       {workflow ? (
         <Card>

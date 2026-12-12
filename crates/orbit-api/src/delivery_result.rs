@@ -1,0 +1,408 @@
+//! The delivery result of a queue-started GitHub run (#658, ADR 0019).
+//!
+//! Collects control-plane records for one attempt (write receipts, the remote
+//! verification, check receipts, reviewer decisions) and hands them to the one
+//! evaluator in `orbit_domain::completion`. The result is stored on the run before
+//! any label or comment is written; replay reads the stored result. Nothing here
+//! reads agent output, and nothing here writes to GitHub.
+use chrono::Utc;
+use orbit_contracts::checks::{CheckPlan, Phase, ResultKind};
+use orbit_contracts::completion::GithubCompletionSnapshot;
+use orbit_contracts::delivery::{DeliveryResult, DeliveryVerification};
+use orbit_domain::completion::{
+    Assessment, CheckReceipt, ConfirmedPull, Delivery, DeliveryEvidence, GithubCompletionPolicy,
+    GithubGoal, NextAction,
+};
+use orbit_domain::ExecutionStatus;
+use orbit_store::team_queue::TeamQueueItem;
+use orbit_store::TeamRun;
+use serde_json::{json, Value};
+
+use crate::state::AppState;
+
+/// GitHub lists closing references a moment after a pull request is created. A
+/// mismatch this soon after the run finished is read again before it counts.
+const SETTLE_SECS: i64 = 120;
+const SETTLE_REREAD_SECS: i64 = 15;
+
+const WRITES: [&str; 3] = ["repo.commit", "repo.push", "pulls.create"];
+
+/// What the outcome writer needs besides the stored result.
+pub(crate) struct Decided {
+    pub result: DeliveryResult,
+    /// The verified pull request, for the completion comment.
+    pub pull: Option<u64>,
+}
+
+fn stored(run: &TeamRun) -> Option<DeliveryResult> {
+    serde_json::from_value(run.delivery.clone()?).ok()
+}
+
+fn run_status(status: &str) -> ExecutionStatus {
+    match status {
+        "succeeded" => ExecutionStatus::Succeeded,
+        "failed" => ExecutionStatus::Failed,
+        "cancelled" => ExecutionStatus::Cancelled,
+        _ => ExecutionStatus::Running,
+    }
+}
+
+/// Decide, store and return the delivery result of a terminal run. `None` means the
+/// run has no completion snapshot: legacy behaviour applies and no result is claimed.
+pub(crate) async fn decide(
+    state: &AppState,
+    run: &TeamRun,
+    item: Option<&TeamQueueItem>,
+    retry_allowed: bool,
+) -> anyhow::Result<Option<Decided>> {
+    let snapshot = GithubCompletionSnapshot::from_run_input(&run.input);
+    if matches!(snapshot, Ok(None)) {
+        return Ok(None);
+    }
+    if let Some(result) = stored(run).filter(|r| !r.pending()) {
+        let pull = result.evidence["pull"]["number"].as_u64();
+        return Ok(Some(Decided { result, pull }));
+    }
+    let store = &state.store;
+    let receipts = store.github_write_receipts(run.id).await?;
+    // Events of a worker that predates receipts. A current worker writes both, and
+    // its events cannot tell a failed write from a lost answer, so receipts win.
+    let legacy = if receipts.is_empty() {
+        store.github_write_uncertain(run.id).await?
+    } else {
+        None
+    };
+    let task = snapshot.as_ref().ok().and_then(|s| s.as_ref());
+    let tested = matches!(
+        &snapshot,
+        Ok(Some(GithubCompletionSnapshot {
+            policy: GithubCompletionPolicy::V1 {
+                goal: GithubGoal::TestedPullRequest { .. }
+            },
+            ..
+        }))
+    );
+    let verification = if tested {
+        settle(state, run).await?
+    } else {
+        None
+    };
+    // The one pull request GitHub shows for this attempt, when the read verified it.
+    let pull_json = verification
+        .as_ref()
+        .filter(|v| v.status == DeliveryVerification::Verified.as_str())
+        .and_then(|v| {
+            let number = v.observed["pull"].as_u64()?;
+            v.observed["remote"]["pulls"]
+                .as_array()?
+                .iter()
+                .find(|p| p["number"].as_u64() == Some(number))
+                .cloned()
+        });
+    // A write whose answer was lost, or that failed outright, leaves an intent without
+    // a confirmation. It stops being uncertain once the control plane has the answer
+    // from elsewhere: GitHub shows the verified pull request, the verified head is the
+    // commit that push named, or a later push to the same branch was confirmed.
+    let settled = |at: usize| {
+        let intent = &receipts[at].intent;
+        if intent.capability == "pulls.create" {
+            // Only this task's own pull request answers for a lost creation.
+            return task.is_some_and(|task| {
+                intent.connection_id == task.connection_id
+                    && intent.repository.eq_ignore_ascii_case(&task.repository)
+                    && pull_json
+                        .as_ref()
+                        .is_some_and(|p| p["head"].as_str() == Some(intent.branch.as_str()))
+            });
+        }
+        let later = receipts[at + 1..].iter().any(|r| {
+            r.confirmation.is_some()
+                && r.intent.capability == intent.capability
+                && r.intent.connection_id == intent.connection_id
+                && r.intent.repository.eq_ignore_ascii_case(&intent.repository)
+                && r.intent.branch == intent.branch
+        });
+        later
+            || pull_json.as_ref().is_some_and(|p| {
+                p["head"].as_str() == Some(intent.branch.as_str())
+                    && p["sha"].as_str().is_some()
+                    && p["sha"].as_str() == intent.sha.as_deref()
+            })
+    };
+    let open: Vec<usize> = (0..receipts.len())
+        .filter(|at| receipts[*at].confirmation.is_none())
+        .collect();
+    let unconfirmed = open.iter().filter(|at| !settled(**at)).count();
+    let confirmed = receipts.len() - open.len();
+    let write_attempted = !receipts.is_empty() || legacy.is_some();
+    let lost = store
+        .team_run_execution_failed_with(run.id, &crate::team_runs::ended_without_retry_codes())
+        .await?
+        .is_some();
+    let decisions = store.team_run_decisions(run.id).await?;
+    // A refusal stands unless the same action was approved afterwards.
+    let stands = |at: usize| {
+        let (status, connector, capability) = &decisions[at];
+        status == "rejected"
+            && !decisions[at + 1..]
+                .iter()
+                .any(|(s, c, k)| s == "approved" && c == connector && k == capability)
+    };
+    let standing: Vec<&str> = (0..decisions.len())
+        .filter(|at| stands(*at))
+        .map(|at| decisions[at].2.as_str())
+        .collect();
+    let refused_write = (0..decisions.len()).any(|at| {
+        stands(at) && decisions[at].1 == "github" && WRITES.contains(&decisions[at].2.as_str())
+    });
+    let executions = store.team_run_execution_statuses(run.id).await?;
+    let status = if executions.iter().any(|s| s == "rejected") && run.status != "cancelled" {
+        ExecutionStatus::Rejected
+    } else {
+        run_status(&run.status)
+    };
+    let mut evidence = json!({
+        "writes": {
+            "recorded": receipts.len(), "confirmed": confirmed, "unconfirmed": unconfirmed,
+            "settledByGithub": open.len() - unconfirmed,
+        },
+        "refused": standing,
+        "workerLost": lost,
+    });
+    let mut facts = DeliveryEvidence {
+        result_recorded: run.output.as_ref().is_some_and(|o| !o.is_null()),
+        writes_accounted_for: unconfirmed == 0 && legacy != Some(true) && !lost,
+        write_observed: confirmed > 0 || open.len() > unconfirmed || legacy.is_some(),
+        uncertain_write: unconfirmed > 0 || legacy == Some(true),
+        ..Default::default()
+    };
+    let snapshot = match snapshot {
+        Ok(Some(snapshot)) => snapshot,
+        // Unknown intent: nothing can be proven and nothing is repeated.
+        _ => {
+            let delivery = if facts.uncertain_write {
+                Delivery::Uncertain
+            } else if facts.write_observed {
+                Delivery::Partial
+            } else {
+                Delivery::Incomplete
+            };
+            let assessment = Assessment {
+                delivery,
+                reason:
+                    "The completion snapshot of this run is invalid, so nothing can be verified."
+                        .into(),
+                requirements: vec![],
+            };
+            return save(
+                state,
+                run,
+                assessment,
+                evidence,
+                false,
+                NextAction::InspectRemote,
+                None,
+            )
+            .await;
+        }
+    };
+    evidence["repository"] = json!(snapshot.repository);
+    evidence["issue"] = json!(snapshot.issue);
+    evidence["goal"] = json!(if tested {
+        "tested_pull_request"
+    } else {
+        "read_only"
+    });
+    if tested {
+        facts.required_rejected = refused_write;
+        facts.optional_refused = standing.len() > usize::from(refused_write);
+    } else {
+        facts.optional_refused = !standing.is_empty();
+    }
+
+    // The authorized revision: the last push of this task's repository on the branch
+    // the verification looked at.
+    let branch = verification
+        .as_ref()
+        .and_then(|v| v.observed["branch"].as_str())
+        .map(str::to_owned);
+    let push = receipts.iter().rev().find(|r| {
+        r.intent.capability == "repo.push"
+            && r.intent.connection_id == snapshot.connection_id
+            && r.intent
+                .repository
+                .eq_ignore_ascii_case(&snapshot.repository)
+            && branch.as_deref().is_none_or(|b| b == r.intent.branch)
+    });
+    let checks = if tested {
+        store.team_run_checks(run.id).await?
+    } else {
+        vec![]
+    };
+    let plan = CheckPlan::from_run(&run.input).ok().flatten();
+    let closes = format!("{}#{}", snapshot.repository, snapshot.issue);
+    let note;
+    if let Some(push) = push {
+        facts.approved_head = Some(&push.intent.branch);
+        facts.approved_sha = push.intent.sha.as_deref();
+        // Confirmed by GitHub's answer to the push, or by the verified head when that
+        // answer was lost.
+        facts.pushed_sha = match &push.confirmation {
+            Some(confirmation) => Some(confirmation.sha.as_str()),
+            None => pull_json
+                .as_ref()
+                .filter(|p| {
+                    p["head"].as_str() == Some(push.intent.branch.as_str())
+                        && p["sha"].as_str().is_some()
+                        && p["sha"].as_str() == push.intent.sha.as_deref()
+                })
+                .and(push.intent.sha.as_deref()),
+        };
+        evidence["approvedHead"] = json!(push.intent.branch);
+        evidence["approvedSha"] = json!(push.intent.sha);
+        evidence["pushedSha"] = json!(facts.pushed_sha);
+        evidence["approvalId"] = json!(push.intent.approval_id);
+    }
+    if let (Some(plan), Some(sha)) = (&plan, facts.approved_sha) {
+        // The newest final result of each check on the authorized commit counts,
+        // whichever step of the run reported it.
+        let mut seen: Vec<&str> = vec![];
+        let mut listed = vec![];
+        for report in checks.iter().rev() {
+            let report = &report.0;
+            if report.phase != Phase::Final
+                || !report.valid_for(plan)
+                || report.commit.as_deref() != Some(sha)
+                || seen.contains(&report.check.as_str())
+            {
+                continue;
+            }
+            seen.push(&report.check);
+            listed.push(json!({"id": report.check, "commit": sha, "result": report.result}));
+            match report.result {
+                ResultKind::Passed | ResultKind::Failed => facts.checks.push(CheckReceipt {
+                    id: &report.check,
+                    sha,
+                    passed: report.result == ResultKind::Passed,
+                }),
+                // Skipped, stale, timed out and the like prove nothing either way.
+                _ => {}
+            }
+        }
+        evidence["checks"] = json!(listed);
+    }
+    if let Some(v) = &verification {
+        evidence["verification"] =
+            json!({"status": v.status, "reason": v.reason, "checkedAt": v.checked_at});
+        if let Some(pull) = &pull_json {
+            let linked = pull["closes"].as_array().is_some_and(|all| {
+                all.iter()
+                    .any(|c| c.as_str().is_some_and(|c| c.eq_ignore_ascii_case(&closes)))
+            });
+            facts.pull = Some(ConfirmedPull {
+                repository: pull["baseRepository"].as_str().unwrap_or_default(),
+                linked_issue: if linked { snapshot.issue } else { 0 },
+                base: pull["base"].as_str().unwrap_or_default(),
+                head: pull["head"].as_str().unwrap_or_default(),
+                sha: pull["sha"].as_str().unwrap_or_default(),
+            });
+            evidence["pull"] = json!({
+                "number": pull["number"], "base": pull["base"], "head": pull["head"], "sha": pull["sha"],
+            });
+        } else {
+            note = v.reason.clone();
+            facts.pull_note = Some(&note);
+            let settling = v.status == DeliveryVerification::Mismatched.as_str()
+                && run
+                    .finished_at
+                    .is_some_and(|at| (Utc::now() - at).num_seconds() < SETTLE_SECS);
+            facts.remote_unread = settling
+                || (v.status == DeliveryVerification::Unreadable.as_str()
+                    && v.next_check_at.is_some());
+        }
+    }
+    let mut assessment =
+        snapshot
+            .policy
+            .evaluate(&snapshot.repository, snapshot.issue, status, &facts);
+    // A read of GitHub that is still due may settle a write whose answer was lost.
+    if assessment.delivery == Delivery::Uncertain && facts.remote_unread {
+        assessment.delivery = Delivery::Pending;
+        assessment.reason =
+            "A GitHub write has no confirmed result yet. ORBIT reads GitHub again before deciding."
+                .into();
+    }
+    // Keep the run's own error, such as a launch or preflight message, in the reason.
+    if let (ExecutionStatus::Failed, Some(error)) = (status, run.error.as_deref()) {
+        if matches!(
+            assessment.delivery,
+            Delivery::Incomplete | Delivery::Partial
+        ) {
+            assessment.reason = format!("The run failed: {error}");
+        }
+    }
+    let retry = assessment.delivery.may_retry(write_attempted)
+        && standing.is_empty()
+        && !lost
+        && retry_allowed
+        && item.is_some_and(|item| item.max_attempts > item.attempts + 1);
+    let next = if retry {
+        NextAction::None
+    } else {
+        assessment.delivery.next_action(facts.write_observed)
+    };
+    let pull = pull_json.as_ref().and_then(|p| p["number"].as_u64());
+    save(state, run, assessment, evidence, retry, next, pull).await
+}
+
+/// The stored verification, read again when a fresh mismatch may only be GitHub
+/// catching up. At most one extra read per `SETTLE_REREAD_SECS`, for `SETTLE_SECS`.
+async fn settle(
+    state: &AppState,
+    run: &TeamRun,
+) -> anyhow::Result<Option<orbit_store::github_delivery::GithubDeliveryVerification>> {
+    let known = state
+        .store
+        .get_delivery_verification(run.org_id, run.id)
+        .await?;
+    let Some(v) = known else {
+        return crate::github_delivery::verify_run(state, run).await;
+    };
+    let now = Utc::now();
+    let fresh = run
+        .finished_at
+        .is_some_and(|at| (now - at).num_seconds() < SETTLE_SECS);
+    if fresh
+        && v.status == DeliveryVerification::Mismatched.as_str()
+        && (now - v.checked_at).num_seconds() >= SETTLE_REREAD_SECS
+    {
+        return crate::github_delivery::verify_run(state, run).await;
+    }
+    Ok(Some(v))
+}
+
+async fn save(
+    state: &AppState,
+    run: &TeamRun,
+    assessment: Assessment,
+    evidence: Value,
+    retry: bool,
+    next_action: NextAction,
+    pull: Option<u64>,
+) -> anyhow::Result<Option<Decided>> {
+    let result = DeliveryResult {
+        version: DeliveryResult::VERSION,
+        result: assessment.delivery,
+        reason: assessment.reason,
+        next_action,
+        retry,
+        execution_status: run.status.clone(),
+        requirements: assessment.requirements,
+        evidence,
+        decided_at: Utc::now(),
+    };
+    // Another replica may have decided first: its stored result wins.
+    let result = state.store.save_team_run_delivery(run.id, &result).await?;
+    let pull = result.evidence["pull"]["number"].as_u64().or(pull);
+    Ok(Some(Decided { result, pull }))
+}
