@@ -24757,10 +24757,18 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         .as_str()
         .unwrap()
         .contains("1 open or merged pull request(s)"));
-    // GitHub cannot be read: nothing is resolved.
+    // GitHub cannot be read. This is also what a credential without access to the
+    // repository gets (the repository is reported as not found): nothing is
+    // resolved, and a repository that cannot be seen is not an absent branch.
     *remote.lock().unwrap() = listed(issue, "unreadable");
-    let (status, body) = resolve(item_id, "reconciled", "it is there").await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    for kind in ["reconciled", "absence"] {
+        let (status, body) = resolve(item_id, kind, "it is there").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{kind}: {body}");
+    }
+    assert_eq!(
+        queue_item(change_team, item_id).await["recoveryHold"],
+        "write_unconfirmed"
+    );
     // The pull request moved to another commit: not what was authorized.
     *remote.lock().unwrap() = listed(issue, "moved");
     let (status, body) = resolve(item_id, "reconciled", "it is there").await;
