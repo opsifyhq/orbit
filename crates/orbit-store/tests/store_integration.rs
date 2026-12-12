@@ -6884,3 +6884,154 @@ async fn team_scan_progress_keeps_the_next_page_with_the_poll_status() {
         .await
         .is_err());
 }
+
+/// #661: source claims gate the start, belong to one team, and back off in bounds.
+#[tokio::test]
+async fn source_claims_gate_starts_and_have_one_owner() {
+    use orbit_store::team_queue::SourceEnqueue;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let mut teams = Vec::new();
+    for name in ["a", "b", "c"] {
+        let team = store
+            .create_agent_team(org, name, "", &serde_json::json!({}), Some(user))
+            .await
+            .unwrap();
+        teams.push(team.id);
+    }
+    let (first, second) = (teams[0], teams[1]);
+    let connection = uuid::Uuid::now_v7();
+    let payload = serde_json::json!({});
+    let enqueue = |team, connection, key: &'static str| {
+        let (store, payload) = (store.clone(), payload.clone());
+        async move {
+            store
+                .enqueue_source_item(org, team, connection, key, None, &payload, 3)
+                .await
+                .unwrap()
+        }
+    };
+    let SourceEnqueue::Stored(item) = enqueue(first, connection, "r#1").await else {
+        panic!("stored");
+    };
+    assert_eq!(item.claim_state.as_deref(), Some("claiming"));
+    assert!(matches!(
+        enqueue(first, connection, "r#1").await,
+        SourceEnqueue::AlreadyQueued
+    ));
+    assert!(matches!(
+        enqueue(second, connection, "r#1").await,
+        SourceEnqueue::OwnedElsewhere
+    ));
+    // Another connection is another source; a manual item with the same key is separate.
+    assert!(matches!(
+        enqueue(teams[2], uuid::Uuid::now_v7(), "r#1").await,
+        SourceEnqueue::Stored(_)
+    ));
+    let manual = store
+        .try_enqueue_team_item(org, first, "manual", None, &payload, 3)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(manual.claim_state, None);
+
+    // Not startable and not offered to auto-run until confirmed.
+    assert!(store
+        .claim_team_queue_item(org, item.id)
+        .await
+        .unwrap()
+        .is_none());
+    let pending = store.list_pending_team_queue(org, first, 10).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, manual.id);
+    assert_eq!(store.due_source_claims(first, 10).await.unwrap().len(), 1);
+
+    // Four waits, then the operator.
+    for (attempt, minutes) in orbit_store::team_queue::CLAIM_BACKOFF_MINUTES
+        .iter()
+        .enumerate()
+    {
+        let deferred = store
+            .defer_source_claim(item.id, "unreachable")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(deferred.claim_attempts, attempt as i32 + 1);
+        assert_eq!(deferred.claim_state.as_deref(), Some("claiming"));
+        let wait = (deferred.claim_next_at.unwrap() - chrono::Utc::now()).num_seconds();
+        assert!((wait - i64::from(*minutes) * 60).abs() <= 5, "{wait}");
+        assert!(store.due_source_claims(first, 10).await.unwrap().is_empty());
+    }
+    let last = store
+        .defer_source_claim(item.id, "unreachable")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (last.claim_state.as_deref(), last.claim_next_at),
+        (Some("ambiguous"), None)
+    );
+    assert_eq!(store.count_ambiguous_source_claims(first).await.unwrap(), 1);
+    assert!(store
+        .defer_source_claim(item.id, "x")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(!store.confirm_source_claim(item.id).await.unwrap());
+
+    // Recheck starts over; confirm makes it startable. Another organization cannot decide.
+    assert!(store
+        .resolve_source_claim(uuid::Uuid::now_v7(), item.id, true)
+        .await
+        .unwrap()
+        .is_none());
+    let rechecked = store
+        .resolve_source_claim(org, item.id, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (rechecked.claim_state.as_deref(), rechecked.claim_attempts),
+        (Some("claiming"), 0)
+    );
+    assert!(store
+        .mark_source_claim_ambiguous(item.id, "closed")
+        .await
+        .unwrap());
+    let confirmed = store
+        .resolve_source_claim(org, item.id, true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (confirmed.claim_state.as_deref(), confirmed.claim_error),
+        (Some("claimed"), None)
+    );
+    assert!(store
+        .resolve_source_claim(org, item.id, true)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store
+        .claim_team_queue_item(org, item.id)
+        .await
+        .unwrap()
+        .is_some());
+
+    // The owner keeps the issue while its item is unfinished, and frees it when done.
+    assert!(matches!(
+        enqueue(second, connection, "r#1").await,
+        SourceEnqueue::OwnedElsewhere
+    ));
+    store
+        .cancel_team_queue_item(org, item.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        enqueue(second, connection, "r#1").await,
+        SourceEnqueue::Stored(_)
+    ));
+}

@@ -897,6 +897,77 @@
         }
       }
     },
+    "/api/v1/agent-teams/{team_id}/queue/{item_id}/claim": {
+      "post": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "Decide an unconfirmed source claim of a pending item. To give the issue up, cancel\nthe item instead.",
+        "operationId": "resolve_claim",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamQueueItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/agent-teams/{team_id}/queue/{item_id}/requeue": {
       "post": {
         "tags": [
@@ -12030,6 +12101,27 @@
           }
         }
       },
+      "ClaimAction": {
+        "type": "string",
+        "enum": [
+          "recheck",
+          "confirm"
+        ]
+      },
+      "ClaimDecision": {
+        "type": "object",
+        "description": "An operator's decision on a source claim that is not confirmed (#661).",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ClaimAction",
+            "description": "`recheck` has the dispatcher compare the item with the source again at the\nnext poll. `confirm` records that the issue is this team's, so the item can\nstart."
+          }
+        },
+        "additionalProperties": false
+      },
       "Connection": {
         "type": "object",
         "required": [
@@ -16587,12 +16679,40 @@
                 "createdAt",
                 "updatedAt",
                 "attempts",
-                "maxAttempts"
+                "maxAttempts",
+                "claimAttempts"
               ],
               "properties": {
                 "attempts": {
                   "type": "integer",
                   "format": "int32"
+                },
+                "claimAttempts": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "Failed attempts to confirm the claim."
+                },
+                "claimError": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why the claim is not confirmed."
+                },
+                "claimNextAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time",
+                  "description": "When the claim is checked again."
+                },
+                "claimState": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The claim at the work source (#661): `claiming` (the label write is not\nconfirmed), `claimed`, or `ambiguous` (an operator must decide). Absent for\nitems without a source claim. Only absent and `claimed` items can start."
                 },
                 "createdAt": {
                   "type": "string",
@@ -16625,6 +16745,14 @@
                     "string",
                     "null"
                   ]
+                },
+                "sourceConnectionId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid",
+                  "description": "The connection the item was claimed through."
                 },
                 "status": {
                   "type": "string"
@@ -18625,12 +18753,40 @@
           "createdAt",
           "updatedAt",
           "attempts",
-          "maxAttempts"
+          "maxAttempts",
+          "claimAttempts"
         ],
         "properties": {
           "attempts": {
             "type": "integer",
             "format": "int32"
+          },
+          "claimAttempts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Failed attempts to confirm the claim."
+          },
+          "claimError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the claim is not confirmed."
+          },
+          "claimNextAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the claim is checked again."
+          },
+          "claimState": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The claim at the work source (#661): `claiming` (the label write is not\nconfirmed), `claimed`, or `ambiguous` (an operator must decide). Absent for\nitems without a source claim. Only absent and `claimed` items can start."
           },
           "createdAt": {
             "type": "string",
@@ -18663,6 +18819,14 @@
               "string",
               "null"
             ]
+          },
+          "sourceConnectionId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The connection the item was claimed through."
           },
           "status": {
             "type": "string"

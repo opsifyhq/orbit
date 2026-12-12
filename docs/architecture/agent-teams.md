@@ -181,8 +181,9 @@ The API dispatcher (`dispatcher.rs`) runs every 15s:
 1. Takes a per-team Postgres advisory lock (replicas never double-dispatch).
 2. Scans matching open issues oldest first, page by page, skipping keys already in
    the queue (see [Scanning order and bounds](#scanning-order-and-bounds)).
-3. Claims each issue by swapping the ready label for the claim label.
-4. Inserts a `team_queue_item` (unique per `team_id, external_key`).
+3. Stores a `team_queue_item` (unique per `team_id, external_key`) with its claim open.
+4. Claims the issue by swapping the ready label for the claim label, then records the
+   claim as confirmed (see [Source claims](#source-claims)).
 5. If `autoRun`, starts pending items via the same queue-item runner the UI uses.
 
 Auto-run acts as the **team owner**: the shared preflight checks the owner's access to the
@@ -193,7 +194,7 @@ preflight refuses a claimed item, the item becomes `failed` with the reason (ret
 the access is fixed). Later steps of an `autoLaunch` team launch as the run's requester, or
 as the team owner when the requester no longer exists.
 
-Claim failures skip the item without enqueueing. `lastPollAt` / `lastPollError` are
+A claim the source refuses withdraws the item. `lastPollAt` / `lastPollError` are
 visible in the UI. An issue whose repository or project is outside the connection's
 `allowedRepositories` / `allowedProjects` is not claimed; the poll error names it.
 
@@ -235,6 +236,53 @@ queued or completed that still carry them. A poll reads past those.
 GitLab is listed and paged the same way (`order_by=created_at&sort=asc`). Two gaps
 remain there: `boardId` is stored but does not narrow the listing, and the paging has
 no multi-page test fixture of its own.
+
+### Source claims
+
+An item taken from a work source is stored before the source is touched, so a stored
+item alone does not prove the issue was claimed (#661). Each such item carries a
+`claimState`:
+
+| `claimState` | Meaning | Can start |
+|---|---|---|
+| absent | No source claim: a manual item, or one stored before this state existed | yes |
+| `claiming` | The label write is not confirmed | no |
+| `claimed` | The source confirmed the claim | yes |
+| `ambiguous` | The source does not say whose the issue is; an operator decides | no |
+
+The start is refused in the database, for the Run button, the API and auto-run alike.
+
+- **Interruptions.** A stop between storing the item and the label write, and a label
+  write whose answer is lost (timeout, connection error, 5xx, 408, 429), both leave
+  the item `claiming`. Only a 4xx refusal proves nothing changed at the source; it
+  withdraws the item and the next poll starts over.
+- **Reconciliation.** Each poll first reads the issue of up to 10 due `claiming` items,
+  under the team lock:
+  - it still has a source label: the claim is written, from the labels just read, so
+    label changes made in the meantime are kept;
+  - the claim label is there and the source labels are gone: the claim is confirmed
+    without a write;
+  - it is closed, or has neither label: `ambiguous`. Nothing is written or dropped.
+- **Bounds.** A failed read or write is tried again after 1, 5, 30 and 120 minutes,
+  with one read per check. The next failure makes the item `ambiguous`.
+- **Ownership.** One team at a time can hold an unfinished source item (`pending`,
+  `running` or `failed`) for the same connection and issue, enforced by a unique index.
+  The first team to store its item owns the issue; another team neither queues it nor
+  writes labels, also when the ready label reappears. Replicas of one team are
+  serialized by the team lock. Teams that reach the same repository through different
+  connections, or from another ORBIT installation, are not covered.
+- **Operator.** `claimState`, `claimAttempts`, `claimNextAt` and `claimError` are on
+  every queue item, the queue shows them, and `lastPollError` counts the items that
+  wait for a decision. `POST …/queue/{itemId}/claim` with `{"action": "recheck"}`
+  starts the checks over; `{"action": "confirm"}` records that the issue is the team's.
+  Cancelling the item gives it up. Cancelling does not change labels at the source.
+- **Source off or unusable.** With the work source disabled, or its connection or
+  credential gone, nothing is read or written. Open claims stay blocked and visible and
+  settle at the first poll after the source is back. The state is in PostgreSQL only;
+  no event is involved.
+
+GitHub claims replace the issue's label list, so a label added between the read and
+the write of the same claim can still be lost. GitLab adds and removes single labels.
 
 ### Repository scope of queue items
 
