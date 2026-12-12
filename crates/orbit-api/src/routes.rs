@@ -218,6 +218,22 @@ pub fn build_router(state: AppState) -> Router {
             post(handlers::team_queue::resolve_claim),
         )
         .route(
+            "/api/v1/agent-teams/{team_id}/queue/{item_id}/recovery",
+            get(crate::recovery::get_recovery),
+        )
+        .route(
+            "/api/v1/agent-teams/{team_id}/queue/{item_id}/recovery/refresh",
+            post(crate::recovery::refresh_recovery),
+        )
+        .route(
+            "/api/v1/agent-teams/{team_id}/queue/{item_id}/recovery/resolve",
+            post(crate::recovery::resolve_recovery),
+        )
+        .route(
+            "/api/v1/team-runs/{run_id}/recovery/resolve",
+            post(crate::recovery::resolve_run),
+        )
+        .route(
             "/api/v1/agent-teams/{team_id}/queue/{item_id}/cancel",
             post(handlers::team_queue::cancel),
         )

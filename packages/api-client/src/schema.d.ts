@@ -237,6 +237,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent-teams/{team_id}/queue/{item_id}/recovery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What ORBIT recorded about the item's last attempt and what GitHub held at the
+         *     last read, with the actions that apply now and the reason for each that does not.
+         */
+        get: operations["get_recovery"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-teams/{team_id}/queue/{item_id}/recovery/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read GitHub again for the item's last attempt and return the view. Read-only: it
+         *     writes nothing to GitHub and changes neither the item nor its delivery result.
+         */
+        post: operations["refresh_recovery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-teams/{team_id}/queue/{item_id}/recovery/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve the item's held attempt. GitHub is read inside this call.
+         * @description `reconciled` needs the attempt's pull request to be there with the authorized
+         *     commit, its issue link and its checks; the item then closes as succeeded and the
+         *     issue gets the done label and the comment. `absence` needs no open or merged pull
+         *     request and no branch (closed ones are recorded); the hold lifts and new work is allowed. One resolution per
+         *     attempt. It starts no run.
+         */
+        post: operations["resolve_recovery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent-teams/{team_id}/queue/{item_id}/requeue": {
         parameters: {
             query?: never;
@@ -1873,6 +1937,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/team-runs/{run_id}/recovery/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record that GitHub holds nothing of a run no queue item answers for (a rerun of an
+         *     earlier run), which allows one rerun of it. GitHub is read inside this call.
+         */
+        post: operations["resolve_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/team-runs/{run_id}/rerun": {
         parameters: {
             query?: never;
@@ -2496,6 +2580,13 @@ export interface components {
             slug: string;
             /** Format: date-time */
             updatedAt: string;
+        };
+        /** @description Whether an action applies, and why or why not. */
+        ActionState: {
+            action: components["schemas"]["RecoveryAction"];
+            allowed: boolean;
+            /** @description What the action does when allowed, or why it does not apply. */
+            detail: string;
         };
         Agent: {
             a2aEnabled: boolean;
@@ -4850,6 +4941,11 @@ export interface components {
                 delivery?: components["schemas"]["Delivery"] | null;
                 error?: string | null;
                 externalKey: string;
+                /**
+                 * Format: uuid
+                 * @description The attempt the hold, or the last resolution, is about.
+                 */
+                heldRunId?: string | null;
                 /** Format: uuid */
                 id: string;
                 /** Format: int32 */
@@ -4858,7 +4954,10 @@ export interface components {
                 /** Format: uuid */
                 orgId: string;
                 payload: unknown;
+                recoveryHold?: components["schemas"]["RecoveryHold"] | null;
                 repository?: string | null;
+                /** @description How that attempt was resolved: `reconciled` or `absence`. */
+                resolution?: string | null;
                 /**
                  * Format: uuid
                  * @description The connection the item was claimed through.
@@ -5341,6 +5440,99 @@ export interface components {
             dispatchedAt: string;
             manifest: components["schemas"]["DispatchManifest"];
         };
+        /** @enum {string} */
+        RecoveryAction: "refresh" | "sync" | "reconcile" | "resolve_absence" | "run" | "retry" | "requeue";
+        RecoveryAttempt: {
+            /** Format: date-time */
+            createdAt: string;
+            delivery?: string | null;
+            number: number;
+            resolution?: string | null;
+            /** Format: uuid */
+            runId: string;
+            status: string;
+        };
+        /**
+         * @description Why new work on an item is held back until an operator resolves the last attempt.
+         * @enum {string}
+         */
+        RecoveryHold: "write_attempted" | "write_unconfirmed";
+        RecoveryLink: {
+            label: string;
+            url: string;
+        };
+        RecoveryPull: {
+            base: string;
+            head: string;
+            /** Format: int64 */
+            number: number;
+            sha: string;
+            /** @description `open`, `closed` or `merged`. */
+            state: string;
+            /** @description On github.com only. */
+            url?: string | null;
+        };
+        /**
+         * @description What ORBIT recorded about an item's last attempt, what GitHub holds, and what an
+         *     operator may do about it.
+         */
+        RecoveryView: {
+            actions: components["schemas"]["ActionState"][];
+            /** @description Every attempt of the item, oldest first. Earlier ones keep their evidence. */
+            attempts: components["schemas"]["RecoveryAttempt"][];
+            branch?: string | null;
+            /** Format: date-time */
+            checkedAt?: string | null;
+            delivery?: string | null;
+            deliveryReason?: string | null;
+            /** @description The commit the attempt pushed, from its receipts. */
+            expectedSha?: string | null;
+            hold?: components["schemas"]["RecoveryHold"] | null;
+            /** Format: int64 */
+            issue?: number | null;
+            item: components["schemas"]["TeamQueueItem"];
+            lastConfirmed?: components["schemas"]["RecoveryWrite"] | null;
+            links: components["schemas"]["RecoveryLink"][];
+            /**
+             * @description The head of that branch on GitHub at the last read. Absent when the branch
+             *     does not exist or was not read.
+             */
+            observedSha?: string | null;
+            /**
+             * @description The provider whose remote this view compares the attempt with: `github`, or
+             *     absent when the item has no such attempt (GitLab, generic, no policy). The
+             *     remote actions are listed only when it is present.
+             */
+            provider?: string | null;
+            /** @description Open, closed and merged pull requests of the attempt's branch. */
+            pulls: components["schemas"]["RecoveryPull"][];
+            repository?: string | null;
+            resolution?: components["schemas"]["TeamRunResolution"] | null;
+            /**
+             * Format: uuid
+             * @description The attempt this view is about.
+             */
+            runId?: string | null;
+            sync: components["schemas"]["IssueSync"][];
+            unconfirmed: components["schemas"]["RecoveryWrite"][];
+            /**
+             * @description `verified`, `missing`, `ambiguous`, `mismatched`, `stale`, `unreadable` or
+             *     `unsupported`, with the reason and time of the last read.
+             */
+            verification?: string | null;
+            verificationReason?: string | null;
+        };
+        RecoveryWrite: {
+            /** Format: date-time */
+            at: string;
+            branch: string;
+            /** @description `repo.push` or `pulls.create`. */
+            capability: string;
+            /** Format: int64 */
+            pull?: number | null;
+            repository: string;
+            sha?: string | null;
+        };
         RepositorySpec: {
             branch?: string | null;
             /** Format: uuid */
@@ -5362,6 +5554,15 @@ export interface components {
         };
         /** @enum {string} */
         RequirementState: "satisfied" | "failed" | "missing" | "not_checked";
+        ResolveRequest: {
+            /**
+             * @description `reconciled`: accept the existing pull request as the delivery.
+             *     `absence`: record that GitHub holds nothing of the attempt.
+             */
+            kind: string;
+            /** @description Why, in the operator's words. Stored with the resolution and the audit entry. */
+            reason: string;
+        };
         /** @description Limits enforced by the platform and honoured by harness isolation. */
         ResourceLimits: {
             /** Format: int32 */
@@ -5698,6 +5899,11 @@ export interface components {
             delivery?: components["schemas"]["Delivery"] | null;
             error?: string | null;
             externalKey: string;
+            /**
+             * Format: uuid
+             * @description The attempt the hold, or the last resolution, is about.
+             */
+            heldRunId?: string | null;
             /** Format: uuid */
             id: string;
             /** Format: int32 */
@@ -5706,7 +5912,10 @@ export interface components {
             /** Format: uuid */
             orgId: string;
             payload: unknown;
+            recoveryHold?: components["schemas"]["RecoveryHold"] | null;
             repository?: string | null;
+            /** @description How that attempt was resolved: `reconciled` or `absence`. */
+            resolution?: string | null;
             /**
              * Format: uuid
              * @description The connection the item was claimed through.
@@ -5815,6 +6024,33 @@ export interface components {
             nextCursor?: string | null;
             /** Format: int64 */
             total: number;
+        };
+        /** @description An operator's decision about an attempt that wrote to GitHub without completing. */
+        TeamRunResolution: {
+            /** Format: uuid */
+            actorUserId?: string | null;
+            /**
+             * Format: date-time
+             * @description When the one new start an absence resolution allows was used.
+             */
+            consumedAt?: string | null;
+            /** Format: uuid */
+            consumedByRunId?: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /**
+             * @description `reconciled`: the existing pull request was accepted as the delivery.
+             *     `absence`: GitHub held nothing of the attempt, so new work was allowed.
+             */
+            kind: string;
+            outcome: unknown;
+            /** Format: uuid */
+            queueItemId?: string | null;
+            reason: string;
+            /** Format: uuid */
+            teamRunId: string;
+            /** @description The comparison with GitHub the decision rests on, as read at that moment. */
+            verification: unknown;
         };
         TeamStep: {
             /**
@@ -6891,6 +7127,97 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TeamQueueItem"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_recovery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoveryView"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    refresh_recovery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoveryView"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    resolve_recovery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoveryView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -10701,6 +11028,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IssueSync"][];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    resolve_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamRunResolution"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

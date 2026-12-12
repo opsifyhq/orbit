@@ -27,6 +27,19 @@ pub struct TeamQueueItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<orbit_domain::completion::Delivery>)]
     pub delivery: Option<String>,
+    /// Why new work is held until an operator resolves the last attempt (#663).
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<orbit_domain::recovery::RecoveryHold>)]
+    pub recovery_hold: Option<String>,
+    /// The attempt the hold, or the last resolution, is about.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_run_id: Option<Uuid>,
+    /// How that attempt was resolved: `reconciled` or `absence`.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
     /// Whether the source issue shows the outcome yet (#662). Separate from delivery.
     #[sqlx(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -486,8 +499,12 @@ impl Store {
         Ok(sqlx::query_as::<_, TeamQueueItem>(
             r#"
             UPDATE team_queue_items
-            SET status = 'running', error = NULL, team_run_id = NULL, updated_at = now()
+            SET status = 'running', error = NULL, team_run_id = NULL, updated_at = now(),
+                -- The resolution belonged to the earlier attempt, which keeps its record.
+                resolution = NULL, held_run_id = NULL
             WHERE org_id = $1 AND id = $2 AND status IN ('pending', 'failed')
+              -- An unresolved GitHub write of the last attempt (#663).
+              AND recovery_hold IS NULL
               -- An unconfirmed source claim is no proof the issue is ours (#661).
               AND (claim_state IS NULL OR claim_state = 'claimed')
             RETURNING *
@@ -580,6 +597,9 @@ impl Store {
     }
 
     /// A run failed and attempts remain: back to `pending`, consuming an attempt.
+    ///
+    /// An item held for recovery (#663) is never queued again by itself, whatever the
+    /// caller decided: it becomes `failed` and waits for the operator.
     pub async fn release_team_queue_item_for_retry(
         &self,
         team_run_id: Uuid,
@@ -588,8 +608,12 @@ impl Store {
         let result = sqlx::query(
             r#"
             UPDATE team_queue_items
-            SET status = 'pending', error = $2, attempts = attempts + 1, sync_state = NULL,
-                team_run_id = NULL, updated_at = now()
+            SET status = CASE WHEN recovery_hold IS NULL THEN 'pending' ELSE 'failed' END,
+                error = $2,
+                attempts = attempts + CASE WHEN recovery_hold IS NULL THEN 1 ELSE 0 END,
+                sync_state = CASE WHEN recovery_hold IS NULL THEN NULL ELSE sync_state END,
+                team_run_id = CASE WHEN recovery_hold IS NULL THEN NULL ELSE team_run_id END,
+                updated_at = now()
             WHERE team_run_id = $1 AND status = 'running'
             "#,
         )
@@ -829,6 +853,7 @@ impl Store {
             WHERE q.org_id = $1 AND q.id = $2
               AND q.status IN ('failed', 'cancelled')
               AND q.attempts < q.max_attempts
+              AND q.recovery_hold IS NULL
               -- Never start a second run while the previous run's execution is live.
               AND NOT EXISTS (
                   SELECT 1 FROM executions e
@@ -857,6 +882,7 @@ impl Store {
             UPDATE team_queue_items q
             SET status = 'pending', error = NULL, team_run_id = NULL, updated_at = now(), sync_state = NULL
             WHERE q.org_id = $1 AND q.id = $2 AND q.status IN ('pending', 'failed', 'cancelled')
+              AND q.recovery_hold IS NULL
               -- Never start a second run while the previous run's execution is live.
               AND NOT EXISTS (
                   SELECT 1 FROM executions e

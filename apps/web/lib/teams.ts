@@ -152,6 +152,34 @@ export function retryIssueSync(runId: string): Promise<IssueSync[]> {
   return request<IssueSync[]>(`/api/v1/team-runs/${runId}/issue-sync/retry`, { method: "POST", body: "{}" });
 }
 
+export type QueueRecovery = components["schemas"]["RecoveryView"];
+
+/** What ORBIT recorded about an item's last attempt and what GitHub held at the last read. */
+export function getQueueRecovery(teamId: string, itemId: string): Promise<QueueRecovery> {
+  return request<QueueRecovery>(`/api/v1/agent-teams/${teamId}/queue/${itemId}/recovery`);
+}
+
+/** Read GitHub again. Writes nothing and changes neither the item nor its result. */
+export function refreshQueueRecovery(teamId: string, itemId: string): Promise<QueueRecovery> {
+  return request<QueueRecovery>(`/api/v1/agent-teams/${teamId}/queue/${itemId}/recovery/refresh`, {
+    method: "POST",
+    body: "{}",
+  });
+}
+
+/** Record a resolution. GitHub is read inside the call; no run starts. */
+export function resolveQueueRecovery(
+  teamId: string,
+  itemId: string,
+  kind: "reconciled" | "absence",
+  reason: string,
+): Promise<QueueRecovery> {
+  return request<QueueRecovery>(`/api/v1/agent-teams/${teamId}/queue/${itemId}/recovery/resolve`, {
+    method: "POST",
+    body: JSON.stringify({ kind, reason }),
+  });
+}
+
 export type TeamQueueItem = components["schemas"]["TeamQueueItem"];
 
 export function listTeamQueue(teamId: string): Promise<TeamQueueItem[]> {

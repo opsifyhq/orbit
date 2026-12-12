@@ -32,6 +32,7 @@ pub(crate) async fn plan(
     source: &WorkSourceDefinition,
     outcome: &str,
     comment: Option<&str>,
+    replace: bool,
 ) -> anyhow::Result<()> {
     let Some(repository) = item
         .repository
@@ -83,6 +84,7 @@ pub(crate) async fn plan(
                 queue_item_id: item.id,
                 repository: &repository,
                 issue: number,
+                replace,
             },
             &operations,
         )

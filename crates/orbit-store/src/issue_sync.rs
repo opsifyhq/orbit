@@ -14,6 +14,10 @@ pub struct IssueSyncTarget<'a> {
     pub queue_item_id: Uuid,
     pub repository: &'a str,
     pub issue: u64,
+    /// Replace the run's earlier plan in the same transaction. Only for an attempt an
+    /// operator reconciled (#663), whose earlier plan showed a failed result. Refused
+    /// while an attempt holds one of its operations, so nothing is written twice.
+    pub replace: bool,
 }
 
 /// One operation to plan when a run's outcome is decided.
@@ -118,8 +122,29 @@ impl Store {
             queue_item_id,
             repository,
             issue,
+            replace,
         } = *target;
         let mut tx = self.pool.begin().await?;
+        if replace {
+            let busy: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM team_issue_sync
+                 WHERE org_id = $1 AND team_run_id = $2 AND claimed_until > now())",
+            )
+            .bind(org_id)
+            .bind(team_run_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if busy {
+                return Err(StoreError::Conflict(
+                    "the issue is being updated right now; try again in a moment".into(),
+                ));
+            }
+            sqlx::query("DELETE FROM team_issue_sync WHERE org_id = $1 AND team_run_id = $2")
+                .bind(org_id)
+                .bind(team_run_id)
+                .execute(&mut *tx)
+                .await?;
+        }
         for op in operations {
             sqlx::query(
                 "INSERT INTO team_issue_sync (team_run_id, operation, org_id, team_id, queue_item_id,
@@ -145,6 +170,18 @@ impl Store {
         mirror(&mut tx, team_run_id).await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Whether an attempt holds one of the run's operations right now.
+    pub async fn issue_sync_claimed(&self, org_id: Uuid, team_run_id: Uuid) -> StoreResult<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM team_issue_sync
+             WHERE org_id = $1 AND team_run_id = $2 AND claimed_until > now())",
+        )
+        .bind(org_id)
+        .bind(team_run_id)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     /// Operations due for an automatic attempt, oldest first.

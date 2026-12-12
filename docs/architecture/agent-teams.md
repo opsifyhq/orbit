@@ -424,6 +424,13 @@ bounded:
   without a definition snapshot, is refused with 409. It needs `executions:create` and use
   access to the team, and the same preflight as a new run; `autoApprove` is dropped unless
   the caller holds `approvals:decide`.
+- **Recovery hold.** A queue item whose attempt wrote to GitHub under a completion policy
+  and did not complete is held (`team_queue_items.recovery_hold`). The statements that
+  claim, retry or requeue an item refuse a held one, and so does the rerun of that run.
+  The hold lifts only through one recorded resolution per attempt, made after a fresh
+  read of GitHub: the existing pull request is accepted as the delivery, or its absence
+  is confirmed. See
+  [ADR 0019](../decisions/0019-github-completion.md#recovery-after-a-github-write-663).
 
 ## Current limitations
 

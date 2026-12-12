@@ -1202,11 +1202,49 @@ pub async fn rerun_run(
     ) {
         return Err(ApiError::conflict("only terminal team runs can be rerun"));
     }
+    // A run that wrote to GitHub without completing is not repeated blindly (#663).
+    // A queue item's attempt is restarted from the queue, where the item's hold
+    // applies. Any other run (a rerun of an earlier one) needs a recorded absence,
+    // which allows exactly one rerun.
+    let hold = crate::recovery::run_hold(&state, &original)
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    let recovered = match hold {
+        None => false,
+        Some(hold) => {
+            if state.store.team_run_is_queue_attempt(original.id).await? {
+                return Err(ApiError::conflict(format!(
+                    "{}; this run belongs to a queue item and is restarted from the queue",
+                    hold.refusal()
+                )));
+            }
+            if !state.store.consume_absence_resolution(original.id).await? {
+                return Err(ApiError::conflict(hold.refusal()));
+            }
+            true
+        }
+    };
+    let started = rerun_checked(&state, &auth, original.clone(), recovered).await;
+    if started.is_err() && recovered {
+        // The start did not happen: the resolution still allows one.
+        if let Err(error) = state.store.restore_absence_resolution(original.id).await {
+            tracing::warn!(%error, run_id = %original.id, "could not restore an unused resolution");
+        }
+    }
+    started
+}
+
+async fn rerun_checked(
+    state: &AppState,
+    auth: &AuthContext,
+    original: orbit_store::TeamRun,
+    recovered: bool,
+) -> Result<(StatusCode, Json<TeamRunDetail>), ApiError> {
     let team = state
         .store
         .get_agent_team(auth.org_id, original.team_id)
         .await?;
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    let access = crate::access::AccessScope::load(state, auth).await?;
     access.require_use(
         "agent team",
         team.owner_user_id,
@@ -1217,7 +1255,7 @@ pub async fn rerun_run(
         .ok_or_else(|| ApiError::conflict("the original run has no definition snapshot"))?;
     let step_agent_ids: Vec<Uuid> = definition.steps.iter().map(|step| step.agent_id).collect();
     crate::preflight::authorize_team_run(
-        &state,
+        state,
         auth.org_id,
         &access,
         &team,
@@ -1227,8 +1265,9 @@ pub async fn rerun_run(
     .await?;
 
     let mut input = original.input.clone();
-    // Auto-approval is a privilege, not a property of the old run.
-    if !auth.can(Permission::ApprovalsDecide) {
+    // Auto-approval is a privilege, not a property of the old run. After a recovery it
+    // is never carried over: the new attempt's writes get their own decisions.
+    if recovered || !auth.can(Permission::ApprovalsDecide) {
         if let Some(object) = input.as_object_mut() {
             object.insert("autoApprove".into(), serde_json::json!(false));
         }
@@ -1248,9 +1287,9 @@ pub async fn rerun_run(
         )
         .await?;
     let started = async {
-        let first = start_first_steps(&state, &run, &definition).await?;
+        let first = start_first_steps(state, &run, &definition).await?;
         for step in &first.started {
-            auto_launch_step(&state, &run, &definition, step, Some(&auth)).await?;
+            auto_launch_step(state, &run, &definition, step, Some(auth)).await?;
         }
         Ok::<_, ApiError>(first)
     }
@@ -1263,7 +1302,7 @@ pub async fn rerun_run(
                 .request_team_run_cancel(run.org_id, run.id)
                 .await
             {
-                announce_cancel(&state, run.org_id, &cancelled).await;
+                announce_cancel(state, run.org_id, &cancelled).await;
             }
             let _ = state
                 .store
@@ -1273,8 +1312,8 @@ pub async fn rerun_run(
         }
     };
     crate::audit::record(
-        &state,
-        &auth,
+        state,
+        auth,
         "team_run.rerun",
         Some("team_run"),
         Some(run.id),

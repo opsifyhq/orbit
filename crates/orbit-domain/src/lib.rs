@@ -16,6 +16,7 @@ pub mod harness_kind;
 pub mod ids;
 pub mod names;
 pub mod pagination;
+pub mod recovery;
 pub mod required_tools;
 pub mod runtime;
 pub mod schedule;
