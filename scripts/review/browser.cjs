@@ -35,6 +35,7 @@ const sql = (query) =>
     query,
   );
 const remote = require("./git.cjs");
+const revision = (name) => (name === "main" ? "a" : "b").repeat(40);
 let drop = false;
 const github = createServer(async (req, res) => {
   if (req.url.startsWith("/sample/docs.git/")) return remote.handle(req, res);
@@ -52,13 +53,25 @@ const github = createServer(async (req, res) => {
       ),
     );
   }
-  if (req.method === "POST") writes.push([req.url, JSON.parse(body)]);
+  if (req.url.startsWith("/repos/sample/docs/branches/")) {
+    const name = decodeURIComponent(req.url.split("/").pop());
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({
+      name, commit: { sha: revision(name), commit: { tree: { sha: "c".repeat(40) } } },
+    }));
+  }
+  if (req.method !== "POST" || req.url !== "/repos/sample/docs/pulls")
+    return res.writeHead(404).end();
+  const proposed = JSON.parse(body);
+  writes.push([req.url, proposed]);
   if (drop && req.method === "POST") return res.destroy();
   res.writeHead(201, { "Content-Type": "application/json" });
   res.end(
     JSON.stringify({
       number: 1,
       html_url: "https://github.com/sample/docs/pull/1",
+      head: { ref: proposed.head, sha: revision("review"), repo: { full_name: "sample/docs" } },
+      base: { ref: "main", sha: revision("main"), repo: { full_name: "sample/docs" } },
     }),
   );
 });
@@ -243,7 +256,17 @@ async function main() {
       drop = mode === "lost-response";
       const before = writes.length;
       const refused = mode.startsWith("refuse-");
-      await request("approvals/" + id + (refused ? "/reject" : "/approve"), {});
+      const proposal = () => sql(
+        "select requested_action->'proposal'->>'head' from approvals where id='" + id + "'",
+      );
+      const sha = proposal();
+      if (!refused) {
+        assert.match(sha, /^[0-9a-f]{40}$/);
+        if (mode !== "lost-worker") assert.equal(sha, revision(mode));
+      }
+      await request("approvals/" + id + (refused ? "/reject" : "/approve"),
+        refused ? {} : { comment: "reviewed " + sha });
+
       if (refused) {
         await until(
           () =>
@@ -263,7 +286,7 @@ async function main() {
             ) === "1",
           "push",
         );
-        assert.ok(remote.verify());
+        assert.ok(remote.verify(sha));
         worker.kill("SIGKILL");
         await require("node:events").once(worker, "exit");
         sql(
@@ -359,7 +382,7 @@ async function main() {
         }, "approval");
         const aid = sql("select id " + approval);
         await page.goto(web + "/approvals");
-        await page.getByText("sample/docs", { exact: true }).waitFor();
+        await page.getByRole("definition").filter({ hasText: /^sample\/docs$/ }).waitFor();
         await page
           .getByText("Open pull request: Improve docs", { exact: true })
           .first()
@@ -377,7 +400,16 @@ async function main() {
           await page.goto(web + "/executions/" + id);
           await button("Cancel").first().click();
           await button("Cancel execution").click();
-        } else await button(decision).click();
+        } else {
+          if (decision === "Approve") {
+            const field = page.getByLabel("Confirm the commit SHA you inspected");
+            assert.ok(await button("Approve").isDisabled());
+            await field.fill("e".repeat(40));
+            assert.ok(await button("Approve").isDisabled());
+            await field.fill(revision("review"));
+          }
+          await button(decision).click();
+        }
         const expected = {
           Approve: "succeeded",
           Reject: "failed",

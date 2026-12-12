@@ -588,6 +588,10 @@ pub fn build_router(state: AppState) -> Router {
             post(handlers::worker_api::create_approval),
         )
         .route(
+            "/api/v1/worker/approvals/{approval_id}/consume",
+            post(handlers::worker_api::consume_approval),
+        )
+        .route(
             "/api/v1/worker/approvals/{approval_id}/wait",
             get(handlers::worker_api::await_approval),
         )

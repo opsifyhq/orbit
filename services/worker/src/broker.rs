@@ -27,6 +27,8 @@ use orbit_store::{Approval, Connection, ExecutionRecord};
 
 use crate::client::WorkerClient;
 use crate::github::{self, GitHubClientConfig};
+#[path = "github_proposal.rs"]
+mod github_proposal;
 use crate::gitlab::{self, GitLabClientConfig};
 use crate::x::{self, XClientConfig};
 use orbit_kubernetes::KubernetesClientConfig;
@@ -1058,9 +1060,39 @@ async fn call_tool(
         )
             .into_response();
     }
+    let mut reviewed = None;
     if decision == PolicyDecision::RequireApproval {
-        match request_approval(&state, tool, &call.arguments, Some(&policy)).await {
-            Ok(approval) => approval_id = Some(approval.id),
+        let proposal=match github_proposal::prepare(&state,tool,&call.arguments).await{
+            Ok(value)=>value,
+            Err(_)=>return tool_error(&state,tool,&call.arguments,"Cannot assemble complete GitHub review evidence. Check repository, staged changes and remote refs.").await,
+        };
+        match request_approval(
+            &state,
+            tool,
+            &call.arguments,
+            Some(&policy),
+            proposal.as_ref(),
+        )
+        .await
+        {
+            Ok(approval) => {
+                if let Some(p) = proposal {
+                    if github_proposal::consume(&state, tool, &call.arguments, &approval, &p)
+                        .await
+                        .is_err()
+                    {
+                        return tool_error(
+                            &state,
+                            tool,
+                            &call.arguments,
+                            "Approval stale, unavailable or already used. Request a fresh review.",
+                        )
+                        .await;
+                    }
+                    reviewed = Some(p);
+                }
+                approval_id = Some(approval.id);
+            }
             Err(error) => {
                 return tool_error(&state, tool, &call.arguments, &error.to_string()).await;
             }
@@ -1071,9 +1103,13 @@ async fn call_tool(
         && matches!(tool.capability.as_str(), "repo.push" | "pulls.create");
     let write_id = Uuid::now_v7();
     let broker = &state;
+    let reviewed = reviewed.as_ref();
     let checkpoint = |message: &'static str, pull_url: Option<String>| async move {
         let mut data =
             json!({"writeId":write_id,"capability":tool.capability,"approvalId":approval_id});
+        if let Some(proposal) = &reviewed {
+            data["proposalDigest"] = json!(proposal.digest());
+        }
         if let Some(url) = pull_url {
             data["pullUrl"] = json!(url);
         }
@@ -1120,6 +1156,15 @@ async fn call_tool(
                 .and_then(Value::as_str)
                 .filter(|value| !value.trim().is_empty());
             match message {
+                Some(message) if reviewed.is_some() => {
+                    crate::git::review::commit(
+                        &workspace,
+                        reviewed.expect("checked"),
+                        message,
+                        &state.cancel,
+                    )
+                    .await
+                }
                 Some(message) => crate::git::commit(&workspace, message, &state.cancel).await,
                 None => Err(anyhow::anyhow!("commit message is required")),
             }
@@ -1135,6 +1180,7 @@ async fn call_tool(
                         &state.execution.input,
                         &workspace,
                         branch,
+                        reviewed.map(|p| (p, &connection.config)),
                         &state.cancel,
                     )
                     .await
@@ -1147,7 +1193,11 @@ async fn call_tool(
         match &state.binding(tool).client {
             ConnectorClient::Github(config) => {
                 let args = normalize_github_args(&call.arguments);
-                github::invoke(&state.http, config, &tool.capability, &args).await
+                if let Some(p) = reviewed {
+                    github::reviewed_pull(&state.http, config, &args, p).await
+                } else {
+                    github::invoke(&state.http, config, &tool.capability, &args).await
+                }
             }
             ConnectorClient::Gitlab(config) => {
                 gitlab::invoke(&state.http, config, &tool.capability, &call.arguments).await
@@ -1623,6 +1673,7 @@ async fn request_approval(
     tool: &ToolSpec,
     arguments: &Value,
     policy: Option<&ToolPolicyOutcome>,
+    proposal: Option<&orbit_contracts::proposal::GitProposal>,
 ) -> anyhow::Result<Approval> {
     let binding = state.binding(tool);
     let connection_id = Some(binding.connection.id);
@@ -1638,7 +1689,11 @@ async fn request_approval(
         "impact": policy.and_then(|policy| policy.impact.clone()),
         "rule": policy.and_then(|policy| policy.rule_name.clone()),
     });
-    let action = with_approval_arguments(action, arguments);
+    let mut action = with_approval_arguments(action, arguments);
+    if let Some(p) = proposal {
+        action["proposal"] = json!(p);
+        action["proposalDigest"] = json!(p.digest());
+    }
     request_approval_action(state, &tool.capability, action, arguments).await
 }
 
@@ -1754,6 +1809,9 @@ async fn request_approval_action(
         json!({ "approvalId": decided.id, "status": decided.status }),
     )
     .await;
+    if decided.id != approval.id || decided.execution_id != state.execution.id {
+        anyhow::bail!("approval identity changed")
+    }
     if decided.status != "approved" {
         anyhow::bail!(
             "capability '{capability}' requires approval; request {}",
@@ -2946,7 +3004,13 @@ mod tests {
             .unwrap()
             .clone()
             .unwrap_or_else(|| "approved".into());
-        Json(approval_json(id, json!(Uuid::now_v7()), json!({}), &status))
+        let body = api.approvals.lock().unwrap().last().unwrap().clone();
+        Json(approval_json(
+            id,
+            body["executionId"].clone(),
+            body["action"].clone(),
+            &status,
+        ))
     }
 
     async fn control_plane_connection(State(api): State<Arc<MockControlPlane>>) -> Json<Value> {

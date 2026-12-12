@@ -14,6 +14,9 @@ export function ApprovalDetails({ approval }: { approval: ApprovalWithExecution 
     connectionName?: string;
     effect?: string;
     arguments?: unknown;
+    proposal?: unknown;
+    proposalDigest?: unknown;
+    consumedAt?: unknown;
     argumentsBytes?: unknown;
     argumentsTruncated?: unknown;
   };
@@ -51,6 +54,14 @@ export function ApprovalDetails({ approval }: { approval: ApprovalWithExecution 
             </div>
           ))}
         </dl>
+      ) : null}
+      {action.proposal && typeof action.proposal === "object" ? (
+        <details>
+          <summary className="cursor-pointer">Git proposal and review digest</summary>
+          <pre className="code-block mt-1.5 whitespace-pre-wrap break-all">
+            {JSON.stringify({ proposal: action.proposal, digest: action.proposalDigest, consumedAt: action.consumedAt }, null, 2)}
+          </pre>
+        </details>
       ) : null}
       {notice ? (
         <Callout tone="warning" title="Arguments truncated">

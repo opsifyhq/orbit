@@ -1110,6 +1110,125 @@ pub async fn cancel_requested(
     }))
 }
 
+/// Validate both the current permissions and the frozen queue target.
+pub(super) async fn validate_git_proposal(
+    state: &AppState,
+    execution: &ExecutionRecord,
+    action: &serde_json::Value,
+) -> Result<Option<orbit_contracts::proposal::GitProposal>, ApiError> {
+    use orbit_contracts::{
+        completion::GithubCompletionSnapshot,
+        proposal::{policy_hash, GitProposal},
+    };
+    use orbit_domain::completion::{GithubCompletionPolicy, GithubGoal};
+    let Some(p) = GitProposal::read(action).map_err(ApiError::conflict)? else {
+        return Ok(None);
+    };
+    let stale =
+        || ApiError::conflict("GitHub proposal no longer matches the execution, policy or target");
+    let org = execution.org_id;
+    let agent = state.store.get_agent(org, execution.agent_id).await?;
+    let version = state.store.get_current_version(org, &agent).await?;
+    if version.id != execution.agent_version_id
+        || execution.started_at != Some(p.dispatched_at)
+        || state.store.is_cancel_requested(execution.id).await?
+    {
+        return Err(stale());
+    }
+    let mut spec: AgentSpec = serde_json::from_value(version.spec).map_err(|_| stale())?;
+    merge_team_connections(state, org, execution, &mut spec).await;
+    orbit_domain::apply_run_autonomy(&mut spec.autonomy, &execution.input);
+    let conn = state
+        .store
+        .get_connection_with_connector(org, p.connection_id)
+        .await?;
+    if let Some(user) = execution.requested_by.or(agent.owner_user_id) {
+        let access = AccessScope::load_for_user(state, org, user).await?;
+        access.require_use(
+            "agent",
+            agent.owner_user_id,
+            agent.owner_team_id,
+            &agent.visibility,
+        )?;
+        access.require_use(
+            "connection",
+            conn.connection.owner_user_id,
+            conn.connection.owner_team_id,
+            &conn.connection.visibility,
+        )?;
+    }
+    let rules = state
+        .store
+        .effective_tool_policy_rules(org, agent.id)
+        .await?;
+    if conn.connector_slug != "github"
+        || !conn.connection.is_usable()
+        || !spec.connectors.iter().any(|b| {
+            b.connection_id == Some(p.connection_id)
+                && b.connector == "github"
+                && b.capabilities.contains(&p.operation)
+        })
+        || policy_hash(
+            version.id,
+            spec.autonomy.level,
+            spec.autonomy.approval_mode,
+            &rules,
+            &conn.connection.config,
+        ) != p.policy_hash
+    {
+        return Err(stale());
+    }
+    if let Some(run) = execution.team_run_id {
+        let input = state.store.get_team_run(org, run).await?.input;
+        if let Some(snapshot) =
+            GithubCompletionSnapshot::from_run_input(&input).map_err(ApiError::conflict)?
+        {
+            let GithubCompletionPolicy::V1 {
+                goal:
+                    GithubGoal::TestedPullRequest {
+                        base_branch,
+                        head_prefix,
+                        ..
+                    },
+            } = snapshot.policy
+            else {
+                return Err(stale());
+            };
+            if snapshot.connection_id != p.connection_id
+                || !p.repository.eq_ignore_ascii_case(&snapshot.repository)
+                || base_branch != p.base
+                || (p.operation != "repo.commit" && !p.branch.starts_with(&head_prefix))
+            {
+                return Err(stale());
+            }
+        }
+    }
+    Ok(Some(p))
+}
+
+pub async fn consume_approval(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(id): Path<Uuid>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<
+        orbit_contracts::proposal::ConsumeProposal,
+    >,
+) -> Result<StatusCode, ApiError> {
+    let execution = ensure_execution(&state, &auth, body.execution_id).await?;
+    let approval = state.store.get_approval(auth.org_id, id).await?;
+    if approval.execution_id != execution.id {
+        return Err(ApiError::not_found("approval"));
+    }
+    validate_git_proposal(&state, &execution, &approval.requested_action)
+        .await?
+        .ok_or_else(|| ApiError::conflict("missing GitHub proposal"))?;
+    state
+        .store
+        .consume_git_approval(&approval, auth.token_id, &body.digest)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn create_approval(
     State(state): State<AppState>,
     auth: WorkerAuth,
@@ -1126,6 +1245,7 @@ pub async fn create_approval(
             "too many pending approvals for this execution",
         ));
     }
+    validate_git_proposal(&state, &execution, &body.action).await?;
     let wait_seconds = body.wait_seconds.clamp(1, MAX_APPROVAL_WAIT_SECONDS) as i64;
     let approval = state
         .store
@@ -1149,6 +1269,11 @@ pub async fn await_approval(
     let existing = state.store.get_approval(auth.org_id, approval_id).await?;
     if existing.execution_id != query.execution_id {
         return Err(ApiError::not_found("approval"));
+    }
+    // An old worker must never resume an unbound GitHub grant after an upgrade.
+    if existing.status != "rejected" && existing.status != "expired" {
+        orbit_contracts::proposal::GitProposal::read(&existing.requested_action)
+            .map_err(ApiError::conflict)?;
     }
     Ok(Json(
         state

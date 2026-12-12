@@ -147,6 +147,18 @@ async fn decide(
             "approvals require a different approver than the user who requested the execution",
         ));
     }
+    if decision == "approved" {
+        if let Some(proposal) =
+            super::worker_api::validate_git_proposal(&state, &execution, &existing.requested_action)
+                .await?
+        {
+            if comment.as_deref() != Some(proposal.review_comment().as_str()) {
+                return Err(ApiError::conflict(
+                    "review the complete Git change and confirm the exact object ID",
+                ));
+            }
+        }
+    }
     let approval = state
         .store
         .decide_approval(

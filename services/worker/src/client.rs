@@ -441,6 +441,22 @@ impl WorkerClient {
         .await
     }
 
+    pub async fn consume_approval(
+        &self,
+        execution_id: Uuid,
+        approval_id: Uuid,
+        digest: String,
+    ) -> anyhow::Result<()> {
+        self.post_empty(
+            &format!("/api/v1/worker/approvals/{approval_id}/consume"),
+            &orbit_contracts::proposal::ConsumeProposal {
+                execution_id,
+                digest,
+            },
+        )
+        .await
+    }
+
     pub async fn await_approval(
         &self,
         execution_id: Uuid,
