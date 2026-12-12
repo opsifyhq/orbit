@@ -281,7 +281,14 @@ pub(crate) async fn reviewed_merge_request(
     let stale = "merge request target changed or could not be verified";
     let change = &p.change;
     let id = p.repository_id;
-    let named = config.project(args)?;
+    // The project is the reviewed one, by id. A project argument must still name it.
+    let named = match ["project", "projectId"]
+        .into_iter()
+        .any(|key| args[key].is_string())
+    {
+        true => config.project(args)?,
+        false => id.to_string(),
+    };
     let title = args["title"]
         .as_str()
         .filter(|value| !value.trim().is_empty())

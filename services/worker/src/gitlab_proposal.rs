@@ -52,7 +52,12 @@ pub(super) async fn prepare(
     let requested = args.get("repository").and_then(Value::as_str);
 
     // The project as the agent or the checkout names it, then as the instance knows it.
-    let (named, checkout) = if merge_request {
+    // A merge request without a project argument is for the run's checkout.
+    let explicit = merge_request
+        && ["project", "projectId"]
+            .into_iter()
+            .any(|key| args[key].is_string());
+    let (named, checkout) = if explicit {
         (config.project(args).map_err(anyhow::Error::msg)?, None)
     } else {
         let (root, id, repo) = state
@@ -84,10 +89,7 @@ pub(super) async fn prepare(
     );
     // A checkout is cloned and pushed by name. If the instance now knows the project
     // under another path, the name no longer says which project is written.
-    anyhow::ensure!(
-        merge_request || names(&named),
-        "the checkout's project moved"
-    );
+    anyhow::ensure!(explicit || names(&named), "the checkout's project moved");
     let root = match checkout {
         Some(root) => root,
         None => checkout_of(state, binding, config, &path)?,

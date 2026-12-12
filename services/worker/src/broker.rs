@@ -4347,9 +4347,9 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
         let (connection_id, mut connection) = x_connection(&url);
+        // No default project: the run's own repository is the project.
         connection["connection"]["config"] = json!({"baseUrl": format!("{url}/api/v4"),
-            "cloneBaseUrl": url, "defaultProject": GITLAB_PROJECT,
-            "allowedProjects": [GITLAB_PROJECT]});
+            "cloneBaseUrl": url, "allowedProjects": [GITLAB_PROJECT]});
         connection["connector"]["slug"] = json!("gitlab");
         connection["connector"]["capabilities"] = json!([
             { "id": "repo.commit", "effect": "write" },
@@ -4382,10 +4382,12 @@ mod tests {
             repository: GITLAB_PROJECT.into(),
             connection_id,
         });
+        let mut execution = broker_execution();
+        execution.input = json!({ "repository": GITLAB_PROJECT });
         let handle = start_with_http(
             client,
             &spec,
-            &broker_execution(),
+            &execution,
             &workspace,
             &[],
             BrokerRuntime {
@@ -4549,6 +4551,16 @@ mod tests {
             ]),
             json!([1, head, base, 4711])
         );
+
+        // The project named by another path is refused before a review.
+        let other = broker_call(
+            &handle,
+            "gitlab_merge_requests_create",
+            json!({"project": "acme/platform/other", "sourceBranch": "orbit/12", "title": "Fix"}),
+        )
+        .await;
+        assert_eq!(other["isError"], true);
+        assert_eq!((asked(), spent()), (2, 2));
 
         // Two spellings of the source branch that disagree: refused before a review.
         let conflicting = broker_call(

@@ -54,6 +54,14 @@ exports.head = (branch) => {
     return null;
   }
 };
+// The tree of a commit the remote holds, as GitHub reports it for a branch.
+exports.tree = (sha) => {
+  try {
+    return git("rev-parse", "--verify", sha + "^{tree}").toString().trim();
+  } catch {
+    return null;
+  }
+};
 // A default branch to clone, for runs that work in a checkout (#663).
 exports.seed = () => {
   const work = root + "/seed";
