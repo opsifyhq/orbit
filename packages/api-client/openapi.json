@@ -7702,6 +7702,110 @@
         }
       }
     },
+    "/api/v1/team-runs/{run_id}/delivery": {
+      "get": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "The stored comparison of this run's GitHub write receipts with the remote state.",
+        "operationId": "get_run_delivery",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubDeliveryVerification"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/team-runs/{run_id}/delivery/verify": {
+      "post": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "Read GitHub again and replace the stored result. Read-only: it never pushes,\ncreates, closes or merges anything, and it does not change the run or its issue.",
+        "operationId": "verify_run_delivery",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubDeliveryVerification"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/team-runs/{run_id}/rerun": {
       "post": {
         "tags": [
@@ -13099,6 +13203,19 @@
           }
         }
       },
+      "DeliveryVerification": {
+        "type": "string",
+        "description": "Result of comparing one attempt's receipts with what GitHub shows now.",
+        "enum": [
+          "verified",
+          "missing",
+          "ambiguous",
+          "mismatched",
+          "stale",
+          "unreadable",
+          "unsupported"
+        ]
+      },
       "DiffFile": {
         "type": "object",
         "required": [
@@ -13846,6 +13963,48 @@
             }
           }
         ]
+      },
+      "GithubDeliveryVerification": {
+        "type": "object",
+        "required": [
+          "teamRunId",
+          "status",
+          "reason",
+          "observed",
+          "unreadableAttempts",
+          "checkedAt"
+        ],
+        "properties": {
+          "checkedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "nextCheckAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Next automatic read. Absent once the result is final or retries ran out."
+          },
+          "observed": {
+            "description": "Identities read from the receipts and from GitHub. No credentials."
+          },
+          "reason": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeliveryVerification"
+          },
+          "teamRunId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "unreadableAttempts": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
       },
       "GithubGoal": {
         "oneOf": [

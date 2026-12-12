@@ -220,6 +220,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/team-runs", get(handlers::teams::list_runs))
         .route("/api/v1/team-runs/{run_id}", get(handlers::teams::get_run))
         .route(
+            "/api/v1/team-runs/{run_id}/delivery",
+            get(handlers::teams::get_run_delivery),
+        )
+        .route(
+            "/api/v1/team-runs/{run_id}/delivery/verify",
+            post(handlers::teams::verify_run_delivery),
+        )
+        .route(
             "/api/v1/team-runs/{run_id}/cancel",
             post(handlers::teams::cancel_run),
         )
@@ -561,6 +569,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/worker/executions/{execution_id}/running",
             post(handlers::worker_api::running),
+        )
+        .route(
+            "/api/v1/worker/executions/{execution_id}/github-writes",
+            post(handlers::worker_api::github_write),
         )
         .route(
             "/api/v1/worker/executions/{execution_id}/events",

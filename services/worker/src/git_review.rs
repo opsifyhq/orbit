@@ -210,6 +210,7 @@ mod tests {
                 &input,
                 &root,
                 branch,
+                None,
                 Some((&p, &config)),
                 &cancel,
             )

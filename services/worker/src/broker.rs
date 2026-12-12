@@ -29,6 +29,8 @@ use crate::client::WorkerClient;
 use crate::github::{self, GitHubClientConfig};
 #[path = "github_proposal.rs"]
 mod github_proposal;
+#[path = "github_receipt.rs"]
+mod github_receipt;
 use crate::gitlab::{self, GitLabClientConfig};
 use crate::x::{self, XClientConfig};
 use orbit_kubernetes::KubernetesClientConfig;
@@ -1126,10 +1128,48 @@ async fn call_tool(
             )
             .await
     };
-    if guarded
-        && checkpoint(orbit_contracts::GITHUB_WRITE_START, None)
+    // The receipt is stored before any network I/O. A refusal stops the write.
+    let receipt = if guarded {
+        match github_receipt::intent(
+            &state,
+            tool,
+            &call.arguments,
+            reviewed,
+            approval_id,
+            write_id,
+        )
+        .await
+        {
+            Ok(intent) => intent,
+            Err(_) => {
+                return tool_error(
+                    &state,
+                    tool,
+                    &call.arguments,
+                    "Cannot resolve the GitHub write target. Check the repository, branch and commit.",
+                )
+                .await;
+            }
+        }
+    } else {
+        None
+    };
+    let reserved = match &receipt {
+        Some(intent) => state
+            .client
+            .github_write(
+                state.execution.id,
+                &orbit_contracts::delivery::GithubWriteReceipt::Intent(intent.clone()),
+            )
             .await
-            .is_err()
+            .is_ok(),
+        None => true,
+    };
+    if guarded
+        && (!reserved
+            || checkpoint(orbit_contracts::GITHUB_WRITE_START, None)
+                .await
+                .is_err())
     {
         return tool_error(
             &state,
@@ -1176,10 +1216,14 @@ async fn call_tool(
                         &state.client,
                         state.execution.id,
                         connection_id,
-                        target_repository.as_deref(),
+                        receipt
+                            .as_ref()
+                            .map(|intent| intent.repository.as_str())
+                            .or(target_repository.as_deref()),
                         &state.execution.input,
                         &workspace,
                         branch,
+                        receipt.as_ref().and_then(|intent| intent.sha.as_deref()),
                         reviewed.map(|p| (p, &connection.config)),
                         &state.cancel,
                     )
@@ -1221,8 +1265,24 @@ async fn call_tool(
             .map(str::to_owned),
         _ => None,
     };
+    // A result that does not match the recorded intent stays unconfirmed.
+    let confirmed = match (&receipt, &result) {
+        (Some(intent), Ok(value)) => match github_receipt::confirmation(intent, value) {
+            Some(confirmation) => state
+                .client
+                .github_write(
+                    state.execution.id,
+                    &orbit_contracts::delivery::GithubWriteReceipt::Confirmation(confirmation),
+                )
+                .await
+                .is_ok(),
+            None => false,
+        },
+        _ => true,
+    };
     if guarded
         && (result.is_err()
+            || !confirmed
             || checkpoint(orbit_contracts::GITHUB_WRITE_OK, pull_url)
                 .await
                 .is_err())

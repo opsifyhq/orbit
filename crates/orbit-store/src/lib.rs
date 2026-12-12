@@ -42,6 +42,7 @@ pub mod custom_roles;
 pub mod dashboard;
 pub mod env_mappings;
 pub mod executions;
+pub mod github_delivery;
 pub mod identity;
 pub mod in_use;
 pub mod metrics;

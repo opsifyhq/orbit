@@ -222,6 +222,11 @@ both supported goals and their evidence requirements. This declaration only
 captures intent. It does **not** currently change permissions, execution
 success, automatic retries or issue labels.
 
+When the policy asks for a tested pull request, the API compares the broker's
+write receipts with GitHub once the run ends and stores the result
+(`GET /api/v1/team-runs/{id}/delivery`). The result is recorded only and does
+not change labels or retries yet. See the remote verification section of the ADR.
+
 ## Closing the loop
 
 When a team run terminates (`teams::advance`), the outcome is mirrored to the source

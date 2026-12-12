@@ -121,6 +121,8 @@ async fn close_queue_loop_inner(
     error: Option<&str>,
     retry_allowed: bool,
 ) -> anyhow::Result<()> {
+    // Recorded for #658. It does not change the outcome applied below.
+    crate::github_delivery::verify_finished_run(state, run).await;
     let Some(item) = state.store.get_team_queue_item_by_run(run.id).await? else {
         return Ok(());
     };

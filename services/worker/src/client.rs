@@ -457,6 +457,19 @@ impl WorkerClient {
         .await
     }
 
+    /// Record one half of a GitHub write receipt. An error means: do not write.
+    pub async fn github_write(
+        &self,
+        execution_id: Uuid,
+        receipt: &orbit_contracts::delivery::GithubWriteReceipt,
+    ) -> anyhow::Result<()> {
+        self.post_empty(
+            &format!("/api/v1/worker/executions/{execution_id}/github-writes"),
+            receipt,
+        )
+        .await
+    }
+
     pub async fn await_approval(
         &self,
         execution_id: Uuid,

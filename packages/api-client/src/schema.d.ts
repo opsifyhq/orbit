@@ -1760,6 +1760,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/team-runs/{run_id}/delivery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The stored comparison of this run's GitHub write receipts with the remote state. */
+        get: operations["get_run_delivery"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/team-runs/{run_id}/delivery/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read GitHub again and replace the stored result. Read-only: it never pushes,
+         *     creates, closes or merges anything, and it does not change the run or its issue.
+         */
+        post: operations["verify_run_delivery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/team-runs/{run_id}/rerun": {
         parameters: {
             query?: never;
@@ -3328,6 +3365,11 @@ export interface components {
             /** @description Shown with the decision. */
             note?: string | null;
         };
+        /**
+         * @description Result of comparing one attempt's receipts with what GitHub shows now.
+         * @enum {string}
+         */
+        DeliveryVerification: "verified" | "missing" | "ambiguous" | "mismatched" | "stale" | "unreadable" | "unsupported";
         DiffFile: {
             /** Format: int32 */
             additions: number;
@@ -3551,6 +3593,23 @@ export interface components {
             goal: components["schemas"]["GithubGoal"];
             /** @enum {string} */
             version: "v1";
+        };
+        GithubDeliveryVerification: {
+            /** Format: date-time */
+            checkedAt: string;
+            /**
+             * Format: date-time
+             * @description Next automatic read. Absent once the result is final or retries ran out.
+             */
+            nextCheckAt?: string | null;
+            /** @description Identities read from the receipts and from GitHub. No credentials. */
+            observed: unknown;
+            reason: string;
+            status: components["schemas"]["DeliveryVerification"];
+            /** Format: uuid */
+            teamRunId: string;
+            /** Format: int32 */
+            unreadableAttempts: number;
         };
         GithubGoal: {
             /** @enum {string} */
@@ -10078,6 +10137,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TeamRunDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_run_delivery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GithubDeliveryVerification"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    verify_run_delivery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GithubDeliveryVerification"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
