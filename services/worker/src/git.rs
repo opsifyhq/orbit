@@ -1538,6 +1538,24 @@ mod cleanup_tests {
         assert_eq!(error.downcast_ref::<GitAbort>(), Some(&GitAbort::Cancelled));
     }
 
+    /// The push names one object as its source, so a ref that moves cannot change it.
+    #[test]
+    fn push_sends_the_named_commit_to_the_branch() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let command = push_command(
+            Path::new("."),
+            "https://example.test/a/b.git",
+            "orbit/x",
+            sha,
+        );
+        let args: Vec<_> = command
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args.last().unwrap(), &format!("{sha}:refs/heads/orbit/x"));
+    }
+
     #[tokio::test]
     async fn head_sha_names_the_commit_and_rejects_an_empty_repository() {
         let dir = tempfile::tempdir().unwrap();

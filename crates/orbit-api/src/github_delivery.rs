@@ -349,7 +349,7 @@ pub(crate) async fn verify_run(
 
 /// First verification of a finished run. Later reads belong to the retry loop or
 /// an operator, so a reconciled outcome never re-reads GitHub on every tick.
-pub(crate) async fn verify_finished_run(state: &AppState, run: &TeamRun) {
+pub async fn verify_finished_run(state: &AppState, run: &TeamRun) {
     let known = state
         .store
         .get_delivery_verification(run.org_id, run.id)
@@ -450,5 +450,57 @@ mod tests {
             interpret(ok, &empty, "acme/app"),
             Read::Pulls { total: 0, .. }
         ));
+    }
+
+    /// The answer GitHub gave for this query on 12 December 2026, for a merged
+    /// pull request of this repository that closed its issue by keyword. Its
+    /// `fullDatabaseId` is the `id` REST returns, which the broker records.
+    #[test]
+    fn a_recorded_github_answer_verifies() {
+        let body: Value = serde_json::from_str(r#"{"data":{"repository":{"nameWithOwner":"opsifyhq/orbit","pullRequests":{"totalCount":1,"nodes":[{"number":642,"fullDatabaseId":"5790413900","state":"MERGED","createdAt":"2026-12-12T09:42:46Z","baseRefName":"main","headRefName":"codex/630-github-release-gate","headRefOid":"9bfb74e50f7f736125336a9c3d9472d9c940c930","baseRepository":{"nameWithOwner":"opsifyhq/orbit"},"headRepository":{"nameWithOwner":"opsifyhq/orbit"},"closingIssuesReferences":{"totalCount":1,"nodes":[{"number":630,"repository":{"nameWithOwner":"opsifyhq/orbit"}}]}}]}}}}"#).unwrap();
+        let Read::Pulls { pulls, total } =
+            interpret(reqwest::StatusCode::OK, &body, "opsifyhq/orbit")
+        else {
+            panic!("unreadable")
+        };
+        assert_eq!((total, pulls.len(), pulls[0].id), (1, 1, 5_790_413_900));
+        let sha = "9bfb74e50f7f736125336a9c3d9472d9c940c930";
+        let branch = "codex/630-github-release-gate";
+        let facts = [
+            WriteFact {
+                pull: false,
+                branch,
+                base: None,
+                sha: Some(sha),
+                confirmed: Some(ConfirmedWrite { sha, pull: None }),
+            },
+            WriteFact {
+                pull: true,
+                branch,
+                base: Some("main"),
+                sha: None,
+                confirmed: Some(ConfirmedWrite {
+                    sha,
+                    pull: Some((642, 5_790_413_900)),
+                }),
+            },
+        ];
+        let writes = attempt_writes(&facts).unwrap();
+        let mut expected = ExpectedDelivery {
+            repository: "opsifyhq/orbit",
+            issue: 630,
+            base: "main",
+            head_prefix: "codex/",
+            since: "2026-12-12T09:00:00Z".parse().unwrap(),
+        };
+        assert_eq!(
+            verify_delivery(&expected, &writes, &pulls, true).status,
+            DeliveryVerification::Verified
+        );
+        expected.issue = 631;
+        assert_eq!(
+            verify_delivery(&expected, &writes, &pulls, true).status,
+            DeliveryVerification::Mismatched
+        );
     }
 }

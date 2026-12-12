@@ -21165,6 +21165,15 @@ async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
         // The agent's own link (#4242424) is nowhere in the evidence.
         assert!(!body.to_string().contains("4242424"), "{name}: {body}");
         assert_eq!(reads(), 1, "{name}");
+        // The outcome path may run again for the same run. It must not read again.
+        let finished = store.get_team_run(org, run).await.unwrap();
+        orbit_api::github_delivery::verify_finished_run(&app.state, &finished).await;
+        assert_eq!(reads(), 0, "{name}");
+        assert_eq!(
+            delivery(run).await.1["checkedAt"],
+            body["checkedAt"],
+            "{name}"
+        );
     }
 
     // Receipts answer only their own intent, worker and dispatch.

@@ -174,3 +174,21 @@ run the team. Neither path starts an execution, repeats a write or changes the
 queue item. All inputs are in PostgreSQL, so a check gives the same answer
 after an API restart.
 
+### Limits of v1
+
+- **The first readable result stands.** Only `unreadable` is read again
+  automatically, and the first read follows the run's end by seconds. If GitHub
+  has not yet registered the closing reference, the result is `mismatched`
+  until someone asks for a new check. #658 must decide when to read again
+  before it lets this result drive labels.
+- **A failed last push looks like a lost one.** The last push receipt of the
+  branch names the expected commit even when it has no confirmation. If that
+  push was rejected and the pull request shows the commit before it, the result
+  is `stale`.
+- **Every GitHub push and pull request creation now needs the receipt
+  endpoint**, also without an approval and outside team runs. A worker newer
+  than its API refuses these writes.
+- **Verified against a stand-in.** The query and the parsing were checked once
+  against GitHub's real answer for a merged pull request of this repository. No
+  live run has gone through the worker and the verification together.
+
