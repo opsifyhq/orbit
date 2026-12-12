@@ -59,7 +59,7 @@ export function QueueRecovery({
   onChanged,
 }: {
   teamId: string;
-  item: { id: string; externalKey: string } | null;
+  item: { id: string; externalKey: string; recoveryHold?: string | null } | null;
   onClose: () => void;
   /** The item changed: the queue should be read again. */
   onChanged: () => void;
@@ -80,7 +80,7 @@ function Body({
   onChanged,
 }: {
   teamId: string;
-  item: { id: string; externalKey: string };
+  item: { id: string; externalKey: string; recoveryHold?: string | null };
   onClose: () => void;
   onChanged: () => void;
 }) {
