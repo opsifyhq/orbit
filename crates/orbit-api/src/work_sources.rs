@@ -119,7 +119,9 @@ pub struct RepositorySpec {
 /// than the operator selected. Checked when the team is saved and again before every
 /// poll, so a definition stored before the check existed is not polled either.
 pub fn unsupported_selection(source: &WorkSourceDefinition) -> Option<&'static str> {
-    if source.board_id.is_some() {
+    // Only GitLab has boards. A GitHub source never read the field, so a value left
+    // behind by switching providers in the form must not stop a working team.
+    if source.provider == "gitlab" && source.board_id.is_some() {
         return Some(
             "boardId is not supported: the issue listing is not narrowed to a board, so \
              issues outside it would be claimed. Remove boardId and select issues with labels",
@@ -1145,6 +1147,17 @@ mod tests {
         source.board_id = None;
         assert!(validate_work_source(&source).is_empty());
         assert!(unsupported_selection(&source).is_none());
+        // GitHub has no boards and never read the field: a stale value changes nothing.
+        let github = WorkSourceDefinition {
+            provider: "github".into(),
+            enabled: true,
+            connection_id: Some(Uuid::now_v7()),
+            repository: Some("acme/app".into()),
+            board_id: Some(3),
+            ..Default::default()
+        };
+        assert!(validate_work_source(&github).is_empty());
+        assert!(unsupported_selection(&github).is_none());
     }
 
     #[test]

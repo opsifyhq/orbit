@@ -359,7 +359,7 @@ export function TeamForm({
     issues.push({ section: "agents", message: "Native subagents run on OpenCode. Choose OpenCode as the team's harness, or use a pipeline." });
   if (draft.workSource?.enabled && !draft.workSource.connectionId)
     issues.push({ section: "repository", message: "Choose the connection the work source polls." });
-  if (draft.workSource?.enabled && draft.workSource.boardId != null)
+  if (draft.workSource?.enabled && draft.workSource.provider === "gitlab" && draft.workSource.boardId != null)
     issues.push({ section: "repository", message: "Remove the board from the work source. Issues are selected with labels." });
   const [showIssues, setShowIssues] = useState(false);
   const [revealProblem, setRevealProblem] = useState(0);
@@ -896,7 +896,7 @@ export function TeamForm({
                         ))}
                     </Select>
                   </Field>
-                  {source.boardId != null ? (
+                  {source.provider === "gitlab" && source.boardId != null ? (
                     <Callout
                       tone="warning"
                       title={`Board ${source.boardId} is not used`}

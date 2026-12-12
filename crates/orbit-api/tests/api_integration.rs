@@ -22929,6 +22929,8 @@ struct GitlabSourceState {
     listings: Vec<(String, u32)>,
     /// Project as addressed, IID, added and removed labels of every label write.
     writes: Vec<(String, u64, String, String)>,
+    /// Project as addressed and IID of every single-issue read.
+    reads: Vec<(String, u64)>,
     /// Answer listings with this status and these headers.
     throttle: Option<(u16, Vec<(&'static str, &'static str)>)>,
     ignore_page: bool,
@@ -22999,6 +23001,7 @@ impl GitlabSource {
                         state.writes.push((scope, iid, add, remove));
                         return axum::Json(json!({"iid": iid})).into_response();
                     }
+                    state.reads.push((scope, iid));
                     let record = &state.records[at];
                     return axum::Json(json!({"iid": iid, "state": "opened", "title": "t",
                         "labels": record.2, "references": {"full": format!("{}#{iid}", record.0)}}))
@@ -23123,6 +23126,7 @@ impl GitlabSource {
         let mut state = self.state.lock().unwrap();
         state.records = records;
         state.writes.clear();
+        state.reads.clear();
     }
 
     fn labels(&self, project: &str, iid: u64) -> Vec<String> {
@@ -23289,6 +23293,44 @@ async fn gitlab_scan_covers_projects_and_nested_groups_within_bounds() {
     );
     assert_eq!(gitlab.writes(), [claim(CLI, 9)]);
     assert_eq!(gitlab.labels(API, 9), ["ready"]);
+
+    // Claim recovery inside a group. The claim of `tools/cli#12` was interrupted before
+    // its label write, and another project of the group has an issue 12 of its own.
+    // The check reads and writes the issue in the item's project, and only there.
+    gitlab.set(vec![
+        (API.to_string(), 12, vec!["later".to_string()], true),
+        ready(CLI, 12),
+    ]);
+    let group_team = store.get_agent_team(org, group).await.unwrap();
+    let interrupted = tokio::time::timeout(
+        std::time::Duration::from_millis(50),
+        orbit_api::dispatcher::enqueue_then_claim(
+            store,
+            &group_team,
+            open,
+            &format!("{CLI}#12"),
+            Some(CLI),
+            &json!({ "task": "t12", "number": 12 }),
+            1,
+            std::future::pending::<anyhow::Result<()>>,
+        ),
+    )
+    .await;
+    assert!(interrupted.is_err(), "the claim was interrupted");
+    assert!(gitlab.writes().is_empty());
+    gitlab.poll(&app, group).await;
+    assert_eq!(gitlab.state.lock().unwrap().reads, [(CLI.to_string(), 12)]);
+    assert_eq!(gitlab.writes(), [claim(CLI, 12)]);
+    assert_eq!(gitlab.labels(CLI, 12), ["keep", "agent-in-progress"]);
+    assert_eq!(gitlab.labels(API, 12), ["later"]);
+    let recovered = store
+        .list_team_queue(org, group, 20, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| item.external_key == format!("{CLI}#12"))
+        .unwrap();
+    assert_eq!(recovered.claim_state.as_deref(), Some("claimed"));
 
     // Ineligible pages: the connection may only write to one project of the group, and
     // 260 older issues of another project come first. Each poll reads at most five
@@ -23487,6 +23529,56 @@ async fn gitlab_board_selection_is_refused_before_polling() {
     .unwrap();
     gitlab.poll(&app, team).await;
     assert_eq!(queue_keys(&app, team).await, ["acme/platform/api#1"]);
+
+    // The same request is saved through the update path, with the same answer.
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/agent-teams/{team}"),
+            request(source(true, json!(3))),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.to_string().contains("workSource.boardId"), "{body}");
+
+    // GitHub has no boards and never read the field. A value left on a GitHub source,
+    // as the form kept it when the provider was switched, changes nothing: the source
+    // is saved, polled and claims as before.
+    let github = ClaimFixture::start("github").await;
+    let github_connection = github.connection(&app).await;
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            request(json!({
+                "provider": "github", "enabled": true, "connectionId": github_connection,
+                "repository": ClaimFixture::TARGET, "labels": ["ready"], "boardId": 3
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    sqlx::query(
+        "UPDATE agent_teams SET definition = jsonb_set(definition, '{workSource,enabled}', 'false') WHERE id = $1",
+    )
+    .bind(Uuid::parse_str(body["id"].as_str().unwrap()).unwrap())
+    .execute(&raw_pool().await)
+    .await
+    .unwrap();
+    let github_team = github.team(&app, github_connection, false).await;
+    sqlx::query("UPDATE agent_teams SET definition = jsonb_set(definition, '{workSource,boardId}', '3') WHERE id = $1")
+        .bind(github_team)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    github.issue(60, &["ready"]);
+    let stored = store.get_agent_team(org, github_team).await.unwrap();
+    orbit_api::dispatcher::dispatch_team_now(&app.state, stored)
+        .await
+        .unwrap();
+    assert_eq!(queue_keys(&app, github_team).await, [github.key(60)]);
+    assert_eq!(github.writes(), [60]);
 }
 
 /// #657: receipts recorded by the broker are compared with GitHub by one read-only
