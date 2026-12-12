@@ -314,7 +314,18 @@ export function renderProblems(manifests, bom, appVersion) {
   const cidrs = [...manifests.matchAll(/cidr:\s*"?([^\s"]+)/g)].map((match) => match[1]).join(' ');
   for (const address of addressesOutside(cidrs, addressRange)) problems.push(`NetworkPolicy destination ${address} is outside ${addressRange}`);
   if (/cidr:\s*"?(0\.0\.0\.0\/0|::\/0)/.test(manifests)) problems.push('a NetworkPolicy allows every address');
-  if (!renderedDocument(manifests, 'NetworkPolicy', 'orbit-workers')) problems.push('no worker NetworkPolicy is rendered');
+  // The policy that selects what the launcher creates, not the one for the fixed worker
+  // Deployments, which the profile leaves off.
+  const launched = renderedDocument(manifests, 'NetworkPolicy', 'orbit-launched-workers');
+  if (!launched) problems.push('no NetworkPolicy for launched workers is rendered');
+  else {
+    if (!/app\.kubernetes\.io\/name: orbit-worker\n/.test(launched) || !/key: orbit\.launch-id/.test(launched)) {
+      problems.push('the launched-worker NetworkPolicy no longer selects the labels the launcher sets');
+    }
+    for (const [name, cidr] of Object.entries(bom.placeholders.workerDestinations)) {
+      if (!launched.includes(`cidr: ${cidr}`)) problems.push(`launched workers cannot reach ${name} (${cidr})`);
+    }
+  }
   return problems;
 }
 
