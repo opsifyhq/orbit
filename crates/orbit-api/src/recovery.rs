@@ -466,11 +466,12 @@ async fn evidence_for(
                 ))
             })?;
         for state in &branches {
-            if state.pulls > 0 {
+            if !state.live.is_empty() {
                 return Err(ApiError::conflict(format!(
-                    "{} pull request(s) of the branch {} exist, open or closed; reconcile \
-                     the pull request, or remove what must not stay, then read again",
-                    state.pulls, state.branch
+                    "{} open or merged pull request(s) of the branch {} exist; reconcile the \
+                     pull request, or close it and delete the branch, then read again",
+                    state.live.len(),
+                    state.branch
                 )));
             }
             if let Some(sha) = &state.sha {
@@ -482,8 +483,13 @@ async fn evidence_for(
                 )));
             }
         }
-        let names: Vec<&str> = branches.iter().map(|b| b.branch.as_str()).collect();
-        return Ok((fresh, json!({ "pullRequests": 0, "branchesAbsent": names })));
+        // Pull requests closed without a merge stay on GitHub. They are recorded here
+        // and do not block: their branch is gone and nothing of them is live.
+        let absent: Vec<Value> = branches
+            .iter()
+            .map(|b| json!({ "branch": b.branch, "closedPullRequests": b.closed }))
+            .collect();
+        return Ok((fresh, json!({ "openPullRequests": 0, "branches": absent })));
     }
     if status == DeliveryVerification::Unreadable.as_str()
         || status == DeliveryVerification::Unsupported.as_str()
@@ -567,8 +573,8 @@ fn stored(error: orbit_store::StoreError) -> ApiError {
 ///
 /// `reconciled` needs the attempt's pull request to be there with the authorized
 /// commit, its issue link and its checks; the item then closes as succeeded and the
-/// issue gets the done label and the comment. `absence` needs no open or closed pull
-/// request and no branch; the hold lifts and new work is allowed. One resolution per
+/// issue gets the done label and the comment. `absence` needs no open or merged pull
+/// request and no branch (closed ones are recorded); the hold lifts and new work is allowed. One resolution per
 /// attempt. It starts no run.
 #[utoipa::path(post, path = "/api/v1/agent-teams/{team_id}/queue/{item_id}/recovery/resolve", tag = "agent-teams", request_body = ResolveRequest, responses((status = 200, body = RecoveryView), (status = 409, description = "GitHub does not support the resolution, or the attempt was already resolved")))]
 pub async fn resolve_recovery(

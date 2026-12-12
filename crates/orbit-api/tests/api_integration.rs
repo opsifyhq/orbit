@@ -24749,7 +24749,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     assert!(body["error"]["message"]
         .as_str()
         .unwrap()
-        .contains("1 pull request(s)"));
+        .contains("1 open or merged pull request(s)"));
     // GitHub cannot be read: nothing is resolved.
     *remote.lock().unwrap() = listed(issue, "unreadable");
     let (status, body) = resolve(item_id, "reconciled", "it is there").await;
@@ -24863,8 +24863,17 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     *remote.lock().unwrap() = listed(issue, "none");
     let (status, body) = resolve(item_id, "reconciled", "it is fine").await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    // A pull request someone closed without merging, its branch deleted: nothing is
+    // live, and the closed one is recorded with the resolution.
+    let mut closed = listed(issue, "ok");
+    closed["data"]["repository"]["pullRequests"]["nodes"][0]["state"] = json!("CLOSED");
+    *remote.lock().unwrap() = closed;
     let (status, body) = resolve(item_id, "absence", "the push never arrived").await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["resolution"]["outcome"]["branches"],
+        json!([{"branch":"orbit/issue","closedPullRequests":[7]}])
+    );
     assert_eq!(body["item"]["recoveryHold"], Value::Null);
     assert_eq!(body["item"]["status"], "failed");
     assert_eq!(body["resolution"]["kind"], "absence");

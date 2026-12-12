@@ -211,7 +211,10 @@ async fn read_pulls(
 /// What GitHub holds for one branch an attempt wrote to.
 pub(crate) struct BranchState {
     pub branch: String,
-    pub pulls: u64,
+    /// Open or merged pull requests of the branch: work that exists.
+    pub live: Vec<u64>,
+    /// Closed without a merge: what is left of work someone discarded.
+    pub closed: Vec<u64>,
     pub sha: Option<String>,
 }
 
@@ -251,12 +254,29 @@ pub(crate) async fn read_branches(
     for branch in branches {
         match read_pulls(state, run, &snapshot, branch).await {
             Read::Pulls {
-                total, branch_sha, ..
-            } => found.push(BranchState {
-                branch: branch.to_owned(),
-                pulls: total,
-                sha: branch_sha,
-            }),
+                pulls,
+                total,
+                branch_sha,
+            } => {
+                if total as usize > pulls.len() {
+                    return Ok(Err(format!(
+                        "GitHub lists more pull requests for {branch} than can be read."
+                    )));
+                }
+                let numbers = |live: bool| {
+                    pulls
+                        .iter()
+                        .filter(|pull| (pull.open || pull.merged) == live)
+                        .map(|pull| pull.number)
+                        .collect()
+                };
+                found.push(BranchState {
+                    branch: branch.to_owned(),
+                    live: numbers(true),
+                    closed: numbers(false),
+                    sha: branch_sha,
+                })
+            }
             Read::Final(_, reason) => return Ok(Err(reason)),
         }
     }

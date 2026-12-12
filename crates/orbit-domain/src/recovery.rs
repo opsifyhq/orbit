@@ -181,8 +181,8 @@ pub fn actions(facts: &RecoveryFacts<'_>) -> Vec<ActionState> {
         state(
             ResolveAbsence,
             resolve(),
-            "Reads GitHub and, when no open or closed pull request of the attempt exists, \
-             records that. New work is allowed afterwards."
+            "Reads GitHub and, when the attempt's branch is gone and no pull request of it \
+             is open or merged, records that. New work is allowed afterwards."
                 .into(),
         ),
         state(

@@ -104,8 +104,8 @@ const github = createServer(async (req, res) => {
         baseRepository: repository,
         headRepository: repository,
         closingIssuesReferences: {
-          totalCount: 1,
-          nodes: [{ number: pull.issue, repository }],
+          totalCount: pull.issue ? 1 : 0,
+          nodes: pull.issue ? [{ number: pull.issue, repository }] : [],
         },
       }));
     return json(res, 200, {
@@ -151,7 +151,8 @@ const github = createServer(async (req, res) => {
       id: 2900000100 + pulls.length,
       head: proposed.head,
       sha: remote.head(proposed.head),
-      issue: Number(proposed.body.match(/#(\d+)/)[1]),
+      // The issue GitHub lists as closed by it, when the description names one.
+      issue: Number(proposed.body.match(/#(\d+)/)?.[1] ?? 0),
       createdAt: new Date().toISOString(),
     };
     pulls.push(pull);
@@ -697,8 +698,29 @@ async function main() {
 }
 // #663: an attempt under a completion policy wrote to GitHub and did not complete.
 // Real API, worker and broker; the stand-in loses an answer or a request.
-async function held({ connection, agent }) {
+async function held({ connection }) {
   remote.seed();
+  // This agent works in a checkout of the repository, as a policy run does.
+  const agent = await request("agents", {
+    apiVersion: "orbit.io/v1",
+    kind: "Agent",
+    metadata: { name: "Policy delivery" },
+    spec: {
+      harness: { type: "claude_code", executionMode: "on_demand", config: {} },
+      model: { management: "harness" },
+      instructions: { system: "Policy fixture" },
+      connectors: [
+        {
+          connector: "github",
+          connectionId: connection.id,
+          capabilities: ["repo.checkout", "repo.push", "pulls.create"],
+        },
+      ],
+      triggers: [],
+      autonomy: { level: 3 },
+      resources: { timeoutSeconds: 60, maxConcurrentExecutions: 1 },
+    },
+  });
   start(
     "apps/web/node_modules/.bin/next",
     ["start", "apps/web", "-H", "127.0.0.1", "-p", "13266"],
@@ -719,7 +741,7 @@ async function held({ connection, agent }) {
     });
     return [r.status, await r.json().catch(() => null)];
   };
-  const begin = async (name, issue) => {
+  const begin = async (name, issue, variant = "") => {
     const team = await request("agent-teams", {
       name,
       mode: "pipeline",
@@ -749,7 +771,7 @@ async function held({ connection, agent }) {
         {
           externalKey: "sample/docs#" + issue,
           repository: "sample/docs",
-          payload: { task: "case-policy policy-branch=" + branch + " policy-closes=" + issue },
+          payload: { task: "case-policy policy-branch=" + branch + " policy-closes=" + issue + variant },
         },
       ],
     });
@@ -776,7 +798,8 @@ async function held({ connection, agent }) {
         // confirmation still arrives. The journey does not wait that long.
         sql("update team_runs set finished_at=now()-interval '10 minutes' where id='" + run + "' and finished_at is not null");
         return ["succeeded", "failed"].includes((await row()).status);
-      }, "the attempt of issue " + issue).catch((error) => {
+      }, "the attempt of issue " + issue).catch(async (error) => {
+        console.error(JSON.stringify(await row()));
         // What the run reached, without payloads.
         console.error(
           sql("select status, error->>'code', error->>'message' from executions where team_run_id='" + run + "'"),
@@ -790,6 +813,10 @@ async function held({ connection, agent }) {
       return run;
     };
     return { team, branch, queue, item, row, attempt, issue };
+  };
+  // What a person does on GitHub: edit the description so it closes the issue.
+  const link = (t) => {
+    pulls.find((pull) => pull.head === t.branch).issue = t.issue;
   };
   const refusedEverywhere = async (t, run) => {
     const [requests, created] = [writes.length, pulls.length];
@@ -842,9 +869,10 @@ async function held({ connection, agent }) {
     await page.keyboard.press("Enter");
   };
   try {
-    // 1. The pull request was created and its answer was lost. Recovered in the browser.
+    // 1. The pull request was created, its answer was lost, and it does not link the
+    // issue, so GitHub cannot settle it. Recovered in the browser.
     console.log("lost answer, browser");
-    let t = await begin("hold-lost", 2);
+    let t = await begin("hold-lost", 2, " policy-unlinked");
     lose = "after";
     let run = await t.attempt();
     assert.equal((await t.row()).status, "failed");
@@ -858,10 +886,16 @@ async function held({ connection, agent }) {
     // Absence is refused while the pull request exists, and the refusal stays visible.
     await resolve(page, "Confirm nothing exists", "nothing there");
     await page.getByText("Nothing was changed").waitFor();
-    await page.getByText(/1 pull request\(s\) of the branch orbit\/issue-2 exist/).waitFor();
-    await shot(page, "1280-refused");
+    await page.getByText(/1 open or merged pull request\(s\) of the branch orbit\/issue-2 exist/).waitFor();
     await page.getByRole("button", { name: "Back", exact: true }).click();
+    // As it stands the pull request is not what was authorized: it closes no issue.
     await resolve(page, "Accept the pull request", "pull request 100 is the reviewed change");
+    await page.getByText(/GitHub does not list issue #2 as closed by this pull request/).waitFor();
+    await shot(page, "1280-refused");
+    assert.equal((await t.row()).recoveryHold, "write_unconfirmed");
+    link(t);
+    await page.getByRole("button", { name: "Read GitHub and record", exact: true }).focus();
+    await page.keyboard.press("Enter");
     await page.getByText("Pull request accepted").first().waitFor().catch(async (error) => {
       console.error(await page.getByRole("alert").allInnerTexts());
       throw error;
@@ -882,10 +916,12 @@ async function held({ connection, agent }) {
 
     // 2. The same loss, recovered through the API alone.
     console.log("lost answer, API");
-    t = await begin("hold-api", 3);
+    t = await begin("hold-api", 3, " policy-unlinked");
     lose = "after";
     run = await t.attempt();
     await refusedEverywhere(t, run);
+    assert.equal((await post(t.queue + "/" + t.item.id + "/recovery/resolve", { kind: "reconciled", reason: "looks fine" }))[0], 409);
+    link(t);
     const recovery = t.queue + "/" + t.item.id + "/recovery";
     const view = await request(recovery);
     assert.equal(view.hold, "write_unconfirmed");
@@ -949,8 +985,8 @@ async function held({ connection, agent }) {
     assert.equal((await t.row()).status, "succeeded");
     assert.equal(pulls.filter((p) => p.head === t.branch).length, 1);
     // The first attempt keeps its receipts and its resolution.
-    assert.notEqual(sql("select count(*) from github_write_receipts where team_run_id='" + run + "'"), "0");
-    const after = await request(recovery.replace(/queue\/[^/]+/, "queue/" + t.item.id));
+    assert.notEqual(sql("select count(*) from github_write_receipts w join executions e on e.id=w.execution_id where e.team_run_id='" + run + "'"), "0");
+    const after = await request(t.queue + "/" + t.item.id + "/recovery");
     assert.deepEqual(after.attempts.map((a) => a.resolution ?? null), ["absence", null]);
     // Every attempt ran the required check on its own commit, and it passed.
     assert.equal(

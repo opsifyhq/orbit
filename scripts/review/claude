@@ -59,9 +59,11 @@ async function run() {
       head: branch,
       base: "main",
       title: "Fix issue " + issue,
-      body: "Closes #" + issue,
+      // The link to the issue is what GitHub must show; one variant forgets it.
+      body: text.includes("policy-unlinked") ? "A fix." : "Closes #" + issue,
     });
-    if (!created) throw Error();
+    // A real agent reports a write it could not confirm and ends its turn.
+    if (!created) console.error("the pull request could not be confirmed");
   } else if (mode?.startsWith("web-")) {
     // A real change for the web review (#659): edited, removed, moved, added and
     // generated files, optionally one binary file or a HEAD that moves while it waits.

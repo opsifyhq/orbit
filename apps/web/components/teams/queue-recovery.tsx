@@ -156,13 +156,14 @@ function Body({
         </Callout>
       ) : (
         <div className="min-w-0 space-y-5">
-          {refused ? (
-            <Callout tone="danger" title="Nothing was changed">
-              {refused}
-            </Callout>
-          ) : null}
           <Recorded view={view} />
-          <Remote view={view} reading={perform.isPending && perform.variables === "refresh"} busy={perform.isPending} onRead={() => perform.mutate("refresh")} />
+          <Remote
+            view={view}
+            reading={perform.isPending && perform.variables === "refresh"}
+            busy={perform.isPending}
+            refused={perform.variables === "refresh" ? refused : null}
+            onRead={() => perform.mutate("refresh")}
+          />
           {view.resolution ? (
             <section className={SECTION} aria-label="Resolution">
               <h3 className={HEADING}>Resolution</h3>
@@ -178,13 +179,18 @@ function Body({
             chosen={chosen}
             reason={reason}
             pending={perform.isPending ? (perform.variables ?? null) : null}
+            refused={perform.variables === "refresh" ? null : refused}
             onChoose={(action) => {
               setRefused(null);
+              setReason("");
               if (needsReason(action)) setChosen(action);
               else perform.mutate(action);
             }}
             onReason={setReason}
-            onCancel={() => setChosen(null)}
+            onCancel={() => {
+              setChosen(null);
+              setRefused(null);
+            }}
             onConfirm={() => chosen && perform.mutate(chosen)}
           />
           {view.attempts.length > 1 ? (
@@ -249,7 +255,19 @@ function Recorded({ view }: { view: RecoveryView }) {
   );
 }
 
-function Remote({ view, reading, busy, onRead }: { view: RecoveryView; reading: boolean; busy: boolean; onRead: () => void }) {
+function Remote({
+  view,
+  reading,
+  busy,
+  refused,
+  onRead,
+}: {
+  view: RecoveryView;
+  reading: boolean;
+  busy: boolean;
+  refused: string | null;
+  onRead: () => void;
+}) {
   const refresh = canRefresh(view);
   const sync = view.sync.filter((operation) => operation.state !== "synchronized");
   return (
@@ -268,6 +286,11 @@ function Remote({ view, reading, busy, onRead }: { view: RecoveryView; reading: 
         ) : null}
       </div>
       {refresh && !refresh.allowed ? <p className="break-words text-[13px] text-muted-foreground">{refresh.detail}</p> : null}
+      {refused ? (
+        <Callout tone="danger" title="GitHub was not read">
+          {refused}
+        </Callout>
+      ) : null}
       <DescriptionList
         items={[
           view.repository && { label: "Repository", value: view.repository, mono: true },
@@ -328,6 +351,7 @@ function Actions({
   chosen,
   reason,
   pending,
+  refused,
   onChoose,
   onReason,
   onCancel,
@@ -337,6 +361,8 @@ function Actions({
   chosen: Action | null;
   reason: string;
   pending: Action | null;
+  /** Why the last action was refused. Shown beside the action, where the operator is. */
+  refused: string | null;
   onChoose: (action: Action) => void;
   onReason: (value: string) => void;
   onCancel: () => void;
@@ -348,6 +374,11 @@ function Actions({
   return (
     <section className={SECTION} aria-label="What you can do">
       <h3 className={HEADING}>What you can do</h3>
+      {refused ? (
+        <Callout tone="danger" title="Nothing was changed">
+          {refused}
+        </Callout>
+      ) : null}
       {selected ? (
         <form
           className="space-y-3 rounded-md border p-3"
