@@ -117,7 +117,21 @@ async fn close_queue_loop_inner(
         None => None,
     };
 
-    let mut retry = retry_allowed && status == "failed" && item.max_attempts > item.attempts + 1;
+    let writes = state.store.github_write_uncertain(run.id).await?;
+    let status = if writes == Some(true) && status == "succeeded" {
+        "failed"
+    } else {
+        status
+    };
+    let error = if writes.is_some() && status != "succeeded" {
+        Some("GitHub write attempted. Inspect the remote branch and pull requests before manual retry.")
+    } else {
+        error
+    };
+    let mut retry = writes.is_none()
+        && retry_allowed
+        && status == "failed"
+        && item.max_attempts > item.attempts + 1;
     // Durable form of the "without retry" decision (#394): a run that lost a worker is
     // not retried even when it reaches this through the team poller or the outcome
     // reconciler instead of `close_queue_loop_without_retry`.

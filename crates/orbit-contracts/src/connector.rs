@@ -106,3 +106,8 @@ mod tests {
         assert!(schema["properties"]["reply"]["properties"]["in_reply_to_tweet_id"].is_object());
     }
 }
+
+/// Tool event messages paired by writeId. Persist the start before network I/O.
+/// Missing confirmation requires inspection, even after a worker restart.
+pub const GITHUB_WRITE_START: &str = "GitHub write started; verify remote state if unconfirmed";
+pub const GITHUB_WRITE_OK: &str = "GitHub write confirmed";

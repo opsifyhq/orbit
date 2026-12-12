@@ -1,7 +1,7 @@
 name: Review journey
 on:
   pull_request:
-    branches: [main]
+    branches: [main, codex/626-review-browser]
   workflow_dispatch:
 permissions:
   contents: read

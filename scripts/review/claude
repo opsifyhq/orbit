@@ -1,31 +1,58 @@
 #!/usr/bin/env node
-// Deterministic CLI substitute. Only the worker provides these execution credentials.
 if (process.argv.includes("--version")) {
   console.log("2.1.337 (fixture)");
   process.exit(0);
 }
-async function run() {
+async function call(name, args) {
   const response = await fetch(process.env.ORBIT_BROKER_URL + "/tools/call", {
     method: "POST",
     headers: {
       authorization: "Bearer " + process.env.ORBIT_BROKER_TOKEN,
       "content-type": "application/json",
     },
-    body: JSON.stringify({
-      name: "github_pulls_create",
-      arguments: {
-        owner: "sample",
-        repo: "docs",
-        head: "review",
-        base: "main",
-        title: "Improve docs",
-      },
-    }),
+    body: JSON.stringify({ name, arguments: args }),
   });
-  const result = await response.json();
-  if (!response.ok || result.isError) throw Error();
+  return response.ok && !(await response.json()).isError;
+}
+async function run() {
+  const mode = process.argv
+    .join(" ")
+    .match(/case-(restart|lost-response|lost-worker)/)?.[1];
+  if (mode === "lost-worker") {
+    const git = (...args) =>
+      require("node:child_process").execFileSync("git", args, {
+        stdio: "ignore",
+      });
+    git("init", "-q");
+    git(
+      "-c",
+      "user.email=test@example.org",
+      "-c",
+      "user.name=test",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "fixture",
+    );
+    if (!(await call("github_repo_push", { branch: "review" }))) throw Error();
+    await new Promise((resolve) => setTimeout(resolve, 20000));
+  } else {
+    const args = {
+      owner: "sample",
+      repo: "docs",
+      head: mode ?? "review",
+      base: "main",
+      title: "Improve docs",
+    };
+    if (!(await call("github_pulls_create", args))) throw Error();
+    if (
+      mode === "restart" &&
+      (await call("github_pulls_create", { ...args, head: "changed" }))
+    )
+      throw Error();
+  }
   console.log(
-    JSON.stringify({ type: "result", subtype: "success", result: "Opened PR" }),
+    JSON.stringify({ type: "result", subtype: "success", result: "Finished" }),
   );
 }
 run().catch(() => process.exit(1));

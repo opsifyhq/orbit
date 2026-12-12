@@ -560,6 +560,25 @@ impl Store {
                 return Ok((record, false));
             }
         }
+        if kind == "tool_call" && message == orbit_contracts::GITHUB_WRITE_START {
+            // Serialize sibling steps too. Refuse late writes after cancellation or reaping.
+            let scope = sqlx::query_scalar::<_, Uuid>(
+                "SELECT coalesce(team_run_id, id) FROM executions WHERE id=$1 AND org_id=$2
+                 AND status IN ('running','awaiting_approval') AND NOT cancel_requested FOR UPDATE",
+            )
+            .bind(execution_id)
+            .bind(org_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| StoreError::Conflict("inactive execution".into()))?;
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('github:' || $1::text,0))")
+                .bind(scope)
+                .execute(&mut *tx)
+                .await?;
+            if crate::team_queue::github_write_state(&mut *tx, scope).await? == Some(true) {
+                return Err(StoreError::Conflict("GitHub write outcome unknown".into()));
+            }
+        }
         let record = sqlx::query_as::<_, ExecutionEventRecord>(
             r#"
             WITH next_seq AS (

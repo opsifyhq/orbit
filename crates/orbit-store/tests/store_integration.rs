@@ -6707,3 +6707,68 @@ async fn restarting_a_runtime_is_in_place_and_only_for_a_running_one() {
         orbit_domain::RuntimePhase::Stopped
     );
 }
+
+#[tokio::test]
+async fn github_write_requires_a_matching_receipt_before_another_start() {
+    use orbit_contracts::{GITHUB_WRITE_OK, GITHUB_WRITE_START};
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Guard"))
+        .await
+        .unwrap();
+    let run = queued_execution(&store, org, user, &agent, &version).await;
+    store.claim_execution(run.id, "guard").await.unwrap();
+    store.mark_execution_running(run.id, None).await.unwrap();
+    let first = serde_json::json!({"writeId":"first"});
+    let second = serde_json::json!({"writeId":"second"});
+    let start = || {
+        store.append_execution_event(
+            org,
+            run.id,
+            "tool_call",
+            LogLevel::Info,
+            GITHUB_WRITE_START,
+            &first,
+        )
+    };
+    let (a, b) = tokio::join!(start(), start());
+    assert_ne!(a.is_ok(), b.is_ok());
+    store
+        .append_execution_event(
+            org,
+            run.id,
+            "tool_call",
+            LogLevel::Info,
+            GITHUB_WRITE_OK,
+            &second,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        start().await,
+        Err(orbit_store::StoreError::Conflict(_))
+    ));
+    store
+        .append_execution_event(
+            org,
+            run.id,
+            "tool_call",
+            LogLevel::Info,
+            GITHUB_WRITE_OK,
+            &first,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.github_write_uncertain(run.id).await.unwrap(),
+        Some(false)
+    );
+    start().await.unwrap();
+    assert_eq!(
+        store.github_write_uncertain(run.id).await.unwrap(),
+        Some(true)
+    );
+}

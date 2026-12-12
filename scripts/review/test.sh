@@ -6,3 +6,4 @@ trap 'rm -rf "$deps"' EXIT
 npm install --prefix "$deps" --ignore-scripts --no-audit --no-fund playwright@1.58.2
 "$deps/node_modules/.bin/playwright" install chromium
 NODE_PATH="$deps/node_modules" node scripts/review/browser.cjs
+NODE_PATH="$deps/node_modules" RECOVERY=1 node scripts/review/browser.cjs
