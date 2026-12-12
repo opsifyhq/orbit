@@ -25,6 +25,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { queryKeys, useTeamQueue } from "@/lib/queries";
 import {
   cancelTeamQueueItem,
+  claimUnconfirmed,
+  resolveTeamQueueClaim,
   enqueueTeamItems,
   requeueTeamQueueItem,
   retryTeamQueueItem,
@@ -57,7 +59,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
   const [busy, setBusy] = useState<string | null>(null);
 
   const items = queue.data ?? [];
-  const pending = items.filter((item) => item.status === "pending");
+  const pending = items.filter((item) => item.status === "pending" && !claimUnconfirmed(item));
   const source = team.definition.workSource;
 
   async function refresh() {
@@ -174,6 +176,17 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                   {item.status !== "pending" && nextStep(item.nextAction) ? (
                     <p className="break-words text-[13px] text-muted-foreground">{nextStep(item.nextAction)}</p>
                   ) : null}
+                  {claimUnconfirmed(item) ? (
+                    <p className="break-words text-[13px] text-destructive">
+                      {item.claimState === "ambiguous"
+                        ? "Cannot start: the claim at the work source needs your decision"
+                        : "Cannot start yet: the claim at the work source is not confirmed"}
+                      {item.claimError ? ` (${item.claimError})` : ""}.
+                      {item.claimState === "claiming" && item.claimNextAt
+                        ? ` Next check ${relativeTime(item.claimNextAt)}.`
+                        : ""}
+                    </p>
+                  ) : null}
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-2">
                   <ExecutionStatusBadge status={item.status} />
@@ -185,7 +198,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                       <Link href={`/agent-teams/runs/${item.teamRunId}`}>Open run</Link>
                     </Button>
                   ) : null}
-                  {item.status === "pending" ? (
+                  {item.status === "pending" && !claimUnconfirmed(item) ? (
                     <Button
                       size="sm"
                       variant="outline"
@@ -196,7 +209,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                       <Play /> Run
                     </Button>
                   ) : null}
-                  {item.status === "failed" || item.status === "cancelled" || item.status === "running" ? (
+                  {item.status === "failed" || item.status === "cancelled" || item.status === "running" || claimUnconfirmed(item) ? (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button size="icon-sm" variant="ghost" aria-label={`More actions for ${item.externalKey}`}>
@@ -220,11 +233,27 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                             </DropdownMenuItem>
                           </>
                         ) : null}
-                        {item.status === "running" ? (
+                        {claimUnconfirmed(item) ? (
+                          <>
+                            <DropdownMenuItem
+                              disabled={Boolean(busy)}
+                              onSelect={() => void act(item.id, () => resolveTeamQueueClaim(team.id, item.id, "recheck"), "The claim is checked at the next poll")}
+                            >
+                              Check again
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              disabled={Boolean(busy)}
+                              onSelect={() => void act(item.id, () => resolveTeamQueueClaim(team.id, item.id, "confirm"), "Claim confirmed")}
+                            >
+                              Confirm claim
+                            </DropdownMenuItem>
+                          </>
+                        ) : null}
+                        {item.status === "running" || claimUnconfirmed(item) ? (
                           <DropdownMenuItem
                             destructive
                             disabled={Boolean(busy)}
-                            onSelect={() => void act(item.id, () => cancelTeamQueueItem(team.id, item.id), "Item cancelled")}
+                            onSelect={() => void act(item.id, () => cancelTeamQueueItem(team.id, item.id), item.status === "running" ? "Item cancelled" : "Item cancelled. Labels at the source are unchanged.")}
                           >
                             Cancel item
                           </DropdownMenuItem>

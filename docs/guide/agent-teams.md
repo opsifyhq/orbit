@@ -23,6 +23,8 @@ An Agent Team coordinates several agents for one outcome. Teams have three modes
   `project` or a `groupId`, and can use a `boardId`.
   `autoRun` starts claimed items as the team's owner, so the team needs an owner who can
   use its agents and connections.
+  An item whose claim at the work source is not confirmed cannot start. The queue says
+  why and offers **Check again**, **Confirm claim** and **Cancel item**.
 
 `native` mode runs on OpenCode; use `pipeline` mode for Pi and other harnesses. The API
 and Team Studio both refuse a native team whose harness is set to anything else. Without a
