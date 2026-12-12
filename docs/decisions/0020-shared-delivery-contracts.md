@@ -188,7 +188,7 @@ the adapter.
 | `GithubCompletionPolicy`, `GithubGoal` (domain) | Type | `Goal`: read-only or tested change with base, head prefix, checks | Names only | #695 |
 | `GithubCompletionSnapshot`, run input `completionSnapshot` | Type, record | `DeliveryBinding` | Key format `owner/repo#n`; two-segment path | #695 |
 | `DeliveryEvidence`, `evaluate`, `Delivery`, `NextAction`, `Requirement` (domain) | Rule | The one evaluator. Already free of provider calls | `ConfirmedPull` naming | #695 |
-| `CheckPlan`, `CheckReport`, `execution_checks` | Type, table, worker | Checks prove one commit and tree for one attempt | None. Repository is a path today | #696 |
+| `CheckPlan`, `CheckReport`, `execution_checks` | Type, table, worker | Checks prove one commit and tree for one attempt | None. Repository is a path in version 1; version 2 (`BoundCheckPlan`, `BoundCheckReport`, three new columns) names the attempt digest, instance and project id | #696, done for GitLab |
 | `GitProposal`, `ConsumeProposal`, approvals' requested action | Type, record, worker | Approval bound to exact objects, consumed once | `repository` as path; `operation` names | #697 |
 | `ReviewEvidence`, `approval_review_evidence`, `POST /worker/executions/{id}/review-evidence`, `GET /approvals/{id}/review` | Type, table, API | The reviewer sees the exact change approved | None | #697 |
 | `GithubWriteIntent`, `GithubWriteConfirmation`, `PullIdentity`, `github_write_receipts`, `POST /worker/executions/{id}/github-writes` | Type, table, API, worker | Intent before the write, confirmation after; refused when the intent cannot be recorded | Capability names `repo.push`, `pulls.create`; pull request id | #698 |
@@ -242,6 +242,12 @@ and the changes after it.
   may already be wrong. Do not set a completion policy on a GitLab work source
   until every API replica runs a build with #695. No GitLab source can have one
   before that build, so an upgrade by itself creates no version 2 run.
+- **Check receipts (#696).** The execution context gains `boundCheckPlan` and
+  the worker API gains `POST /worker/executions/{id}/bound-checks`. A worker
+  from before #696 ignores the field and runs no checks for a version 2 run;
+  the run then has no receipts and nothing is proven. A newer worker with an
+  older API gets no plan and behaves as before. `execution_checks` gains
+  nullable columns only; an older API replica still reads every row.
 - **Migrations** are append-only (rule 7). Version 2 records get new columns
   or tables. `github_write_receipts`, `github_delivery_verifications` and the
   version 1 columns are kept and are not rewritten or backfilled: there is no
@@ -249,7 +255,8 @@ and the changes after it.
 - **Generated client.** Version 1 schemas keep their names and shapes.
   Version 2 adds schemas; `pnpm api:generate` is run by the change that first
   exposes one. This change exposes none, and the generated client is
-  unchanged.
+  unchanged. The worker API is not part of the OpenAPI document, so #696 does
+  not change it either.
 
 ## Tests
 
@@ -257,7 +264,7 @@ and the changes after it.
 | --- | --- |
 | `orbit_domain::work` | Instance naming; paths per provider and nested groups; rename, transfer, recreated project, same IID across hosts and projects, wrong tenant, path-only comparison; forks |
 | `orbit_domain::guarantees` | Wire names; unknown names and code hosts; GitHub accepted, GitLab refused; undeclared, foreign, future-version, partial and overreaching worker declarations; version 2 needs a stable identity; old evidence keeps its status; wait versus refuse |
-| `crates/orbit-contracts/tests/shared_delivery_contract.rs` | Version 1 fixtures round-trip and refuse new fields; version 1 identity mapping; stored status; corrupt snapshot; two contracts in one run; pinned binding wire form and digest; digest stable under rename and credential change and different by tenant, instance, project, issue, attempt and policy; incomplete bindings; evidence that cannot move |
+| `crates/orbit-contracts/tests/shared_delivery_contract.rs` | Version 1 fixtures round-trip and refuse new fields; version 1 identity mapping; stored status; corrupt snapshot; two contracts in one run; pinned binding wire form and digest; digest stable under rename and credential change and different by tenant, instance, project, issue, attempt and policy; incomplete bindings; evidence that cannot move; version 2 check receipts prove one attempt, project, commit and tree (#696) |
 
 ## What follows
 
@@ -266,8 +273,14 @@ and the changes after it.
   decision taken on the maintainer's behalf, recorded in
   [ADR 0019](0019-github-completion.md#gitlab-policy-runs-695)). Done, with a
   result that is capped at `unverified` while GitLab guarantees nothing.
-- #696 to #698 and #701, #702 add each guarantee for GitLab with its version 2
-  evidence, and add `stable_identity` for both providers.
+- #696 adds version 2 check plans and receipts (`BoundCheckPlan`,
+  `BoundCheckReport`) and the worker runs them for GitLab policy runs. The
+  receipts are evidence, listed in the result; they satisfy nothing until the
+  delivered commit is read from GitLab (#698), and `adapter_guarantees(Gitlab)`
+  is still empty. See
+  [ADR 0019](0019-github-completion.md#worker-check-receipts-696).
+- #697, #698 and #701, #702 add each remaining guarantee for GitLab with its
+  version 2 evidence, and add `stable_identity` for both providers.
 - #700 uses `ownership_key`.
 - #703 sends the worker declaration, enforces `negotiate` at claim and
   dispatch, and shows the result as provider readiness.

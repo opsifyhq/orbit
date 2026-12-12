@@ -83,6 +83,10 @@ pub struct WorkerSubagentModel {
 pub struct WorkerExecutionContext {
     #[serde(default)]
     pub check_plan: Option<orbit_contracts::checks::CheckPlan>,
+    /// The check plan of a run held to a version 2 binding (#696). A worker that does
+    /// not know the field runs no checks for such a run, and nothing is then proven.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_check_plan: Option<orbit_contracts::checks::BoundCheckPlan>,
     pub execution: ExecutionRecord,
     pub spec: AgentSpec,
     pub model: Option<WorkerModel>,
@@ -688,6 +692,7 @@ async fn build_context(
     )?;
     let context = WorkerExecutionContext {
         check_plan: state.store.check_plan(execution).await?,
+        bound_check_plan: state.store.bound_check_plan(execution).await?,
         execution: with_subagent_instructions(execution, &subagent_instructions),
         spec,
         model,
@@ -1049,6 +1054,25 @@ pub async fn check_receipt(
     state
         .store
         .record_check(&execution, auth.token_id, &report)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A version 2 check receipt (#696): for a run held to a delivery binding, with the
+/// digest of its attempt. A version 1 receipt is refused for such a run, and this one
+/// for a version 1 run.
+pub async fn bound_check_receipt(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(id): Path<Uuid>,
+    crate::extract::ApiJson(receipt): crate::extract::ApiJson<
+        orbit_contracts::checks::BoundCheckReport,
+    >,
+) -> Result<StatusCode, ApiError> {
+    let execution = ensure_execution(&state, &auth, id).await?;
+    state
+        .store
+        .record_bound_check(&execution, auth.token_id, &receipt)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

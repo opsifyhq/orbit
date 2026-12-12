@@ -968,7 +968,10 @@ async fn run_execution_inner(
         state: &state,
         execution: &execution,
         broker: broker.as_ref(),
-        plan: context.check_plan.as_ref(),
+        plan: crate::checks::Plan::of(
+            context.check_plan.as_ref(),
+            context.bound_check_plan.as_ref(),
+        ),
         root: &workspace,
         checkout: checkout_connection,
         cancel: &cancel,
@@ -1020,7 +1023,7 @@ async fn run_execution_inner(
         pause: pause.clone(),
     };
 
-    let timeout_seconds = if checks.plan.is_some_and(|p| p.baseline) {
+    let timeout_seconds = if checks.plan.is_some_and(|p| p.baseline()) {
         checks.remaining().as_secs().max(1)
     } else {
         request.resources.timeout_seconds
@@ -1053,7 +1056,7 @@ async fn run_execution_inner(
         outcome_from_error(HarnessError::timeout(timeout_seconds))
     } else {
         let adapter_run = drive_adapter(run, &cancel, &pause, timeout_seconds, CANCEL_BACKSTOP);
-        if checks.plan.as_ref().is_some_and(|p| p.baseline) {
+        if checks.plan.is_some_and(|p| p.baseline()) {
             tokio::select! {
                 result=adapter_run=>result,
                 _=pause.deadline_from(checks.started,Duration::from_secs(execution.timeout_seconds.max(1) as u64))=>outcome_from_error(HarnessError::timeout(timeout_seconds)),
@@ -1718,6 +1721,7 @@ mod tests {
         .unwrap();
         let context = crate::client::WorkerExecutionContext {
             check_plan: None,
+            bound_check_plan: None,
             execution,
             spec,
             model: None,
@@ -1797,6 +1801,7 @@ mod tests {
         .unwrap();
         let context = crate::client::WorkerExecutionContext {
             check_plan: None,
+            bound_check_plan: None,
             execution,
             spec,
             model: None,
@@ -1893,6 +1898,7 @@ mod cleanup_tests {
 
         WorkerExecutionContext {
             check_plan: None,
+            bound_check_plan: None,
             execution,
             spec,
             model: None,

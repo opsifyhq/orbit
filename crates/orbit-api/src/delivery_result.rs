@@ -486,7 +486,37 @@ async fn decide_bound(
             assessment.reason = format!("The run failed: {error}");
         }
     }
+    // Check receipts of this attempt, as reported (#696). They are listed, not
+    // counted: a receipt proves a commit, and which commit the run delivered is not
+    // known from anything a worker says. Until the delivered revision is read from the
+    // code host (#698) no check is satisfied, whatever passed. It is never taken from
+    // the newest receipt or from the run's output.
+    let plan = orbit_contracts::checks::BoundCheckPlan::of(binding, false)
+        .map_err(|e| anyhow::anyhow!("check plan: {e}"))?;
+    let receipts: Vec<_> = match &plan {
+        Some(plan) => store
+            .team_run_bound_checks(run.id)
+            .await?
+            .into_iter()
+            .filter(|receipt| receipt.attempt_digest == plan.attempt_digest)
+            .collect(),
+        None => Vec::new(),
+    };
     let evidence = json!({
+        "checks": {
+            "required": plan.as_ref().map(|p| p.required.clone()).unwrap_or_default(),
+            "kind": "local_worker_checks",
+            "deliveredRevision": Value::Null,
+            "receipts": receipts.iter().map(|r| json!({
+                "check": r.report.check,
+                "phase": r.report.phase,
+                "commit": r.report.commit,
+                "tree": r.report.tree,
+                "result": r.report.result,
+                "exitCode": r.report.exit_code,
+                "finishedAt": r.report.finished_at,
+            })).collect::<Vec<_>>(),
+        },
         "contract": orbit_contracts::binding::BINDING_VERSION,
         "codeHost": host.as_str(),
         "instance": repository.instance.origin,

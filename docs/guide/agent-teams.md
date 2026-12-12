@@ -276,6 +276,17 @@ the branch and its merge requests yourself. Such a run is never started again au
 Recovery holds do not exist for GitLab yet, so Retry and Requeue are not refused; check
 GitLab first. This behaviour was checked against a GitLab stand-in only.
 
+With a tested-change goal the worker runs the policy's required checks in its checkout of
+the project, after the agent finishes and, with `workSource.checkBaseline`, also before it
+starts. Each result is recorded for that run, project and commit and is listed with the
+delivery result. These are checks the worker ran, not GitLab CI: ORBIT never reads
+pipelines, jobs or commit statuses. They do not make the run verified yet, because ORBIT
+does not read the delivered commit from GitLab so far. The worker image must contain Git,
+the runtime of each check (`node`, `python3` or `cargo`) and the project's test
+dependencies, because nothing is installed or downloaded when a check runs; the agent needs
+a GitLab connector binding with `repo.checkout`, and a harness with the tool broker. See
+[worker prerequisites](../decisions/0019-github-completion.md#worker-prerequisites).
+
 ## Recover a GitHub queue item
 
 When a run under a completion policy wrote to GitHub and did not complete, its queue item shows
