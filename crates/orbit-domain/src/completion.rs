@@ -281,10 +281,7 @@ impl GithubCompletionPolicy {
                     Failed,
                     "A GitHub write has no confirmed result.".into(),
                 );
-                break 'decide (
-                    Uncertain,
-                    "A GitHub write has no confirmed result. Reconcile the repository before anything is repeated.".into(),
-                );
+                break 'decide (Uncertain, "A GitHub write has no confirmed result.".into());
             }
             if status == ExecutionStatus::Cancelled {
                 note("execution", Failed, "The run was cancelled.".into());

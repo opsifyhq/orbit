@@ -21594,6 +21594,15 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     let token = issued.token;
     let user = owner_user(&app).await;
     let pool = raw_pool().await;
+    // What the outcome reconciler does, for one run only: other tests share the
+    // database and their runs must not be touched from here.
+    let replay = |run: Uuid| {
+        let app = &app;
+        async move {
+            let run = app.store.get_team_run(org, run).await.unwrap();
+            orbit_api::team_runs::replay_outcome(&app.state, &run).await
+        }
+    };
 
     struct Case {
         name: &'static str,
@@ -22127,9 +22136,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             .execute(pool)
             .await
             .unwrap();
-            orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-                .await
-                .unwrap();
+            replay(run).await.unwrap();
         }
     };
     let queue_item = |team: Uuid, id: Uuid| {
@@ -22260,9 +22267,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             assert!(comments.is_empty(), "{name}: {comments:?}");
         }
         // Replaying the outcome changes nothing: no second label, comment or attempt.
-        orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-            .await
-            .unwrap();
+        replay(run).await.unwrap();
         let (labels, comments, reads) = writes(issue);
         assert!(
             labels.is_empty() && comments.is_empty() && reads == 0,
@@ -22342,9 +22347,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             .await
             .unwrap();
         writes(issue);
-        orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-            .await
-            .unwrap();
+        replay(run).await.unwrap();
         let (_, body) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
         assert_eq!(
             body["run"]["delivery"]["result"], "pending",
@@ -22380,13 +22383,21 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             .execute(&pool)
             .await
             .unwrap();
-            orbit_api::github_delivery::retry_unreadable(&app.state)
-                .await
-                .unwrap();
+            let (status, verified) = send(
+                &app.router,
+                post(
+                    &format!("/api/v1/team-runs/{run}/delivery/verify"),
+                    json!({}),
+                ),
+            )
+            .await;
+            assert_eq!(
+                (status, &verified["status"]),
+                (StatusCode::OK, &json!("verified")),
+                "{verified}"
+            );
         }
-        orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-            .await
-            .unwrap();
+        replay(run).await.unwrap();
         let (_, body) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
         assert_eq!(
             body["run"]["delivery"]["result"], delivery,
@@ -22495,18 +22506,14 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     assert!(labels.is_empty() && comments.is_empty() && reads == 1);
     *remote.lock().unwrap() = listed(issue, "ok");
     // Not yet due for another read.
-    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-        .await
-        .unwrap();
+    replay(run).await.unwrap();
     assert_eq!(writes(issue).2, 0);
     sqlx::query("UPDATE github_delivery_verifications SET checked_at = now() - interval '20 seconds' WHERE team_run_id=$1")
         .bind(run)
         .execute(&pool)
         .await
         .unwrap();
-    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-        .await
-        .unwrap();
+    replay(run).await.unwrap();
     let (labels, comments, reads) = writes(issue);
     assert_eq!((reads, comments.len()), (1, 1));
     assert!(labels.iter().any(|l| l == "agent-done"));
@@ -22541,9 +22548,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     *remote.lock().unwrap() = listed(issue, "none");
     down.store(false, std::sync::atomic::Ordering::SeqCst);
     let restarted = build_router(app.state.clone());
-    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-        .await
-        .unwrap();
+    replay(run).await.unwrap();
     let (labels, comments, reads) = writes(issue);
     assert_eq!((reads, comments.len()), (0, 1));
     assert!(labels.iter().any(|l| l == "agent-done"));
@@ -22572,9 +22577,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         (StatusCode::OK, &json!("missing")),
         "{verified}"
     );
-    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-        .await
-        .unwrap();
+    replay(run).await.unwrap();
     let (labels, comments, _) = writes(issue);
     assert!(labels.is_empty() && comments.is_empty());
     let (_, body) = send(&restarted, get(&format!("/api/v1/team-runs/{run}"))).await;
