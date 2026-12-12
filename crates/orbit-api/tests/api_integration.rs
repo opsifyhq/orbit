@@ -22664,6 +22664,9 @@ async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
                     json!({"owner":"acme","name":"app","branch":"orbit/issue","ref":"refs/heads/orbit/issue"})
                 );
                 reads += 1;
+            } else if method == "GET" && path == "/repos/acme/app/issues" {
+                // The work source being scanned in the background: a read, and not
+                // one this test counts. Whether it lands here depends on timing.
             } else {
                 assert!(
                     path.starts_with("/repos/acme/app/issues/"),
