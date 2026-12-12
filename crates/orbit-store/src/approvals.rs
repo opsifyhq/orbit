@@ -206,7 +206,11 @@ impl Store {
             if approval.status != "pending" {
                 return Ok(approval);
             }
-            if tokio::time::Instant::now() >= deadline {
+            if tokio::time::Instant::now() >= deadline
+                || approval
+                    .expires_at
+                    .is_some_and(|at| at <= chrono::Utc::now())
+            {
                 // Expire it so the UI does not show a dead request forever.
                 let expired = sqlx::query_as::<_, Approval>(
                     r#"

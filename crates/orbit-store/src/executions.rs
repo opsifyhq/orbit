@@ -354,7 +354,7 @@ impl Store {
         let finished = sqlx::query_as::<_, ExecutionRecord>(
             r#"
             UPDATE executions
-            SET status = $2,
+            SET status = CASE WHEN cancel_requested THEN 'cancelled' ELSE $2 END,
                 output = COALESCE($3, output),
                 error = COALESCE($4, error),
                 usage = COALESCE($5, usage),
