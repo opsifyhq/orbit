@@ -188,6 +188,26 @@ export function requeueTeamQueueItem(
   );
 }
 
+/** Decide a source claim that is not confirmed: check it again, or vouch for it. */
+export function resolveTeamQueueClaim(
+  teamId: string,
+  itemId: string,
+  action: "recheck" | "confirm",
+): Promise<TeamQueueItem> {
+  return request<TeamQueueItem>(
+    `/api/v1/agent-teams/${teamId}/queue/${itemId}/claim`,
+    { method: "POST", body: JSON.stringify({ action }) },
+  );
+}
+
+/** A pending item whose claim at the work source is not confirmed cannot start. */
+export function claimUnconfirmed(item: TeamQueueItem): boolean {
+  return (
+    item.status === "pending" &&
+    (item.claimState === "claiming" || item.claimState === "ambiguous")
+  );
+}
+
 export function cancelTeamQueueItem(
   teamId: string,
   itemId: string,

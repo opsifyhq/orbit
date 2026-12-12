@@ -217,6 +217,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent-teams/{team_id}/queue/{item_id}/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decide an unconfirmed source claim of a pending item. To give the issue up, cancel
+         *     the item instead.
+         */
+        post: operations["resolve_claim"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent-teams/{team_id}/queue/{item_id}/requeue": {
         parameters: {
             query?: never;
@@ -3016,6 +3036,17 @@ export interface components {
             /** Format: uuid */
             updatedBy?: string | null;
         };
+        /** @enum {string} */
+        ClaimAction: "recheck" | "confirm";
+        /** @description An operator's decision on a source claim that is not confirmed (#661). */
+        ClaimDecision: {
+            /**
+             * @description `recheck` has the dispatcher compare the item with the source again at the
+             *     next poll. `confirm` records that the issue is this team's, so the item can
+             *     start.
+             */
+            action: components["schemas"]["ClaimAction"];
+        };
         Connection: {
             config: unknown;
             /** Format: uuid */
@@ -4630,6 +4661,24 @@ export interface components {
             items: {
                 /** Format: int32 */
                 attempts: number;
+                /**
+                 * Format: int32
+                 * @description Failed attempts to confirm the claim.
+                 */
+                claimAttempts: number;
+                /** @description Why the claim is not confirmed. */
+                claimError?: string | null;
+                /**
+                 * Format: date-time
+                 * @description When the claim is checked again.
+                 */
+                claimNextAt?: string | null;
+                /**
+                 * @description The claim at the work source (#661): `claiming` (the label write is not
+                 *     confirmed), `claimed`, or `ambiguous` (an operator must decide). Absent for
+                 *     items without a source claim. Only absent and `claimed` items can start.
+                 */
+                claimState?: string | null;
                 /** Format: date-time */
                 createdAt: string;
                 error?: string | null;
@@ -4642,6 +4691,11 @@ export interface components {
                 orgId: string;
                 payload: unknown;
                 repository?: string | null;
+                /**
+                 * Format: uuid
+                 * @description The connection the item was claimed through.
+                 */
+                sourceConnectionId?: string | null;
                 status: string;
                 /** Format: uuid */
                 teamId: string;
@@ -5435,6 +5489,24 @@ export interface components {
         TeamQueueItem: {
             /** Format: int32 */
             attempts: number;
+            /**
+             * Format: int32
+             * @description Failed attempts to confirm the claim.
+             */
+            claimAttempts: number;
+            /** @description Why the claim is not confirmed. */
+            claimError?: string | null;
+            /**
+             * Format: date-time
+             * @description When the claim is checked again.
+             */
+            claimNextAt?: string | null;
+            /**
+             * @description The claim at the work source (#661): `claiming` (the label write is not
+             *     confirmed), `claimed`, or `ambiguous` (an operator must decide). Absent for
+             *     items without a source claim. Only absent and `claimed` items can start.
+             */
+            claimState?: string | null;
             /** Format: date-time */
             createdAt: string;
             error?: string | null;
@@ -5447,6 +5519,11 @@ export interface components {
             orgId: string;
             payload: unknown;
             repository?: string | null;
+            /**
+             * Format: uuid
+             * @description The connection the item was claimed through.
+             */
+            sourceConnectionId?: string | null;
             status: string;
             /** Format: uuid */
             teamId: string;
@@ -6584,6 +6661,39 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamQueueItem"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    resolve_claim: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClaimDecision"];
+            };
+        };
         responses: {
             200: {
                 headers: {

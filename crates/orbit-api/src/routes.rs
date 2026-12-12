@@ -214,6 +214,10 @@ pub fn build_router(state: AppState) -> Router {
             post(handlers::team_queue::requeue),
         )
         .route(
+            "/api/v1/agent-teams/{team_id}/queue/{item_id}/claim",
+            post(handlers::team_queue::resolve_claim),
+        )
+        .route(
             "/api/v1/agent-teams/{team_id}/queue/{item_id}/cancel",
             post(handlers::team_queue::cancel),
         )
