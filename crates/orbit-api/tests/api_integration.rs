@@ -546,6 +546,47 @@ async fn agent_crud_validation_and_export() {
 }
 
 #[tokio::test]
+async fn unsupported_output_cap_blocks_save_and_legacy_runs_but_preserves_reads() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let mut capped = definition();
+    capped["spec"]["resources"]["maxOutputTokens"] = json!(42);
+    let (status, body) = send(&app.router, post("/api/v1/agents", capped)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["error"]["details"][0]["path"],
+        "spec.resources.maxOutputTokens"
+    );
+
+    // Simulate an existing version from before validation was tightened.
+    sqlx::query("UPDATE agent_versions SET spec = jsonb_set(spec, '{resources,maxOutputTokens}', '42') WHERE agent_id = $1")
+        .bind(app.agent_id).execute(app.store.pool()).await.unwrap();
+    let url = format!("/api/v1/agents/{}", app.agent_id);
+    let (status, agent) = send(&app.router, get(&url)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(agent["spec"]["resources"]["maxOutputTokens"], 42);
+    assert_eq!(
+        send(&app.router, get(&format!("{url}/export"))).await.0,
+        StatusCode::OK
+    );
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("{url}/executions"),
+            json!({"task":"test","harness":"mock"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["error"]["details"][0]["path"],
+        "spec.resources.maxOutputTokens"
+    );
+    assert_eq!(execution_count(app.store.pool(), app.agent_id).await, 0);
+}
+
+#[tokio::test]
 async fn oversized_tasks_are_rejected_before_the_harness() {
     let Some(app) = test_app(true).await else {
         return;
@@ -9451,6 +9492,69 @@ async fn export_checks_the_read_permission_of_the_resource_kind() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn restrictive_network_blocks_manual_and_scheduled_starts() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let url = format!("/api/v1/agents/{}", app.agent_id);
+    let trigger = app
+        .store
+        .create_trigger(
+            app.org_id,
+            app.agent_id,
+            "schedule",
+            None,
+            json!({"cron":"* * * * *"}),
+            true,
+        )
+        .await
+        .unwrap();
+    for network in [
+        json!({"mode":"denied"}),
+        json!({"mode":"allowlist","allowedHosts":["example.org"]}),
+    ] {
+        let mut def = definition();
+        def["spec"]["resources"]["network"] = network.clone();
+        let (status, body) = send(&app.router, post("/api/v1/agents", def)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(
+            body["error"]["details"][0]["path"],
+            "spec.resources.network.mode"
+        );
+        sqlx::query("UPDATE agent_versions SET spec=jsonb_set(spec,'{resources,network}',$2) WHERE agent_id=$1").bind(app.agent_id).bind(network.clone()).execute(app.store.pool()).await.unwrap();
+        assert_eq!(
+            send(&app.router, get(&url)).await.1["spec"]["resources"]["network"]["mode"],
+            network["mode"]
+        );
+        assert_eq!(
+            send(&app.router, get(&format!("{url}/export"))).await.0,
+            StatusCode::OK
+        );
+        let (status, body) = send(
+            &app.router,
+            post(
+                &format!("{url}/executions"),
+                json!({"task":"test","harness":"mock"}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let (status, body) = send(
+            &app.router,
+            post(&format!("{url}/runtime/restart"), json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(
+            orbit_api::background::fire_trigger(&app.state, trigger.clone())
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(execution_count(app.store.pool(), app.agent_id).await, 0);
 }
 
 #[tokio::test]

@@ -557,6 +557,8 @@ async fn build_context(
         .await?;
     let mut spec: AgentSpec = serde_json::from_value(version.spec)
         .map_err(|error| ApiError::internal(format!("stored agent spec is invalid: {error}")))?;
+    // A queued execution may have been accepted by an earlier release.
+    crate::preflight::require_supported_limits(&spec)?;
     merge_team_connections(state, org_id, execution, &mut spec).await;
     omit_fields_workers_ignore(&mut spec);
     if let Some(record) = state
@@ -623,6 +625,7 @@ async fn build_context(
         let mut sub_spec: AgentSpec = serde_json::from_value(version.spec).map_err(|error| {
             ApiError::internal(format!("subagent '{name}' spec is invalid: {error}"))
         })?;
+        crate::preflight::require_supported_limits(&sub_spec)?;
         subagent_instructions.insert(agent_id, crate::team_runs::subagent_instructions(&sub_spec));
         if let Some(override_model) = &subagent_override {
             override_model.apply(&mut sub_spec.model);

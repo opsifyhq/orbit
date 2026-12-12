@@ -661,7 +661,7 @@ export function ProviderForm({
                         onChange={(event) => set("contextWindow", event.target.value)}
                       />
                     </Field>
-                    <Field label="Max output" htmlFor="provider-max-output" optional hint="In tokens." error={errorOf("maxOutputTokens")}>
+                    <Field label="Max output per response" htmlFor="provider-max-output" optional hint="Provider setting in tokens. Total run usage can be higher." error={errorOf("maxOutputTokens")}>
                       <Input
                         id="provider-max-output"
                         type="number"

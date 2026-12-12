@@ -409,7 +409,7 @@ export default function ProviderPage() {
                       value: config.contextWindow ? `${Number(config.contextWindow).toLocaleString()} tokens` : "Endpoint default",
                     },
                     {
-                      label: "Max output",
+                      label: "Max output per response",
                       value: config.maxOutputTokens ? `${Number(config.maxOutputTokens).toLocaleString()} tokens` : "Endpoint default",
                     },
                     data.kind === "openai_compatible" && {

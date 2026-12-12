@@ -50,7 +50,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
 import { errorStatus, request } from "@/lib/http";
 import { copyText } from "@/lib/browser";
-import { agentSpecSchema } from "@orbit/contracts";
+import { agentSpecSchema, hasUnsupportedNetwork } from "@orbit/contracts";
 import { queryKeys, unwrap, useAgent, useAgentVersions, useExecutions, useOutputs, useSkills } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
 import { useConfirmAgentDelete } from "@/components/agents/use-confirm-agent-delete";
@@ -236,6 +236,9 @@ export default function AgentDetailPage() {
   }
 
   const spec = parsedSpec.data;
+  const unsupportedCap = spec.resources.maxOutputTokens != null;
+  const unsupportedNetwork = hasUnsupportedNetwork(spec.resources.network);
+  const blocked = unsupportedNetwork || unsupportedCap;
   const autonomy = spec.autonomy;
   const archived = data.status === "archived";
   const defaultTask = (data.spec as unknown as { runDefaults?: { task?: string } }).runDefaults?.task;
@@ -282,7 +285,7 @@ export default function AgentDetailPage() {
         }
         actions={
           <>
-            {!archived ? (
+            {!archived && !blocked ? (
               <RunAgentDialog
                 agentId={data.id}
                 agentName={data.name}
@@ -302,6 +305,7 @@ export default function AgentDetailPage() {
               ) : (
                 <Button
                   variant="outline"
+                  disabled={blocked}
                   loading={startRuntime.isPending}
                   onClick={() => startRuntime.mutate()}
                 >
@@ -355,7 +359,20 @@ export default function AgentDetailPage() {
         }
       />
 
-      {data.status === "draft" ? (
+      {unsupportedNetwork ? (
+        <Callout tone="warning" title="Runs blocked by unsupported network restrictions">
+          Enforce outbound restrictions on the worker infrastructure before removing the saved
+          network policy in Agent Studio under Autonomy and limits → Run limits.
+        </Callout>
+      ) : null}
+      {unsupportedCap ? (
+        <Callout tone="warning" title="Runs blocked by an unsupported output token cap">
+          No harness enforces the saved limit of {spec.resources.maxOutputTokens} tokens across a run.
+          To run without a cap, remove it in Agent Studio under Autonomy and limits → Run limits and save a new version.
+        </Callout>
+      ) : null}
+
+      {data.status === "draft" && !blocked ? (
         <Callout
           tone="info"
           title="This agent is a draft"
@@ -397,6 +414,7 @@ export default function AgentDetailPage() {
                   <Button
                     size="sm"
                     variant="outline"
+                    disabled={blocked}
                     loading={restartRuntime.isPending}
                     onClick={() => void restartAgentRuntime()}
                   >

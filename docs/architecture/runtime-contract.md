@@ -63,7 +63,7 @@ Advertised per adapter and surfaced to the UI (`GET /api/v1/harnesses`):
 | `supports_cancel` | an in-flight execution can be cancelled |
 | `supports_instances` | the adapter implements `start_instance` |
 | `supports_tool_events` | tool/connector invocations are reported |
-| `supports_usage_reporting` | token/CPU usage is reported |
+| `supports_usage_reporting` | token/CPU usage is reported after consumption. No adapter enforces a total output token budget across model calls. Agent definitions with `resources.maxOutputTokens` must fail validation and preflight until the field is removed. |
 | `execution_modes` | `[on_demand]`, `[long_running]` or both. Long-running is offered only together with `supports_instances`; check with `HarnessCapabilities::supports_mode` / `require_mode`, never by reading one field. These read the descriptor: a planned harness can describe a mode it cannot run yet, so selection also checks `implementation_status` |
 | `max_timeout_seconds` | upper bound on requested timeouts |
 | `harness_managed_providers` | harness owns provider inventory/auth |
