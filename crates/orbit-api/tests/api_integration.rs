@@ -21895,6 +21895,9 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             "foreign" => pull["headRepository"]["nameWithOwner"] = json!("mallory/app"),
             _ => {}
         }
+        if kind == "unreadable" {
+            return json!({"data":{"repository":null},"errors":[{"type":"NOT_FOUND"}]});
+        }
         let pulls = if kind == "none" { vec![] } else { vec![pull] };
         json!({"data":{"repository":{"nameWithOwner":"acme/app",
             "pullRequests":{"totalCount":pulls.len(),"nodes":pulls}}}})
@@ -22127,7 +22130,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         }
     };
     let settle = |run: Uuid| {
-        let (app, pool) = (&app, &pool);
+        let pool = &pool;
         async move {
             sqlx::query(
                 "UPDATE team_runs SET finished_at = now() - interval '10 minutes' WHERE id=$1",
@@ -22305,8 +22308,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     assert_eq!(count("rejected"), 2);
 
     // GitHub cannot be read: the result stays pending and the item open, with no
-    // label, comment or retry, until a scheduled read answers.
-    let unreadable = json!({"data":{"repository":null},"errors":[{"type":"NOT_FOUND"}]});
+    // label, comment or retry, until a read answers or the scheduled reads run out.
     for (name, exhausted, delivery, status, label) in [
         (
             "unreadable, then verified",
@@ -22326,45 +22328,29 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         issue += 1;
         let case = Case {
             name,
+            remote: "unreadable",
             ..base_like()
         };
         let (run, item_id) = attempt(&case, issue, false).await;
-        *remote.lock().unwrap() = unreadable.clone();
-        // `attempt` listed a good pull request; replace the first read with an unreadable one.
-        sqlx::query("UPDATE github_delivery_verifications SET status='unreadable', reason='GitHub could not be read.', next_check_at=now() + interval '1 hour', observed = observed - 'pull' WHERE team_run_id=$1")
-            .bind(run)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE team_runs SET delivery = NULL WHERE id=$1")
-            .bind(run)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE team_queue_items SET status='running', delivery=NULL, next_action=NULL, error=NULL WHERE id=$1")
-            .bind(item_id)
-            .execute(&pool)
-            .await
-            .unwrap();
-        writes(issue);
-        replay(run).await.unwrap();
-        let (_, body) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
-        assert_eq!(
-            body["run"]["delivery"]["result"], "pending",
-            "{name}: {body}"
-        );
-        assert_eq!(body["run"]["delivery"]["nextAction"], "wait", "{name}");
+        for _ in 0..2 {
+            let (_, body) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
+            assert_eq!(
+                body["run"]["delivery"]["result"], "pending",
+                "{name}: {body}"
+            );
+            assert_eq!(body["run"]["delivery"]["nextAction"], "wait", "{name}");
+            let item = queue_item(change_team, item_id).await;
+            assert_eq!(
+                (item["status"].as_str(), item["attempts"].as_i64()),
+                (Some("running"), Some(0)),
+                "{name}"
+            );
+            // Replaying while the read is still scheduled changes nothing.
+            replay(run).await.unwrap();
+        }
         let (labels, comments, reads) = writes(issue);
-        assert!(
-            labels.is_empty() && comments.is_empty() && reads == 0,
-            "{name}"
-        );
-        let item = queue_item(change_team, item_id).await;
-        assert_eq!(
-            (item["status"].as_str(), item["attempts"].as_i64()),
-            (Some("running"), Some(0)),
-            "{name}"
-        );
+        assert!(labels.is_empty() && comments.is_empty(), "{name}");
+        assert_eq!(reads, 1, "{name}");
         if exhausted {
             // The bounded retries ran out without an answer.
             sqlx::query(
@@ -22376,13 +22362,6 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             .unwrap();
         } else {
             *remote.lock().unwrap() = listed(issue, "ok");
-            sqlx::query(
-                "UPDATE github_delivery_verifications SET next_check_at=now() WHERE team_run_id=$1",
-            )
-            .bind(run)
-            .execute(&pool)
-            .await
-            .unwrap();
             let (status, verified) = send(
                 &app.router,
                 post(

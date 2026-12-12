@@ -125,6 +125,11 @@ async fn close_queue_loop_inner(
     error: Option<&str>,
     retry_allowed: bool,
 ) -> anyhow::Result<()> {
+    // One caller at a time per run, on the run as it is now: a second caller then
+    // finds the verification, the decision and the closed item of the first, instead
+    // of reading GitHub or commenting a second time.
+    let _lock = state.store.lock_team_run_outcome(run.id).await?;
+    let run = &state.store.get_team_run(run.org_id, run.id).await?;
     // One read of GitHub, stored. The delivery result below uses it.
     crate::github_delivery::verify_finished_run(state, run).await;
     let item = state.store.get_team_queue_item_by_run(run.id).await?;

@@ -321,8 +321,10 @@ summary. `team_runs.status` keeps how the run itself ended: a run can be
 `next_action`. Migration `0093_delivery_result.sql` adds the three columns.
 Existing rows keep `NULL`.
 
-The result is stored before the work source is contacted. A final result is
-written once. Replay after a restart, a second replica and the operator's
+Applying a run's outcome takes a PostgreSQL advisory lock on the run, so the
+finalizer and the reconciler, or two replicas, never read GitHub or comment
+twice for the same run. The result is stored before the work source is
+contacted. A final result is written once. Replay after a restart, a second replica and the operator's
 `delivery/verify` read never change it, so labels cannot flip after the fact.
 
 | Result | Queue item | Issue |

@@ -34,6 +34,9 @@ pub struct TeamQueueItem {
     pub next_action: Option<String>,
 }
 
+/// Held while one run's outcome is applied. See [`Store::lock_team_run_outcome`].
+pub struct OutcomeLock(#[allow(dead_code)] sqlx::Transaction<'static, sqlx::Postgres>);
+
 /// A manual queue item to insert (see [`Store::enqueue_team_items`]).
 pub struct NewQueueItem<'a> {
     pub external_key: &'a str,
@@ -437,6 +440,18 @@ impl Store {
         .await?
         .ok_or_else(|| StoreError::NotFound("team run".into()))?;
         serde_json::from_value(stored).map_err(|e| StoreError::Invalid(e.to_string()))
+    }
+
+    /// Serialize applying one run's outcome across callers and replicas: the finalizer
+    /// and the reconciler may reach the same run at once, and the second must see what
+    /// the first decided and wrote. Waits for the holder; released when the guard drops.
+    pub async fn lock_team_run_outcome(&self, run_id: Uuid) -> StoreResult<OutcomeLock> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 658))")
+            .bind(run_id)
+            .execute(&mut *tx)
+            .await?;
+        Ok(OutcomeLock(tx))
     }
 
     /// Terminal runs whose delivery result is still pending and that no open queue
