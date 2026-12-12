@@ -268,6 +268,11 @@ externally managed Secret with `database-url` and `master-key`. The bundled Post
 runs with the capabilities its entrypoint needs to chown its data directory; it is not a
 production-grade database deployment.
 
+For a cluster with no route to the internet, see
+[Disconnected Kubernetes profile](disconnected-kubernetes.md): the inventory of everything
+such an install depends on, and `values-offline.example.yaml`. That profile is defined
+but has not been run on a disconnected cluster.
+
 `platform.archiveAfterDays` (default `30`, `0` disables) archives terminal executions,
 team runs and worker launches older than that window. Records are never deleted; the
 default list simply hides archived runs, and the UI can switch to Active/Archived/All.

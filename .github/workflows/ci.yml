@@ -349,6 +349,20 @@ jobs:
             --set monitoring.token.existingSecret=render-check-only \
             | kubeconform -strict -summary -kubernetes-version "${KUBE_VERSION}" -skip ServiceMonitor
 
+      # The disconnected reference profile (#705): valid manifests, and no image, URL or
+      # NetworkPolicy destination outside its placeholders. The script also runs three
+      # negative cases, so a chart change that moves a known gap fails here.
+      - name: helm template (disconnected reference profile)
+        env:
+          KUBE_VERSION: 1.30.0
+        run: |
+          set -euo pipefail
+          helm template orbit deploy/helm/orbit -n orbit \
+            -f deploy/helm/orbit/values-offline.example.yaml \
+            --set postgresql.password=render-check-only \
+            | kubeconform -strict -summary -kubernetes-version "${KUBE_VERSION}"
+          node scripts/offline-bom.mjs render
+
       # Worker pods (agent code) must not reach an unauthenticated /metrics (#398).
       - name: helm template (metrics are not reachable from workers)
         run: |
