@@ -242,3 +242,13 @@ The worker repeats the check with the actual arguments and current dispatch cont
 Automatic placement leaves CLI exposure unknown. A profile simulation does not pin
 placement. Direct CLI credentials can bypass broker approvals and audit. Disable
 GitHub CLI credentials on the worker profile to keep writes brokered.
+
+### Guided issue lookup
+
+A manual mock run can pass `payload.githubIssueLookup` with `connectionId`,
+`owner`, `repo` and a positive `number`. The worker requires an Observe agent
+with a single GitHub issues.get binding and a matching grant. It checks the
+actual arguments against the tool rules and refuses approval-required reads.
+Only the fixed GET is performed. The worker returns title, state, number,
+repository and comment count in `output.githubIssue`. No model interprets the
+issue and the result does not include issue bodies or credentials.

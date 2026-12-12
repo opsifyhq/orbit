@@ -558,6 +558,29 @@ async fn run_execution_inner(
     )
     .await;
 
+    let mut issue_result = None;
+    if let (HarnessKind::Mock, Some(target)) =
+        (harness_kind, input.payload.get("githubIssueLookup"))
+    {
+        match crate::issue_lookup::read(
+            &state.client,
+            execution_id,
+            &spec,
+            &context.grants,
+            &context.tool_policies,
+            target,
+        )
+        .await
+        {
+            Ok(issue) => {
+                append_event(&state,&execution,ExecutionEventKind::ToolCall,LogLevel::Info,
+                    "Read GitHub issue",serde_json::json!({"connector":"github","capability":"issues.get","decision":"allow","arguments":target})).await;
+                issue_result = Some(issue);
+            }
+            Err(err) => return fail_execution(&state, &execution, err).await,
+        }
+    }
+
     // Read-only connector hydration (MVP: X recent search). External content is added
     // as untrusted payload; trusted instructions remain separate.
     match crate::connectors::hydrate(
@@ -1022,6 +1045,12 @@ async fn run_execution_inner(
         _ => Box::pin(adapter.execute(request)),
     };
     let mut outcome = drive_adapter(run, &cancel, &pause, timeout_seconds, CANCEL_BACKSTOP).await;
+
+    if let (ExecutionStatus::Succeeded, Some(issue)) = (outcome.status, issue_result) {
+        outcome.output = Some(serde_json::json!({"summary":format!("{} #{} · {}",
+            issue["repository"].as_str().unwrap_or_default(),issue["number"],
+            issue["title"].as_str().unwrap_or_default()),"githubIssue":issue}));
+    }
 
     // The run is over: stop polling for cancellation.
     let user_cancelled = watcher.user_cancelled();

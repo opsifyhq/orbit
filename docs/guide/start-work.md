@@ -10,6 +10,23 @@ The page shows one section at a time (Who, What, When, Where, Then). The section
 a summary of each choice and marks what is missing. On a phone the sections are a row of
 steps and the action button stays at the bottom of the screen.
 
+## Read your first GitHub issue
+
+Choose **Read a GitHub issue** from Start work. Paste a github.com issue URL,
+select a GitHub connection and confirm the repository and number. Ask an
+administrator for a connection scoped to that repository with read-only Issues
+access. The first run creates a reusable Observe agent with only `issues.get`.
+If you lack agent creation rights, ask an administrator to create the reader
+and grant you use access. You need permission to start and view runs.
+
+A mock worker retrieves the title, state and comment count directly from GitHub.
+No model subscription or provider permission is needed. A missing worker or
+connection leaves the target in this browser tab while you fix setup. The worker
+checks the repository allowlist and tool policy again. An approval requirement
+blocks this shortcut. Use the source link to read the full issue and **View run
+history** to inspect the execution. Keep private repository details within the
+appropriate access team.
+
 ## Choose who does the work
 
 To pick the executor, open **Who** and choose **One agent** or **An agent team**. Then pick

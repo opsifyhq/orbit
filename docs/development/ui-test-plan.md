@@ -374,3 +374,16 @@ For each failure: page, action, expected vs actual, request id (response header
 - Connection dots react within 10px of the dot (touch or mouse), except where a line starts.
 - Examples over an existing workflow open the in-app "Replace the current workflow?" dialog.
 - With the OS "reduce motion" setting on, selecting a step and "show everything" do not animate.
+
+## First issue read
+
+Repeat the Read-only issue guide workflow with Docker, a production web build,
+debug API and worker binaries and Chromium installed by Playwright 1.58.2.
+Run `node scripts/test-issue-guide.cjs` with `NODE_PATH` pointing at the
+Playwright installation's node_modules. Use free loopback ports 13266 and 18266.
+
+On 12 December 2026 the automated fresh development owner took 6.4 seconds
+from opening Start work to a result at 1280px. The 360px pass reused the
+reader in 5.6 seconds. The fixture supplied a scoped connection, restored a
+missing worker and checked a reload. No provider, manual intervention or live
+GitHub account was used. These are scripted timings, not human usability data.

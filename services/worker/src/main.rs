@@ -8,6 +8,7 @@ mod github;
 mod gitlab;
 mod harness_files;
 mod instances;
+mod issue_lookup;
 mod liveness;
 mod mcp_broker;
 mod prompt;
