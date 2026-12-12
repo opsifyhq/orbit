@@ -158,6 +158,8 @@ sections:
     pages:
       - path: development/testing.md
         title: Testing
+      - path: development/delegation-benchmark.md
+        title: Delegation benchmark
       - path: development/ui-test-plan.md
         title: UI test plan
       - path: development/design-system.md
