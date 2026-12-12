@@ -342,6 +342,19 @@ licence messages instead.
 
 ---
 
+## First issue read
+
+Repeat the Read-only issue guide workflow with Docker, a production web build,
+debug API and worker binaries and Chromium installed by Playwright 1.58.2.
+Run `node scripts/test-issue-guide.cjs` with `NODE_PATH` pointing at the
+Playwright installation's node_modules. Use free loopback ports 13266 and 18266.
+
+On 12 December 2026 the automated fresh development owner took 6.4 seconds
+from opening Start work to a result at 1280px. The 360px pass reused the
+reader in 5.6 seconds. The fixture supplied a scoped connection, restored a
+missing worker and checked a reload. No provider, manual intervention or live
+GitHub account was used. These are scripted timings, not human usability data.
+
 ## Negative and security checks
 
 - No secret value appears in HTML, JSON responses, execution events, logs, or tool output.

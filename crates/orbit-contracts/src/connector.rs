@@ -115,6 +115,16 @@ pub fn connector_decision(
     orbit_domain::evaluate_tool_call(platform, platform, rules, call)
 }
 
+/// Explicit target for the provider-free GitHub guide on a mock worker.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IssueLookup {
+    pub connection_id: uuid::Uuid,
+    pub owner: String,
+    pub repo: String,
+    pub number: std::num::NonZeroU32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
