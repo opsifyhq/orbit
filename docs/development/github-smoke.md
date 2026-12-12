@@ -110,10 +110,11 @@ evidence of a passing live test.
 
 Disable the work source first. Close the test PR without merging, remove its branch,
 close both issues and remove the four labels. Revoke the temporary credential on GitHub.
-In ORBIT, remove the connection from the agent before deleting the agent: deleting an
-agent archives it, an archived agent cannot be changed, and a connection that an agent
-still uses, archived or not, cannot be deleted (`409`). Then delete the connection and
-stop the worker. A dedicated installation can instead be removed with its database.
+In ORBIT, finish or cancel outstanding executions and remove the test team's bindings
+and work source. Archive the agent or edit out its binding. Check connection usage for
+other agents, environment mappings and profiles, then delete the connection and stop
+the worker. Deletion removes the local credential if unshared. It cannot revoke a
+token on GitHub. A dedicated installation can also be removed with its database.
 Retain the repository for review unless its owner requests deletion.
 
 ## Recorded run, 12 December 2026

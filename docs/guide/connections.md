@@ -128,6 +128,18 @@ Select rows to change their access in bulk. Only rows in the current view are ch
 Once you have a connection, the catalogue folds into **Connect another service** under the
 list.
 
+## Remove a connection
+
+With write permission and manage access, check usage and remove active bindings.
+Finish or cancel queued and running executions, including those waiting for approval.
+An archived agent alone does not block deletion. Its versions, past runs and audit
+history keep their original identifiers. Restoring it cannot restore a deleted
+connection. Starting or replaying a version with that binding fails preflight.
+Select another connection and save a new version before starting work.
+
+Deletion removes the locally stored credential when no other resource owns it.
+Revoke the token separately at the provider, especially if workers already received it.
+
 ## API
 
 - `GET /api/v1/connectors`: the connector catalog with capabilities and effects.

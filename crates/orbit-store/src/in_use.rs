@@ -66,8 +66,15 @@ pub(crate) async fn connection_used_by(
             SELECT 'agent ' || a.name AS label
             FROM agents a
             JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
-            WHERE a.org_id = $1
+            WHERE a.org_id = $1 AND a.status <> 'archived'
               AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.spec -> 'connectors') = 'array' THEN v.spec -> 'connectors' ELSE '[]'::jsonb END) c WHERE c ->> 'connectionId' = $2::text)
+            UNION
+            SELECT 'active execution (finish or cancel it first)'
+            FROM executions x JOIN agent_versions v ON v.id = x.agent_version_id
+            WHERE x.org_id = $1 AND x.status IN ('queued','dispatched','running','awaiting_approval')
+              AND (x.input->'team'->'connectionIds' ? $2::text
+                OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.spec->'connectors')='array'
+                     THEN v.spec->'connectors' ELSE '[]'::jsonb END) b WHERE b->>'connectionId' = $2::text))
             UNION
             SELECT 'agent team ' || tm.name
             FROM agent_teams tm
@@ -78,12 +85,16 @@ pub(crate) async fn connection_used_by(
             SELECT 'environment mapping ' || e.name
             FROM env_mappings e
             WHERE e.org_id = $1
-              AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(e.mappings) = 'array' THEN e.mappings ELSE '[]'::jsonb END) m WHERE m ->> 'connectionId' = $2::text)
+              AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(e.mappings) = 'array' THEN e.mappings ELSE '[]'::jsonb END) m
+                    WHERE m ->> 'connectionId' = $2::text
+                       OR (SELECT credential_ref FROM connections WHERE id=$2 AND org_id=$1) IN (m->>'secretRef',m->>'secretKey'))
             UNION
             SELECT 'worker profile ' || p.name
             FROM worker_profiles p
             WHERE p.org_id = $1
-              AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.env_mappings) = 'array' THEN p.env_mappings ELSE '[]'::jsonb END) m WHERE m ->> 'connectionId' = $2::text)
+              AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.env_mappings) = 'array' THEN p.env_mappings ELSE '[]'::jsonb END) m
+                    WHERE m ->> 'connectionId' = $2::text
+                       OR (SELECT credential_ref FROM connections WHERE id=$2 AND org_id=$1) IN (m->>'secretRef',m->>'secretKey'))
         ) used
         ORDER BY label
         LIMIT $3

@@ -987,14 +987,17 @@ pub async fn delete_connection(
         connection.owner_team_id,
         &connection.visibility,
     )?;
-    state
+    if let Err(error) = state
         .store
         .delete_connection(auth.org_id, connection_id)
-        .await?;
-    if let Some(reference) = &connection.credential_ref {
-        if let Err(err) = state.store.delete_secret(reference).await {
-            tracing::warn!(error = %err, "failed to delete connection secret");
+        .await
+    {
+        // Only administrators can see every named dependant. The usage endpoint
+        // provides the caller's filtered list and a count of hidden references.
+        if matches!(error, orbit_store::StoreError::InUse { .. }) && !access.is_privileged() {
+            return Err(ApiError::conflict("Connection in use. Check connection usage, finish active runs or ask an administrator to remove remaining references."));
         }
+        return Err(error.into());
     }
     audit::record(
         &state,
