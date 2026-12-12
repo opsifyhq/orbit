@@ -476,11 +476,22 @@ impl Store {
             if next.is_none() {
                 tracing::warn!(trigger_id = %trigger.id, "schedule trigger has no next occurrence");
             }
+            sqlx::query(
+                "INSERT INTO schedule_occurrences(org_id,trigger_id,scheduled_at,agent_id,team_id)
+                VALUES ($1,$2,$3,$4,$5) ON CONFLICT (trigger_id,scheduled_at) DO NOTHING",
+            )
+            .bind(trigger.org_id)
+            .bind(trigger.id)
+            .bind(trigger.next_run_at)
+            .bind(trigger.agent_id)
+            .bind(trigger.agent_team_id)
+            .execute(&mut *tx)
+            .await?;
             claimed.push(
                 sqlx::query_as::<_, Trigger>(
                     r#"
                     UPDATE triggers
-                    SET next_run_at = $2, last_fired_at = now(), updated_at = now()
+                    SET next_run_at = $2, last_fired_at = next_run_at, updated_at = now()
                     WHERE id = $1
                     RETURNING *
                     "#,
@@ -530,39 +541,78 @@ impl Store {
     }
 }
 
+#[derive(Debug, PartialEq)]
+pub enum FireOutcome {
+    Started(Uuid),
+    Skipped(&'static str),
+}
+
+/// Holds a lock on one pending occurrence only. If the process dies PostgreSQL
+/// releases it immediately. Other replicas can drain the rest of the batch.
+pub struct PendingFire {
+    tx: Transaction<'static, Postgres>,
+    pub org_id: Uuid,
+    pub trigger_id: Uuid,
+    pub scheduled_at: DateTime<Utc>,
+    pub agent_id: Option<Uuid>,
+    pub team_id: Option<Uuid>,
+}
+
 impl Store {
-    /// Record a successful trigger fire.
-    pub async fn record_trigger_success(&self, trigger_id: Uuid) -> StoreResult<()> {
-        sqlx::query(
-            "UPDATE triggers SET consecutive_failures = 0, updated_at = now() WHERE id = $1",
-        )
-        .bind(trigger_id)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+    pub async fn next_pending_fire(&self, org: Option<Uuid>) -> StoreResult<Option<PendingFire>> {
+        let mut tx = self.pool.begin().await?;
+        let row=sqlx::query_as::<_,(Uuid,Uuid,DateTime<Utc>,Option<Uuid>,Option<Uuid>)>(
+            "SELECT org_id,trigger_id,scheduled_at,agent_id,team_id FROM schedule_occurrences o
+             WHERE outcome IS NULL AND ($1::uuid IS NULL OR org_id=$1)
+             AND NOT EXISTS (SELECT 1 FROM schedule_occurrences earlier
+                WHERE earlier.trigger_id=o.trigger_id AND earlier.outcome IS NULL AND earlier.scheduled_at<o.scheduled_at)
+             ORDER BY scheduled_at,trigger_id LIMIT 1 FOR UPDATE OF o SKIP LOCKED")
+             .bind(org).fetch_optional(&mut *tx).await?;
+        Ok(row.map(
+            |(org_id, trigger_id, scheduled_at, agent_id, team_id)| PendingFire {
+                tx,
+                org_id,
+                trigger_id,
+                scheduled_at,
+                agent_id,
+                team_id,
+            },
+        ))
     }
 
-    /// Record a failed trigger fire. Auto-disables after max_failures consecutive failures.
-    pub async fn record_trigger_failure(&self, trigger_id: Uuid) -> StoreResult<bool> {
-        let result = sqlx::query(
-            r#"
-            UPDATE triggers
-            SET consecutive_failures = consecutive_failures + 1,
-                enabled = CASE WHEN consecutive_failures + 1 >= max_failures THEN false ELSE enabled END,
-                updated_at = now()
-            WHERE id = $1
-            RETURNING enabled
-            "#,
-        )
-        .bind(trigger_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        match result {
-            Some(row) => {
-                let enabled: bool = sqlx::Row::get(&row, "enabled");
-                Ok(!enabled) // true if disabled
+    /// Commit the terminal record and its failure streak or skip audit together.
+    /// A failed transaction leaves the occurrence claimable again.
+    pub async fn finish_fire(
+        &self,
+        org: Uuid,
+        id: Uuid,
+        pending: Option<PendingFire>,
+        outcome: Option<&FireOutcome>,
+    ) -> StoreResult<()> {
+        let (mut tx, scheduled) = match pending {
+            Some(p) => (p.tx, Some(p.scheduled_at)),
+            None => (self.pool.begin().await?, None),
+        };
+        let (status, reason, run) = match outcome {
+            Some(FireOutcome::Started(run)) => {
+                sqlx::query("UPDATE triggers SET consecutive_failures=0, updated_at=now() WHERE id=$1 AND org_id=$2").bind(id).bind(org).execute(&mut *tx).await?;
+                ("started", None, Some(*run))
             }
-            None => Ok(false),
+            Some(FireOutcome::Skipped(reason)) => {
+                sqlx::query("INSERT INTO audit_logs (org_id,actor_type,action,target_type,target_id,metadata) VALUES ($1,'system','trigger.skipped','trigger',$2,$3)")
+                .bind(org).bind(id).bind(json!({"reason":reason,"scheduledAt":scheduled})).execute(&mut *tx).await?;
+                ("skipped", Some(*reason), None)
+            }
+            None => {
+                sqlx::query("UPDATE triggers SET consecutive_failures=consecutive_failures+1, enabled=enabled AND consecutive_failures+1 < max_failures, updated_at=now() WHERE id=$1 AND org_id=$2").bind(id).bind(org).execute(&mut *tx).await?;
+                ("failed", Some("start_failed"), None)
+            }
+        };
+        if let Some(at) = scheduled {
+            sqlx::query("UPDATE schedule_occurrences SET outcome=$4,reason=$5,run_id=$6,finished_at=clock_timestamp() WHERE org_id=$1 AND trigger_id=$2 AND scheduled_at=$3 AND outcome IS NULL")
+            .bind(org).bind(id).bind(at).bind(status).bind(reason).bind(run).execute(&mut *tx).await?;
         }
+        tx.commit().await?;
+        Ok(())
     }
 }

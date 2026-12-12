@@ -16007,6 +16007,193 @@ async fn execution_limit_lock_is_inactive_without_a_limit() {
 }
 
 #[tokio::test]
+async fn schedule_outcomes_preserve_failures_and_report_team_contention() {
+    use orbit_api::background::{fire_trigger, FireOutcome};
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let store = &app.store;
+    let t = store
+        .create_trigger(
+            app.org_id,
+            app.agent_id,
+            "schedule",
+            None,
+            json!({"cron":"* * * * *"}),
+            true,
+        )
+        .await
+        .unwrap();
+    let mut broken = t.clone();
+    broken.agent_id = None;
+    assert!(fire_trigger(&app.state, broken).await.is_err());
+    store
+        .set_agent_status(app.org_id, app.agent_id, orbit_domain::AgentStatus::Paused)
+        .await
+        .unwrap();
+    assert_eq!(
+        fire_trigger(&app.state, t.clone()).await.unwrap(),
+        FireOutcome::Skipped("inactive")
+    );
+    let streak = || {
+        sqlx::query_scalar::<_, i32>("SELECT consecutive_failures FROM triggers WHERE id=$1")
+            .bind(t.id)
+            .fetch_one(store.pool())
+    };
+    assert_eq!(streak().await.unwrap(), 1);
+    assert_eq!(execution_count(store.pool(), app.agent_id).await, 0);
+    store
+        .set_agent_status(app.org_id, app.agent_id, orbit_domain::AgentStatus::Active)
+        .await
+        .unwrap();
+    assert!(matches!(
+        fire_trigger(&app.state, t.clone()).await.unwrap(),
+        FireOutcome::Started(_)
+    ));
+    assert_eq!(streak().await.unwrap(), 0);
+    let user = owner_user(&app).await;
+    let team = store
+        .create_agent_team(
+            app.org_id,
+            "Busy",
+            "",
+            &json!({"steps":[{"agentId":app.agent_id}]}),
+            Some(user.id),
+        )
+        .await
+        .unwrap();
+    let tt = store
+        .create_team_trigger(
+            app.org_id,
+            team.id,
+            "schedule",
+            json!({"cron":"* * * * *"}),
+            true,
+        )
+        .await
+        .unwrap();
+    store
+        .create_team_run(app.org_id, team.id, &json!({}), Some(user.id))
+        .await
+        .unwrap();
+    assert_eq!(
+        fire_trigger(&app.state, tt).await.unwrap(),
+        FireOutcome::Skipped("team_busy")
+    );
+    assert_eq!(execution_count(store.pool(), app.agent_id).await, 1);
+    let metrics = app.state.metrics.render(&[]);
+    for line in [
+        "orbit_scheduler_triggers_fired_total 1",
+        "orbit_scheduler_triggers_failed_total 1",
+        r#"orbit_scheduler_triggers_skipped_total{reason="inactive"} 1"#,
+        r#"orbit_scheduler_triggers_skipped_total{reason="team_busy"} 1"#,
+    ] {
+        assert!(metrics.lines().any(|l| l == line), "{line} missing");
+    }
+    assert_eq!(
+        store
+            .list_audit_logs(app.org_id, 10, None, Some("trigger.skipped"))
+            .await
+            .unwrap()
+            .0
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn occurrence_recovery_reuses_runs_and_drains_a_crashed_batch() {
+    use orbit_api::background::{dispatch_pending, fire_trigger, FireOutcome};
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let user = owner_user(&app).await;
+    let team = store
+        .create_agent_team(
+            org,
+            "Recover",
+            "",
+            &json!({"steps":[{"agentId":app.agent_id}]}),
+            Some(user.id),
+        )
+        .await
+        .unwrap();
+    let first = store
+        .create_trigger(
+            org,
+            app.agent_id,
+            "schedule",
+            None,
+            json!({"cron":"* * * * *"}),
+            true,
+        )
+        .await
+        .unwrap();
+    let second = store
+        .create_team_trigger(org, team.id, "schedule", json!({"cron":"* * * * *"}), true)
+        .await
+        .unwrap();
+    let third = store
+        .create_trigger(
+            org,
+            app.agent_id,
+            "schedule",
+            None,
+            json!({"cron":"0 * * * *"}),
+            true,
+        )
+        .await
+        .unwrap();
+    for (i, t) in [&first, &second, &third].iter().enumerate() {
+        sqlx::query("UPDATE triggers SET next_run_at=now()-interval '10 minutes'+$2*interval '1 second' WHERE id=$1").bind(t.id).bind(i as i32).execute(store.pool()).await.unwrap();
+    }
+    store.claim_due_triggers(1000).await.unwrap();
+    // Simulate exit after creation but before the scheduler acknowledges either run.
+    for t in [&first, &second] {
+        let current = store.get_trigger(org, t.id).await.unwrap();
+        assert!(matches!(
+            fire_trigger(&app.state, current).await.unwrap(),
+            FireOutcome::Started(_)
+        ));
+    }
+    let a = store.next_pending_fire(Some(org)).await.unwrap().unwrap();
+    let b = store.next_pending_fire(Some(org)).await.unwrap().unwrap();
+    assert_ne!(a.trigger_id, b.trigger_id);
+    let (a, b) = tokio::join!(
+        dispatch_pending(&app.state, a),
+        dispatch_pending(&app.state, b)
+    );
+    assert!(matches!(a.unwrap(), FireOutcome::Started(_)));
+    assert!(matches!(b.unwrap(), FireOutcome::Started(_)));
+    let c = store.next_pending_fire(Some(org)).await.unwrap().unwrap();
+    assert_eq!(
+        dispatch_pending(&app.state, c).await.unwrap(),
+        FireOutcome::Skipped("concurrency")
+    );
+    assert!(store.next_pending_fire(Some(org)).await.unwrap().is_none());
+    assert_eq!(execution_count(store.pool(), app.agent_id).await, 2);
+    assert_eq!(
+        store
+            .list_team_runs(org, None, Some(team.id), None, None, 10, None)
+            .await
+            .unwrap()
+            .0
+            .len(),
+        1
+    );
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT outcome FROM schedule_occurrences WHERE org_id=$1 ORDER BY scheduled_at",
+    )
+    .bind(org)
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(rows, ["started", "started", "skipped"]);
+}
+
+#[tokio::test]
 async fn execution_limit_skips_scheduled_trigger_without_failing_it() {
     let Some(mut app) = test_app(true).await else {
         return;
