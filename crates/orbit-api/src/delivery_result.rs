@@ -55,11 +55,28 @@ pub(crate) async fn decide(
     item: Option<&TeamQueueItem>,
     retry_allowed: bool,
 ) -> anyhow::Result<Option<Decided>> {
+    decide_with(state, run, item, retry_allowed, false).await
+}
+
+/// The result the evidence gives now, computed again and not stored (#663). The
+/// stored result of the run is left as it is. Used when an operator reconciles an
+/// attempt with what GitHub holds by then.
+pub(crate) async fn reassess(state: &AppState, run: &TeamRun) -> anyhow::Result<Option<Decided>> {
+    decide_with(state, run, None, false, true).await
+}
+
+async fn decide_with(
+    state: &AppState,
+    run: &TeamRun,
+    item: Option<&TeamQueueItem>,
+    retry_allowed: bool,
+    fresh: bool,
+) -> anyhow::Result<Option<Decided>> {
     let snapshot = GithubCompletionSnapshot::from_run_input(&run.input);
     if matches!(snapshot, Ok(None)) {
         return Ok(None);
     }
-    if let Some(result) = stored(run).filter(|r| !r.pending()) {
+    if let Some(result) = stored(run).filter(|r| !r.pending() && !fresh) {
         let pull = result.evidence["pull"]["number"].as_u64();
         return Ok(Some(Decided { result, pull }));
     }
@@ -202,6 +219,7 @@ pub(crate) async fn decide(
                 false,
                 NextAction::InspectRemote,
                 None,
+                !fresh,
             )
             .await;
         }
@@ -352,7 +370,7 @@ pub(crate) async fn decide(
         assessment.delivery.next_action(facts.write_observed)
     };
     let pull = pull_json.as_ref().and_then(|p| p["number"].as_u64());
-    save(state, run, assessment, evidence, retry, next, pull).await
+    save(state, run, assessment, evidence, retry, next, pull, !fresh).await
 }
 
 /// The stored verification, read again when a fresh mismatch may only be GitHub
@@ -381,6 +399,7 @@ async fn settle(
     Ok(Some(v))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn save(
     state: &AppState,
     run: &TeamRun,
@@ -389,6 +408,7 @@ async fn save(
     retry: bool,
     next_action: NextAction,
     pull: Option<u64>,
+    persist: bool,
 ) -> anyhow::Result<Option<Decided>> {
     let result = DeliveryResult {
         version: DeliveryResult::VERSION,
@@ -401,6 +421,10 @@ async fn save(
         evidence,
         decided_at: Utc::now(),
     };
+    if !persist {
+        let pull = result.evidence["pull"]["number"].as_u64().or(pull);
+        return Ok(Some(Decided { result, pull }));
+    }
     // Another replica may have decided first: its stored result wins.
     let result = state.store.save_team_run_delivery(run.id, &result).await?;
     let pull = result.evidence["pull"]["number"].as_u64().or(pull);

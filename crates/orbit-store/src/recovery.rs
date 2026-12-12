@@ -1,0 +1,179 @@
+//! Holds on queue items and the operator resolutions that lift them (#663).
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::{Store, StoreError, StoreResult};
+
+/// An operator's decision about an attempt that wrote to GitHub without completing.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamRunResolution {
+    pub team_run_id: Uuid,
+    #[serde(skip)]
+    pub org_id: Uuid,
+    #[serde(skip)]
+    pub team_id: Uuid,
+    pub queue_item_id: Option<Uuid>,
+    /// `reconciled`: the existing pull request was accepted as the delivery.
+    /// `absence`: GitHub held nothing of the attempt, so new work was allowed.
+    pub kind: String,
+    pub actor_user_id: Option<Uuid>,
+    pub reason: String,
+    /// The comparison with GitHub the decision rests on, as read at that moment.
+    pub verification: Value,
+    pub outcome: Value,
+    /// When the one new start an absence resolution allows was used.
+    pub consumed_at: Option<DateTime<Utc>>,
+    pub consumed_by_run_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+}
+
+pub struct NewResolution<'a> {
+    pub org_id: Uuid,
+    pub team_id: Uuid,
+    pub team_run_id: Uuid,
+    pub queue_item_id: Option<Uuid>,
+    pub kind: &'a str,
+    pub actor_user_id: Uuid,
+    pub reason: &'a str,
+    pub verification: &'a Value,
+    pub outcome: &'a Value,
+}
+
+impl Store {
+    /// Hold the item of `team_run_id` until that attempt is resolved. Applies whatever
+    /// the item's status is, so an item cancelled while its run was pushing is held too.
+    pub async fn hold_team_queue_item(&self, team_run_id: Uuid, hold: &str) -> StoreResult<bool> {
+        let held = sqlx::query(
+            "UPDATE team_queue_items
+             SET recovery_hold = $2, held_run_id = $1, resolution = NULL, updated_at = now()
+             WHERE team_run_id = $1 AND status <> 'succeeded'
+               AND NOT EXISTS (SELECT 1 FROM team_run_resolutions r WHERE r.team_run_id = $1)",
+        )
+        .bind(team_run_id)
+        .bind(hold)
+        .execute(&self.pool)
+        .await?;
+        Ok(held.rows_affected() == 1)
+    }
+
+    pub async fn team_run_resolution(
+        &self,
+        org_id: Uuid,
+        team_run_id: Uuid,
+    ) -> StoreResult<Option<TeamRunResolution>> {
+        Ok(sqlx::query_as(
+            "SELECT * FROM team_run_resolutions WHERE org_id = $1 AND team_run_id = $2",
+        )
+        .bind(org_id)
+        .bind(team_run_id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Record a resolution and lift the item's hold in one transaction. One resolution
+    /// per run: a second caller, or a caller whose view of the item is stale, gets a
+    /// conflict and nothing changes.
+    ///
+    /// `reconciled` closes the item as `succeeded`. `absence` leaves its status and
+    /// only lifts the hold; for a queue item that is the one start it allows, so the
+    /// resolution is marked used at once and cannot also unlock a direct rerun.
+    pub async fn resolve_team_run(
+        &self,
+        new: &NewResolution<'_>,
+    ) -> StoreResult<TeamRunResolution> {
+        let mut tx = self.pool.begin().await?;
+        let stored: Option<TeamRunResolution> = sqlx::query_as(
+            "INSERT INTO team_run_resolutions
+                 (team_run_id, org_id, team_id, queue_item_id, kind, actor_user_id, reason,
+                  verification, outcome, consumed_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,
+                     CASE WHEN $5 = 'absence' AND $4::uuid IS NOT NULL THEN now() END)
+             ON CONFLICT (team_run_id) DO NOTHING
+             RETURNING *",
+        )
+        .bind(new.team_run_id)
+        .bind(new.org_id)
+        .bind(new.team_id)
+        .bind(new.queue_item_id)
+        .bind(new.kind)
+        .bind(new.actor_user_id)
+        .bind(new.reason)
+        .bind(new.verification)
+        .bind(new.outcome)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(stored) = stored else {
+            return Err(StoreError::Conflict(
+                "this attempt was already resolved".into(),
+            ));
+        };
+        if let Some(item) = new.queue_item_id {
+            let lifted = sqlx::query(
+                "UPDATE team_queue_items
+                 SET recovery_hold = NULL, resolution = $3, updated_at = now(),
+                     status = CASE WHEN $3 = 'reconciled' THEN 'succeeded' ELSE status END,
+                     error = CASE WHEN $3 = 'reconciled' THEN NULL ELSE error END,
+                     team_run_id = CASE WHEN $3 = 'reconciled' THEN $2 ELSE team_run_id END
+                 WHERE id = $1 AND held_run_id = $2 AND recovery_hold IS NOT NULL
+                   AND status IN ('failed', 'cancelled', 'pending')",
+            )
+            .bind(item)
+            .bind(new.team_run_id)
+            .bind(new.kind)
+            .execute(&mut *tx)
+            .await?;
+            if lifted.rows_affected() != 1 {
+                return Err(StoreError::Conflict(
+                    "the item changed meanwhile; read its recovery view again".into(),
+                ));
+            }
+        }
+        tx.commit().await?;
+        Ok(stored)
+    }
+
+    /// Use the one new start an absence resolution of a run without a queue item
+    /// allows. `false` when there is none left.
+    pub async fn consume_absence_resolution(&self, team_run_id: Uuid) -> StoreResult<bool> {
+        let used = sqlx::query(
+            "UPDATE team_run_resolutions SET consumed_at = now()
+             WHERE team_run_id = $1 AND kind = 'absence' AND consumed_at IS NULL",
+        )
+        .bind(team_run_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(used.rows_affected() == 1)
+    }
+
+    /// Give back a start that was used and then did not happen.
+    pub async fn restore_absence_resolution(&self, team_run_id: Uuid) -> StoreResult<()> {
+        sqlx::query(
+            "UPDATE team_run_resolutions SET consumed_at = NULL
+             WHERE team_run_id = $1 AND kind = 'absence' AND queue_item_id IS NULL",
+        )
+        .bind(team_run_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Earlier and current attempts of a queue item, oldest first. A run records its
+    /// item in its input, so the link survives retry and requeue.
+    pub async fn team_queue_item_runs(
+        &self,
+        org_id: Uuid,
+        item_id: Uuid,
+    ) -> StoreResult<Vec<crate::TeamRun>> {
+        Ok(sqlx::query_as(
+            "SELECT * FROM team_runs WHERE org_id = $1 AND input->>'queueItemId' = $2
+             ORDER BY created_at",
+        )
+        .bind(org_id)
+        .bind(item_id.to_string())
+        .fetch_all(&self.pool)
+        .await?)
+    }
+}

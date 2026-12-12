@@ -166,6 +166,18 @@ async fn apply_outcome_once(
     // failure or a restart replays the same decision (#658). A direct rerun has no
     // queue item and still gets its own result.
     let decided = crate::delivery_result::decide(state, run, item.as_ref(), retry_allowed).await?;
+    // An attempt that wrote to GitHub without completing holds its item until an
+    // operator resolves it (#663), whatever the item's status is by now: an item
+    // cancelled while its run was pushing is held too.
+    if let Some(decided) = decided.as_ref().filter(|d| !d.result.pending()) {
+        let completed = decided.result.result == orbit_domain::completion::Delivery::Completed;
+        if let Some(hold) = crate::recovery::hold_after(state, run, completed).await? {
+            state
+                .store
+                .hold_team_queue_item(run.id, hold.as_str())
+                .await?;
+        }
+    }
     let Some(item) = item else {
         return Ok(());
     };
@@ -368,6 +380,35 @@ async fn close_and_sync(
                 .await?;
         }
     }
+    crate::issue_sync::run_now(state, run.id).await;
+    Ok(())
+}
+
+/// The issue update of an attempt an operator reconciled with its existing pull
+/// request (#663): the done label and the completion comment, replacing the plan the
+/// failed result left. Only the resolve call uses this.
+pub(crate) async fn sync_reconciled(
+    state: &AppState,
+    run: &TeamRun,
+    item: &TeamQueueItem,
+    pull: Option<u64>,
+) -> anyhow::Result<()> {
+    let source = definition_for_run(state, run)
+        .await
+        .and_then(|definition| definition.work_source)
+        .filter(|source| {
+            source.provider == "github" && source.enabled && source.connection_id.is_some()
+        });
+    let Some(source) = source else {
+        return Ok(());
+    };
+    let links: Vec<String> = pull
+        .map(|number| format!("Pull request #{number}"))
+        .into_iter()
+        .collect();
+    state.store.clear_issue_sync(run.org_id, run.id).await?;
+    let comment = success_comment(&links);
+    crate::issue_sync::plan(state, run, item, &source, "done", Some(&comment)).await?;
     crate::issue_sync::run_now(state, run.id).await;
     Ok(())
 }

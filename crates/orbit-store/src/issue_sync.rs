@@ -147,6 +147,33 @@ impl Store {
         Ok(())
     }
 
+    /// Drop a run's plan so a new one can be recorded. Only for an attempt an operator
+    /// reconciled (#663): its earlier plan showed a failed result. An operation an
+    /// attempt holds right now makes this fail, so nothing is written twice.
+    pub async fn clear_issue_sync(&self, org_id: Uuid, team_run_id: Uuid) -> StoreResult<()> {
+        let mut tx = self.pool.begin().await?;
+        let busy: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM team_issue_sync
+             WHERE org_id = $1 AND team_run_id = $2 AND claimed_until > now())",
+        )
+        .bind(org_id)
+        .bind(team_run_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if busy {
+            return Err(StoreError::Conflict(
+                "the issue is being updated right now; try again in a moment".into(),
+            ));
+        }
+        sqlx::query("DELETE FROM team_issue_sync WHERE org_id = $1 AND team_run_id = $2")
+            .bind(org_id)
+            .bind(team_run_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Operations due for an automatic attempt, oldest first.
     pub async fn due_issue_sync(&self, limit: i64) -> StoreResult<Vec<(Uuid, String)>> {
         Ok(sqlx::query_as(

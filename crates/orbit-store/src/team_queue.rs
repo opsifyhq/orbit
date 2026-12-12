@@ -27,6 +27,19 @@ pub struct TeamQueueItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<orbit_domain::completion::Delivery>)]
     pub delivery: Option<String>,
+    /// Why new work is held until an operator resolves the last attempt (#663).
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<orbit_domain::recovery::RecoveryHold>)]
+    pub recovery_hold: Option<String>,
+    /// The attempt the hold, or the last resolution, is about.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_run_id: Option<Uuid>,
+    /// How that attempt was resolved: `reconciled` or `absence`.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
     /// Whether the source issue shows the outcome yet (#662). Separate from delivery.
     #[sqlx(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -488,6 +501,8 @@ impl Store {
             UPDATE team_queue_items
             SET status = 'running', error = NULL, team_run_id = NULL, updated_at = now()
             WHERE org_id = $1 AND id = $2 AND status IN ('pending', 'failed')
+              -- An unresolved GitHub write of the last attempt (#663).
+              AND recovery_hold IS NULL
               -- An unconfirmed source claim is no proof the issue is ours (#661).
               AND (claim_state IS NULL OR claim_state = 'claimed')
             RETURNING *
@@ -829,6 +844,7 @@ impl Store {
             WHERE q.org_id = $1 AND q.id = $2
               AND q.status IN ('failed', 'cancelled')
               AND q.attempts < q.max_attempts
+              AND q.recovery_hold IS NULL
               -- Never start a second run while the previous run's execution is live.
               AND NOT EXISTS (
                   SELECT 1 FROM executions e
@@ -857,6 +873,7 @@ impl Store {
             UPDATE team_queue_items q
             SET status = 'pending', error = NULL, team_run_id = NULL, updated_at = now(), sync_state = NULL
             WHERE q.org_id = $1 AND q.id = $2 AND q.status IN ('pending', 'failed', 'cancelled')
+              AND q.recovery_hold IS NULL
               -- Never start a second run while the previous run's execution is live.
               AND NOT EXISTS (
                   SELECT 1 FROM executions e

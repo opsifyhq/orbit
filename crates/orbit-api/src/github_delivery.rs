@@ -23,8 +23,9 @@ use crate::state::AppState;
 const PULL_LIMIT: usize = 50;
 const CLOSES_LIMIT: usize = 25;
 
-const QUERY: &str = "query($owner:String!,$name:String!,$branch:String!){\
+const QUERY: &str = "query($owner:String!,$name:String!,$branch:String!,$ref:String!){\
 repository(owner:$owner,name:$name){nameWithOwner \
+branch:ref(qualifiedName:$ref){target{oid}} \
 pullRequests(headRefName:$branch,states:[OPEN,CLOSED,MERGED],first:50,\
 orderBy:{field:CREATED_AT,direction:DESC}){totalCount nodes{\
 number fullDatabaseId state createdAt baseRefName headRefName headRefOid \
@@ -33,7 +34,12 @@ closingIssuesReferences(first:25){totalCount nodes{number repository{nameWithOwn
 
 /// What one read of GitHub produced.
 enum Read {
-    Pulls { pulls: Vec<RemotePull>, total: u64 },
+    Pulls {
+        pulls: Vec<RemotePull>,
+        total: u64,
+        /// Head of the attempt's branch, when the branch exists (#663).
+        branch_sha: Option<String>,
+    },
     Final(DeliveryVerification, String),
 }
 
@@ -127,7 +133,11 @@ fn interpret(status: reqwest::StatusCode, body: &Value, repository: &str) -> Rea
     };
     let pulls: Option<Vec<RemotePull>> = nodes.iter().map(parse_pull).collect();
     match pulls {
-        Some(pulls) => Read::Pulls { pulls, total },
+        Some(pulls) => Read::Pulls {
+            pulls,
+            total,
+            branch_sha: repo["branch"]["target"]["oid"].as_str().map(str::to_owned),
+        },
         None => unreadable("GitHub returned an incomplete answer."),
     }
 }
@@ -184,7 +194,8 @@ async fn read_pulls(
         .bearer_auth(token)
         .header(reqwest::header::USER_AGENT, "orbit-agent-platform")
         .json(
-            &json!({"query": QUERY, "variables": {"owner": owner, "name": repo, "branch": branch}}),
+            &json!({"query": QUERY, "variables": {"owner": owner, "name": repo, "branch": branch,
+                "ref": format!("refs/heads/{branch}")}}),
         )
         .send()
         .await;
@@ -319,13 +330,18 @@ pub(crate) async fn verify_run(
     };
     observed["branch"] = json!(writes.branch);
     observed["pushedSha"] = json!(writes.pushed_sha);
-    let (pulls, total) = match read_pulls(state, run, &snapshot, writes.branch).await {
-        Read::Pulls { pulls, total } => (pulls, total),
+    let (pulls, total, branch_sha) = match read_pulls(state, run, &snapshot, writes.branch).await {
+        Read::Pulls {
+            pulls,
+            total,
+            branch_sha,
+        } => (pulls, total, branch_sha),
         Read::Final(status, reason) => return save(status, reason, observed).await,
     };
     observed["remote"] = json!({
         "pullRequests": total,
         "pulls": pulls.iter().map(pull_json).collect::<Vec<_>>(),
+        "branchSha": branch_sha,
     });
     let DeliveryVerdict {
         status,
@@ -458,7 +474,7 @@ mod tests {
     #[test]
     fn a_recorded_github_answer_verifies() {
         let body: Value = serde_json::from_str(r#"{"data":{"repository":{"nameWithOwner":"opsifyhq/orbit","pullRequests":{"totalCount":1,"nodes":[{"number":642,"fullDatabaseId":"5790413900","state":"MERGED","createdAt":"2026-12-12T09:42:46Z","baseRefName":"main","headRefName":"codex/630-github-release-gate","headRefOid":"9bfb74e50f7f736125336a9c3d9472d9c940c930","baseRepository":{"nameWithOwner":"opsifyhq/orbit"},"headRepository":{"nameWithOwner":"opsifyhq/orbit"},"closingIssuesReferences":{"totalCount":1,"nodes":[{"number":630,"repository":{"nameWithOwner":"opsifyhq/orbit"}}]}}]}}}}"#).unwrap();
-        let Read::Pulls { pulls, total } =
+        let Read::Pulls { pulls, total, .. } =
             interpret(reqwest::StatusCode::OK, &body, "opsifyhq/orbit")
         else {
             panic!("unreadable")

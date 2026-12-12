@@ -53,6 +53,7 @@ pub mod observe;
 pub mod outputs;
 pub mod platform_settings;
 pub mod portable;
+pub mod recovery;
 pub mod review;
 pub mod secrets;
 pub mod sharing;
