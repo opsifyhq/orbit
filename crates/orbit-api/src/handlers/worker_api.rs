@@ -1011,6 +1011,24 @@ pub async fn running(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Broker receipt for a GitHub push or pull request. A refused intent must stop
+/// the write, so the worker treats any error here as "do not proceed".
+pub async fn github_write(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(id): Path<Uuid>,
+    crate::extract::ApiJson(receipt): crate::extract::ApiJson<
+        orbit_contracts::delivery::GithubWriteReceipt,
+    >,
+) -> Result<StatusCode, ApiError> {
+    let execution = ensure_execution(&state, &auth, id).await?;
+    state
+        .store
+        .record_github_write(&execution, auth.token_id, &receipt)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn event(
     State(state): State<AppState>,
     auth: WorkerAuth,

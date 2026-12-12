@@ -29,6 +29,8 @@ use crate::client::WorkerClient;
 use crate::github::{self, GitHubClientConfig};
 #[path = "github_proposal.rs"]
 mod github_proposal;
+#[path = "github_receipt.rs"]
+mod github_receipt;
 use crate::gitlab::{self, GitLabClientConfig};
 use crate::x::{self, XClientConfig};
 use orbit_kubernetes::KubernetesClientConfig;
@@ -1126,10 +1128,48 @@ async fn call_tool(
             )
             .await
     };
-    if guarded
-        && checkpoint(orbit_contracts::GITHUB_WRITE_START, None)
+    // The receipt is stored before any network I/O. A refusal stops the write.
+    let receipt = if guarded {
+        match github_receipt::intent(
+            &state,
+            tool,
+            &call.arguments,
+            reviewed,
+            approval_id,
+            write_id,
+        )
+        .await
+        {
+            Ok(intent) => intent,
+            Err(_) => {
+                return tool_error(
+                    &state,
+                    tool,
+                    &call.arguments,
+                    "Cannot resolve the GitHub write target. Check the repository, branch and commit.",
+                )
+                .await;
+            }
+        }
+    } else {
+        None
+    };
+    let reserved = match &receipt {
+        Some(intent) => state
+            .client
+            .github_write(
+                state.execution.id,
+                &orbit_contracts::delivery::GithubWriteReceipt::Intent(intent.clone()),
+            )
             .await
-            .is_err()
+            .is_ok(),
+        None => true,
+    };
+    if guarded
+        && (!reserved
+            || checkpoint(orbit_contracts::GITHUB_WRITE_START, None)
+                .await
+                .is_err())
     {
         return tool_error(
             &state,
@@ -1176,10 +1216,14 @@ async fn call_tool(
                         &state.client,
                         state.execution.id,
                         connection_id,
-                        target_repository.as_deref(),
+                        receipt
+                            .as_ref()
+                            .map(|intent| intent.repository.as_str())
+                            .or(target_repository.as_deref()),
                         &state.execution.input,
                         &workspace,
                         branch,
+                        receipt.as_ref().and_then(|intent| intent.sha.as_deref()),
                         reviewed.map(|p| (p, &connection.config)),
                         &state.cancel,
                     )
@@ -1221,8 +1265,24 @@ async fn call_tool(
             .map(str::to_owned),
         _ => None,
     };
+    // A result that does not match the recorded intent stays unconfirmed.
+    let confirmed = match (&receipt, &result) {
+        (Some(intent), Ok(value)) => match github_receipt::confirmation(intent, value) {
+            Some(confirmation) => state
+                .client
+                .github_write(
+                    state.execution.id,
+                    &orbit_contracts::delivery::GithubWriteReceipt::Confirmation(confirmation),
+                )
+                .await
+                .is_ok(),
+            None => false,
+        },
+        _ => true,
+    };
     if guarded
         && (result.is_err()
+            || !confirmed
             || checkpoint(orbit_contracts::GITHUB_WRITE_OK, pull_url)
                 .await
                 .is_err())
@@ -2954,6 +3014,9 @@ mod tests {
         /// the decision was given.
         approval_probe: std::sync::Mutex<Option<std::path::PathBuf>>,
         ran_before_decision: std::sync::Mutex<Option<bool>>,
+        /// GitHub write receipts the broker stored, and whether the API refuses them.
+        receipts: std::sync::Mutex<Vec<Value>>,
+        refuse_receipts: std::sync::atomic::AtomicBool,
     }
 
     fn approval_json(id: Uuid, execution_id: Value, action: Value, status: &str) -> Value {
@@ -3025,6 +3088,20 @@ mod tests {
         Json(json!({}))
     }
 
+    async fn control_plane_github_write(
+        State(api): State<Arc<MockControlPlane>>,
+        Json(body): Json<Value>,
+    ) -> StatusCode {
+        if api
+            .refuse_receipts
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return StatusCode::CONFLICT;
+        }
+        api.receipts.lock().unwrap().push(body);
+        StatusCode::NO_CONTENT
+    }
+
     async fn control_plane_audit(
         State(api): State<Arc<MockControlPlane>>,
         Json(body): Json<Value>,
@@ -3048,6 +3125,10 @@ mod tests {
                 post(control_plane_event),
             )
             .route("/api/v1/worker/audit", post(control_plane_audit))
+            .route(
+                "/api/v1/worker/executions/{id}/github-writes",
+                post(control_plane_github_write),
+            )
             .route(
                 "/api/v1/worker/approvals",
                 post(control_plane_create_approval),
@@ -3675,6 +3756,242 @@ mod tests {
         assert!(!error.contains(X_TOKEN), "{error}");
         assert_eq!(x_api.requests.lock().unwrap().len(), 1);
         assert_no_credential(&control_plane, &workspace);
+    }
+
+    /// A GitHub API and git host stand-in that counts what reaches it.
+    #[derive(Default)]
+    struct MockGithub {
+        pulls: std::sync::Mutex<Vec<Value>>,
+        /// `head.repo.full_name` GitHub reports for the created pull request.
+        head_repository: std::sync::Mutex<String>,
+        git_requests: std::sync::atomic::AtomicUsize,
+    }
+
+    const PR_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+    const PR_BASE: &str = "89abcdef0123456789abcdef0123456789abcdef";
+
+    async fn start_github_broker(
+        workspace: &std::path::Path,
+    ) -> (
+        BrokerHandle,
+        Arc<MockControlPlane>,
+        Arc<MockGithub>,
+        ExecutionRecord,
+    ) {
+        let github = Arc::new(MockGithub::default());
+        *github.head_repository.lock().unwrap() = "acme/app".into();
+        let app = Router::new()
+            .route(
+                "/repos/acme/app/pulls",
+                post(
+                    |State(api): State<Arc<MockGithub>>, Json(body): Json<Value>| async move {
+                        let head = api.head_repository.lock().unwrap().clone();
+                        api.pulls.lock().unwrap().push(body.clone());
+                        Json(json!({"id": 5_790_413_900_u64, "number": 7, "state": "open",
+                            "html_url": "https://github.com/acme/app/pull/7",
+                            "head": {"ref": body["head"], "sha": PR_HEAD, "repo": {"full_name": head}},
+                            "base": {"ref": body["base"], "sha": PR_BASE, "repo": {"full_name": "acme/app"}}}))
+                    },
+                ),
+            )
+            // Any git smart-HTTP request: count it and refuse, so nothing is pushed.
+            .fallback(|State(api): State<Arc<MockGithub>>| async move {
+                api.git_requests
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                StatusCode::FORBIDDEN
+            })
+            .with_state(github.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let (connection_id, mut connection) = x_connection(&url);
+        connection["connection"]["config"] = json!({"baseUrl": url, "cloneBaseUrl": url,
+            "defaultRepository": "acme/app", "allowedRepositories": ["acme/app"]});
+        connection["connector"]["slug"] = json!("github");
+        connection["connector"]["capabilities"] = json!([
+            { "id": "pulls.create", "effect": "write" },
+            { "id": "repo.push", "effect": "external_side_effect" }
+        ]);
+        let (client, control_plane) = spawn_control_plane(connection).await;
+        let spec: AgentSpec = serde_json::from_value(json!({
+            "instructions": { "system": "test" },
+            "connectors": [{
+                "connector": "github",
+                "connectionId": connection_id,
+                "capabilities": ["pulls.create", "repo.push"]
+            }],
+            "autonomy": { "level": 4, "approvalMode": "auto" }
+        }))
+        .unwrap();
+        let execution = broker_execution();
+        let handle = start_with_http(
+            client,
+            &spec,
+            &execution,
+            workspace,
+            &[],
+            BrokerRuntime {
+                http: orbit_security::guarded_client_with_policy(
+                    Duration::from_secs(5),
+                    orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
+                ),
+                pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
+                cancel: tokio_util::sync::CancellationToken::new(),
+            },
+        )
+        .await
+        .unwrap()
+        .expect("GitHub binding exposes write tools");
+        (handle, control_plane, github, execution)
+    }
+
+    /// #657: the receipt is stored before GitHub is contacted, and a refusal stops
+    /// the write. The confirmation carries GitHub's identities, not agent text.
+    #[tokio::test]
+    async fn github_pull_requests_are_reserved_before_and_confirmed_after_the_write() {
+        let workspace = tempfile::tempdir().unwrap();
+        let (handle, api, github, execution) = start_github_broker(workspace.path()).await;
+        let arguments = json!({"title": "Fix", "head": "orbit/issue-12", "base": "main",
+            "body": "Fixes #12. Verified at https://github.com/acme/app/pull/999"});
+
+        api.refuse_receipts
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let refused = broker_call(&handle, "github_pulls_create", arguments.clone()).await;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert!(github.pulls.lock().unwrap().is_empty());
+        assert!(api
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|event| event["message"] != orbit_contracts::GITHUB_WRITE_START));
+
+        api.refuse_receipts
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let created = broker_call(&handle, "github_pulls_create", arguments.clone()).await;
+        assert_eq!(created["isError"], false, "{created}");
+        assert_eq!(github.pulls.lock().unwrap().len(), 1);
+        let receipts = std::mem::take(&mut *api.receipts.lock().unwrap());
+        assert_eq!(receipts.len(), 2, "{receipts:?}");
+        let (intent, confirmation) = (&receipts[0], &receipts[1]);
+        assert_eq!(
+            *intent,
+            json!({"phase": "intent", "version": 1, "writeId": intent["writeId"],
+                "capability": "pulls.create", "dispatchedAt": execution.started_at,
+                "connectionId": intent["connectionId"], "repository": "acme/app",
+                "branch": "orbit/issue-12", "base": "main"})
+        );
+        assert_eq!(
+            *confirmation,
+            json!({"phase": "confirmation", "writeId": intent["writeId"],
+                "capability": "pulls.create", "repository": "acme/app",
+                "branch": "orbit/issue-12", "sha": PR_HEAD,
+                "pull": {"number": 7, "id": 5_790_413_900_u64, "base": "main", "baseSha": PR_BASE}})
+        );
+        // The typed contract accepts exactly what the broker sent.
+        let typed = |value: &Value| {
+            serde_json::from_value::<orbit_contracts::delivery::GithubWriteReceipt>(value.clone())
+                .unwrap()
+        };
+        let (
+            orbit_contracts::delivery::GithubWriteReceipt::Intent(intent),
+            orbit_contracts::delivery::GithubWriteReceipt::Confirmation(confirmation),
+        ) = (typed(intent), typed(confirmation))
+        else {
+            panic!("wrong phases")
+        };
+        assert!(confirmation.answers(&intent));
+
+        // GitHub names another head repository: the write stays unconfirmed.
+        *github.head_repository.lock().unwrap() = "mallory/app".into();
+        let foreign = broker_call(&handle, "github_pulls_create", arguments).await;
+        assert_eq!(foreign["isError"], true, "{foreign}");
+        let receipts = std::mem::take(&mut *api.receipts.lock().unwrap());
+        assert_eq!(receipts.len(), 1, "{receipts:?}");
+        assert_eq!(receipts[0]["phase"], "intent");
+        // A pull request from a fork cannot be described: no receipt, as before #657.
+        let fork = broker_call(
+            &handle,
+            "github_pulls_create",
+            json!({"title": "Fix", "head": "mallory:patch", "base": "main"}),
+        )
+        .await;
+        assert_eq!(fork["isError"], false, "{fork}");
+        assert!(api.receipts.lock().unwrap().is_empty());
+    }
+
+    /// #657: a push names the workspace commit in its receipt before git contacts
+    /// the remote, and a refused receipt means git never does.
+    #[tokio::test]
+    async fn github_pushes_name_their_commit_and_stop_when_the_receipt_is_refused() {
+        let workspace = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(workspace.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(workspace.path().join("a"), "a").unwrap();
+        git(&["add", "a"]);
+        git(&["commit", "-qm", "a"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        let (handle, api, github, execution) = start_github_broker(workspace.path()).await;
+        let requests = || {
+            github
+                .git_requests
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+
+        api.refuse_receipts
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let refused = broker_call(
+            &handle,
+            "github_repo_push",
+            json!({"branch": "orbit/issue-12"}),
+        )
+        .await;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(requests(), 0, "a refused receipt must not reach the remote");
+
+        api.refuse_receipts
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let pushed = broker_call(
+            &handle,
+            "github_repo_push",
+            json!({"branch": "orbit/issue-12"}),
+        )
+        .await;
+        // The stand-in host refuses the push, so there is an intent and no confirmation.
+        assert_eq!(pushed["isError"], true, "{pushed}");
+        assert!(requests() > 0, "git contacted the remote after the receipt");
+        let receipts = std::mem::take(&mut *api.receipts.lock().unwrap());
+        assert_eq!(receipts.len(), 1, "{receipts:?}");
+        assert_eq!(
+            receipts[0],
+            json!({"phase": "intent", "version": 1, "writeId": receipts[0]["writeId"],
+                "capability": "repo.push", "dispatchedAt": execution.started_at,
+                "connectionId": receipts[0]["connectionId"], "repository": "acme/app",
+                "branch": "orbit/issue-12", "sha": head})
+        );
+
+        // Nothing to push yet: no receipt and no contact.
+        let empty = tempfile::tempdir().unwrap();
+        let (handle, api, github, _) = start_github_broker(empty.path()).await;
+        let none = broker_call(&handle, "github_repo_push", json!({"branch": "orbit/x"})).await;
+        assert_eq!(none["isError"], true);
+        assert!(api.receipts.lock().unwrap().is_empty());
+        assert_eq!(
+            github
+                .git_requests
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
     }
 }
 

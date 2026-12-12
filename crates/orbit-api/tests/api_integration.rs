@@ -2783,8 +2783,52 @@ async fn github_proposals_require_review_and_single_use() {
     let saved = store.get_approval(org, id.parse().unwrap()).await.unwrap();
     assert!(saved.requested_action["consumedAt"].is_string());
     assert_eq!(saved.requested_action["proposalDigest"], p.digest());
+    // #657: a consumed decision covers one write receipt, for exactly its proposal.
+    let write = |write: Uuid, approval: &str, sha: &str| {
+        worker_request(
+            "POST",
+            &format!("/api/v1/worker/executions/{execution}/github-writes"),
+            &token,
+            Some(
+                json!({"phase":"intent","version":1,"writeId":write,"capability":"repo.push",
+                "dispatchedAt":p.dispatched_at,"connectionId":connection,"repository":"acme/app",
+                "branch":"orbit/12","sha":sha,"approvalId":approval,"proposalDigest":p.digest()}),
+            ),
+        )
+    };
+    let reviewed_write = Uuid::now_v7();
+    for (approval, sha) in [
+        (id, "2".repeat(40)),
+        (first["id"].as_str().unwrap(), p.head.clone()),
+    ] {
+        assert_eq!(
+            send(&app.router, write(reviewed_write, approval, &sha))
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+    }
+    assert_eq!(
+        send(&app.router, write(reviewed_write, id, &p.head))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        send(&app.router, write(Uuid::now_v7(), id, &p.head))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
     let other = send(&app.router, submit(request(&p))).await.1;
     let other = other["id"].as_str().unwrap();
+    // Approved but never consumed: it covers no write yet.
+    assert_eq!(
+        send(&app.router, write(Uuid::now_v7(), other, &p.head))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
     assert_eq!(
         send(&app.router, approve(other, &p.review_comment()))
             .await
@@ -20680,4 +20724,647 @@ async fn archived_connection_cleanup_preserves_history_and_protects_live_work() 
         .as_str()
         .unwrap()
         .contains("choose another connection"));
+}
+
+/// #657: receipts recorded by the broker are compared with GitHub by one read-only
+/// query per check. Every case states the exact number of remote reads, and no case
+/// may send anything but that query and the existing issue label and comment calls.
+#[tokio::test]
+async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+    const MOVED: &str = "89abcdef0123456789abcdef0123456789abcdef";
+    const BASE_SHA: &str = "1111111111111111111111111111111111111111";
+
+    // A GitHub stand-in: GraphQL answers come from `remote`, everything is recorded.
+    let remote: Arc<std::sync::Mutex<(u16, Value)>> = Arc::default();
+    let hits: Arc<std::sync::Mutex<Vec<(String, String, Value)>>> = Arc::default();
+    let (answers, recorded) = (remote.clone(), hits.clone());
+    let mock = axum::Router::new().fallback(move |request: axum::extract::Request| {
+        let (answers, recorded) = (answers.clone(), recorded.clone());
+        async move {
+            let method = request.method().to_string();
+            let path = request.uri().path().to_string();
+            let authorized = request.headers().get("authorization").is_some();
+            let body = axum::body::to_bytes(request.into_body(), 1 << 20)
+                .await
+                .unwrap_or_default();
+            let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            recorded.lock().unwrap().push((method, path.clone(), body));
+            if path == "/graphql" {
+                assert!(authorized, "the read must use the connection credential");
+                let (status, answer) = answers.lock().unwrap().clone();
+                return (StatusCode::from_u16(status).unwrap(), axum::Json(answer));
+            }
+            (
+                StatusCode::OK,
+                axum::Json(json!({"number":1,"labels":[{"name":"agent-in-progress"}]})),
+            )
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let github = store
+        .get_connector_by_slug(org, "github")
+        .await
+        .unwrap()
+        .unwrap();
+    let reference = orbit_security::new_secret_ref("connection");
+    store
+        .put_secret(
+            Some(org),
+            &reference,
+            &orbit_security::SecretValue::new("dummy-token"),
+            "test",
+        )
+        .await
+        .unwrap();
+    let connection = store
+        .create_connection(
+            org,
+            github.id,
+            &format!("delivery-{}", Uuid::now_v7()),
+            &json!({ "baseUrl": format!("http://{addr}") }),
+            &[],
+            Some(&reference),
+            None,
+        )
+        .await
+        .unwrap()
+        .id;
+    let policy = |goal: Value| json!({"version":"v1","goal":goal});
+    let source = |goal: Value| {
+        json!({ "workSource": {
+            "provider": "github", "enabled": true, "connectionId": connection,
+            "repository": "acme/app", "pollSeconds": 3600, "completionPolicy": policy(goal)
+        } })
+    };
+    let change = json!({"kind":"tested_pull_request","baseBranch":"main",
+        "headPrefix":"orbit/","requiredChecks":["unit"]});
+    let team = make_team(&app, vec![app.agent_id], source(change)).await;
+
+    let issued = orbit_security::issue_worker_token();
+    let worker = store
+        .create_worker_token(
+            org,
+            None,
+            "delivery-worker",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    let token = issued.token;
+    let foreign = orbit_security::issue_worker_token();
+    store
+        .create_worker_token(
+            org,
+            None,
+            "other-worker",
+            &foreign.prefix,
+            &foreign.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+
+    // Start one queue attempt and hand its execution to the worker.
+    let start = |team: Uuid, number: u64| {
+        let (app, token) = (&app, token.clone());
+        async move {
+            let item = app
+                .store
+                .try_enqueue_team_item(
+                    org,
+                    team,
+                    &format!("acme/app#{number}"),
+                    Some("acme/app"),
+                    &json!({"task":"change"}),
+                    3,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            let (_, body) = send(
+                &app.router,
+                post(
+                    &format!("/api/v1/agent-teams/{team}/queue/{}/run", item.id),
+                    json!({}),
+                ),
+            )
+            .await;
+            let run: Uuid = body["run"]["id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{body}"))
+                .parse()
+                .unwrap();
+            let execution = app
+                .store
+                .current_team_step(run)
+                .await
+                .unwrap()
+                .unwrap()
+                .execution_id
+                .unwrap();
+            app.store
+                .claim_execution(execution, "delivery-worker")
+                .await
+                .unwrap()
+                .unwrap();
+            app.store
+                .bind_execution_worker_token(execution, worker.id)
+                .await
+                .unwrap();
+            let (status, _) = send(
+                &app.router,
+                worker_request(
+                    "POST",
+                    &format!("/api/v1/worker/executions/{execution}/running"),
+                    &token,
+                    Some(json!({})),
+                ),
+            )
+            .await;
+            assert!(status.is_success());
+            let dispatched = app
+                .store
+                .get_execution(org, execution)
+                .await
+                .unwrap()
+                .started_at
+                .unwrap();
+            (run, execution, dispatched)
+        }
+    };
+    let receipt = |execution: Uuid, token: &str, body: Value| {
+        let (app, token) = (&app, token.to_owned());
+        async move {
+            send(
+                &app.router,
+                worker_request(
+                    "POST",
+                    &format!("/api/v1/worker/executions/{execution}/github-writes"),
+                    &token,
+                    Some(body),
+                ),
+            )
+            .await
+            .0
+        }
+    };
+    let intent = |capability: &str, dispatched: chrono::DateTime<chrono::Utc>, write: Uuid| {
+        let mut body = json!({"phase":"intent","version":1,"writeId":write,"capability":capability,
+            "dispatchedAt":dispatched,"connectionId":connection,"repository":"acme/app",
+            "branch":"orbit/issue"});
+        if capability == "repo.push" {
+            body["sha"] = json!(SHA);
+        } else {
+            body["base"] = json!("main");
+        }
+        body
+    };
+    let confirm = |capability: &str, write: Uuid, number: Option<u64>| {
+        let mut body = json!({"phase":"confirmation","writeId":write,"capability":capability,
+            "repository":"acme/app","branch":"orbit/issue","sha":SHA});
+        if let Some(number) = number {
+            body["pull"] = json!({"number":number,"id":2_900_000_000_u64 + number,"base":"main","baseSha":BASE_SHA});
+        }
+        body
+    };
+    let finish = |run: Uuid, execution: Uuid| {
+        let app = &app;
+        async move {
+            app.store
+                .finish_execution(
+                    execution,
+                    orbit_domain::ExecutionStatus::Succeeded,
+                    Some(&json!({"summary":"opened https://github.com/acme/app/pull/4242424"})),
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            let run = app.store.get_team_run(org, run).await.unwrap();
+            orbit_api::team_runs::advance(&app.state, run)
+                .await
+                .unwrap();
+        }
+    };
+    let delivery = |run: Uuid| {
+        let app = &app;
+        async move {
+            send(
+                &app.router,
+                get(&format!("/api/v1/team-runs/{run}/delivery")),
+            )
+            .await
+        }
+    };
+    // Remote reads since the last call. Anything else must be an issue label or comment.
+    let reads = || {
+        let taken = std::mem::take(&mut *hits.lock().unwrap());
+        let mut reads = 0;
+        for (method, path, body) in taken {
+            if path == "/graphql" {
+                let query = body["query"].as_str().unwrap();
+                assert!(
+                    method == "POST" && query.starts_with("query(") && !query.contains("mutation")
+                );
+                assert_eq!(
+                    body["variables"],
+                    json!({"owner":"acme","name":"app","branch":"orbit/issue"})
+                );
+                reads += 1;
+            } else {
+                assert!(
+                    path.starts_with("/repos/acme/app/issues/"),
+                    "{method} {path}"
+                );
+            }
+        }
+        reads
+    };
+    let pull = |number: u64| {
+        json!({"number":number,"fullDatabaseId":(2_900_000_000_u64 + number).to_string(),
+            "state":"OPEN","createdAt":"2999-01-01T00:00:00Z","baseRefName":"main",
+            "headRefName":"orbit/issue","headRefOid":SHA,
+            "baseRepository":{"nameWithOwner":"acme/app"},"headRepository":{"nameWithOwner":"acme/app"},
+            "closingIssuesReferences":{"totalCount":1,"nodes":[{"number":0,"repository":{"nameWithOwner":"acme/app"}}]}})
+    };
+    let listed = |pulls: Vec<Value>| {
+        (
+            200,
+            json!({"data":{"repository":{"nameWithOwner":"acme/app",
+            "pullRequests":{"totalCount":pulls.len(),"nodes":pulls}}}}),
+        )
+    };
+    let edited = |number: u64, issue: u64, change: &dyn Fn(&mut Value)| {
+        let mut value = pull(number);
+        value["closingIssuesReferences"]["nodes"][0]["number"] = json!(issue);
+        change(&mut value);
+        value
+    };
+
+    // (name, pull requests listed, creation confirmed, receipt base, expected, remote count)
+    type Edit = fn(&mut Value);
+    type Case = (
+        &'static str,
+        Vec<(u64, Edit)>,
+        bool,
+        &'static str,
+        &'static str,
+        u64,
+    );
+    let cases: Vec<Case> = vec![
+        ("correct", vec![(7, |_| {})], true, "main", "verified", 1),
+        (
+            "unrelated",
+            vec![
+                (7, |_| {}),
+                (3, |p| {
+                    p["headRepository"]["nameWithOwner"] = json!("mallory/app")
+                }),
+                (4, |p| {
+                    p["createdAt"] = json!("2001-01-01T00:00:00Z");
+                    p["state"] = json!("CLOSED")
+                }),
+            ],
+            true,
+            "main",
+            "verified",
+            3,
+        ),
+        (
+            "wrong base",
+            vec![(7, |p| p["baseRefName"] = json!("release"))],
+            true,
+            "release",
+            "mismatched",
+            1,
+        ),
+        (
+            "changed head",
+            vec![(7, |p| p["headRefOid"] = json!(MOVED))],
+            true,
+            "main",
+            "stale",
+            1,
+        ),
+        (
+            "duplicate",
+            vec![(7, |_| {}), (8, |_| {})],
+            true,
+            "main",
+            "ambiguous",
+            2,
+        ),
+        (
+            "closed",
+            vec![(7, |p| p["state"] = json!("CLOSED"))],
+            true,
+            "main",
+            "stale",
+            1,
+        ),
+        (
+            "merged",
+            vec![(7, |p| p["state"] = json!("MERGED"))],
+            true,
+            "main",
+            "verified",
+            1,
+        ),
+        (
+            "missing link",
+            vec![(7, |p| {
+                p["closingIssuesReferences"] = json!({"totalCount":0,"nodes":[]})
+            })],
+            true,
+            "main",
+            "mismatched",
+            1,
+        ),
+        (
+            "response lost, created",
+            vec![(7, |_| {})],
+            false,
+            "main",
+            "verified",
+            1,
+        ),
+        (
+            "response lost, not created",
+            vec![],
+            false,
+            "main",
+            "missing",
+            0,
+        ),
+        (
+            "response lost, twice",
+            vec![(7, |_| {}), (8, |_| {})],
+            false,
+            "main",
+            "ambiguous",
+            2,
+        ),
+        ("deleted", vec![], true, "main", "missing", 0),
+    ];
+    let mut issue = 100;
+    for (name, pulls, confirmed, base, expected, count) in cases {
+        issue += 1;
+        let (run, execution, dispatched) = start(team, issue).await;
+        let (push, create) = (Uuid::now_v7(), Uuid::now_v7());
+        let mut create_intent = intent("pulls.create", dispatched, create);
+        create_intent["base"] = json!(base);
+        let mut create_ok = confirm("pulls.create", create, Some(7));
+        create_ok["pull"]["base"] = json!(base);
+        for (body, sent) in [
+            (intent("repo.push", dispatched, push), true),
+            (confirm("repo.push", push, None), true),
+            (create_intent, true),
+            (create_ok, confirmed),
+        ] {
+            if sent {
+                assert_eq!(
+                    receipt(execution, &token, body).await,
+                    StatusCode::NO_CONTENT,
+                    "{name}"
+                );
+            }
+        }
+        *remote.lock().unwrap() = listed(
+            pulls
+                .iter()
+                .map(|(number, change)| edited(*number, issue, change))
+                .collect(),
+        );
+        finish(run, execution).await;
+        let (status, body) = delivery(run).await;
+        assert_eq!(status, StatusCode::OK, "{name}: {body}");
+        assert_eq!(body["status"], expected, "{name}: {body}");
+        assert_eq!(
+            body["observed"]["remote"]["pullRequests"], count,
+            "{name}: {body}"
+        );
+        assert_eq!(body["observed"]["issue"], issue, "{name}");
+        assert_eq!(body["observed"]["pushedSha"], SHA, "{name}");
+        assert!(
+            body["checkedAt"].is_string() && body["nextCheckAt"].is_null(),
+            "{name}"
+        );
+        // The agent's own link (#4242424) is nowhere in the evidence.
+        assert!(!body.to_string().contains("4242424"), "{name}: {body}");
+        assert_eq!(reads(), 1, "{name}");
+        // The outcome path may run again for the same run. It must not read again.
+        let finished = store.get_team_run(org, run).await.unwrap();
+        orbit_api::github_delivery::verify_finished_run(&app.state, &finished).await;
+        assert_eq!(reads(), 0, "{name}");
+        assert_eq!(
+            delivery(run).await.1["checkedAt"],
+            body["checkedAt"],
+            "{name}"
+        );
+    }
+
+    // Receipts answer only their own intent, worker and dispatch.
+    issue += 1;
+    let (run, execution, dispatched) = start(team, issue).await;
+    let write = Uuid::now_v7();
+    let push = intent("repo.push", dispatched, write);
+    let refused = |body: Value| receipt(execution, &token, body);
+    assert_eq!(
+        refused(confirm("repo.push", write, None)).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        receipt(execution, &foreign.token, push.clone()).await,
+        StatusCode::NOT_FOUND
+    );
+    let mut stale = push.clone();
+    stale["dispatchedAt"] = json!("2020-01-01T00:00:00Z");
+    assert_eq!(refused(stale).await, StatusCode::CONFLICT);
+    let mut unapproved = push.clone();
+    unapproved["approvalId"] = json!(Uuid::now_v7());
+    unapproved["proposalDigest"] = json!("a".repeat(64));
+    assert_eq!(refused(unapproved).await, StatusCode::CONFLICT);
+    let mut text = push.clone();
+    text["branch"] = json!("see https://example.test");
+    assert_eq!(refused(text).await, StatusCode::BAD_REQUEST);
+    for _ in 0..2 {
+        assert_eq!(refused(push.clone()).await, StatusCode::NO_CONTENT);
+    }
+    let mut changed = push.clone();
+    changed["sha"] = json!(MOVED);
+    assert_eq!(refused(changed).await, StatusCode::CONFLICT);
+    let mut other_branch = confirm("repo.push", write, None);
+    other_branch["branch"] = json!("main");
+    assert_eq!(refused(other_branch).await, StatusCode::BAD_REQUEST);
+    let mut other_sha = confirm("repo.push", write, None);
+    other_sha["sha"] = json!(MOVED);
+    assert_eq!(refused(other_sha.clone()).await, StatusCode::BAD_REQUEST);
+    for _ in 0..2 {
+        assert_eq!(
+            refused(confirm("repo.push", write, None)).await,
+            StatusCode::NO_CONTENT
+        );
+    }
+    // A pushed branch without a pull request is missing, decided without any read.
+    finish(run, execution).await;
+    let (_, body) = delivery(run).await;
+    assert_eq!(body["status"], "missing", "{body}");
+    assert_eq!(reads(), 0);
+
+    // GitHub is unreadable: record it, schedule a read, write nothing.
+    issue += 1;
+    let (run, execution, dispatched) = start(team, issue).await;
+    let (push, create) = (Uuid::now_v7(), Uuid::now_v7());
+    for body in [
+        intent("repo.push", dispatched, push),
+        confirm("repo.push", push, None),
+        intent("pulls.create", dispatched, create),
+        confirm("pulls.create", create, Some(7)),
+    ] {
+        assert_eq!(
+            receipt(execution, &token, body).await,
+            StatusCode::NO_CONTENT
+        );
+    }
+    for unreadable in [
+        (503, Value::Null),
+        (403, json!({"message":"Resource not accessible"})),
+        (
+            200,
+            json!({"data":{"repository":null},"errors":[{"type":"NOT_FOUND"}]}),
+        ),
+    ] {
+        *remote.lock().unwrap() = unreadable;
+        if store.get_team_run(org, run).await.unwrap().status == "running" {
+            finish(run, execution).await;
+        } else {
+            sqlx::query(
+                "UPDATE github_delivery_verifications SET next_check_at=now() WHERE team_run_id=$1",
+            )
+            .bind(run)
+            .execute(&raw_pool().await)
+            .await
+            .unwrap();
+            orbit_api::github_delivery::retry_unreadable(&app.state)
+                .await
+                .unwrap();
+        }
+        let (_, body) = delivery(run).await;
+        assert_eq!(body["status"], "unreadable", "{body}");
+        assert!(body["nextCheckAt"].is_string(), "{body}");
+        assert_eq!(reads(), 1);
+    }
+    // Not due yet: the retry loop leaves it alone.
+    orbit_api::github_delivery::retry_unreadable(&app.state)
+        .await
+        .unwrap();
+    assert_eq!(reads(), 0);
+    let (_, body) = delivery(run).await;
+    assert_eq!(body["unreadableAttempts"], 3, "{body}");
+    // The queue item was closed by the existing outcome logic, never retried.
+    let item = store
+        .get_team_queue_item_by_run(run)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((item.status.as_str(), item.attempts), ("succeeded", 0));
+
+    // Replay after a restart: a new router over the same database holds the stored
+    // result, and an operator's check is one read that writes nothing.
+    let restarted = build_router(app.state.clone());
+    let (status, stored) = send(
+        &restarted,
+        get(&format!("/api/v1/team-runs/{run}/delivery")),
+    )
+    .await;
+    assert_eq!(
+        (status, &stored["status"]),
+        (StatusCode::OK, &json!("unreadable"))
+    );
+    *remote.lock().unwrap() = listed(vec![edited(7, issue, &|_| {})]);
+    let (status, body) = send(
+        &restarted,
+        post(
+            &format!("/api/v1/team-runs/{run}/delivery/verify"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "verified", "{body}");
+    assert_eq!(body["observed"]["pull"], 7);
+    assert!(
+        body["nextCheckAt"].is_null() && body["unreadableAttempts"] == 0,
+        "{body}"
+    );
+    assert_eq!(reads(), 1);
+    assert_eq!(
+        store
+            .get_team_queue_item_by_run(run)
+            .await
+            .unwrap()
+            .unwrap()
+            .attempts,
+        0
+    );
+
+    // Writes recorded only as events by an older worker cannot be verified.
+    issue += 1;
+    let (run, execution, _) = start(team, issue).await;
+    let data = json!({"writeId":Uuid::now_v7(),"capability":"pulls.create",
+        "pullUrl":"https://github.com/acme/app/pull/7"});
+    for message in [
+        orbit_contracts::GITHUB_WRITE_START,
+        orbit_contracts::GITHUB_WRITE_OK,
+    ] {
+        store
+            .append_execution_event(
+                org,
+                execution,
+                "tool_call",
+                orbit_domain::LogLevel::Info,
+                message,
+                &data,
+            )
+            .await
+            .unwrap();
+    }
+    finish(run, execution).await;
+    let (_, body) = delivery(run).await;
+    assert_eq!(body["status"], "unsupported", "{body}");
+    assert_eq!(reads(), 0);
+
+    // A read-only goal declares no pull request, so nothing is verified or read.
+    let answers = make_team(
+        &app,
+        vec![app.agent_id],
+        source(json!({"kind":"read_only"})),
+    )
+    .await;
+    let (run, execution, _) = start(answers, 1).await;
+    finish(run, execution).await;
+    assert_eq!(delivery(run).await.0, StatusCode::NOT_FOUND);
+    let (status, _) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/team-runs/{run}/delivery/verify"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(reads(), 0);
 }

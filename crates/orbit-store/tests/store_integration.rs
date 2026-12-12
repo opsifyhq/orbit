@@ -6952,3 +6952,238 @@ async fn github_write_requires_a_matching_receipt_before_another_start() {
         Some(true)
     );
 }
+
+/// #657: receipts are bound to the claiming worker and its dispatch, a
+/// confirmation answers one intent, and unreadable verifications stop retrying.
+#[tokio::test]
+async fn github_write_receipts_and_delivery_verifications_are_durable_and_bounded() {
+    use orbit_contracts::delivery::{
+        DeliveryVerification, GithubWriteConfirmation, GithubWriteIntent, GithubWriteReceipt,
+    };
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("delivery"))
+        .await
+        .unwrap();
+    let team = store
+        .create_agent_team(org, "delivery", "", &json!({}), Some(user))
+        .await
+        .unwrap();
+    let run = store
+        .create_team_run(org, team.id, &json!({}), Some(user))
+        .await
+        .unwrap();
+    let execution = queued_execution(&store, org, user, &agent, &version).await;
+    sqlx::query("UPDATE executions SET team_run_id=$2 WHERE id=$1")
+        .bind(execution.id)
+        .bind(run.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let token = |name: &'static str| {
+        let store = &store;
+        async move {
+            let issued = orbit_security::issue_worker_token();
+            store
+                .create_worker_token(org, None, name, &issued.prefix, &issued.hash, &[])
+                .await
+                .unwrap()
+                .id
+        }
+    };
+    let (worker, other) = (token("delivery").await, token("delivery-other").await);
+    store
+        .claim_execution(execution.id, "delivery")
+        .await
+        .unwrap();
+    store
+        .bind_execution_worker_token(execution.id, worker)
+        .await
+        .unwrap();
+    let running = store
+        .mark_execution_running(execution.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let sha = "a".repeat(40);
+    let push = GithubWriteIntent {
+        version: 1,
+        write_id: uuid::Uuid::now_v7(),
+        capability: "repo.push".into(),
+        dispatched_at: running.started_at.unwrap(),
+        connection_id: uuid::Uuid::now_v7(),
+        repository: "acme/app".into(),
+        branch: "orbit/12".into(),
+        base: None,
+        sha: Some(sha.clone()),
+        approval_id: None,
+        proposal_digest: None,
+    };
+    let pushed = GithubWriteConfirmation {
+        write_id: push.write_id,
+        capability: "repo.push".into(),
+        repository: "acme/app".into(),
+        branch: "orbit/12".into(),
+        sha: sha.clone(),
+        pull: None,
+    };
+    let record = |token: uuid::Uuid, receipt: GithubWriteReceipt| {
+        let (store, running) = (&store, &running);
+        async move { store.record_github_write(running, token, &receipt).await }
+    };
+    let intent = GithubWriteReceipt::Intent;
+    let confirmation = GithubWriteReceipt::Confirmation;
+
+    // Not this worker, not this dispatch, not a valid identity, no intent yet.
+    assert!(record(other, intent(push.clone())).await.is_err());
+    let mut stale = push.clone();
+    stale.dispatched_at -= chrono::Duration::seconds(1);
+    assert!(record(worker, intent(stale)).await.is_err());
+    let mut text = push.clone();
+    text.repository = "https://github.com/acme/app".into();
+    assert!(record(worker, intent(text)).await.is_err());
+    assert!(record(worker, confirmation(pushed.clone())).await.is_err());
+    // An approval that was never consumed for this proposal covers nothing.
+    let mut claimed = push.clone();
+    claimed.approval_id = Some(uuid::Uuid::now_v7());
+    claimed.proposal_digest = Some("d".repeat(64));
+    assert!(record(worker, intent(claimed)).await.is_err());
+    assert!(store
+        .github_write_receipts(run.id)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Replays are no-ops. A different intent or confirmation for the same write is refused.
+    for _ in 0..2 {
+        record(worker, intent(push.clone())).await.unwrap();
+    }
+    let mut changed = push.clone();
+    changed.sha = Some("b".repeat(40));
+    assert!(record(worker, intent(changed)).await.is_err());
+    assert!(record(other, confirmation(pushed.clone())).await.is_err());
+    let mut moved = pushed.clone();
+    moved.sha = "b".repeat(40);
+    assert!(record(worker, confirmation(moved.clone())).await.is_err());
+    for _ in 0..2 {
+        record(worker, confirmation(pushed.clone())).await.unwrap();
+    }
+    // Once confirmed, the intent cannot be replayed into an unconfirmed state.
+    assert!(record(worker, intent(push.clone())).await.is_err());
+
+    // A cancelled execution reserves no new write but may still confirm a finished one.
+    let late = GithubWriteIntent {
+        write_id: uuid::Uuid::now_v7(),
+        ..push.clone()
+    };
+    record(worker, intent(late.clone())).await.unwrap();
+    store
+        .request_execution_cancel(org, execution.id)
+        .await
+        .unwrap();
+    let after_cancel = GithubWriteIntent {
+        write_id: uuid::Uuid::now_v7(),
+        ..push.clone()
+    };
+    assert!(record(worker, intent(after_cancel)).await.is_err());
+    record(
+        worker,
+        confirmation(GithubWriteConfirmation {
+            write_id: late.write_id,
+            ..pushed.clone()
+        }),
+    )
+    .await
+    .unwrap();
+    let rows = store.github_write_receipts(run.id).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].intent.0, push);
+    assert_eq!(rows[0].confirmation.as_ref().unwrap().0, pushed);
+    assert!(rows.iter().all(|row| row.confirmed_at.is_some()));
+
+    // Unreadable results schedule four more reads, then wait for an operator.
+    use DeliveryVerification::*;
+    let save = |status| {
+        let store = &store;
+        async move {
+            store
+                .save_delivery_verification(org, run.id, status, "reason", &json!({"pull": 7}))
+                .await
+                .unwrap()
+        }
+    };
+    assert!(store
+        .save_delivery_verification(uuid::Uuid::now_v7(), run.id, Verified, "x", &json!({}))
+        .await
+        .is_err());
+    let backoff = orbit_store::github_delivery::UNREADABLE_BACKOFF_MINUTES;
+    for attempt in 1..=backoff.len() + 1 {
+        let saved = save(Unreadable).await;
+        assert_eq!(saved.unreadable_attempts as usize, attempt);
+        match backoff.get(attempt - 1) {
+            Some(minutes) => {
+                let wait = saved.next_check_at.unwrap() - saved.checked_at;
+                // The two timestamps are taken a moment apart.
+                assert_eq!(
+                    (wait.num_seconds() + 30) / 60,
+                    *minutes,
+                    "attempt {attempt}"
+                );
+            }
+            None => assert!(saved.next_check_at.is_none(), "retries must run out"),
+        }
+    }
+    assert!(store
+        .claim_due_delivery_verifications(10)
+        .await
+        .unwrap()
+        .is_empty());
+    // A readable result is final and resets the count. A later outage starts over.
+    let verified = save(Verified).await;
+    assert_eq!(
+        (
+            verified.status.as_str(),
+            verified.unreadable_attempts,
+            verified.next_check_at
+        ),
+        ("verified", 0, None)
+    );
+    assert_eq!(verified.observed, json!({"pull": 7}));
+    let again = save(Unreadable).await;
+    assert_eq!(again.unreadable_attempts, 1);
+    // Only a due row is claimed, and a claim hides it from a second replica.
+    assert!(store
+        .claim_due_delivery_verifications(10)
+        .await
+        .unwrap()
+        .is_empty());
+    sqlx::query(
+        "UPDATE github_delivery_verifications SET next_check_at=now() WHERE team_run_id=$1",
+    )
+    .bind(run.id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let due = store.claim_due_delivery_verifications(1000).await.unwrap();
+    assert!(due.contains(&(org, run.id)), "{due:?}");
+    let second = store.claim_due_delivery_verifications(1000).await.unwrap();
+    assert!(!second.contains(&(org, run.id)));
+    assert_eq!(
+        store
+            .get_delivery_verification(org, run.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "unreadable"
+    );
+    assert!(store
+        .get_delivery_verification(uuid::Uuid::now_v7(), run.id)
+        .await
+        .unwrap()
+        .is_none());
+}

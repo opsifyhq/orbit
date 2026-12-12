@@ -78,3 +78,117 @@ Track issue synchronization separately. Only completed delivery should allow
 a done label or completion comment under #658. A synchronization error retries
 only synchronization. Never automatically repeat uncertain, rejected or cancelled
 work. Reconcile remote state or request an explicit operator decision first.
+
+## Remote verification (#657)
+
+A confirmed `pulls.create` URL shows that a write happened. It does not show
+that the pull request carries the reviewed change for this issue. For a run
+whose snapshot asks for a tested pull request, the control plane compares the
+broker's receipts with GitHub and stores the result. **The result is recorded
+only.** Labels, retries and run status keep following the existing outcome
+logic until #658.
+
+### Receipts
+
+The broker records each GitHub push and pull request creation in two halves
+through `POST /api/v1/worker/executions/{id}/github-writes`. The API stores
+them in `github_write_receipts`, bound to the claiming worker token and the
+current dispatch, the way check receipts are (#655).
+
+| Half | Stored | Carries |
+| --- | --- | --- |
+| Intent | Before any network I/O. A refusal stops the write | Write id, capability, dispatch time, connection, actual `owner/name`, branch, base for a pull request, the full commit, and the approval id with its proposal digest where a decision was required |
+| Confirmation | After GitHub answered | The pushed commit, or the pull request's number, database id, base and head commit as GitHub returned them |
+
+A confirmation counts only for the intent it answers: same write id,
+capability, repository, branch and commit. An intent that names an approval is
+accepted only when that approval was consumed for exactly this proposal, and
+one approval covers one write. A push sends one named commit, never a ref that
+can move while git runs. Receipts hold no credentials, patches, paths or agent
+text. The earlier `tool_call` events are still written and still drive the
+existing outcome logic.
+
+Upgrade the API before the workers. A worker that cannot store the intent
+refuses the write. A pull request the receipt cannot describe (a head in a
+fork) proceeds as before and cannot be verified.
+
+### Reading GitHub
+
+One check sends one read-only GraphQL query with the snapshot's connection,
+under the team owner's access and the API's outbound policy. It lists every
+pull request for the head branch, open, closed and merged, with the issues
+GitHub itself reports as closed by each one (`closingIssuesReferences`). The
+pull request body, the agent's summary and any URL in the output are never
+read. A check never pushes, creates, closes, merges or force-pushes.
+
+GitHub registers a closing reference only for a pull request against the
+default branch. A policy whose base is another branch therefore cannot reach
+`verified` in v1.
+
+### Results
+
+The first matching row wins. "Since the attempt" means created at or after the
+team run.
+
+| Observation | Result |
+| --- | --- |
+| No snapshot, a read-only goal, GitLab or a direct start | Not verified. No result is stored |
+| Corrupt snapshot, or writes recorded only as events by an older worker | `unsupported`, no read |
+| No `pulls.create` receipt in the snapshot's repository | `missing`, no read |
+| Receipts name more than one head and base pair | `ambiguous`, no read |
+| Timeout, 401, 403, 429, 5xx, a refused query or an invisible repository | `unreadable` |
+| The host has no GraphQL endpoint or no closing references | `unsupported` |
+| More than 50 pull requests for the branch, or the repository was renamed | `ambiguous` |
+| More than one confirmed pull request in this attempt | `ambiguous` |
+| The confirmed pull request is not listed | `missing` |
+| No confirmation, and no pull request since the attempt matches the intent | `missing` |
+| No confirmation, and more than one matches | `ambiguous` |
+| Another pull request for the branch was created since the attempt | `ambiguous` |
+| Head outside the policy namespace, or created against another base | `mismatched` |
+| Base changed after creation | `stale` |
+| No push receipt for the branch, or created at another commit than pushed | `mismatched` |
+| Head no longer the pushed commit | `stale` |
+| Closed without a merge | `stale` |
+| GitHub does not list the source issue as closed by it | `mismatched` |
+| Otherwise | `verified` |
+
+Pull requests from a fork, for another branch or created before the attempt are
+existing history. They are counted in the stored observation and never
+credited. A pull request this attempt did not create is never credited, even
+when it would match. A lost response is recovered only when exactly one pull
+request since the attempt matches the recorded intent. A repository the token
+cannot see looks like one that does not exist, so it is `unreadable`, never
+`missing`.
+
+### Storage and retries
+
+`github_delivery_verifications` keeps the latest result per team run: status,
+reason, time of the read, the receipts and the identities GitHub returned.
+`GET /api/v1/team-runs/{id}/delivery` returns it.
+
+The first check runs when the run ends. An `unreadable` result is read again
+after 1, 5, 30 and 120 minutes, then left for an operator. Every other result
+is final until someone asks: `POST /api/v1/team-runs/{id}/delivery/verify`
+reads GitHub once more and replaces the stored result. It needs permission to
+run the team. Neither path starts an execution, repeats a write or changes the
+queue item. All inputs are in PostgreSQL, so a check gives the same answer
+after an API restart.
+
+### Limits of v1
+
+- **The first readable result stands.** Only `unreadable` is read again
+  automatically, and the first read follows the run's end by seconds. If GitHub
+  has not yet registered the closing reference, the result is `mismatched`
+  until someone asks for a new check. #658 must decide when to read again
+  before it lets this result drive labels.
+- **A failed last push looks like a lost one.** The last push receipt of the
+  branch names the expected commit even when it has no confirmation. If that
+  push was rejected and the pull request shows the commit before it, the result
+  is `stale`.
+- **Every GitHub push and pull request creation now needs the receipt
+  endpoint**, also without an approval and outside team runs. A worker newer
+  than its API refuses these writes.
+- **Verified against a stand-in.** The query and the parsing were checked once
+  against GitHub's real answer for a merged pull request of this repository. No
+  live run has gone through the worker and the verification together.
+

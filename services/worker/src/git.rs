@@ -699,6 +699,8 @@ pub async fn push(
     input: &Value,
     workspace: &Path,
     branch: &str,
+    // Commit recorded in the write receipt. Without it HEAD is resolved here, once.
+    pinned: Option<&str>,
     approved: Option<(&orbit_contracts::proposal::GitProposal, &Value)>,
     cancel: &CancellationToken,
 ) -> anyhow::Result<Value> {
@@ -728,9 +730,20 @@ pub async fn push(
             "push destination changed"
         );
         review::recheck(workspace, proposal, cancel).await?;
-        proposal.head.as_str()
+        anyhow::ensure!(
+            pinned.is_none_or(|sha| sha == proposal.head),
+            "push commit changed"
+        );
+        proposal.head.clone()
     } else {
-        "HEAD"
+        // Push one named object, never a ref that can move while git runs.
+        match pinned {
+            Some(sha) => {
+                anyhow::ensure!(orbit_contracts::proposal::valid_oid(sha), "invalid commit");
+                sha.to_owned()
+            }
+            None => head_sha(workspace, cancel).await?,
+        }
     };
     let username = git_username(&connection);
     let token = connection
@@ -744,7 +757,7 @@ pub async fn push(
         workspace,
         &repository_url(&connection, &repo),
         branch,
-        source,
+        &source,
     );
     command.env("GIT_NO_REPLACE_OBJECTS", "1");
     command.env("ORBIT_GIT_TOKEN", &token);
@@ -756,7 +769,22 @@ pub async fn push(
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    Ok(serde_json::json!({ "status": "pushed", "repository": repo, "branch": branch }))
+    Ok(
+        serde_json::json!({ "status": "pushed", "repository": repo, "branch": branch, "sha": source }),
+    )
+}
+
+/// The full commit id of the workspace HEAD.
+pub async fn head_sha(workspace: &Path, cancel: &CancellationToken) -> anyhow::Result<String> {
+    let mut command = git_command(workspace);
+    command.args(["rev-parse", "--verify", "HEAD^{commit}"]);
+    let output = run_git(command, cancel, GIT_LOCAL_TIMEOUT, "rev-parse").await?;
+    let sha = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    anyhow::ensure!(
+        output.status.success() && orbit_contracts::proposal::valid_oid(&sha),
+        "the workspace has no commit to push"
+    );
+    Ok(sha)
 }
 
 #[cfg(test)]
@@ -1069,6 +1097,7 @@ mod tests {
             &workspace,
             "orbit/test",
             None,
+            None,
             &CancellationToken::new(),
         )
         .await;
@@ -1110,6 +1139,7 @@ mod tests {
             &workspace,
             "orbit/test",
             None,
+            None,
             &CancellationToken::new(),
         )
         .await
@@ -1127,6 +1157,7 @@ mod tests {
             &serde_json::json!({}),
             &workspace,
             "orbit/test",
+            None,
             None,
             &CancellationToken::new(),
         )
@@ -1505,5 +1536,51 @@ mod cleanup_tests {
             .await
             .unwrap_err();
         assert_eq!(error.downcast_ref::<GitAbort>(), Some(&GitAbort::Cancelled));
+    }
+
+    /// The push names one object as its source, so a ref that moves cannot change it.
+    #[test]
+    fn push_sends_the_named_commit_to_the_branch() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let command = push_command(
+            Path::new("."),
+            "https://example.test/a/b.git",
+            "orbit/x",
+            sha,
+        );
+        let args: Vec<_> = command
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args.last().unwrap(), &format!("{sha}:refs/heads/orbit/x"));
+    }
+
+    #[tokio::test]
+    async fn head_sha_names_the_commit_and_rejects_an_empty_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = CancellationToken::new();
+        use tests::git;
+        git(dir.path(), &["init", "-q"]);
+        assert!(head_sha(dir.path(), &cancel).await.is_err());
+        std::fs::write(dir.path().join("a"), "a").unwrap();
+        git(dir.path(), &["add", "a"]);
+        git(
+            dir.path(),
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.test",
+                "commit",
+                "-qm",
+                "a",
+            ],
+        );
+        let expected = String::from_utf8(git(dir.path(), &["rev-parse", "HEAD"]).stdout).unwrap();
+        assert_eq!(
+            head_sha(dir.path(), &cancel).await.unwrap(),
+            expected.trim()
+        );
     }
 }
