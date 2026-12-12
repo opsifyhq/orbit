@@ -20,7 +20,9 @@ An Agent Team coordinates several agents for one outcome. Teams have three modes
 - Optional **work source**: GitHub or GitLab provider, connection, labels, claim, done and
   failed labels, `maxItems` (1-100, the issues one poll may queue), `maxAttempts` (1-10),
   `pollSeconds` (60 by default, at least 5) and `autoRun`. Issues are queued oldest first. GitHub needs `repository` (owner/repo); GitLab needs a
-  `project` or a `groupId`, and can use a `boardId`.
+  `project` or a `groupId`. An issue needs every label listed to be picked up.
+  A GitLab `boardId` is refused while the source is enabled: see
+  [GitLab work sources](#gitlab-work-sources).
   `autoRun` starts claimed items as the team's owner, so the team needs an owner who can
   use its agents and connections.
   An item whose claim at the work source is not confirmed cannot start. The queue says
@@ -149,6 +151,29 @@ double-dispatch. Manual add, run one, retry, requeue and cancel are available in
 (`/api/v1/agent-teams/{id}/queue`); "run pending" in the UI starts the pending items one
 after another. On success the issue gets a comment
 with PR/MR links and the done label; failures apply the failed label or release the claim.
+
+### GitLab work sources
+
+A GitLab source reads the open issues of one `project` (its full path, such as
+`group/subgroup/project`) or of a `groupId` (every project below that group, nested
+groups included). Issues are told apart by project and number, so the same number in two
+projects of a group is two queue items, and each label change goes to the issue's own
+project. Claims change labels by name and leave the issue's other labels alone.
+
+Limits to know:
+
+- **No board selection.** The issue list cannot be narrowed to a board, so a source
+  with a `boardId` would take issues outside it. Saving an enabled source with a
+  `boardId` is refused, and a team stored with one is not polled until the board is
+  removed; the team page says why. Select issues with labels instead.
+- **Use the project path, not its number.** A project given by its numeric id works, but
+  its items are named after that id (`42#7`). The same issue reached through a group
+  source is named after its path, so the two are not recognised as one issue (#695).
+- **A record without a project is skipped.** If GitLab returns an issue that does not
+  name its project, it is left alone and the poll note counts it.
+- **Not verified against a live GitLab.** The behaviour above is tested with the real
+  dispatcher and PostgreSQL against a stand-in for the GitLab API (#699). No run
+  against a GitLab instance has been recorded yet.
 
 ## Multi-repository workspace
 

@@ -359,6 +359,8 @@ export function TeamForm({
     issues.push({ section: "agents", message: "Native subagents run on OpenCode. Choose OpenCode as the team's harness, or use a pipeline." });
   if (draft.workSource?.enabled && !draft.workSource.connectionId)
     issues.push({ section: "repository", message: "Choose the connection the work source polls." });
+  if (draft.workSource?.enabled && draft.workSource.boardId != null)
+    issues.push({ section: "repository", message: "Remove the board from the work source. Issues are selected with labels." });
   const [showIssues, setShowIssues] = useState(false);
   const [revealProblem, setRevealProblem] = useState(0);
   const issueCount = (id: SectionId) => (showIssues ? issues.filter((issue) => issue.section === id).length : 0);
@@ -894,6 +896,21 @@ export function TeamForm({
                         ))}
                     </Select>
                   </Field>
+                  {source.boardId != null ? (
+                    <Callout
+                      tone="warning"
+                      title={`Board ${source.boardId} is not used`}
+                      className="sm:col-span-2"
+                      action={
+                        <Button variant="outline" size="sm" onClick={() => patchWorkSource({ boardId: null })}>
+                          Remove board
+                        </Button>
+                      }
+                    >
+                      ORBIT cannot narrow the issue list to a board, so this source is not polled. Remove
+                      the board and select issues with labels.
+                    </Callout>
+                  ) : null}
                   {source.provider === "github" ? (
                     <Field label="Repository" htmlFor="ws-repo">
                       <Input
@@ -924,23 +941,12 @@ export function TeamForm({
                           placeholder="group"
                         />
                       </Field>
-                      <Field label="Board ID" htmlFor="ws-board" optional>
-                        <Input
-                          id="ws-board"
-                          className="font-mono"
-                          value={source.boardId ?? ""}
-                          onChange={(event) =>
-                            patchWorkSource({ boardId: event.target.value ? Number(event.target.value) : null })
-                          }
-                          placeholder="123"
-                        />
-                      </Field>
                     </>
                   )}
                   <Field
                     label="Ready labels"
                     htmlFor="ws-labels"
-                    hint="Comma-separated. Issues with any of these are picked up."
+                    hint="Comma-separated. An issue needs every label listed here to be picked up."
                     className="sm:col-span-2"
                   >
                     <Input
