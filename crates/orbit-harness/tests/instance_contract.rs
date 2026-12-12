@@ -21,6 +21,9 @@ use uuid::Uuid;
 
 /// An adapter either implements instances and offers the mode, or refuses to start one.
 /// A planned descriptor may describe the mode it is meant to get; it still refuses.
+/// An adapter that drives a real harness is pointed at a binary that does not exist, so
+/// the test starts nothing on the machine it runs on: such an adapter may fail only
+/// because its harness is not installed.
 #[tokio::test]
 async fn adapters_start_an_instance_only_when_they_implement_it() {
     let registry = HarnessRegistry::builtin();
@@ -31,7 +34,12 @@ async fn adapters_start_an_instance_only_when_they_implement_it() {
             .capabilities
             .supports_mode(ExecutionMode::LongRunning);
         let available = descriptor.implementation_status == ImplementationStatus::Available;
-        match adapter.start_instance(instance_request(None)).await {
+        let mut request = instance_request(None);
+        if kind != HarnessKind::Mock {
+            request.harness_config =
+                serde_json::json!({ "binary": "/nonexistent/orbit-no-such-harness" });
+        }
+        match adapter.start_instance(request).await {
             Ok(instance) => {
                 assert!(
                     offered && available,
@@ -39,11 +47,14 @@ async fn adapters_start_an_instance_only_when_they_implement_it() {
                 );
                 instance.stop(Duration::from_millis(50)).await;
             }
-            Err(error) => {
-                assert!(
-                    !(offered && available),
-                    "{kind} is available and offers long-running mode without implementing it"
+            Err(error) if offered && available => {
+                assert_eq!(
+                    error.kind,
+                    orbit_contracts::HarnessErrorKind::Unavailable,
+                    "{kind} offers long-running mode; without its harness it is unavailable, not unsupported: {error}"
                 );
+            }
+            Err(error) => {
                 assert_eq!(error.kind, orbit_contracts::HarnessErrorKind::Unsupported);
             }
         }

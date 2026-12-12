@@ -1756,6 +1756,7 @@ dependencies = [
  "libc",
  "orbit-contracts",
  "orbit-domain",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",

@@ -7,6 +7,7 @@
 pub mod claude_code;
 pub mod mock;
 pub mod opencode;
+mod opencode_instance;
 pub mod paths;
 pub mod pi;
 pub mod planned;

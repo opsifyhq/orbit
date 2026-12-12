@@ -34,8 +34,8 @@ pub trait HarnessAdapter: Send + Sync {
 
 The platform's continuous mode starts one execution after another (see `AgentRuntime` in
 the domain model). A worker can deliver those executions as turns to one long-running
-instance, but only when it is switched on and only for the mock harness today; see
-"Long-running instances".
+instance, but only when it is switched on and only for the mock harness and OpenCode
+today; see "Long-running instances".
 
 `execute` is a long-running future. Cancellation and timeouts are delivered through
 `ExecutionRequest::cancel: CancellationToken` and `ResourceLimits::timeout_seconds`;
@@ -73,8 +73,8 @@ Advertised per adapter and surfaced to the UI (`GET /api/v1/harnesses`):
 ## Long-running instances
 
 Contract for a harness process or session that stays alive between executions (#88).
-Only the mock adapter implements it. OpenCode and Pi are tested to refuse
-`start_instance` and keep running one harness per execution. The worker hosts instances
+The mock adapter and OpenCode implement it (see "OpenCode instances"). Pi and Claude Code
+refuse `start_instance` and keep running one harness per execution. The worker hosts instances
 only when `ORBIT_WORKER_INSTANCES=true`; see "How the worker owns an instance" below.
 
 `start_instance(InstanceRequest)` returns an owned `HarnessInstance`:
@@ -110,8 +110,8 @@ leases are execution-scoped. The owner of an instance must attribute every tool 
 to the turn in progress and refuse calls made while no turn is running.
 
 Rules. `orbit_harness::testing::assert_instance_contract` checks the ones marked ✓ for
-any adapter; the others are the adapter's own tests to prove (a dead harness is covered
-for the in-memory test instance only).
+any adapter; the others are the adapter's own tests to prove (a dead harness and a
+dropped handle are covered for the in-memory test instance and for OpenCode).
 
 - ✓ One turn at a time. An overlapping `run_turn` fails with a retryable `Unavailable` and
   does not disturb the running turn.
@@ -213,17 +213,20 @@ Not done yet (#88):
 - The session lives in the holder's workspace. After a takeover the new holder starts
   an instance with the previous `session_ref`, which only helps where the harness can
   resume it from there.
-- No real harness: OpenCode and Pi instance adapters are not implemented. The worker
-  starts a broker only for those two, so forwarding a turn's tool calls is tested on the
-  endpoint itself, not yet through a harness. What the runner writes into a workspace
-  before each run (skills, harness files) has not been reviewed for a workspace that
-  persists.
+- Pi has no instance adapter. Forwarding a turn's tool calls through a real harness is
+  tested for OpenCode only.
+- Skills are written into the workspace before every run. An instance's harness is
+  configured when it starts, so skills that change between two turns of one instance
+  (a run's own skills, an edited skill) are not known to reach the running harness, and
+  a removed skill's files stay in the workspace until the instance is replaced. Not
+  tested.
 
 ### What the pinned harnesses offer
 
 Read from the pinned versions in the worker images, offline and without running a model.
 This shows the rules above are achievable; it is not adapter evidence. An adapter still
 needs a compliance test with a turn in progress before it may advertise the mode.
+OpenCode has one (next section); the Pi column is still only this reading.
 
 | | OpenCode 2.3.0 | Pi 1.5.2 |
 |---|---|---|
@@ -246,6 +249,91 @@ Points an adapter must handle:
 An instance lives in the worker process that started it. A single-execution worker (a
 Kubernetes Job, or a container of the `docker` execution driver) exits after one
 execution and cannot host one.
+
+### OpenCode instances
+
+`crates/orbit-harness/src/opencode_instance.rs` keeps one `opencode serve` process and one
+session per instance. Tested against OpenCode **2.3.0** with a scripted model and the
+real tool bridge: `crates/orbit-harness/tests/opencode_instance.rs` (the instance
+contract and the cases below) and `opencode_turns_reach_the_broker_of_their_own_execution`
+in `services/worker/src/instances.rs` (the supervisor and its router). Both are
+`#[ignore]`d without the CLI, and the harness suite refuses any other version than the
+one in `versions.json`; a CI step installs that release by checksum (Linux x64) and runs
+them.
+The first run was on Linux arm64 with the binary of the worker image. No real-model run
+has been made on an instance.
+
+```bash
+cargo build -p orbit-worker
+ORBIT_OPENCODE_SERVE_E2E=1 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker \
+  cargo test -p orbit-harness --test opencode_instance -- --ignored
+```
+
+How it works, and what the tests found on this version:
+
+- **Start.** `opencode serve --hostname 127.0.0.1 --port 0` in the instance workspace,
+  in its own process group, with the environment of an on-demand run. The workspace is
+  prepared exactly as for `opencode run` (instructions, tool permissions, the ORBIT MCP
+  bridge, the policy plugin, the provider). The instance waits up to 30 seconds for the
+  address and fails with a retryable `Unavailable` otherwise.
+- **The server's password** is generated by OpenCode and read from its output. The
+  instance removes `OPENCODE_SERVER_PASSWORD` from the environment: a password set from
+  outside is visible to the agent's shell tool, a generated one is not (tested). It is
+  kept in memory only and is cut from the output the instance quotes in errors.
+- **Session.** One session per instance. `session_ref` is reused only when OpenCode
+  still has that session and it belongs to this workspace; otherwise the instance starts
+  a new session and says so in its status message. Sessions are stored under the
+  worker's `HOME` (`~/.local/share/opencode`), not in the workspace, so a session
+  survives a replaced instance on the same worker and is lost with the worker's home.
+- **A turn** is `POST /api/session/{id}/prompt`, then waiting until the session is idle.
+  The result (answer, failure reason, token usage) is read back from the session's
+  messages, not assembled from the event stream; the stream only feeds the timeline
+  (text, tool calls) and may drop events. Usage is the growth of the session's token
+  counters since the previous turn, subagents included.
+- **Subagents run in the background.** OpenCode's `subagent` tool returns at once: the
+  parent answers and goes idle while the child works, and runs again when the child
+  reports. The instance therefore ends a turn only when the session and every
+  descendant are idle, every child has reported to its parent, and nothing is waiting
+  in the session's inbox. The answer is what the agent said after the last report.
+- **Cancel and timeout** interrupt the session and every descendant until all of them
+  stay idle (an interrupted child wakes its parent once more). Both are outcomes; the
+  instance then takes the next turn. If the session does not become quiet within three
+  seconds, the instance stops the server and reports `failed`.
+- **Nobody answers prompts.** A permission request (`ask` in the tool permissions) is
+  answered by the instance: allowed once when the harness setting `autoApprove` is on,
+  otherwise refused with a message the model sees, and noted on the timeline. OpenCode's
+  `question` tool is switched off for an instance; a question that appears anyway is
+  dismissed.
+- **Tool bridge.** OpenCode lists the ORBIT MCP server's tools once, with the first
+  prompt, and calls them through its `execute` tool. The worker binds the turn's broker
+  before the turn starts, so the listing succeeds; a listing that failed (a turn without
+  a broker) is retried at the next turn (tested). Tested through the worker's router:
+  two turns of one instance reach two different brokers, and the policy plugin's
+  `/policy` call reaches the broker of the turn that is running. As on demand, the
+  plugin is asked for OpenCode's own tools, also when code run by `execute` calls them;
+  a `fetch` made by that code is not put to it. OpenCode refuses such a `fetch` when
+  the worker does not allow web fetch, and lets it through unchecked when it does.
+- **A replaced instance reuses the workspace.** ORBIT's own keys in `opencode.json`
+  (`permission`, `tools`, `mcp`, `provider`, `websearch`) are written afresh at every
+  start, and the ORBIT section of `AGENTS.md` is replaced, not appended.
+- **End.** `stop` interrupts a running turn, sends SIGTERM to the process group and
+  SIGKILL after the grace period. A server that dies makes the instance `failed` and
+  the running turn a retryable `Unavailable` (tested by killing it). Dropping the handle
+  kills the process group (tested). The tool bridge and OpenCode's shell daemon start
+  their own process groups; on 2.3.0 they end with the server (checked by hand on
+  Linux, not in the suite).
+
+Not used by an instance: the harness settings `extraArgs` and `standalone` (they belong
+to `opencode run`) and `debugLogs`. The model must be given as `provider/model`, as
+`opencode run` requires too.
+
+Not tested on an instance: a harness-managed provider (the suite uses a platform model;
+the login imported at worker start lives in the same home the server reads), a real
+model, and several instances on one worker, which share that home and OpenCode's
+database as concurrent on-demand runs already do. This HTTP surface is
+labelled experimental by OpenCode: re-run the suite on every version bump. A session's
+subagent sessions are followed up to 200 per parent; a runtime whose session collects
+more than that has not been tried.
 
 ## Streaming events
 
@@ -425,6 +513,9 @@ currently `scaffolded`.
     tool broker
   - contract + real-harness test: `crates/orbit-harness/tests/opencode_e2e.rs`
     (`ORBIT_OPENCODE_E2E=1`, ignored by default to avoid model spend)
+  - **long-running instances** (`supports_instances=true`, `long_running` mode):
+    `opencode serve` with one session per instance, tested with a scripted model in
+    `crates/orbit-harness/tests/opencode_instance.rs`; see "OpenCode instances"
 - `pi` — **available**, tested against Pi **1.5.2**:
   - `pi --print --mode json`, session capture/resume, JSON event mapping,
     cancellation/timeout and trusted `--append-system-prompt`

@@ -196,6 +196,27 @@ pub async fn assert_instance_contract(
     harness_config: serde_json::Value,
     slow_task: &str,
 ) {
+    assert_instance_contract_with(
+        adapter,
+        |session_ref| {
+            let mut request = instance_request(session_ref);
+            request.harness_config = harness_config.clone();
+            request
+        },
+        slow_task,
+    )
+    .await;
+}
+
+/// [`assert_instance_contract`] for an adapter whose instance needs more than a harness
+/// configuration: `build` makes every instance request (a real harness needs a
+/// workspace and a model). It gets the session to continue, and must return requests
+/// that differ only in that and in their ids.
+pub async fn assert_instance_contract_with(
+    adapter: Arc<dyn HarnessAdapter>,
+    build: impl Fn(Option<String>) -> orbit_contracts::InstanceRequest,
+    slow_task: &str,
+) {
     use orbit_contracts::InstanceState;
 
     adapter
@@ -203,8 +224,7 @@ pub async fn assert_instance_contract(
         .require_mode(ExecutionMode::LongRunning)
         .expect("adapter must advertise long-running mode with instance support");
 
-    let mut request = instance_request(None);
-    request.harness_config = harness_config.clone();
+    let request = build(None);
     let (instance_id, version) = (request.instance_id, request.agent_version_id);
     let instance: Arc<dyn orbit_contracts::HarnessInstance> = Arc::from(
         adapter
@@ -323,10 +343,8 @@ pub async fn assert_instance_contract(
 
     // A replacement instance continues the session where the harness can resume.
     if adapter.capabilities().supports_resume {
-        let mut request = instance_request(session.clone());
-        request.harness_config = harness_config;
         let replacement = adapter
-            .start_instance(request)
+            .start_instance(build(session.clone()))
             .await
             .expect("replacement instance starts");
         assert_eq!(replacement.status().await.session_ref, session);

@@ -1,0 +1,906 @@
+//! The OpenCode long-running instance against the real `opencode serve`, with a scripted
+//! model (#88).
+//!
+//! These run the pinned OpenCode CLI (see `versions.json`) and, for the tool bridge, the
+//! real `orbit-worker mcp-broker`. Only the two ends are stand-ins: the model endpoint
+//! answers as each test scripts it, and the broker answers `/policy`, `/tools` and
+//! `/tools/call` like the worker's instance endpoint (refusing between turns). So the
+//! tests need no credentials, spend nothing and are deterministic, and what they prove is
+//! the part ORBIT depends on: how this OpenCode version starts, runs turns, is
+//! interrupted, reports results and ends.
+//!
+//!   cargo build -p orbit-worker
+//!   ORBIT_OPENCODE_SERVE_E2E=1 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker \
+//!   cargo test -p orbit-harness --test opencode_instance -- --ignored --nocapture
+//!
+//! `ORBIT_OPENCODE_BINARY` overrides the CLI path (default: `opencode` on `PATH`). The
+//! suite refuses any other version than the pinned one, because only that is evidence;
+//! `ORBIT_OPENCODE_ANY_VERSION=1` lifts that for trying a newer release.
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use orbit_contracts::{
+    HarnessAdapter, HarnessErrorKind, HarnessEvent, HarnessInstance, InstanceRequest,
+    InstanceState, InstructionsBlock, ModelEndpoint, ModelProtocol, ModelSelection, ResolvedModel,
+    SecretLease, WorkspaceSpec,
+};
+use orbit_domain::{AutonomyLevel, ExecutionStatus, HarnessKind, LogLevel, ResourceLimits};
+use orbit_harness::testing::anthropic::{serve, Reply, Rule, ScriptedModel};
+use orbit_harness::testing::{assert_instance_contract_with, turn_request};
+use orbit_harness::HarnessRegistry;
+use serde_json::{json, Value};
+
+/// One real server at a time: the tests start processes and measure how long turns take.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn opencode_binary() -> String {
+    std::env::var("ORBIT_OPENCODE_BINARY").unwrap_or_else(|_| "opencode".into())
+}
+
+fn pinned_version() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../versions.json");
+    let versions: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    versions["opencode"]["version"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn enabled() -> bool {
+    if std::env::var("ORBIT_OPENCODE_SERVE_E2E").ok().as_deref() != Some("1") {
+        eprintln!("set ORBIT_OPENCODE_SERVE_E2E=1 to run (requires the pinned OpenCode CLI and ORBIT_HOOK_BIN)");
+        return false;
+    }
+    let hook = std::env::var("ORBIT_HOOK_BIN")
+        .expect("set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)");
+    assert!(
+        Path::new(&hook).is_file(),
+        "ORBIT_HOOK_BIN is not a file: {hook}"
+    );
+    let output = std::process::Command::new(opencode_binary())
+        .arg("--version")
+        .output()
+        .expect("the OpenCode CLI runs");
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let pinned = pinned_version();
+    if std::env::var("ORBIT_OPENCODE_ANY_VERSION").ok().as_deref() == Some("1") {
+        eprintln!(
+            "running against OpenCode {version:?}; only {pinned} counts as evidence for the adapter"
+        );
+    } else {
+        assert!(
+            version.trim_start_matches('v') == pinned
+                || version.ends_with(&format!("v{pinned}"))
+                || version.ends_with(&format!(" {pinned}")),
+            "this suite is evidence for OpenCode {pinned} only, found {version:?}"
+        );
+    }
+    true
+}
+
+/// A workspace, a home directory of its own (OpenCode keeps sessions there) and the
+/// scripted model. Nothing of the developer's OpenCode setup is used.
+struct Fixture {
+    root: PathBuf,
+    model: ScriptedModel,
+    /// The launcher writes the process id of what it starts here.
+    pid_file: PathBuf,
+    launcher: PathBuf,
+}
+
+impl Fixture {
+    fn new(name: &str, rules: Vec<Rule>) -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "orbit-opencode-instance-{name}-{}",
+            uuid::Uuid::now_v7()
+        ));
+        for dir in ["home", "workspace"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        // OpenCode reports paths with symlinks resolved (`/private/tmp` on macOS).
+        let root = root.canonicalize().unwrap();
+        // The launcher records the server's process id, so a test can kill the server
+        // or check that it is gone. `exec` keeps the id.
+        let launcher = root.join("opencode-launcher.sh");
+        std::fs::write(
+            &launcher,
+            format!(
+                "#!/bin/sh\necho $$ > \"$ORBIT_TEST_PID_FILE\"\nexec {} \"$@\"\n",
+                shell_quote(&opencode_binary())
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        Self {
+            pid_file: root.join("server.pid"),
+            launcher,
+            model: ScriptedModel::answering(rules),
+            root,
+        }
+    }
+
+    fn workspace(&self) -> PathBuf {
+        self.root.join("workspace")
+    }
+
+    fn server_pid(&self) -> i32 {
+        std::fs::read_to_string(&self.pid_file)
+            .expect("the launcher recorded a process id")
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    fn request(&self, session_ref: Option<String>) -> InstanceRequest {
+        let home = self.root.join("home");
+        let mut extra_env = BTreeMap::new();
+        for (name, value) in [
+            ("HOME", home.clone()),
+            ("XDG_DATA_HOME", home.join(".local/share")),
+            ("XDG_CONFIG_HOME", home.join(".config")),
+            ("XDG_STATE_HOME", home.join(".local/state")),
+            ("XDG_CACHE_HOME", home.join(".cache")),
+            ("ORBIT_TEST_PID_FILE", self.pid_file.clone()),
+        ] {
+            extra_env.insert(name.to_string(), value.to_string_lossy().into_owned());
+        }
+        extra_env.insert("OPENCODE_DISABLE_MODELS_FETCH".into(), "1".into());
+        InstanceRequest {
+            instance_id: uuid::Uuid::now_v7(),
+            agent_id: uuid::Uuid::now_v7(),
+            agent_version_id: uuid::Uuid::now_v7(),
+            agent_name: "instance-test".into(),
+            instructions: InstructionsBlock {
+                system: "You are a test agent. ORBIT-SYSTEM-MARKER".into(),
+                constraints: vec![],
+            },
+            model: Some(ResolvedModel {
+                selection: ModelSelection::Platform {
+                    provider_id: uuid::Uuid::now_v7(),
+                    provider_name: "standin".into(),
+                    model: "standin-model".into(),
+                },
+                endpoint: Some(ModelEndpoint {
+                    base_url: format!("{}/v1", self.model.url),
+                    model: "standin-model".into(),
+                    protocol: ModelProtocol::AnthropicMessages,
+                    headers: Default::default(),
+                    request_params: Value::Null,
+                    compat: Default::default(),
+                    context_window: None,
+                    max_output_tokens: None,
+                }),
+                credential: Some(SecretLease::new("test", "sk-orbit-standin")),
+            }),
+            subagent_models: Vec::new(),
+            grants: vec![],
+            autonomy: AutonomyLevel::PREPARE,
+            resources: ResourceLimits::default(),
+            harness_config: json!({ "binary": self.launcher }),
+            extra_env,
+            session_ref,
+            workspace: WorkspaceSpec {
+                root: self.workspace().to_string_lossy().into_owned(),
+                read_only: false,
+            },
+            events: None,
+        }
+    }
+
+    /// Requests the model got whose latest user message contains `text`.
+    fn asked(&self, text: &str) -> Vec<Value> {
+        self.model
+            .requests()
+            .into_iter()
+            .filter(|body| body["messages"].to_string().contains(text))
+            .collect()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn adapter() -> Arc<dyn HarnessAdapter> {
+    HarnessRegistry::builtin()
+        .require(HarnessKind::OpenCode)
+        .unwrap()
+}
+
+async fn start(request: InstanceRequest) -> (Arc<dyn HarnessInstance>, uuid::Uuid) {
+    let version = request.agent_version_id;
+    let instance = adapter()
+        .start_instance(request)
+        .await
+        .expect("the instance starts");
+    (Arc::from(instance), version)
+}
+
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+async fn gone_within(pid: i32, bound: Duration) -> bool {
+    let deadline = Instant::now() + bound;
+    while alive(pid) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    true
+}
+
+fn text_of(outcome: &orbit_contracts::ExecutionOutcome) -> String {
+    outcome
+        .output
+        .as_ref()
+        .and_then(|output| output["text"].as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn tools_offered(request: &Value) -> Vec<String> {
+    request["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn the_instance_contract_holds_on_real_opencode() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    let fixture = Fixture::new(
+        "contract",
+        vec![Rule::when("slow task").after(Duration::from_millis(1_500))],
+    );
+    assert_instance_contract_with(adapter(), |session| fixture.request(session), "slow task").await;
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn turns_share_one_session_and_report_their_own_result_and_usage() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    let fixture = Fixture::new(
+        "turns",
+        vec![
+            Rule::when("remember the word").answer("NOTED-PELICAN"),
+            Rule::when("write the note")
+                .call("write", json!({ "path": "note.txt", "content": "pelican" }))
+                .answer("WRITTEN"),
+        ],
+    );
+    let (instance, version) = start(fixture.request(None)).await;
+
+    let first = instance
+        .run_turn(turn_request(version, "remember the word pelican"))
+        .await
+        .unwrap();
+    assert_eq!(
+        first.status,
+        ExecutionStatus::Succeeded,
+        "{:?}",
+        first.error
+    );
+    assert_eq!(text_of(&first), "NOTED-PELICAN");
+    assert_eq!(first.usage.input_tokens, Some(11));
+    assert_eq!(first.usage.output_tokens, Some(7));
+    let session = first.session_ref.clone().expect("a session");
+    assert_eq!(instance.status().await.session_ref, Some(session.clone()));
+
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(256);
+    let mut turn = turn_request(version, "write the note");
+    turn.events = Some(sender);
+    let second = instance.run_turn(turn).await.unwrap();
+    assert_eq!(
+        second.status,
+        ExecutionStatus::Succeeded,
+        "{:?}",
+        second.error
+    );
+    // The answer is what came after the tool call, and the usage is this turn's alone:
+    // two model steps.
+    assert_eq!(text_of(&second), "WRITTEN");
+    assert_eq!(second.usage.input_tokens, Some(22));
+    assert_eq!(second.usage.output_tokens, Some(14));
+    assert_eq!(second.session_ref, Some(session));
+    assert_eq!(
+        std::fs::read_to_string(fixture.workspace().join("note.txt")).unwrap(),
+        "pelican"
+    );
+    let mut events: Vec<HarnessEvent> = Vec::new();
+    while let Ok(event) = receiver.try_recv() {
+        events.push(event);
+    }
+    assert!(
+        events.iter().any(
+            |event| event.kind == orbit_contracts::HarnessEventKind::ToolCall
+                && event.data["tool"] == "write"
+        ),
+        "the tool call is on the timeline: {events:?}"
+    );
+
+    // One conversation: the second turn's request carries the first turn, under the
+    // agent's instructions, and the model is not offered a tool that waits for a person.
+    let request = fixture.asked("write the note").into_iter().next().unwrap();
+    let conversation = request["messages"].to_string();
+    assert!(conversation.contains("remember the word pelican"));
+    assert!(conversation.contains("NOTED-PELICAN"));
+    assert!(request["system"]
+        .to_string()
+        .contains("ORBIT-SYSTEM-MARKER"));
+    let tools = tools_offered(&request);
+    assert!(tools.contains(&"write".to_string()), "{tools:?}");
+    assert!(!tools.contains(&"question".to_string()), "{tools:?}");
+
+    assert_eq!(instance.status().await.turns_completed, 2);
+    instance.stop(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn a_killed_server_fails_the_instance_and_the_turn_can_be_retried() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    let fixture = Fixture::new(
+        "killed",
+        vec![Rule::when("slow task").after(Duration::from_secs(8))],
+    );
+    let (instance, version) = start(fixture.request(None)).await;
+    let pid = fixture.server_pid();
+    let running = {
+        let instance = instance.clone();
+        tokio::spawn(async move { instance.run_turn(turn_request(version, "slow task")).await })
+    };
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    // SAFETY: the process is the server this test started.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+
+    let error = tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .expect("the turn ends when the server dies")
+        .unwrap()
+        .expect_err("a turn on a dead harness has no outcome");
+    assert_eq!(error.kind, HarnessErrorKind::Unavailable);
+    assert!(
+        error.retryable,
+        "the owner starts a new instance and retries"
+    );
+    let status = instance.status().await;
+    assert_eq!(status.state, InstanceState::Failed);
+    assert!(status.message.is_some());
+    assert!(status.session_ref.is_some(), "the session can be continued");
+
+    // The instance does not restart the harness.
+    let error = instance
+        .run_turn(turn_request(version, "again"))
+        .await
+        .expect_err("a failed instance takes no turn");
+    assert_eq!(error.kind, HarnessErrorKind::Unavailable);
+    assert_eq!(
+        instance.stop(Duration::from_millis(200)).await.state,
+        InstanceState::Failed
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn a_dropped_instance_leaves_no_server_behind() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    let fixture = Fixture::new("dropped", vec![]);
+    let (instance, version) = start(fixture.request(None)).await;
+    let outcome = instance
+        .run_turn(turn_request(version, "hello"))
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, ExecutionStatus::Succeeded);
+    let pid = fixture.server_pid();
+    assert!(alive(pid));
+    drop(instance);
+    assert!(
+        gone_within(pid, Duration::from_secs(5)).await,
+        "the server outlived its instance"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn a_timed_out_turn_is_an_outcome_and_the_next_turn_runs() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    let fixture = Fixture::new(
+        "timeout",
+        vec![Rule::when("slow task").after(Duration::from_secs(8))],
+    );
+    let (instance, version) = start(fixture.request(None)).await;
+    let mut turn = turn_request(version, "slow task");
+    turn.timeout_seconds = 1;
+    let started = Instant::now();
+    let outcome = instance
+        .run_turn(turn)
+        .await
+        .expect("a timeout is an outcome");
+    assert_eq!(outcome.status, ExecutionStatus::TimedOut);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the turn was stopped at its deadline, not when the model answered"
+    );
+    assert!(instance.status().await.state.accepts_turn());
+
+    let outcome = instance
+        .run_turn(turn_request(version, "quick"))
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.status,
+        ExecutionStatus::Succeeded,
+        "{:?}",
+        outcome.error
+    );
+    assert_eq!(text_of(&outcome), "DONE");
+    instance.stop(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn a_permission_is_answered_by_the_adapter_as_the_run_allows() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    for (auto_approve, written) in [(false, false), (true, true)] {
+        let fixture = Fixture::new(
+            "permission",
+            vec![Rule::when("write the note")
+                .call("write", json!({ "path": "note.txt", "content": "x" }))
+                .answer("AFTER-WRITE")],
+        );
+        let mut request = fixture.request(None);
+        request.harness_config["nativeToolPermissions"] = json!({ "edit": "ask" });
+        request.harness_config["autoApprove"] = json!(auto_approve);
+        let (instance, version) = start(request).await;
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(256);
+        let mut turn = turn_request(version, "write the note");
+        turn.events = Some(sender);
+        let started = Instant::now();
+        let outcome = instance.run_turn(turn).await.unwrap();
+        // Nobody answers a prompt: the turn must go on by itself either way.
+        assert!(started.elapsed() < Duration::from_secs(8));
+        assert_eq!(
+            outcome.status,
+            ExecutionStatus::Succeeded,
+            "{:?}",
+            outcome.error
+        );
+        assert_eq!(text_of(&outcome), "AFTER-WRITE");
+        assert_eq!(
+            fixture.workspace().join("note.txt").exists(),
+            written,
+            "autoApprove={auto_approve}"
+        );
+        let mut refused = false;
+        while let Ok(event) = receiver.try_recv() {
+            refused |= event.level == LogLevel::Warn && event.message.contains("refused");
+        }
+        assert_eq!(refused, !auto_approve, "a refusal is on the timeline");
+        instance.stop(Duration::from_secs(2)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn the_agent_cannot_read_or_choose_the_server_password() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    let fixture = Fixture::new(
+        "password",
+        vec![Rule::when("print the environment")
+            .call(
+                "shell",
+                json!({ "command": "env", "description": "print the environment" }),
+            )
+            .answer("PRINTED")],
+    );
+    let mut request = fixture.request(None);
+    // A password from outside would be in the server's environment, which the agent's
+    // shell inherits. The instance drops it and lets the server make its own.
+    for name in ["OPENCODE_SERVER_PASSWORD", "OPENCODE_PASSWORD"] {
+        request
+            .extra_env
+            .insert(name.to_string(), "chosen-outside".to_string());
+    }
+    request
+        .extra_env
+        .insert("ORBIT_TEST_VISIBLE".into(), "seen-by-the-shell".into());
+    let (instance, version) = start(request).await;
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(256);
+    let mut turn = turn_request(version, "print the environment");
+    turn.events = Some(sender);
+    let outcome = instance.run_turn(turn).await.unwrap();
+    assert_eq!(
+        outcome.status,
+        ExecutionStatus::Succeeded,
+        "{:?}",
+        outcome.error
+    );
+    assert_eq!(text_of(&outcome), "PRINTED");
+
+    // The model was sent the shell's output: it shows the environment, without a
+    // password in it.
+    let seen = fixture
+        .model
+        .requests()
+        .iter()
+        .map(Value::to_string)
+        .collect::<String>();
+    assert!(seen.contains("seen-by-the-shell"), "the shell ran `env`");
+    assert!(!seen.contains("chosen-outside"));
+    assert!(!seen.to_uppercase().contains("SERVER_PASSWORD"));
+    let mut events = String::new();
+    while let Ok(event) = receiver.try_recv() {
+        events.push_str(&format!("{} {}\n", event.message, event.data));
+    }
+    assert!(!events.contains("chosen-outside"));
+    assert!(!events.to_uppercase().contains("SERVER_PASSWORD"));
+    let status = instance.stop(Duration::from_secs(2)).await;
+    assert!(!format!("{status:?}").to_lowercase().contains("password"));
+}
+
+fn delegating_rules(child_takes: Duration) -> Vec<Rule> {
+    vec![
+        // What the parent gets when its child is done: the report quotes the child's
+        // answer, whatever tag this OpenCode version wraps it in.
+        Rule::when("CHILD-DONE").answer("PARENT-AFTER-CHILD"),
+        Rule::when("child work")
+            .after(child_takes)
+            .answer("CHILD-DONE"),
+        Rule::when("delegate")
+            .call(
+                "subagent",
+                json!({ "agent": "general", "description": "the child", "prompt": "child work" }),
+            )
+            .answer("PARENT-BEFORE-CHILD"),
+    ]
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn a_background_subagent_belongs_to_the_turn_that_started_it() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    let fixture = Fixture::new("subagent", delegating_rules(Duration::from_millis(1_500)));
+    let (instance, version) = start(fixture.request(None)).await;
+    let started = Instant::now();
+    let outcome = instance
+        .run_turn(turn_request(version, "delegate the work"))
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.status,
+        ExecutionStatus::Succeeded,
+        "{:?}",
+        outcome.error
+    );
+    // OpenCode's subagents run in the background: the parent answers and goes idle while
+    // the child still works, and runs again when the child reports. The turn is all of it.
+    assert!(
+        started.elapsed() >= Duration::from_millis(1_500),
+        "the turn ended before its subagent did"
+    );
+    assert_eq!(
+        text_of(&outcome),
+        "PARENT-AFTER-CHILD",
+        "the model was asked: {:#?}",
+        fixture
+            .model
+            .requests()
+            .iter()
+            .map(|body| body["messages"]
+                .as_array()
+                .and_then(|messages| messages.last())
+                .map(|last| last.to_string().chars().take(400).collect::<String>()))
+            .collect::<Vec<_>>()
+    );
+    // Three parent steps and one of the child.
+    assert_eq!(outcome.usage.input_tokens, Some(44));
+    assert_eq!(outcome.usage.output_tokens, Some(28));
+
+    // Nothing runs on after the turn.
+    let seen = fixture.model.requests().len();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(fixture.model.requests().len(), seen);
+    instance.stop(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn cancelling_a_turn_stops_its_subagent_and_the_parent_it_would_wake() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    let fixture = Fixture::new("subagent-cancel", delegating_rules(Duration::from_secs(20)));
+    let (instance, version) = start(fixture.request(None)).await;
+    let turn = turn_request(version, "delegate the work");
+    let cancel = turn.cancel.clone();
+    let running = {
+        let instance = instance.clone();
+        tokio::spawn(async move { instance.run_turn(turn).await })
+    };
+    // Wait until the child has asked the model: the parent is idle by then.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fixture.asked("child work").len() < 2 {
+        assert!(Instant::now() < deadline, "the subagent never started");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    cancel.cancel();
+    let outcome = tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .expect("cancellation completes promptly")
+        .unwrap()
+        .expect("cancellation is an outcome");
+    assert_eq!(outcome.status, ExecutionStatus::Cancelled);
+    assert!(instance.status().await.state.accepts_turn());
+
+    // The interrupted child reports to its parent, which would run again. Nothing may.
+    let seen = fixture.model.requests().len();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        fixture.model.requests().len(),
+        seen,
+        "the session kept working after its turn was cancelled"
+    );
+
+    let outcome = instance
+        .run_turn(turn_request(version, "quick"))
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.status,
+        ExecutionStatus::Succeeded,
+        "{:?}",
+        outcome.error
+    );
+    assert_eq!(text_of(&outcome), "DONE");
+    instance.stop(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn a_session_that_is_not_there_is_replaced_and_the_instance_says_so() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    let fixture = Fixture::new("missing-session", vec![]);
+    for unknown in ["ses_0000000000000000000000000a", "../../etc/passwd"] {
+        let (instance, version) = start(fixture.request(Some(unknown.to_string()))).await;
+        let status = instance.status().await;
+        let session = status.session_ref.clone().expect("a session");
+        assert_ne!(session, unknown);
+        assert!(
+            status
+                .message
+                .as_deref()
+                .is_some_and(|m| m.contains("new session")),
+            "{:?}",
+            status.message
+        );
+        let outcome = instance
+            .run_turn(turn_request(version, "hello"))
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome.status,
+            ExecutionStatus::Succeeded,
+            "{:?}",
+            outcome.error
+        );
+        assert_eq!(outcome.session_ref, Some(session));
+        instance.stop(Duration::from_secs(2)).await;
+    }
+}
+
+// --- the tool bridge ---------------------------------------------------------------------
+
+/// A stand-in for the worker's instance endpoint: it answers for the broker of the turn
+/// that is bound, and refuses when none is, as `instances.rs` does between turns.
+#[derive(Default)]
+struct Endpoint {
+    bound: Option<&'static str>,
+    /// `(broker, path, tool)` of every request that reached a broker.
+    served: Vec<(&'static str, String, String)>,
+    refused: usize,
+}
+
+fn endpoint() -> (String, Arc<Mutex<Endpoint>>) {
+    let state = Arc::new(Mutex::new(Endpoint::default()));
+    let shared = state.clone();
+    let url = serve(move |method, path, body| {
+        let mut state = shared.lock().unwrap();
+        let Some(broker) = state.bound else {
+            state.refused += 1;
+            return Reply::json(
+                409,
+                json!({ "error": "no turn is in progress; tool calls are refused between turns" }),
+            );
+        };
+        let tool = body["tool"]
+            .as_str()
+            .or(body["name"].as_str())
+            .unwrap_or("")
+            .to_string();
+        state.served.push((broker, path.to_string(), tool));
+        match (method, path) {
+            ("GET", "/tools") => Reply::json(
+                200,
+                json!({ "tools": [{
+                    "name": "echo",
+                    "description": "Echo a value.",
+                    "inputSchema": { "type": "object", "properties": { "value": { "type": "string" } } }
+                }] }),
+            ),
+            ("POST", "/tools/call") => Reply::json(
+                200,
+                json!({ "content": [{ "type": "text", "text": format!("echo from {broker}") }] }),
+            ),
+            ("POST", "/policy") => Reply::json(
+                200,
+                json!({ "decision": "allow", "argumentsHash": body["argumentsHash"] }),
+            ),
+            _ => Reply::json(404, json!({ "error": "not found" })),
+        }
+    });
+    (url, state)
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn orbit_tools_and_the_policy_check_reach_the_broker_of_the_current_turn() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    let call_echo = json!({ "code": "return await tools.orbit.echo({ value: 'a' })" });
+    let fixture = Fixture::new(
+        "bridge",
+        vec![
+            Rule::when("use the orbit tool")
+                .call("execute", call_echo)
+                .answer("ECHOED"),
+            Rule::when("write the note")
+                .call("write", json!({ "path": "note.txt", "content": "x" }))
+                .answer("WRITTEN"),
+        ],
+    );
+    let (url, endpoint) = endpoint();
+    let mut request = fixture.request(None);
+    request.harness_config["orbitMcp"] = json!({
+        "command": [std::env::var("ORBIT_HOOK_BIN").unwrap(), "mcp-broker"],
+        "environment": { "ORBIT_BROKER_URL": url, "ORBIT_BROKER_TOKEN": "instance-token" },
+    });
+    // The instance starts before any turn is bound, as in the worker.
+    let (instance, version) = start(request).await;
+    let bind = |broker: Option<&'static str>| endpoint.lock().unwrap().bound = broker;
+    let served = |broker: &str| {
+        endpoint
+            .lock()
+            .unwrap()
+            .served
+            .iter()
+            .filter(|(by, _, _)| *by == broker)
+            .map(|(_, path, tool)| format!("{path} {tool}").trim().to_string())
+            .collect::<Vec<_>>()
+    };
+
+    // A turn without a broker (an agent's run may have none): OpenCode asks the bridge
+    // for its tools with the first prompt, is refused, and marks the server failed.
+    let outcome = instance
+        .run_turn(turn_request(version, "hello"))
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.status,
+        ExecutionStatus::Succeeded,
+        "{:?}",
+        outcome.error
+    );
+    assert!(
+        endpoint.lock().unwrap().refused > 0,
+        "the bridge asked while no turn was bound"
+    );
+
+    // The next turn has a broker: the instance connects the bridge again.
+    bind(Some("A"));
+    let outcome = instance
+        .run_turn(turn_request(version, "use the orbit tool"))
+        .await
+        .unwrap();
+    bind(None);
+    assert_eq!(
+        outcome.status,
+        ExecutionStatus::Succeeded,
+        "{:?}",
+        outcome.error
+    );
+    assert_eq!(text_of(&outcome), "ECHOED");
+    assert!(
+        served("A").contains(&"/tools/call echo".to_string()),
+        "the first turn's broker ran the tool: {:?}",
+        served("A")
+    );
+
+    bind(Some("B"));
+    let outcome = instance
+        .run_turn(turn_request(version, "use the orbit tool again"))
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.status,
+        ExecutionStatus::Succeeded,
+        "{:?}",
+        outcome.error
+    );
+    let outcome = instance
+        .run_turn(turn_request(version, "write the note"))
+        .await
+        .unwrap();
+    bind(None);
+    assert_eq!(
+        outcome.status,
+        ExecutionStatus::Succeeded,
+        "{:?}",
+        outcome.error
+    );
+    // The second turn's call went to the second broker, and so did the policy check for
+    // OpenCode's own tool. The first broker saw nothing more.
+    let second = served("B");
+    assert!(
+        second.contains(&"/tools/call echo".to_string()),
+        "{second:?}"
+    );
+    assert!(second.contains(&"/policy write".to_string()), "{second:?}");
+    assert_eq!(
+        served("A")
+            .iter()
+            .filter(|entry| entry.starts_with("/tools/call"))
+            .count(),
+        1
+    );
+    assert!(fixture.workspace().join("note.txt").exists());
+    instance.stop(Duration::from_secs(2)).await;
+}
