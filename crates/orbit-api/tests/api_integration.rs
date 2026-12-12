@@ -2636,6 +2636,182 @@ fn worker_request(method: &str, path: &str, token: &str, body: Option<Value>) ->
 }
 
 #[tokio::test]
+async fn github_proposals_require_review_and_single_use() {
+    use orbit_contracts::proposal::{policy_hash, GitProposal};
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let owner = owner_user(&app).await;
+    let connection = private_github_connection(&app, owner.id, "review").await;
+    let mut def: orbit_domain::AgentDefinition = serde_json::from_value(definition()).unwrap();
+    def.metadata.name = "Reviewed".into();
+    def.spec.autonomy.level = 3;
+    def.spec.connectors = vec![orbit_domain::ConnectorBinding {
+        connector: "github".into(),
+        connection_id: Some(connection),
+        capabilities: vec!["repo.push".into()],
+    }];
+    let (agent, version) = store.create_agent(org, Some(owner.id), &def).await.unwrap();
+    store
+        .set_agent_status(org, agent.id, orbit_domain::AgentStatus::Active)
+        .await
+        .unwrap();
+    let execution = new_execution(&app, agent.id).await;
+    let issued = orbit_security::issue_worker_token();
+    let worker = store
+        .create_worker_token(
+            org,
+            None,
+            "review-worker",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    let token = issued.token;
+    store
+        .claim_execution(execution, "review-worker")
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .bind_execution_worker_token(execution, worker.id)
+        .await
+        .unwrap();
+    let (status, _) = send(
+        &app.router,
+        worker_request(
+            "POST",
+            &format!("/api/v1/worker/executions/{execution}/running"),
+            &token,
+            Some(json!({})),
+        ),
+    )
+    .await;
+    assert!(status.is_success());
+    let record = store.get_execution(org, execution).await.unwrap();
+    let conn = store.get_connection(org, connection).await.unwrap();
+    let args = json!({"branch":"orbit/12"});
+    let mut p = GitProposal {
+        version: 1,
+        operation: "repo.push".into(),
+        connection_id: connection,
+        repository: "acme/app".into(),
+        base: "main".into(),
+        branch: "orbit/12".into(),
+        base_sha: "1".repeat(40),
+        head: "2".repeat(40),
+        tree: "3".repeat(40),
+        paths: vec!["README.md".into()],
+        dispatched_at: record.started_at.unwrap(),
+        arguments_hash: orbit_domain::canonical_checksum(&args),
+        policy_hash: policy_hash(
+            version.id,
+            3,
+            def.spec.autonomy.approval_mode,
+            &store
+                .effective_tool_policy_rules(org, agent.id)
+                .await
+                .unwrap(),
+            &conn.config,
+        ),
+    };
+    let request = |p: &GitProposal| {
+        json!({"executionId":execution,"action":{"connector":"github","capability":"repo.push","connectionId":connection,
+        "arguments":args,"argumentsTruncated":false,"proposal":p,"proposalDigest":p.digest()}})
+    };
+    let submit =
+        |body: Value| worker_request("POST", "/api/v1/worker/approvals", &token, Some(body));
+    for field in ["proposal", "argumentsTruncated", "proposalDigest"] {
+        let mut bad = request(&p);
+        bad["action"][field] = json!(true);
+        assert!(send(&app.router, submit(bad)).await.0.is_client_error());
+    }
+    let (status, first) = send(&app.router, submit(request(&p))).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(
+        send(&app.router, submit(request(&p))).await.1["id"],
+        first["id"]
+    );
+    p.head = "4".repeat(40);
+    let next = send(&app.router, submit(request(&p))).await.1;
+    let id = next["id"].as_str().unwrap();
+    assert_ne!(next["id"], first["id"]);
+    assert_eq!(
+        store
+            .get_approval(org, first["id"].as_str().unwrap().parse().unwrap())
+            .await
+            .unwrap()
+            .status,
+        "expired"
+    );
+    let approve = |id: &str, comment: &str| {
+        post(
+            &format!("/api/v1/approvals/{id}/approve"),
+            json!({"comment":comment}),
+        )
+    };
+    assert_eq!(
+        send(&app.router, approve(id, "yes")).await.0,
+        StatusCode::CONFLICT
+    );
+    let (status, body) = send(&app.router, approve(id, &p.review_comment())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let consume = |id: &str, digest: &str| {
+        worker_request(
+            "POST",
+            &format!("/api/v1/worker/approvals/{id}/consume"),
+            &token,
+            Some(json!({"executionId":execution,"digest":digest})),
+        )
+    };
+    assert_eq!(
+        send(&app.router, consume(id, "wrong")).await.0,
+        StatusCode::CONFLICT
+    );
+    let (one, two) = tokio::join!(
+        send(&app.router, consume(id, &p.digest())),
+        send(&app.router, consume(id, &p.digest()))
+    );
+    assert!(
+        matches!((one.0.as_u16(), two.0.as_u16()), (204, 409) | (409, 204)),
+        "{one:?} {two:?}"
+    );
+    let saved = store.get_approval(org, id.parse().unwrap()).await.unwrap();
+    assert!(saved.requested_action["consumedAt"].is_string());
+    assert_eq!(saved.requested_action["proposalDigest"], p.digest());
+    let other = send(&app.router, submit(request(&p))).await.1;
+    let other = other["id"].as_str().unwrap();
+    assert_eq!(
+        send(&app.router, approve(other, &p.review_comment()))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    store
+        .create_tool_policy(
+            org,
+            Some(agent.id),
+            "stop",
+            1,
+            true,
+            "deny",
+            &json!({}),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        send(&app.router, consume(other, &p.digest())).await.0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
 async fn worker_approvals_are_bound_to_the_execution_and_clamped() {
     let Some(app) = test_app(true).await else {
         return;

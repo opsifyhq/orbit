@@ -10,6 +10,7 @@ pub mod events;
 pub mod harness;
 pub mod output;
 pub mod portable;
+pub mod proposal;
 pub mod provider;
 pub mod tools;
 pub mod worker;

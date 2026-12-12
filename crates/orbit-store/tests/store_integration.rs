@@ -2917,6 +2917,128 @@ async fn terminal_launch_cannot_regress_and_error_is_kept() {
 }
 
 #[tokio::test]
+async fn git_approval_never_survives_rejection_expiry_or_cancellation() {
+    use orbit_contracts::proposal::GitProposal;
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("review"))
+        .await
+        .unwrap();
+    let execution = queued_execution(&store, org, user, &agent, &version).await;
+    let issued = orbit_security::issue_worker_token();
+    let worker = store
+        .create_worker_token(org, None, "review", &issued.prefix, &issued.hash, &[])
+        .await
+        .unwrap();
+    store.claim_execution(execution.id, "review").await.unwrap();
+    store
+        .bind_execution_worker_token(execution.id, worker.id)
+        .await
+        .unwrap();
+    let running = store
+        .mark_execution_running(execution.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let args = json!({"branch":"orbit/12"});
+    let proposal = GitProposal {
+        version: 1,
+        operation: "repo.push".into(),
+        connection_id: uuid::Uuid::now_v7(),
+        repository: "acme/app".into(),
+        base: "main".into(),
+        branch: "orbit/12".into(),
+        head: "a".repeat(40),
+        tree: "b".repeat(40),
+        base_sha: "c".repeat(40),
+        paths: vec![],
+        dispatched_at: running.started_at.unwrap(),
+        arguments_hash: orbit_domain::canonical_checksum(&args),
+        policy_hash: "d".repeat(64),
+    };
+    let action = json!({"capability":"repo.push","connector":"github","connectionId":proposal.connection_id,
+        "arguments":args,"argumentsTruncated":false,"proposal":proposal,"proposalDigest":proposal.digest()});
+    let legacy = store
+        .create_approval(
+            org,
+            execution.id,
+            json!({"capability":"repo.push","connector":"github"}),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(store
+        .decide_approval(org, legacy.id, "approved", user, None)
+        .await
+        .is_err());
+    store
+        .decide_approval(org, legacy.id, "rejected", user, None)
+        .await
+        .unwrap();
+    for reason in ["rejected", "expired", "cancelled"] {
+        let pending = store
+            .create_approval(
+                org,
+                execution.id,
+                action.clone(),
+                Some(chrono::Utc::now() + chrono::Duration::minutes(1)),
+            )
+            .await
+            .unwrap();
+        let reconnect = test_store().await.unwrap();
+        let resumed = reconnect
+            .create_approval(
+                org,
+                execution.id,
+                action.clone(),
+                Some(chrono::Utc::now() + chrono::Duration::minutes(2)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resumed.id, pending.id);
+        let decision = if reason == "rejected" {
+            "rejected"
+        } else {
+            "approved"
+        };
+        let decided = store
+            .decide_approval(
+                org,
+                pending.id,
+                decision,
+                user,
+                Some(&proposal.review_comment()),
+            )
+            .await
+            .unwrap();
+        if reason == "expired" {
+            sqlx::query("UPDATE approvals SET expires_at=now()-interval '1 second' WHERE id=$1")
+                .bind(pending.id)
+                .execute(store.pool())
+                .await
+                .unwrap();
+        }
+        if reason == "cancelled" {
+            store
+                .request_execution_cancel(org, execution.id)
+                .await
+                .unwrap();
+        }
+        assert!(
+            store
+                .consume_git_approval(&decided, worker.id, &proposal.digest())
+                .await
+                .is_err(),
+            "{reason}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn expired_approvals_cannot_be_decided() {
     let Some(store) = test_store().await else {
         return;
