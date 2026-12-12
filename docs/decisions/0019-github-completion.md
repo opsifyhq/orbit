@@ -507,12 +507,15 @@ held until an operator resolves that attempt. The rule lives in
 
 ### Hold
 
-Set when the delivery result is decided, by run and whatever the item's status
-is, so an item cancelled while its run pushed is held too.
+Set when the worker records the intent of its first `repo.push` or
+`pulls.create`, in the request the broker waits for before it writes. A failure
+to set it refuses the write. The result of a run can stay open for minutes, and
+an item cancelled in that time must not start again. When the result is
+decided the hold gets its final kind, or lifts because the delivery completed.
 
 | Hold | When |
 | --- | --- |
-| `write_unconfirmed` | A `repo.push` or `pulls.create` receipt has no confirmation |
+| `write_unconfirmed` | From the first write intent, and afterwards while a receipt has no confirmation |
 | `write_attempted` | Every recorded write is confirmed and the delivery is not completed |
 
 No hold is set for a run without writes, for a completed delivery, or for runs
@@ -576,8 +579,12 @@ asks for its own approvals.
   branches, cannot be resolved as absence here.
 - Absence is what GitHub showed at the read. A branch pushed a moment later by
   something else is not seen.
-- Items held before a connection was removed stay held: nothing can be read.
-  Restore a connection the team can use, or leave the item.
+- The run's snapshot names its connection. When that connection is deleted,
+  or the team owner loses access to it, GitHub cannot be read for the attempt
+  and the item stays held: the view says so and every action is refused. There
+  is no operator action for this yet; lifting it needs a database change.
+- A worker that predates write receipts records no intent, so its runs set no
+  hold.
 - Checked through PostgreSQL and HTTP against a GitHub stand-in, and with the
   real API, worker and broker in `scripts/review/browser.cjs` (`HOLD=1`). No
   live GitHub run.

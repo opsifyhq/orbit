@@ -1029,6 +1029,13 @@ pub async fn github_write(
         .store
         .record_github_write(&execution, auth.token_id, &receipt)
         .await?;
+    // The broker writes only after this answers. From here on the queue item must not
+    // start again until the write is accounted for (#663); a failure refuses the write.
+    if let (orbit_contracts::delivery::GithubWriteReceipt::Intent(_), Some(run)) =
+        (&receipt, execution.team_run_id)
+    {
+        state.store.hold_team_queue_item_for_write(run).await?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

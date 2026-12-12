@@ -171,11 +171,16 @@ async fn apply_outcome_once(
     // cancelled while its run was pushing is held too.
     if let Some(decided) = decided.as_ref().filter(|d| !d.result.pending()) {
         let completed = decided.result.result == orbit_domain::completion::Delivery::Completed;
-        if let Some(hold) = crate::recovery::hold_after(state, run, completed).await? {
-            state
-                .store
-                .hold_team_queue_item(run.id, hold.as_str())
-                .await?;
+        // The hold exists since the first write intent. Now it gets its final kind,
+        // or lifts because the delivery is complete.
+        match crate::recovery::hold_after(state, run, completed).await? {
+            Some(hold) => {
+                state
+                    .store
+                    .hold_team_queue_item(run.id, hold.as_str())
+                    .await?;
+            }
+            None => state.store.release_team_queue_hold(run.id).await?,
         }
     }
     let Some(item) = item else {
@@ -354,7 +359,7 @@ async fn close_and_sync(
         .into_iter()
         .collect();
     let comment = (outcome == "done").then(|| success_comment(&links));
-    crate::issue_sync::plan(state, run, item, source, outcome, comment.as_deref()).await?;
+    crate::issue_sync::plan(state, run, item, source, outcome, comment.as_deref(), false).await?;
     let reason = Some(result.reason.as_str());
     match outcome {
         "done" => {
@@ -406,9 +411,8 @@ pub(crate) async fn sync_reconciled(
         .map(|number| format!("Pull request #{number}"))
         .into_iter()
         .collect();
-    state.store.clear_issue_sync(run.org_id, run.id).await?;
     let comment = success_comment(&links);
-    crate::issue_sync::plan(state, run, item, &source, "done", Some(&comment)).await?;
+    crate::issue_sync::plan(state, run, item, &source, "done", Some(&comment), true).await?;
     crate::issue_sync::run_now(state, run.id).await;
     Ok(())
 }

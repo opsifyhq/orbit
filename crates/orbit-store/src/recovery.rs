@@ -59,6 +59,39 @@ impl Store {
         Ok(held.rows_affected() == 1)
     }
 
+    /// Hold the item of a policy run from its first GitHub write on (#663), before
+    /// the write is made. The result is decided later and may take minutes; a restart
+    /// in between would not see what the run left. No effect for runs without a
+    /// completion snapshot, which cannot be verified.
+    pub async fn hold_team_queue_item_for_write(&self, team_run_id: Uuid) -> StoreResult<()> {
+        sqlx::query(
+            "UPDATE team_queue_items q
+             SET recovery_hold = 'write_unconfirmed', held_run_id = $1, resolution = NULL
+             FROM team_runs r
+             WHERE r.id = $1 AND q.team_run_id = $1 AND q.status <> 'succeeded'
+               AND r.input ? 'completionSnapshot'
+               AND q.recovery_hold IS NULL
+               AND NOT EXISTS (SELECT 1 FROM team_run_resolutions s WHERE s.team_run_id = $1)",
+        )
+        .bind(team_run_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Lift the hold of a run whose delivery completed. A resolved attempt is not
+    /// touched: its hold is already gone.
+    pub async fn release_team_queue_hold(&self, team_run_id: Uuid) -> StoreResult<()> {
+        sqlx::query(
+            "UPDATE team_queue_items SET recovery_hold = NULL, held_run_id = NULL
+             WHERE held_run_id = $1 AND recovery_hold IS NOT NULL",
+        )
+        .bind(team_run_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn team_run_resolution(
         &self,
         org_id: Uuid,

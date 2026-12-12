@@ -140,7 +140,6 @@ pub fn actions(facts: &RecoveryFacts<'_>) -> Vec<ActionState> {
             }
         })
     };
-    let next = facts.attempts + 1;
     let resolve = || {
         if facts.hold.is_none() {
             Some("Nothing of the last attempt is unresolved.".to_string())
@@ -200,7 +199,7 @@ pub fn actions(facts: &RecoveryFacts<'_>) -> Vec<ActionState> {
                     Some("Only failed or cancelled items can be retried.".to_string())
                 } else if facts.attempts >= facts.max_attempts {
                     Some(format!(
-                        "All {} attempts are used. Requeue does not count attempts.",
+                        "All {} retries are used. Requeue does not count retries.",
                         facts.max_attempts
                     ))
                 } else {
@@ -208,9 +207,9 @@ pub fn actions(facts: &RecoveryFacts<'_>) -> Vec<ActionState> {
                 }
             }),
             format!(
-                "Queues attempt {next} of {}. A new run pushes its own branch and opens its \
-                 own pull request.",
-                facts.max_attempts
+                "Queues the item for a new run and counts one retry ({} of {} used so far). \
+                 The new run pushes its own branch and opens its own pull request.",
+                facts.attempts, facts.max_attempts
             ),
         ),
         state(
@@ -220,7 +219,7 @@ pub fn actions(facts: &RecoveryFacts<'_>) -> Vec<ActionState> {
                     .then(|| "Only pending, failed or cancelled items can be requeued.".to_string())
             }),
             format!(
-                "Queues the item again without using an attempt ({} of {} used).",
+                "Queues the item for a new run without counting a retry ({} of {} used).",
                 facts.attempts, facts.max_attempts
             ),
         ),
@@ -307,12 +306,12 @@ mod tests {
             ..facts("failed")
         };
         assert_eq!(allowed(&used), vec![Refresh, Run, Requeue]);
-        assert!(check(&used, Retry).unwrap_err().contains("All 3 attempts"));
+        assert!(check(&used, Retry).unwrap_err().contains("All 3 retries"));
         let retry = actions(&facts("failed"))
             .into_iter()
             .find(|s| s.action == Retry)
             .unwrap();
-        assert!(retry.detail.contains("attempt 2 of 3"));
+        assert!(retry.detail.contains("1 of 3 used"));
     }
 
     #[test]

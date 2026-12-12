@@ -23611,7 +23611,9 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             case.refused,
         );
         let max = case.max;
-        async move {
+        // Boxed: this future is awaited many times, and each await would otherwise
+        // add its full size to the test's own future.
+        Box::pin(async move {
             let item = app
                 .store
                 .try_enqueue_team_item(
@@ -23792,7 +23794,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
                 let _ = orbit_api::team_runs::advance(&app.state, run).await;
             }
             (run, item.id)
-        }
+        })
     };
     let settle = |run: Uuid| {
         let pool = &pool;
@@ -24680,7 +24682,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     // Every route that could start work again, and whether any of them did.
     let refused_everywhere = |item: Uuid, run: Uuid| {
         let (app, pool) = (&app, &pool);
-        async move {
+        Box::pin(async move {
             let runs_before: i64 = sqlx::query_scalar("SELECT count(*) FROM team_runs")
                 .fetch_one(pool)
                 .await
@@ -24709,7 +24711,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
                 .await
                 .unwrap();
             assert_eq!(runs_before, runs_after, "a held item started a run");
-        }
+        })
     };
 
     // 1. The pull request was created and its response was lost.
@@ -24799,6 +24801,20 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     assert_eq!(
         resolve(item_id, "reconciled", "again").await.0,
         StatusCode::CONFLICT
+    );
+    // The outcome reconciler looks at the run again: the resolution stands.
+    replay(run).await.unwrap();
+    orbit_api::issue_sync::run_due(&app.state).await.unwrap();
+    let done = queue_item(change_team, item_id).await;
+    assert_eq!(
+        (&done["status"], &done["recoveryHold"]),
+        (&json!("succeeded"), &Value::Null),
+        "{done}"
+    );
+    let (labels, comments, _) = writes(issue);
+    assert!(
+        labels.is_empty() && comments.is_empty(),
+        "{labels:?} {comments:?}"
     );
     let audited: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_logs WHERE action = 'team_queue.recovery_resolved'
@@ -24909,6 +24925,14 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     assert_eq!(attempts[1]["runId"], json!(second));
     // The first attempt's evidence is still there.
     assert_eq!(app.store.github_write_receipts(run).await.unwrap().len(), 1);
+    // Its absence allowed one new start, which the retry was. Running the old run
+    // again would be a second one.
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{run}/rerun"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
     let (status, _) = send(
         &app.router,
         post(&format!("/api/v1/team-runs/{second}/cancel"), json!({})),
@@ -25020,6 +25044,58 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
+    // 5. The result is not decided yet (an unconfirmed write keeps it open for two
+    // minutes) and the operator cancelled: the item is held from the write on.
+    issue += 1;
+    let cancelled = Case {
+        exit: "cancelled",
+        push: "lost",
+        pull: "",
+        check: None,
+        remote: "none",
+        ..completed()
+    };
+    let (run, item_id) = attempt(&cancelled, issue, false).await;
+    let held = queue_item(change_team, item_id).await;
+    assert_eq!(
+        (&held["status"], &held["recoveryHold"], &held["heldRunId"]),
+        (&json!("failed"), &json!("write_unconfirmed"), &json!(run)),
+        "{held}"
+    );
+    refused_everywhere(item_id, run).await;
+    // The same before any result exists: the run ended a moment ago, GitHub does not
+    // list the issue link yet so the result stays open, and the operator cancels the
+    // item and tries again.
+    issue += 1;
+    let unseen = Case {
+        pull: "lost",
+        remote: "other issue",
+        ..completed()
+    };
+    let (run, item_id) = attempt(&unseen, issue, false).await;
+    let open = queue_item(change_team, item_id).await;
+    assert_eq!(open["status"], "running", "{open}");
+    assert_eq!(open["recoveryHold"], "write_unconfirmed", "{open}");
+    assert_eq!(open["delivery"], Value::Null, "{open}");
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{change_team}/queue/{item_id}/cancel"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        queue_item(change_team, item_id).await["status"],
+        "cancelled"
+    );
+    refused_everywhere(item_id, run).await;
+    // Held for the connection case below.
+    issue += 1;
+    let (orphan_run, orphan_item) = attempt(&dropped, issue, false).await;
+    settle(orphan_run).await;
+
     // 6. The connection is removed. Nothing can be written, and that is recorded
     // instead of the item closing without a trace.
     issue += 1;
@@ -25047,4 +25123,33 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         queue_item(change_team, item_id).await["syncState"],
         "needs_review"
     );
+    // A held item whose connection is gone: GitHub cannot be read, so nothing is
+    // resolved and nothing starts. The view says why.
+    let view = recovery(orphan_item).await;
+    assert_eq!(view["hold"], "write_unconfirmed");
+    for action in [
+        "refresh",
+        "reconcile",
+        "resolve_absence",
+        "retry",
+        "requeue",
+        "run",
+    ] {
+        assert!(!allowed(&view, action), "{action}: {view}");
+    }
+    let reason = view["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["action"] == "resolve_absence")
+        .unwrap()["detail"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(reason.contains("connection was removed"), "{reason}");
+    for kind in ["absence", "reconciled"] {
+        let (status, body) = resolve(orphan_item, kind, "the connection is gone").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    }
+    refused_everywhere(orphan_item, orphan_run).await;
 }

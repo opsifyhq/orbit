@@ -984,6 +984,9 @@ async function held({ connection }) {
     }
     assert.equal((await t.row()).status, "succeeded");
     assert.equal(pulls.filter((p) => p.head === t.branch).length, 1);
+    // The absence allowed one new start, which this was: the old run cannot be run again.
+    assert.equal((await post("team-runs/" + run + "/rerun"))[0], 409);
+    assert.equal(pulls.filter((p) => p.head === t.branch).length, 1);
     // The first attempt keeps its receipts and its resolution.
     assert.notEqual(sql("select count(*) from github_write_receipts w join executions e on e.id=w.execution_id where e.team_run_id='" + run + "'"), "0");
     const after = await request(t.queue + "/" + t.item.id + "/recovery");

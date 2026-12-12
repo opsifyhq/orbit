@@ -7700,6 +7700,7 @@ async fn issue_sync_is_claimed_once_bounded_and_mirrored() {
                         queue_item_id: item.id,
                         repository: "acme/app",
                         issue: 9,
+                        replace: false,
                     },
                     &[
                         NewIssueSync {

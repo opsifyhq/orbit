@@ -264,7 +264,8 @@ completing is refused; recover its queue item first.
 
 When a run under a completion policy wrote to GitHub and did not complete, its queue item shows
 "Cannot start: the last attempt wrote to GitHub and needs your decision" and a **Recover**
-button. Run, Retry, Requeue and Run again are refused for it, over the API as well, until
+button. The hold begins with the run's first write, before its result is known, and
+lifts by itself when the delivery completes. Run, Retry, Requeue and Run again are refused for it, over the API as well, until
 you resolve that attempt. Runs without a completion policy are not held; inspect the remote
 yourself before retrying those.
 
@@ -291,7 +292,7 @@ issue link), fix that on GitHub and submit again.
   run. Close it, delete the branch and confirm that nothing exists.
 - After an API restart, reopen Approvals. The worker reconnects to the same decision until its deadline or retry budget runs out. Changed arguments require a new decision.
 - After worker loss, wait for the heartbeat reaper, then open **Recover**. Do not force push over existing work.
-- If the connection was removed or is no longer shared with the team, GitHub cannot be read and nothing can be resolved until the team has a usable connection again.
+- If the connection the run used was deleted, or its owner lost access to it, GitHub cannot be read for that attempt. The view says so, nothing can be resolved and the item stays held. Keep the connection until its held items are resolved.
 
 Over the API: `GET /api/v1/agent-teams/{team_id}/queue/{item_id}/recovery`,
 `POST …/recovery/refresh` and `POST …/recovery/resolve` with

@@ -195,12 +195,12 @@ function Body({
           />
           {view.attempts.length > 1 ? (
             <section className={SECTION} aria-label="Attempts">
-              <h3 className={HEADING}>Attempts</h3>
+              <h3 className={HEADING}>Runs of this item</h3>
               <ul className="divide-y rounded-md border text-[13px]">
                 {view.attempts.map((attempt) => (
                   <li key={attempt.runId} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
                     <Link className="font-medium underline-offset-2 hover:underline" href={`/agent-teams/runs/${attempt.runId}`}>
-                      Attempt {attempt.number}
+                      Run {attempt.number}
                     </Link>
                     <span className="text-muted-foreground">
                       {attempt.delivery ?? attempt.status}, {relativeTime(attempt.createdAt)}
@@ -232,7 +232,7 @@ function Recorded({ view }: { view: RecoveryView }) {
             label: "Attempt",
             value: (
               <Link className="underline-offset-2 hover:underline" href={`/agent-teams/runs/${view.runId}`}>
-                {attempt ? `${attempt.number} of ${view.item.maxAttempts} allowed` : "Open run"}
+                {attempt ? `Run ${attempt.number} of ${view.attempts.length} for this item` : "Open run"}
               </Link>
             ),
           },
