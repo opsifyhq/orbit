@@ -65,7 +65,14 @@ pub(crate) async fn decide(
     }
     let store = &state.store;
     let receipts = store.github_write_receipts(run.id).await?;
-    let legacy = store.github_write_uncertain(run.id).await?;
+    // Events of a worker that predates receipts. A current worker writes both, and
+    // its events cannot tell a failed write from a lost answer, so receipts win.
+    let legacy = if receipts.is_empty() {
+        store.github_write_uncertain(run.id).await?
+    } else {
+        None
+    };
+    let task = snapshot.as_ref().ok().and_then(|s| s.as_ref());
     let tested = matches!(
         &snapshot,
         Ok(Some(GithubCompletionSnapshot {
@@ -99,7 +106,14 @@ pub(crate) async fn decide(
     let settled = |at: usize| {
         let intent = &receipts[at].intent;
         if intent.capability == "pulls.create" {
-            return pull_json.is_some();
+            // Only this task's own pull request answers for a lost creation.
+            return task.is_some_and(|task| {
+                intent.connection_id == task.connection_id
+                    && intent.repository.eq_ignore_ascii_case(&task.repository)
+                    && pull_json
+                        .as_ref()
+                        .is_some_and(|p| p["head"].as_str() == Some(intent.branch.as_str()))
+            });
         }
         let later = receipts[at + 1..].iter().any(|r| {
             r.confirmation.is_some()
@@ -311,6 +325,13 @@ pub(crate) async fn decide(
         snapshot
             .policy
             .evaluate(&snapshot.repository, snapshot.issue, status, &facts);
+    // A read of GitHub that is still due may settle a write whose answer was lost.
+    if assessment.delivery == Delivery::Uncertain && facts.remote_unread {
+        assessment.delivery = Delivery::Pending;
+        assessment.reason =
+            "A GitHub write has no confirmed result yet. ORBIT reads GitHub again before deciding."
+                .into();
+    }
     // Keep the run's own error, such as a launch or preflight message, in the reason.
     if let (ExecutionStatus::Failed, Some(error)) = (status, run.error.as_deref()) {
         if matches!(

@@ -198,6 +198,20 @@ impl Store {
         decided_by: Uuid,
         comment: Option<&str>,
     ) -> StoreResult<Approval> {
+        self.decide_approval_noted(org_id, approval_id, decision, decided_by, comment, None)
+            .await
+    }
+
+    /// [`Self::decide_approval`] with the reviewer's own note, stored with the decision.
+    pub async fn decide_approval_noted(
+        &self,
+        org_id: Uuid,
+        approval_id: Uuid,
+        decision: &str,
+        decided_by: Uuid,
+        comment: Option<&str>,
+        note: Option<&str>,
+    ) -> StoreResult<Approval> {
         if !matches!(decision, "approved" | "rejected") {
             return Err(StoreError::Invalid(
                 "decision must be approved or rejected".into(),
@@ -268,7 +282,8 @@ impl Store {
         sqlx::query_as::<_, Approval>(
             r#"
             UPDATE approvals ap
-            SET status = $3, decided_by = $4, decided_at = now(), comment = $5
+            SET status = $3, decided_by = $4, decided_at = now(), comment = $5,
+                review_note = $7
             WHERE ap.org_id = $1 AND ap.id = $2 AND ap.status = 'pending'
               AND (ap.expires_at IS NULL OR ap.expires_at > now())
               AND EXISTS (
@@ -285,6 +300,7 @@ impl Store {
         .bind(decided_by)
         .bind(comment)
         .bind(&active)
+        .bind(note)
         .fetch_optional(&self.pool)
         .await?
         .ok_or_else(|| {

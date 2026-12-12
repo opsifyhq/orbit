@@ -38,6 +38,7 @@ axum.workspace = true
 hex.workspace = true
 libc.workspace = true
 sha2.workspace = true
+similar.workspace = true
 
 [dev-dependencies]
 # The two-worker failover test runs the real control plane in-process.

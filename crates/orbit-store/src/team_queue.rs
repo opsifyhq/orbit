@@ -34,8 +34,8 @@ pub struct TeamQueueItem {
     pub next_action: Option<String>,
 }
 
-/// Held while one run's outcome is applied. See [`Store::lock_team_run_outcome`].
-pub struct OutcomeLock(#[allow(dead_code)] sqlx::Transaction<'static, sqlx::Postgres>);
+/// How long an outcome lease lasts when its holder never releases it.
+pub const OUTCOME_LEASE_SECS: i64 = 60;
 
 /// A manual queue item to insert (see [`Store::enqueue_team_items`]).
 pub struct NewQueueItem<'a> {
@@ -442,16 +442,29 @@ impl Store {
         serde_json::from_value(stored).map_err(|e| StoreError::Invalid(e.to_string()))
     }
 
-    /// Serialize applying one run's outcome across callers and replicas: the finalizer
-    /// and the reconciler may reach the same run at once, and the second must see what
-    /// the first decided and wrote. Waits for the holder; released when the guard drops.
-    pub async fn lock_team_run_outcome(&self, run_id: Uuid) -> StoreResult<OutcomeLock> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 658))")
+    /// Take the lease for applying one run's outcome. The finalizer and the reconciler,
+    /// or two replicas, may reach the same run at once; the second must see what the
+    /// first decided and wrote. Holds no connection. A lease left by a crashed holder
+    /// expires after `OUTCOME_LEASE_SECS`.
+    pub async fn claim_team_run_outcome(&self, run_id: Uuid) -> StoreResult<bool> {
+        let claimed = sqlx::query(
+            "UPDATE team_runs SET outcome_claimed_at = now() WHERE id = $1
+             AND (outcome_claimed_at IS NULL
+                  OR outcome_claimed_at < now() - make_interval(secs => $2))",
+        )
+        .bind(run_id)
+        .bind(OUTCOME_LEASE_SECS as f64)
+        .execute(&self.pool)
+        .await?;
+        Ok(claimed.rows_affected() == 1)
+    }
+
+    pub async fn release_team_run_outcome(&self, run_id: Uuid) -> StoreResult<()> {
+        sqlx::query("UPDATE team_runs SET outcome_claimed_at = NULL WHERE id = $1")
             .bind(run_id)
-            .execute(&mut *tx)
+            .execute(&self.pool)
             .await?;
-        Ok(OutcomeLock(tx))
+        Ok(())
     }
 
     /// Terminal runs whose delivery result is still pending and that no open queue

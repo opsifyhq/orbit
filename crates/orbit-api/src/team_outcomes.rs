@@ -25,6 +25,8 @@ struct WorkSourceConnector {
 /// After this long, give up retrying source-side side effects (labels/comments) and just
 /// close the queue item, so a permanently broken connection cannot pin it `running`.
 const OUTCOME_RETRY_WINDOW_SECS: i64 = 3600;
+/// How long a caller waits for another caller's outcome lease before leaving it.
+const OUTCOME_WAIT_MS: u64 = 20_000;
 
 /// Apply a terminal run's outcome to the queue item and its source issue.
 ///
@@ -117,6 +119,10 @@ pub(crate) async fn github_outcome(
     Ok(GithubOutcome { refusal, links })
 }
 
+/// One caller at a time per run, on the run as it is now: a second caller then finds
+/// the verification, the decision and the closed item of the first, instead of reading
+/// GitHub or commenting a second time. The lease holds no database connection. A
+/// caller that cannot get it in time leaves the run to the outcome reconciler.
 async fn close_queue_loop_inner(
     state: &AppState,
     run: &TeamRun,
@@ -125,11 +131,34 @@ async fn close_queue_loop_inner(
     error: Option<&str>,
     retry_allowed: bool,
 ) -> anyhow::Result<()> {
-    // One caller at a time per run, on the run as it is now: a second caller then
-    // finds the verification, the decision and the closed item of the first, instead
-    // of reading GitHub or commenting a second time.
-    let _lock = state.store.lock_team_run_outcome(run.id).await?;
-    let run = &state.store.get_team_run(run.org_id, run.id).await?;
+    let mut waited = 0;
+    while !state.store.claim_team_run_outcome(run.id).await? {
+        if waited >= OUTCOME_WAIT_MS {
+            tracing::debug!(run_id = %run.id, "another caller is applying this run's outcome");
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        waited += 50;
+    }
+    let applied = async {
+        let run = state.store.get_team_run(run.org_id, run.id).await?;
+        apply_outcome_once(state, &run, status, output, error, retry_allowed).await
+    }
+    .await;
+    if let Err(error) = state.store.release_team_run_outcome(run.id).await {
+        tracing::warn!(%error, run_id = %run.id, "could not release the outcome lease; it expires");
+    }
+    applied
+}
+
+async fn apply_outcome_once(
+    state: &AppState,
+    run: &TeamRun,
+    status: &str,
+    output: Option<&Value>,
+    error: Option<&str>,
+    retry_allowed: bool,
+) -> anyhow::Result<()> {
     // One read of GitHub, stored. The delivery result below uses it.
     crate::github_delivery::verify_finished_run(state, run).await;
     let item = state.store.get_team_queue_item_by_run(run.id).await?;

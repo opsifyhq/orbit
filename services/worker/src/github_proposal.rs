@@ -109,6 +109,42 @@ pub(super) async fn prepare(
     Ok(Some(proposal))
 }
 
+/// Show the reviewer the change itself (#659). The proposal names objects that exist only
+/// in this worker's checkout until they are pushed, so the diff has to come from here.
+/// Never fails the tool call: a missing upload leaves the reviewer the checkout procedure.
+pub(super) async fn upload_evidence(state: &BrokerState, tool: &ToolSpec, p: &GitProposal) {
+    let binding = state.binding(tool);
+    let Ok((root, id, _)) = state.repo_target(Some(&p.repository), binding.connection.id) else {
+        return;
+    };
+    if id != p.connection_id {
+        return;
+    }
+    let built = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        crate::git::review::evidence(&root, p, &state.secrets, &state.cancel),
+    )
+    .await;
+    let outcome = match built {
+        Ok(Ok(evidence)) => {
+            let upload = orbit_contracts::review::ReviewUpload {
+                proposal: p.clone(),
+                evidence,
+            };
+            state
+                .client
+                .review_evidence(state.execution.id, &upload)
+                .await
+        }
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(anyhow::anyhow!("timed out")),
+    };
+    if let Err(error) = outcome {
+        // The error text can name paths of the repository; keep it out of events.
+        tracing::warn!(execution_id = %state.execution.id, "review evidence unavailable: {error}");
+    }
+}
+
 pub(super) async fn consume(
     state: &BrokerState,
     tool: &ToolSpec,
