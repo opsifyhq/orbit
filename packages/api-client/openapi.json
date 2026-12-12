@@ -20025,6 +20025,13 @@
             ],
             "format": "int64"
           },
+          "checkBaseline": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Also run required GitHub checks on the initial checkout, before the harness."
+          },
           "claimLabel": {
             "type": "string"
           },

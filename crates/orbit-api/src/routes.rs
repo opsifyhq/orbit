@@ -575,6 +575,10 @@ pub fn build_router(state: AppState) -> Router {
             post(handlers::worker_api::github_write),
         )
         .route(
+            "/api/v1/worker/executions/{execution_id}/checks",
+            post(handlers::worker_api::check_receipt),
+        )
+        .route(
             "/api/v1/worker/executions/{execution_id}/events",
             post(handlers::worker_api::event),
         )
