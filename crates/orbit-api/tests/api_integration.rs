@@ -22558,21 +22558,15 @@ impl ClaimFixture {
         connection: Uuid,
         number: u64,
     ) {
-        let interrupted = tokio::time::timeout(
-            std::time::Duration::from_millis(50),
-            orbit_api::dispatcher::enqueue_then_claim(
-                &app.store,
-                team,
-                connection,
-                &self.key(number),
-                Some(Self::TARGET),
-                &json!({ "task": format!("t{number}"), "number": number }),
-                1,
-                std::future::pending::<anyhow::Result<()>>,
-            ),
+        interrupt_source_claim(
+            &app.store,
+            team,
+            connection,
+            &self.key(number),
+            Self::TARGET,
+            number,
         )
         .await;
-        assert!(interrupted.is_err(), "the claim was interrupted");
     }
 
     async fn make_claims_due(&self, team: Uuid) {
@@ -22583,6 +22577,39 @@ impl ClaimFixture {
         .execute(&raw_pool().await)
         .await
         .unwrap();
+    }
+}
+
+/// Store a source item and stop exactly before its claim is written, as a process
+/// that dies there would. The claim step reports that it was reached and then never
+/// finishes; a wall-clock timeout in its place raced the insert on a slow database.
+async fn interrupt_source_claim(
+    store: &orbit_store::Store,
+    team: &orbit_store::models::AgentTeam,
+    connection: Uuid,
+    key: &str,
+    target: &str,
+    number: u64,
+) {
+    let (reached, at_claim) = tokio::sync::oneshot::channel::<()>();
+    let payload = json!({ "task": format!("t{number}"), "number": number });
+    let claim = orbit_api::dispatcher::enqueue_then_claim(
+        store,
+        team,
+        connection,
+        key,
+        Some(target),
+        &payload,
+        1,
+        move || async move {
+            let _ = reached.send(());
+            std::future::pending::<anyhow::Result<()>>().await
+        },
+    );
+    tokio::pin!(claim);
+    tokio::select! {
+        _ = &mut claim => panic!("the claim finished; it was to be interrupted"),
+        stored = at_claim => stored.expect("the item was stored and its claim begun"),
     }
 }
 
@@ -23302,21 +23329,7 @@ async fn gitlab_scan_covers_projects_and_nested_groups_within_bounds() {
         ready(CLI, 12),
     ]);
     let group_team = store.get_agent_team(org, group).await.unwrap();
-    let interrupted = tokio::time::timeout(
-        std::time::Duration::from_millis(50),
-        orbit_api::dispatcher::enqueue_then_claim(
-            store,
-            &group_team,
-            open,
-            &format!("{CLI}#12"),
-            Some(CLI),
-            &json!({ "task": "t12", "number": 12 }),
-            1,
-            std::future::pending::<anyhow::Result<()>>,
-        ),
-    )
-    .await;
-    assert!(interrupted.is_err(), "the claim was interrupted");
+    interrupt_source_claim(store, &group_team, open, &format!("{CLI}#12"), CLI, 12).await;
     assert!(gitlab.writes().is_empty());
     gitlab.poll(&app, group).await;
     assert_eq!(gitlab.state.lock().unwrap().reads, [(CLI.to_string(), 12)]);
@@ -25494,6 +25507,14 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     );
     first.unwrap();
     second.unwrap();
+    // The schedule pass is global. One started by another test may hold this row for
+    // a moment after both of ours returned, so wait for the row to settle.
+    for _ in 0..100 {
+        if queue_item(change_team, item_id).await["syncState"] == "synchronized" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
     let (labels, comments, reads) = writes(issue);
     assert_eq!((reads, comments.len()), (0, 1), "{comments:?}");
     assert_eq!(labels, vec!["agent-done".to_string()]);
