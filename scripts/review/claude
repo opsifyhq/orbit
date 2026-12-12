@@ -33,9 +33,7 @@ async function run() {
       }),
     });
     if (response.status !== 403) throw Error();
-  } else if (mode === "refuse-push") {
-    if (await call("github_repo_push", { branch: "review" })) throw Error();
-  } else if (mode === "lost-worker") {
+  } else if (mode === "refuse-push" || mode === "lost-worker") {
     const git = (...args) =>
       require("node:child_process").execFileSync("git", args, {
         stdio: "ignore",
@@ -51,8 +49,13 @@ async function run() {
       "-m",
       "fixture",
     );
-    if (!(await call("github_repo_push", { branch: "review" }))) throw Error();
-    await new Promise((resolve) => setTimeout(resolve, 20000));
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    require("node:fs").writeFileSync("review.txt", "fixture change\n");
+    git("add", "review.txt");
+    git("-c", "user.email=test@example.org", "-c", "user.name=test", "commit", "-m", "change");
+    const pushed = await call("github_repo_push", { branch: "review" });
+    if (pushed !== (mode === "lost-worker")) throw Error();
+    if (pushed) await new Promise((resolve) => setTimeout(resolve, 20000));
   } else {
     const args = {
       owner: "sample",

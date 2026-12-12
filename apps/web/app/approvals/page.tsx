@@ -15,7 +15,8 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Section } from "@/components/ui/section";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
-import { approvalArguments } from "@/lib/approval-arguments";
+import { Input } from "@/components/ui/input";
+import { approvalArguments, gitReview } from "@/lib/approval-arguments";
 import { APPROVALS_PAGE_LIMIT, queryKeys, unwrap, useApprovals } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
 import { formatDateTime, relativeTime, titleCase } from "@/lib/utils";
@@ -45,9 +46,11 @@ export default function ApprovalsPage() {
     mutationFn: async ({
       approval,
       decision,
+      comment,
     }: {
       approval: ApprovalWithExecution;
       decision: ApprovalDecision;
+      comment?: string;
     }) =>
       unwrap(
         await api.POST(
@@ -56,7 +59,7 @@ export default function ApprovalsPage() {
             : "/api/v1/approvals/{approval_id}/reject",
           {
             params: { path: { approval_id: approval.id } },
-            body: {},
+            body: comment ? { comment } : {},
           },
         ),
       ),
@@ -109,12 +112,12 @@ export default function ApprovalsPage() {
           ) : null}
           <ul className="space-y-3">
             {pending.data.map((approval) => (
-              <li key={approval.id}>
+              <li key={approval.id} id={`approval-${approval.id}`} className="scroll-mt-24">
                 <ApprovalCard
                   approval={approval}
                   pending={approval.id in deciding}
                   pendingDecision={deciding[approval.id]}
-                  onApprove={() => decide.mutate({ approval, decision: "approved" })}
+                  onApprove={(comment) => decide.mutate({ approval, decision: "approved", comment })}
                   onReject={() => decide.mutate({ approval, decision: "rejected" })}
                 />
               </li>
@@ -191,9 +194,12 @@ function ApprovalCard({
   approval: ApprovalWithExecution;
   pending: boolean;
   pendingDecision?: ApprovalDecision;
-  onApprove: () => void;
+  onApprove: (comment?: string) => void;
   onReject: () => void;
 }) {
+  const review = gitReview(approval.requestedAction);
+  const [verified, setVerified] = useState("");
+  const needsReview = review && (review.blocked || verified.trim() !== review.oid);
   // Past its deadline the platform refuses the action whatever is clicked here.
   const expired = approval.expiresAt ? new Date(approval.expiresAt).getTime() <= Date.now() : false;
   return (
@@ -242,15 +248,31 @@ function ApprovalCard({
             </Button>
             <Button
               className="flex-1 sm:flex-none"
-              onClick={onApprove}
+              onClick={() => onApprove(review ? "reviewed " + verified.trim() : undefined)}
               loading={pending && pendingDecision === "approved"}
-              disabled={pending || expired}
+              disabled={pending || expired || Boolean(needsReview)}
             >
               <Check /> Approve
             </Button>
           </div>
         </div>
         <ApprovalDetails approval={approval} />
+        {review?.blocked ? (
+          <Callout tone="warning" title="Review unavailable">
+            Reject this request and ask the worker for a complete Git proposal.
+          </Callout>
+        ) : review ? (
+          <div className="min-w-0 space-y-3 text-sm [overflow-wrap:anywhere]">
+            <p>Inspect the complete change for <strong>{review.repository}</strong> on {review.branch}.
+              Use an authorized checkout containing both objects. Reject if you cannot inspect the full change.</p>
+            <code className="block whitespace-pre-wrap rounded-md bg-subtle p-3 text-xs">git --no-replace-objects diff --no-ext-diff --no-textconv --binary {review.baseSha} {review.oid} --</code>
+            <label className="block">
+              Confirm the {review.tree ? "tree" : "commit"} SHA you inspected
+              <Input value={verified} onChange={(e) => setVerified(e.target.value)}
+                autoComplete="off" spellCheck={false} className="mt-1 font-mono" />
+            </label>
+          </div>
+        ) : null}
       </div>
     </Card>
   );

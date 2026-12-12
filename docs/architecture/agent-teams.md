@@ -218,8 +218,8 @@ team's own repositories, the same rule as `POST …/runs` (#384):
 
 An enabled GitHub work source can record an optional `completionPolicy` for
 each new queue run. [ADR 0019](../decisions/0019-github-completion.md) gives
-both supported goals and their evidence requirements. This declaration only
-captures intent. It does **not** currently change permissions, execution
+both supported goals and their evidence requirements. Required check IDs
+select worker checks. The policy does **not** currently change permissions, execution
 success, automatic retries or issue labels.
 
 ## Closing the loop

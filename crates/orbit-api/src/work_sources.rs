@@ -47,6 +47,9 @@ pub struct WorkSourceDefinition {
     /// Expected result captured on GitHub queue starts. Declaration only. Does not gate success or labels yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion_policy: Option<orbit_domain::completion::GithubCompletionPolicy>,
+    /// Also run required GitHub checks on the initial checkout, before the harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_baseline: Option<bool>,
     #[serde(default)]
     pub repository: Option<String>,
     #[serde(default)]
@@ -81,6 +84,7 @@ impl Default for WorkSourceDefinition {
             provider: "github".into(),
             enabled: false,
             completion_policy: None,
+            check_baseline: None,
             connection_id: None,
             repository: None,
             labels: vec![],

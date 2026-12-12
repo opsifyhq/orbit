@@ -70,7 +70,10 @@ submit approve
 
 Record the issue number as `ISSUE`. Issues and pull requests share one numbering, so
 the second issue is not the next number. Watch one queue claim and one team run. Review the
-repository, branch and proposed change before approving each write. Before approving
+repository, branch and proposed change before approving each write. Follow the
+[Git review procedure](../guide/approvals.md#review-a-github-change) and confirm
+the actual staged tree for a commit or the reviewed commit SHA for a push or PR.
+Before approving
 the push, verify the remote branch is absent. Restart the API while the push awaits
 approval. Confirm that the same approval ID and proposed change survive the restart.
 Decide it only once. Before approving PR creation, verify
