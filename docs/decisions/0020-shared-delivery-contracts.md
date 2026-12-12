@@ -189,8 +189,8 @@ the adapter.
 | `GithubCompletionSnapshot`, run input `completionSnapshot` | Type, record | `DeliveryBinding` | Key format `owner/repo#n`; two-segment path | #695 |
 | `DeliveryEvidence`, `evaluate`, `Delivery`, `NextAction`, `Requirement` (domain) | Rule | The one evaluator. Already free of provider calls | `ConfirmedPull` naming | #695 |
 | `CheckPlan`, `CheckReport`, `execution_checks` | Type, table, worker | Checks prove one commit and tree for one attempt | None. Repository is a path in version 1; version 2 (`BoundCheckPlan`, `BoundCheckReport`, three new columns) names the attempt digest, instance and project id | #696, done for GitLab |
-| `GitProposal`, `ConsumeProposal`, approvals' requested action | Type, record, worker | Approval bound to exact objects, consumed once | `repository` as path; `operation` names | #697 |
-| `ReviewEvidence`, `approval_review_evidence`, `POST /worker/executions/{id}/review-evidence`, `GET /approvals/{id}/review` | Type, table, API | The reviewer sees the exact change approved | None | #697 |
+| `GitProposal`, `ConsumeProposal`, approvals' requested action | Type, record, worker | Approval bound to exact objects, consumed once | `repository` as path; `operation` names. Version 2 (`BoundProposal`, read through `Proposal`) adds the instance, project id and attempt digest | #697, done for GitLab |
+| `ReviewEvidence`, `approval_review_evidence`, `POST /worker/executions/{id}/review-evidence`, `GET /approvals/{id}/review` | Type, table, API | The reviewer sees the exact change approved | None. The upload accepts either proposal version; the review names `codeHost`, `instance` and `repositoryId` | #697, done for GitLab |
 | `GithubWriteIntent`, `GithubWriteConfirmation`, `PullIdentity`, `github_write_receipts`, `POST /worker/executions/{id}/github-writes` | Type, table, API, worker | Intent before the write, confirmation after; refused when the intent cannot be recorded | Capability names `repo.push`, `pulls.create`; pull request id | #698 |
 | `github_delivery_verifications`, `GET /team-runs/{id}/delivery`, `POST …/delivery/verify` | Table, API | The change request and revision are read back before they count; the issue link is the provider's closing reference | GraphQL query, token permissions, settle time | #698 |
 | `DeliveryResult`, `team_runs.delivery`, `team_queue_items.delivery`, `next_action` | Type, columns | One stored decision per attempt, never recomputed | None | #695 |
@@ -248,6 +248,14 @@ and the changes after it.
   the run then has no receipts and nothing is proven. A newer worker with an
   older API gets no plan and behaves as before. `execution_checks` gains
   nullable columns only; an older API replica still reads every row.
+- **Exact review (#697).** The execution context gains `deliveryAttempt`, and
+  approvals and the review-evidence upload accept a version 2 proposal. No
+  table changes. A GitLab commit, push or merge request approval without a
+  version 2 proposal is refused, so a worker from before #697 cannot ask for
+  one: upgrade workers with or before the API. Pending GitLab approvals of
+  these operations recorded before the upgrade can only be rejected.
+  `GET /approvals/{id}/review` gains three fields; `pnpm api:generate` was
+  run.
 - **Migrations** are append-only (rule 7). Version 2 records get new columns
   or tables. `github_write_receipts`, `github_delivery_verifications` and the
   version 1 columns are kept and are not rewritten or backfilled: there is no
@@ -279,7 +287,10 @@ and the changes after it.
   delivered commit is read from GitLab (#698), and `adapter_guarantees(Gitlab)`
   is still empty. See
   [ADR 0019](0019-github-completion.md#worker-check-receipts-696).
-- #697, #698 and #701, #702 add each remaining guarantee for GitLab with its
+- #697 adds version 2 proposals (`BoundProposal`) and reviews GitLab commits,
+  pushes and merge requests as exact objects of one project and attempt. See
+  [ADR 0019](0019-github-completion.md#review-of-the-exact-change-697).
+- #698 and #701, #702 add each remaining guarantee for GitLab with its
   version 2 evidence, and add `stable_identity` for both providers.
 - #700 uses `ownership_key`.
 - #703 sends the worker declaration, enforces `negotiate` at claim and

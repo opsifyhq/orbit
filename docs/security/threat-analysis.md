@@ -166,7 +166,7 @@ user-supplied config is covered:
 | Kubernetes client (`crates/orbit-kubernetes/src/lib.rs`) | API server / kubeconfig `server` | Yes, before each request; only Kubernetes `Status` messages are forwarded, never other response bodies |
 | X context hydration (`services/worker/src/connectors.rs`) | connection `baseUrl` | Yes, on each hydration |
 | GitHub, GitLab and X broker clients (`services/worker/src/{github,gitlab,x}.rs`, using the client from `services/worker/src/broker.rs`) | connection `baseUrl` | Yes: the guarded client checks DNS on every request; the base URL is also checked when the connection is saved |
-| Worker git clone/push (`services/worker/src/git.rs`) | connection `cloneBaseUrl` | Checked when the connection is saved, not again at use time (the request is made by the `git` binary) |
+| Worker git clone/push (`services/worker/src/git.rs`) | connection `cloneBaseUrl`, else the origin of `baseUrl`; the public host only when the connection names no instance | Checked when the connection is saved, not again at use time (the request is made by the `git` binary) |
 
 The remaining HTTP callers use operator-supplied internal URLs, not agent-editable
 config, and are deliberately outside the outbound policy:

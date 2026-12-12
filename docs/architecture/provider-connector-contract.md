@@ -183,7 +183,7 @@ transport option (`mcp` capability provider), not the only connector mechanism.
   the child process only, and only for `repo.checkout` and `repo.push` (a commit is
   local and gets no token). The workspace's `.git/config` is agent-writable, so
   `repo.push` never uses its `remote.*` settings: it pushes to the URL built from the
-  connection (`cloneBaseUrl`) and the checked-out repository, re-checked against
+  connection (`cloneBaseUrl`, else the origin of `baseUrl`) and the checked-out repository, re-checked against
   `allowedRepositories` / `allowedProjects`. Git refuses to run when the repository config
   sets `url.*` (rewrites) or `http.*` (proxy, TLS, extra headers) keys.
   the child process only.
