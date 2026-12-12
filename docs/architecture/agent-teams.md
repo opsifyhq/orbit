@@ -223,11 +223,14 @@ queued or completed that still carry them. A poll reads past those.
   the second team normally no longer sees the issue.
 - **Failures.** A throttled answer (429, or 403 with `Retry-After` or an exhausted rate
   limit) or a failed page stops the scan for this poll. Nothing is retried before the
-  next poll, which resumes at the same page. `lastPollError` names the page and the
+  next poll, which resumes at the same page. After a throttled answer the team is not
+  polled again before the delay the provider named has passed (60 seconds when it
+  named none, at most one hour), whatever `pollSeconds` says. `lastPollError` names the page and the
   reason. It also says when a poll inspected its 250 records without filling the
   budget and where the scan continues.
-- **Other teams.** Up to four teams are polled at the same time and one team's poll is
-  cut off after 90 seconds, so a slow source does not hold up the rest.
+- **Other teams.** Two teams are polled at the same time. A poll checks its time
+  before every claim and every auto-run start (30 seconds for the scan, 60 in total),
+  so the hard cutoff at 90 seconds only ends a request that hangs.
 
 GitLab is listed and paged the same way (`order_by=created_at&sort=asc`). Two gaps
 remain there: `boardId` is stored but does not narrow the listing, and the paging has

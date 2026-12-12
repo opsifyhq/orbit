@@ -126,12 +126,13 @@ impl Store {
         team_id: Uuid,
         last_error: Option<&str>,
         next_page: i32,
+        not_before: Option<chrono::DateTime<chrono::Utc>>,
     ) -> StoreResult<AgentTeam> {
         sqlx::query_as::<_, AgentTeam>(
             r#"
             UPDATE agent_teams
             SET last_poll_at = now(), last_poll_error = $3, work_source_page = $4,
-                updated_at = now()
+                work_source_not_before = $5, updated_at = now()
             WHERE org_id = $1 AND id = $2
             RETURNING *
             "#,
@@ -140,6 +141,7 @@ impl Store {
         .bind(team_id)
         .bind(last_error)
         .bind(next_page.max(1))
+        .bind(not_before)
         .fetch_optional(&self.pool)
         .await?
         .ok_or_else(|| StoreError::NotFound("agent team".into()))

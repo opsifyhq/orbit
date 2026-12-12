@@ -20687,6 +20687,22 @@ async fn work_source_scan_pages_past_ineligible_records_within_bounds() {
         "{note}"
     );
     source.lock().unwrap().throttle = false;
+    // The provider's delay outlives the poll: nothing is requested before it has
+    // passed, however soon the next poll comes.
+    assert_eq!(poll(&app.state, team).await.0, Vec::<u32>::new());
+    let wait: f64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM work_source_not_before - now())::float8 FROM agent_teams WHERE id = $1",
+    )
+    .bind(team)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!((100.0..=120.0).contains(&wait), "{wait}");
+    sqlx::query("UPDATE agent_teams SET work_source_not_before = now() WHERE id = $1")
+        .bind(team)
+        .execute(&pool)
+        .await
+        .unwrap();
 
     // A source that repeats one page forever is read twice, then left for the next poll.
     source.lock().unwrap().ignore_page = true;

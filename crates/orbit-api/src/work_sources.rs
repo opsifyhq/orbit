@@ -522,15 +522,22 @@ pub struct IssuePage {
 /// Why a page could not be read. Neither case is retried within the same poll.
 #[derive(Debug)]
 pub enum PageError {
-    /// The provider asked to slow down (429, or a rate limit answered as 403).
-    Throttled(String),
+    /// The provider asked to slow down (429, or a rate limit answered as 403), with
+    /// the seconds it asked to wait when it said so.
+    Throttled(Option<u64>),
     Failed(String),
 }
 
 impl std::fmt::Display for PageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Throttled(message) => write!(f, "throttled by the provider: {message}"),
+            Self::Throttled(Some(seconds)) => {
+                write!(
+                    f,
+                    "throttled by the provider: retry after {seconds} seconds"
+                )
+            }
+            Self::Throttled(None) => f.write_str("throttled by the provider"),
             Self::Failed(message) => f.write_str(message),
         }
     }
@@ -572,10 +579,9 @@ async fn fetch_page(
             && (retry_after.is_some() || exhausted.as_deref() == Some("0")));
     let payload: serde_json::Value = response.json().await.unwrap_or(serde_json::Value::Null);
     if throttled {
-        return Err(PageError::Throttled(match retry_after {
-            Some(seconds) => format!("retry after {seconds} seconds"),
-            None => format!("connector returned {status}"),
-        }));
+        return Err(PageError::Throttled(
+            retry_after.and_then(|seconds| seconds.trim().parse().ok()),
+        ));
     }
     if !status.is_success() {
         let message = payload

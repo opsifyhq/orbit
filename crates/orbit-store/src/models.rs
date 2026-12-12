@@ -517,6 +517,10 @@ pub struct AgentTeam {
     #[sqlx(default)]
     #[serde(skip)]
     pub work_source_page: i32,
+    /// The provider asked to wait: the work source is not polled before this time.
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub work_source_not_before: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]

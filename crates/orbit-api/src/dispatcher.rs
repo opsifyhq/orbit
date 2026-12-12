@@ -24,8 +24,14 @@ pub const MAX_PAGES_PER_POLL: usize = 5;
 const SCAN_TIME_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 /// Hard limit for one team's poll, so a hanging source cannot stall the tick.
 const TEAM_POLL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(90);
-/// Teams polled at the same time. A slow source delays at most this many slots.
-const CONCURRENT_TEAM_POLLS: usize = 4;
+/// Auto-run stops starting items this long after the poll began.
+const POLL_WORK_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
+/// Teams polled at the same time. Each poll holds one pooled connection for its lock
+/// and uses a second for its queries, so this stays small next to the pool (10).
+const CONCURRENT_TEAM_POLLS: usize = 2;
+/// Wait after a throttled answer that names no delay, and the longest wait honoured.
+const THROTTLE_DEFAULT_SECONDS: u64 = 60;
+const THROTTLE_MAX_SECONDS: u64 = 3600;
 
 pub async fn dispatch_tick(state: &AppState) -> anyhow::Result<()> {
     use futures::StreamExt;
@@ -90,6 +96,14 @@ async fn poll_team(state: &AppState, team: AgentTeam, now: bool) -> anyhow::Resu
     if !now && !poll_due(&team, &source) {
         return Ok(());
     }
+    // A throttled provider is left alone until the time it named, also when asked to
+    // poll now.
+    if team
+        .work_source_not_before
+        .is_some_and(|not_before| not_before > Utc::now())
+    {
+        return Ok(());
+    }
 
     // Transaction-scoped advisory lock: released on commit, rollback or when the
     // transaction is dropped (including a panic or cancelled task), so a failure can never
@@ -141,6 +155,7 @@ async fn dispatch_team_locked(
     let mut inspected = 0usize;
     let mut seen = std::collections::HashSet::new();
     let mut last_error: Option<String> = None;
+    let mut not_before = None;
     let mut dispatched = 0usize;
     // The page the next poll starts at.
     let next_page = loop {
@@ -172,6 +187,12 @@ async fn dispatch_team_locked(
             Ok(listing) => listing,
             // Stop for this poll and resume at the same page. No retry within the poll.
             Err(error) => {
+                if let work_sources::PageError::Throttled(seconds) = &error {
+                    let wait = seconds
+                        .unwrap_or(THROTTLE_DEFAULT_SECONDS)
+                        .min(THROTTLE_MAX_SECONDS);
+                    not_before = Some(Utc::now() + chrono::Duration::seconds(wait as i64));
+                }
                 last_error = Some(format!("Page {page} of the work source: {error}"));
                 break page;
             }
@@ -187,7 +208,9 @@ async fn dispatch_team_locked(
             if existing.contains(&issue.key) {
                 continue;
             }
-            if dispatched >= budget {
+            // The time budget is checked before every claim, so the hard cutoff of the
+            // tick never interrupts one between its database write and its label write.
+            if dispatched >= budget || started.elapsed() >= SCAN_TIME_BUDGET {
                 break;
             }
             let payload = serde_json::json!({
@@ -241,8 +264,17 @@ async fn dispatch_team_locked(
                 EnqueueOutcome::ClaimFailed(error) => last_error = Some(error),
             }
         }
-        if dispatched >= budget {
-            // Claimed issues leave the listing, so the rest of this page moves up.
+        if dispatched >= budget || started.elapsed() >= SCAN_TIME_BUDGET {
+            // Claimed issues leave the listing, so the rest of this page moves up. Out
+            // of time: the same page is read again at the next poll.
+            if dispatched < budget {
+                last_error.get_or_insert_with(|| {
+                    format!(
+                        "The scan ran out of time on page {page} after {inspected} records. \
+                         It continues there at the next poll."
+                    )
+                });
+            }
             break page;
         }
         if listing.last {
@@ -267,11 +299,12 @@ async fn dispatch_team_locked(
             team.id,
             last_error.as_deref(),
             next_page as i32,
+            not_before,
         )
         .await?;
 
     if source.auto_run {
-        auto_run_pending(state, team, source).await?;
+        auto_run_until(state, team, source, started + POLL_WORK_BUDGET).await?;
     }
     Ok(())
 }
@@ -282,6 +315,22 @@ pub async fn auto_run_pending(
     state: &AppState,
     team: &AgentTeam,
     source: &WorkSourceDefinition,
+) -> anyhow::Result<()> {
+    auto_run_until(
+        state,
+        team,
+        source,
+        std::time::Instant::now() + POLL_WORK_BUDGET,
+    )
+    .await
+}
+
+/// Start pending items until `deadline`. The rest waits for the next poll.
+async fn auto_run_until(
+    state: &AppState,
+    team: &AgentTeam,
+    source: &WorkSourceDefinition,
+    deadline: std::time::Instant,
 ) -> anyhow::Result<()> {
     let max = source.max_items.clamp(1, 100) as usize;
     let pending = state
@@ -322,7 +371,7 @@ pub async fn auto_run_pending(
     };
     let mut started = 0usize;
     for item in pending {
-        if started >= max {
+        if started >= max || std::time::Instant::now() >= deadline {
             break;
         }
         // `start_queue_item` claims the item atomically and, on failure, records the error
@@ -625,6 +674,7 @@ mod tests {
             last_poll_at: None,
             last_poll_error: None,
             work_source_page: 1,
+            work_source_not_before: None,
         };
         let source = WorkSourceDefinition {
             poll_seconds: 60,
