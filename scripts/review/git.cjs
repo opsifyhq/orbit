@@ -43,6 +43,7 @@ exports.handle = async (req, res) => {
   if (req.method === "POST") pushes++;
   res.end(output.subarray(i + 4));
 };
+exports.pushes = () => pushes;
 exports.verify = () =>
   pushes === 1 && !!git("rev-parse", "--verify", "refs/heads/review").length;
 exports.close = () => rmSync(root, { recursive: true });

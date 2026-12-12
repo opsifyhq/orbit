@@ -70,6 +70,16 @@ impl GitHubClientConfig {
         Ok((owner.to_string(), repo.to_string()))
     }
 
+    pub fn confirmed_pull_url<'a>(&self, args: &Value, result: &'a Value) -> Option<&'a str> {
+        let (owner, repo) = self.repo(args).ok()?;
+        let url = result.get("url")?.as_str()?;
+        let number = result.get("number")?.as_u64()?;
+        if !url.ends_with(&format!("/{number}")) {
+            return None;
+        }
+        orbit_contracts::github_pull_url(&format!("{owner}/{repo}"), url)
+    }
+
     fn requires_token(&self, capability: &str) -> Result<&str, String> {
         self.token.as_deref().ok_or_else(|| {
             format!(
@@ -400,6 +410,31 @@ mod tests {
             .is_err());
         assert!(config.repo(&json!({"owner":"../","repo":"orbit"})).is_err());
         assert!(config.repo(&json!({})).is_err());
+    }
+
+    #[test]
+    fn only_a_matching_github_response_supplies_a_receipt_link() {
+        let config = GitHubClientConfig {
+            base_url: "https://api.github.com".into(),
+            token: None,
+            allowed_repositories: vec!["acme/app".into()],
+            default_repository: Some("acme/app".into()),
+        };
+        let valid = "https://github.com/Acme/app/pull/42";
+        for url in [
+            valid,
+            "https://github.com/other/app/pull/42",
+            "https://github.com/acme/app/pull/43",
+            "https://user@github.com/acme/app/pull/42",
+            "https://github.com/acme/app/pull/42?token=fixture",
+            "https://example.org/acme/app/pull/42",
+        ] {
+            let result = summarize_pull(&json!({"number":42,"html_url":url,"body":valid}));
+            assert_eq!(
+                config.confirmed_pull_url(&json!({}), &result),
+                (url == valid).then_some(valid)
+            );
+        }
     }
 
     #[test]

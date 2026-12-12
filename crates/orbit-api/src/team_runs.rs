@@ -1063,6 +1063,15 @@ pub(crate) async fn finalize_run(
     output: Option<&serde_json::Value>,
     error: Option<&str>,
 ) -> anyhow::Result<()> {
+    // Keep the worker's actual exit status. A team delivering a GitHub change
+    // must also account for denied operations, even after a clean exit.
+    let definition = run_definition(run);
+    let source = definition.as_ref().and_then(|d| d.work_source.as_ref());
+    let github = crate::team_outcomes::github_outcome(state, run, source).await?;
+    let (status, error) = match (status, github.refusal.as_deref()) {
+        ("succeeded" | "failed", Some(message)) => ("failed", Some(message)),
+        _ => (status, error),
+    };
     let Some(updated) = state
         .store
         .finish_team_run(run.id, status, output, error)

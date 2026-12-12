@@ -221,10 +221,24 @@ issue through the connector:
 
 | Outcome | Labels | Comment |
 |---|---|---|
-| succeeded | claim label removed, `doneLabel` added | Posted, including any PR/MR URLs found in the output |
+| succeeded | claim label removed, `doneLabel` added | Posted with confirmed GitHub PR links or GitLab links from the output |
 | failed (attempts left) | claim label removed, ready labels restored | — |
 | failed (exhausted) | claim label removed, `failedLabel` added | — |
 | cancelled (the run or its queue item was cancelled) | claim label removed, `failedLabel` added | — |
+
+For a GitHub work source, a rejected shell command, edit, commit, push or PR
+creation without a confirmed PR fails the team run and queue item. The error
+names the action. The claim is released with the failed label and no automatic
+retry or success comment. The underlying execution still records the harness
+exit. A confirmed PR in the run allows an otherwise successful task to finish
+despite an optional refusal. This rule assumes an issue-to-PR task. ORBIT
+cannot infer whether a refused shell command was optional on a no-PR task.
+
+The worker records the URL from a successful GitHub `pulls.create` response.
+Completion comments include each verified GitHub.com link for the source
+repository once, even if the final summary omits it. Links in the summary,
+other runs and unconfirmed operations do not supply links. Older workers
+and custom domains can produce a completion comment without a PR URL.
 
 The queue item records `succeeded`, `failed` or `cancelled` accordingly, and failures
 respect `maxAttempts`. A run is never retried automatically when one of its executions was
