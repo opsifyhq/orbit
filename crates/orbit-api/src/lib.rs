@@ -16,6 +16,7 @@ pub mod docs;
 pub mod dto;
 pub mod error;
 pub mod extract;
+pub mod github_delivery;
 pub mod handlers;
 pub mod images;
 pub mod launches;

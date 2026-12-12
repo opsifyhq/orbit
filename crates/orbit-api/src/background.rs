@@ -131,6 +131,10 @@ pub fn spawn(state: AppState) -> Vec<JoinHandle<()>> {
                 ok = false;
                 tracing::warn!(%error, "team outcome reconciliation failed");
             }
+            if let Err(error) = crate::github_delivery::retry_unreadable(&team_state).await {
+                ok = false;
+                tracing::warn!(%error, "delivery verification retry failed");
+            }
             tick.done(ok);
         }
     }));

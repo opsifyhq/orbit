@@ -7,6 +7,7 @@ pub mod agent;
 pub mod auth_secret;
 pub mod autonomy;
 pub mod completion;
+pub mod delivery;
 pub mod docker_sandbox;
 pub mod error;
 pub mod execution;

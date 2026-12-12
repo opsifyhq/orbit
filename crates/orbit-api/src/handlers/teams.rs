@@ -12,6 +12,7 @@ use orbit_domain::{
     WORKFLOW_MODE,
 };
 use orbit_security::{AuthContext, Permission};
+use orbit_store::github_delivery::GithubDeliveryVerification;
 use orbit_store::{AgentTeam, TeamRun};
 
 use crate::dto::{TeamRunListQuery, TeamRunPage, TeamScopedRunListQuery};
@@ -1079,6 +1080,63 @@ pub async fn cancel_run(
     .await;
     let steps = state.store.list_team_steps(run.id).await?;
     Ok(Json(TeamRunDetail { run, steps }))
+}
+
+/// The stored comparison of this run's GitHub write receipts with the remote state.
+#[utoipa::path(get, path = "/api/v1/team-runs/{run_id}/delivery", tag = "agent-teams", responses((status = 200, body = GithubDeliveryVerification), (status = 404, description = "nothing was verified for this run")))]
+pub async fn get_run_delivery(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(run_id): Path<Uuid>,
+) -> Result<Json<GithubDeliveryVerification>, ApiError> {
+    auth.require(Permission::HarnessesRead)?;
+    let run = state.store.get_team_run(auth.org_id, run_id).await?;
+    require_team_view(&state, &auth, run.team_id).await?;
+    state
+        .store
+        .get_delivery_verification(auth.org_id, run.id)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("delivery verification"))
+}
+
+/// Read GitHub again and replace the stored result. Read-only: it never pushes,
+/// creates, closes or merges anything, and it does not change the run or its issue.
+#[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/delivery/verify", tag = "agent-teams", responses((status = 200, body = GithubDeliveryVerification), (status = 404, description = "the run declares no pull request to verify"), (status = 409, description = "the run is still active")))]
+pub async fn verify_run_delivery(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(run_id): Path<Uuid>,
+) -> Result<Json<GithubDeliveryVerification>, ApiError> {
+    auth.require(Permission::ExecutionsCreate)?;
+    let run = state.store.get_team_run(auth.org_id, run_id).await?;
+    if !matches!(run.status.as_str(), "succeeded" | "failed" | "cancelled") {
+        return Err(ApiError::conflict(
+            "only terminal team runs can be verified",
+        ));
+    }
+    let team = state.store.get_agent_team(auth.org_id, run.team_id).await?;
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    access.require_use(
+        "agent team",
+        team.owner_user_id,
+        team.owner_team_id,
+        &team.visibility,
+    )?;
+    let result = crate::github_delivery::verify_run(&state, &run)
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?
+        .ok_or_else(|| ApiError::not_found("delivery verification"))?;
+    crate::audit::record(
+        &state,
+        &auth,
+        "team_run.delivery_verified",
+        Some("team_run"),
+        Some(run_id),
+        serde_json::json!({ "status": result.status }),
+    )
+    .await;
+    Ok(Json(result))
 }
 
 /// Start a fresh team run from a terminal run's input and definition snapshot.
