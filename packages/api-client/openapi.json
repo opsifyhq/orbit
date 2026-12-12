@@ -13203,6 +13203,72 @@
           }
         }
       },
+      "Delivery": {
+        "type": "string",
+        "description": "The delivery result of one attempt, separate from how its execution ended.",
+        "enum": [
+          "pending",
+          "incomplete",
+          "partial",
+          "validation_failed",
+          "rejected",
+          "cancelled",
+          "uncertain",
+          "completed"
+        ]
+      },
+      "DeliveryResult": {
+        "type": "object",
+        "description": "The delivery result of one team run (#658, ADR 0019): the decision the one\nevaluator made from control-plane records, stored before any label or comment is\nwritten and never recomputed once it is final. The run keeps its own status.",
+        "required": [
+          "version",
+          "result",
+          "reason",
+          "nextAction",
+          "retry",
+          "executionStatus",
+          "requirements",
+          "evidence",
+          "decidedAt"
+        ],
+        "properties": {
+          "decidedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "evidence": {
+            "description": "Identities the decision used: commits, branch, pull request, counts. No\ncredentials, no agent output."
+          },
+          "executionStatus": {
+            "type": "string",
+            "description": "How the run itself ended, unchanged by the delivery result."
+          },
+          "nextAction": {
+            "$ref": "#/components/schemas/NextAction"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "requirements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Requirement"
+            }
+          },
+          "result": {
+            "$ref": "#/components/schemas/Delivery"
+          },
+          "retry": {
+            "type": "boolean",
+            "description": "The queue item was released for another automatic attempt."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "DeliveryVerification": {
         "type": "string",
         "description": "Result of comparing one attempt's receipts with what GitHub shows now.",
@@ -15013,6 +15079,19 @@
           }
         },
         "additionalProperties": false
+      },
+      "NextAction": {
+        "type": "string",
+        "description": "A safe next step for a person, named so every surface words it the same way.",
+        "enum": [
+          "none",
+          "wait",
+          "requeue",
+          "inspect_remote",
+          "review_checks",
+          "review_rejection",
+          "reconcile_writes"
+        ]
       },
       "OidcSettings": {
         "type": "object",
@@ -16826,6 +16905,17 @@
                   "type": "string",
                   "format": "date-time"
                 },
+                "delivery": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Delivery",
+                      "description": "Delivery result of the last attempt under a completion policy (#658)."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "error": {
                   "type": [
                     "string",
@@ -16842,6 +16932,17 @@
                 "maxAttempts": {
                   "type": "integer",
                   "format": "int32"
+                },
+                "nextAction": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/NextAction",
+                      "description": "What an operator can safely do next for that result."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "orgId": {
                   "type": "string",
@@ -18257,6 +18358,37 @@
           }
         }
       },
+      "Requirement": {
+        "type": "object",
+        "description": "One requirement of the policy and the evidence that satisfied or failed it.",
+        "required": [
+          "id",
+          "state",
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string",
+            "description": "The identities compared, in words. Never agent output."
+          },
+          "id": {
+            "type": "string",
+            "description": "Stable name: `execution`, `answer`, `no_task_writes`, `write_accounting`,\n`approved_revision`, `check:<id>`, `push`, `pull_request`, `issue_link`."
+          },
+          "state": {
+            "$ref": "#/components/schemas/RequirementState"
+          }
+        }
+      },
+      "RequirementState": {
+        "type": "string",
+        "enum": [
+          "satisfied",
+          "failed",
+          "missing",
+          "not_checked"
+        ]
+      },
       "ResourceLimits": {
         "type": "object",
         "description": "Limits enforced by the platform and honoured by harness isolation.",
@@ -18864,6 +18996,17 @@
             "type": "string",
             "format": "date-time"
           },
+          "delivery": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Delivery",
+                "description": "Delivery result of the last attempt under a completion policy (#658)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "error": {
             "type": [
               "string",
@@ -18880,6 +19023,17 @@
           "maxAttempts": {
             "type": "integer",
             "format": "int32"
+          },
+          "nextAction": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NextAction",
+                "description": "What an operator can safely do next for that result."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "orgId": {
             "type": "string",
@@ -19120,6 +19274,17 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "delivery": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryResult",
+                "description": "Delivery result under the source's completion policy (#658). Absent for runs\nwithout one. `status` above is how the run itself ended."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "error": {
             "type": [

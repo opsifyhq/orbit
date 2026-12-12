@@ -219,13 +219,22 @@ team's own repositories, the same rule as `POST …/runs` (#384):
 An enabled GitHub work source can record an optional `completionPolicy` for
 each new queue run. [ADR 0019](../decisions/0019-github-completion.md) gives
 both supported goals and their evidence requirements. Required check IDs
-select worker checks. The policy does **not** currently change permissions, execution
-success, automatic retries or issue labels.
+select worker checks. The policy does not change permissions or how the run
+itself ends.
 
-When the policy asks for a tested pull request, the API compares the broker's
-write receipts with GitHub once the run ends and stores the result
-(`GET /api/v1/team-runs/{id}/delivery`). The result is recorded only and does
-not change labels or retries yet. See the remote verification section of the ADR.
+With a policy, the run gets a **delivery result** next to its status:
+`completed`, `incomplete`, `partial`, `validation_failed`, `rejected`,
+`cancelled`, `uncertain` or `pending`. It is decided once from control-plane
+records (write receipts, check receipts, reviewer decisions and the comparison
+with GitHub at `GET /api/v1/team-runs/{id}/delivery`) and stored in the run's
+`delivery` field with a reason, the evidence for each requirement and a next
+action. The queue item shows the same `delivery` and `nextAction`.
+
+Only `completed` writes the done label and the completion comment. A run that
+ended `succeeded` without the required pull request closes its item as
+`failed`. Only work that never attempted a write is retried automatically. A
+rejected required step, a cancelled run and a write without a confirmed result
+wait for an operator. See the delivery result section of the ADR for the table.
 
 ## Closing the loop
 

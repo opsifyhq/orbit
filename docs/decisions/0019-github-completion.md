@@ -129,9 +129,9 @@ cargo test --locked -p orbit-store --test store_integration check_history
 A confirmed `pulls.create` URL shows that a write happened. It does not show
 that the pull request carries the reviewed change for this issue. For a run
 whose snapshot asks for a tested pull request, the control plane compares the
-broker's receipts with GitHub and stores the result. **The result is recorded
-only.** Labels, retries and run status keep following the existing outcome
-logic until #658.
+broker's receipts with GitHub and stores the result. The verification itself
+changes nothing. It is one input of the delivery result below (#658), which
+decides labels, comments and retries.
 
 ### Receipts
 
@@ -224,8 +224,8 @@ after an API restart.
 - **The first readable result stands.** Only `unreadable` is read again
   automatically, and the first read follows the run's end by seconds. If GitHub
   has not yet registered the closing reference, the result is `mismatched`
-  until someone asks for a new check. #658 must decide when to read again
-  before it lets this result drive labels.
+  until someone asks for a new check. The delivery result reads once more
+  before it counts a fresh mismatch (see below).
 - **A failed last push looks like a lost one.** The last push receipt of the
   branch names the expected commit even when it has no confirmation. If that
   push was rejected and the pull request shows the commit before it, the result
@@ -237,3 +237,105 @@ after an API restart.
   against GitHub's real answer for a merged pull request of this repository. No
   live run has gone through the worker and the verification together.
 
+## Delivery result (#658)
+
+One function, `GithubCompletionPolicy::evaluate` in `orbit-domain`, decides the
+delivery result. Team finalization and the outcome reconciler both call it
+through `delivery_result::decide`, and nothing else decides a policy run. A
+run without a snapshot keeps the earlier rules and gets no result.
+
+### Inputs
+
+Every input is a control-plane record of this run. Agent output, events and
+URLs in a summary are never read.
+
+| Fact | Source |
+| --- | --- |
+| How the run ended | `team_runs.status`, and a `rejected` execution |
+| Final answer | `team_runs.output` is stored |
+| Writes | `github_write_receipts`: any intent without a confirmation is uncertain. Events of a worker older than receipts count too |
+| Write accounting | No unconfirmed intent and no execution that lost its worker |
+| Authorized commit | The last push receipt of this repository and connection: its branch, the commit it named and the commit GitHub confirmed |
+| Checks | The newest final receipt per required check on that commit (#655). `passed` and `failed` count. Skipped, stale, timed out and the like prove nothing |
+| Pull request | Only a `verified` remote verification (#657) yields one |
+| Refusals | Rejected approvals of the run. A refusal no longer stands once the same action was approved later. A superseded request is `expired` and never a refusal |
+
+A standing refusal of `repo.commit`, `repo.push` or `pulls.create` is required
+for a tested pull request. Any other refusal is optional: the other rows apply
+and a proven delivery still completes.
+
+### Result, retry and next action
+
+The first matching row wins. "Shortfall" is partial when a write was observed
+and incomplete otherwise.
+
+| Evidence | Result | Automatic retry | Next action |
+| --- | --- | --- | --- |
+| A write without a confirmed result, even on cancellation | `uncertain` | Never | `reconcile_writes` |
+| Cancelled | `cancelled` | Never | `requeue` |
+| Required action rejected | `rejected` | Never | `review_rejection` |
+| Run failed or timed out | Shortfall | Only `incomplete` | See below |
+| Read-only: answer stored, no write, writes accounted for | `completed` | | `none` |
+| Read-only: no answer, or a write | Shortfall | Only `incomplete` | See below |
+| No authorized commit pushed | Shortfall | Only `incomplete` | See below |
+| A required check failed on that commit | `validation_failed` | Never | `review_checks` |
+| No verified pull request, and another read of GitHub is scheduled | `pending` | | `wait` |
+| No verified pull request | Shortfall | Never after a push | `inspect_remote` |
+| A required check without a passing result, an unaccounted write, or a pull request that differs in branch, commit, repository, issue link, base or prefix | Shortfall | Never | `inspect_remote` |
+| Everything proven | `completed` | | `none` |
+
+`incomplete` is retried only when no write was attempted at all, no refusal
+stands, no execution lost its worker and attempts remain. Its next action is
+`requeue` when it is not retried. `partial` asks for `inspect_remote`. The next
+action is data for the operator; nothing acts on it. Guided handling is #663.
+
+### Pending
+
+Two situations keep the result `pending` and the queue item open, with no
+label, comment or retry:
+
+- The verification is `unreadable` and another read is scheduled. When the
+  bounded retries run out, the row for no verified pull request applies.
+- The verification is `mismatched` within two minutes of the run's end. GitHub
+  lists closing references a moment after it creates a pull request, so the
+  reconciler reads again, at most once every 15 seconds, before the mismatch
+  counts.
+
+### Storage and effects
+
+`team_runs.delivery` holds the result, reason, next action, retry decision,
+one entry per requirement with the identities compared, and the evidence
+summary. `team_runs.status` keeps how the run itself ended: a run can be
+`succeeded` with a `partial` delivery. The queue item gets `delivery` and
+`next_action`. Migration `0093_delivery_result.sql` adds the three columns.
+Existing rows keep `NULL`.
+
+The result is stored before the work source is contacted. A final result is
+written once. Replay after a restart, a second replica and the operator's
+`delivery/verify` read never change it, so labels cannot flip after the fact.
+
+| Result | Queue item | Issue |
+| --- | --- | --- |
+| `completed` | `succeeded` | Done label and one comment naming the verified pull request by number |
+| `incomplete` with retry | `pending`, one more attempt | Claim label removed |
+| `cancelled` | `cancelled` | Failed label |
+| Anything else | `failed`, with the reason as its error | Failed label |
+
+The completion comment no longer lists links from agent output for a policy
+run. Issue synchronization errors still retry only synchronization (#662).
+
+### Limits
+
+- A push that Git refused leaves an intent without a confirmation and reads
+  as `uncertain`, like a push whose answer was lost.
+- A read-only run that wrote through a shell outside the broker leaves no
+  receipt. The result relies on the broker being the only write path.
+- An open item waits up to the verification's retry schedule, a little under
+  three hours, when GitHub cannot be read.
+- Checked through PostgreSQL and HTTP against a GitHub stand-in. No live run.
+
+```sh
+cargo test --locked -p orbit-domain completion
+cargo test --locked -p orbit-api --test api_integration delivery_result
+cargo test --locked -p orbit-store --test store_integration delivery_result
+```

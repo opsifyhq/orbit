@@ -7,6 +7,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Ellipsis, ListTodo, Play, Plus } from "lucide-react";
 import { toast } from "sonner";
 
+import { DeliveryBadge } from "@/components/teams/delivery-result";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -31,6 +32,7 @@ import {
   type TeamQueueItem,
 } from "@/lib/teams";
 import type { AgentTeam } from "@/lib/types";
+import { nextStep } from "@/lib/delivery-result";
 import { relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
@@ -169,9 +171,15 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                     {`, updated ${relativeTime(item.updatedAt)}`}{item.attempts > 1 ? `, attempt ${item.attempts} of ${item.maxAttempts}` : ""}
                   </p>
                   {item.error ? <p className="break-words text-[13px] text-destructive">{item.error}</p> : null}
+                  {item.status !== "pending" && nextStep(item.nextAction) ? (
+                    <p className="break-words text-[13px] text-muted-foreground">{nextStep(item.nextAction)}</p>
+                  ) : null}
                 </div>
-                <div className="flex shrink-0 items-center gap-2">
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
                   <ExecutionStatusBadge status={item.status} />
+                  {item.status === "succeeded" || item.status === "running" ? null : (
+                    <DeliveryBadge result={item.delivery} />
+                  )}
                   {item.teamRunId ? (
                     <Button asChild size="sm" variant="ghost">
                       <Link href={`/agent-teams/runs/${item.teamRunId}`}>Open run</Link>

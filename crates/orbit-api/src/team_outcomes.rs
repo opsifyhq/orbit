@@ -125,7 +125,7 @@ async fn close_queue_loop_inner(
     error: Option<&str>,
     retry_allowed: bool,
 ) -> anyhow::Result<()> {
-    // Recorded for #658. It does not change the outcome applied below.
+    // One read of GitHub, stored. The delivery result below uses it.
     crate::github_delivery::verify_finished_run(state, run).await;
     let item = state.store.get_team_queue_item_by_run(run.id).await?;
     // Decided and stored before the work source is even resolved, so a connector

@@ -3366,6 +3366,35 @@ export interface components {
             note?: string | null;
         };
         /**
+         * @description The delivery result of one attempt, separate from how its execution ended.
+         * @enum {string}
+         */
+        Delivery: "pending" | "incomplete" | "partial" | "validation_failed" | "rejected" | "cancelled" | "uncertain" | "completed";
+        /**
+         * @description The delivery result of one team run (#658, ADR 0019): the decision the one
+         *     evaluator made from control-plane records, stored before any label or comment is
+         *     written and never recomputed once it is final. The run keeps its own status.
+         */
+        DeliveryResult: {
+            /** Format: date-time */
+            decidedAt: string;
+            /**
+             * @description Identities the decision used: commits, branch, pull request, counts. No
+             *     credentials, no agent output.
+             */
+            evidence: unknown;
+            /** @description How the run itself ended, unchanged by the delivery result. */
+            executionStatus: string;
+            nextAction: components["schemas"]["NextAction"];
+            reason: string;
+            requirements: components["schemas"]["Requirement"][];
+            result: components["schemas"]["Delivery"];
+            /** @description The queue item was released for another automatic attempt. */
+            retry: boolean;
+            /** Format: int32 */
+            version: number;
+        };
+        /**
          * @description Result of comparing one attempt's receipts with what GitHub shows now.
          * @enum {string}
          */
@@ -3931,6 +3960,11 @@ export interface components {
             allowedHosts?: string[];
             mode?: components["schemas"]["EgressMode"] | null;
         };
+        /**
+         * @description A safe next step for a person, named so every surface words it the same way.
+         * @enum {string}
+         */
+        NextAction: "none" | "wait" | "requeue" | "inspect_remote" | "review_checks" | "review_rejection" | "reconcile_writes";
         OidcSettings: {
             audience?: string;
             /** @description Create missing access teams for mapped groups. */
@@ -4607,12 +4641,14 @@ export interface components {
                 attempts: number;
                 /** Format: date-time */
                 createdAt: string;
+                delivery?: components["schemas"]["Delivery"] | null;
                 error?: string | null;
                 externalKey: string;
                 /** Format: uuid */
                 id: string;
                 /** Format: int32 */
                 maxAttempts: number;
+                nextAction?: components["schemas"]["NextAction"] | null;
                 /** Format: uuid */
                 orgId: string;
                 payload: unknown;
@@ -5101,6 +5137,19 @@ export interface components {
             primary?: boolean;
             repository: string;
         };
+        /** @description One requirement of the policy and the evidence that satisfied or failed it. */
+        Requirement: {
+            /** @description The identities compared, in words. Never agent output. */
+            detail: string;
+            /**
+             * @description Stable name: `execution`, `answer`, `no_task_writes`, `write_accounting`,
+             *     `approved_revision`, `check:<id>`, `push`, `pull_request`, `issue_link`.
+             */
+            id: string;
+            state: components["schemas"]["RequirementState"];
+        };
+        /** @enum {string} */
+        RequirementState: "satisfied" | "failed" | "missing" | "not_checked";
         /** @description Limits enforced by the platform and honoured by harness isolation. */
         ResourceLimits: {
             /** Format: int32 */
@@ -5326,12 +5375,14 @@ export interface components {
             attempts: number;
             /** Format: date-time */
             createdAt: string;
+            delivery?: components["schemas"]["Delivery"] | null;
             error?: string | null;
             externalKey: string;
             /** Format: uuid */
             id: string;
             /** Format: int32 */
             maxAttempts: number;
+            nextAction?: components["schemas"]["NextAction"] | null;
             /** Format: uuid */
             orgId: string;
             payload: unknown;
@@ -5409,6 +5460,7 @@ export interface components {
             archivedAt?: string | null;
             /** Format: date-time */
             createdAt: string;
+            delivery?: components["schemas"]["DeliveryResult"] | null;
             error?: string | null;
             /** Format: date-time */
             finishedAt?: string | null;
