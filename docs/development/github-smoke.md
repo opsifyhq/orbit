@@ -46,8 +46,7 @@ done
 2. Use a one-agent pipeline at Prepare with approvals for every write. Bind the connection
    with `issues.list`, `issues.get`, `pulls.list`, `pulls.get`, `repo.checkout`, `repo.commit`,
    `repo.push` and `pulls.create`. At Prepare every shell command and file edit of the
-   harness asks for approval too, not only the GitHub writes; there is no switch that
-   allows local editing on its own. Set the team checkout
+   harness asks for approval too, not only the GitHub writes. Set the team checkout
    branch to `main`. Use the same repository for the team and its [work source](../architecture/agent-teams.md#work-source-and-queue).
    Set ready, claim, done and failed labels to the four names above, max items and attempts
    to one, and enable auto-run. The dispatcher updates issue labels separately from
@@ -111,9 +110,12 @@ blocked. Never include tokens, raw logs or private content. A runbook alone is n
 evidence of a passing live test.
 
 Disable the work source first. Close the test PR without merging, remove its branch,
-close both issues and remove the four labels. Stop the worker, revoke the temporary
-credential and remove the fixture connection. Retain the repository for review unless
-its owner requests deletion.
+close both issues and remove the four labels. Revoke the temporary credential on GitHub.
+In ORBIT, remove the connection from the agent before deleting the agent: deleting an
+agent archives it, an archived agent cannot be changed, and a connection that an agent
+still uses, archived or not, cannot be deleted (`409`). Then delete the connection and
+stop the worker. A dedicated installation can instead be removed with its database.
+Retain the repository for review unless its owner requests deletion.
 
 ## Recorded run, 12 December 2026
 
@@ -125,7 +127,7 @@ One run of this page against a disposable private repository. Times are UTC.
 | Images | `orbit-api` `sha256:70ef55fd…`, `orbit-web` `sha256:a4a20452…`, `orbit-worker-opencode` `sha256:7a9dfc2a…` (local builds) |
 | Harness | OpenCode 2.3.0 in the worker image, pipeline mode, one agent |
 | Model | `opencode-go/deepseek-v4.1-flash`, harness-managed |
-| Worker | one long-lived Docker container on macOS arm64; no host mounts except the read-only OpenCode sign-in file; `GH_TOKEN`, `GITHUB_TOKEN` and `GITLAB_TOKEN` absent; no worker profile, so both CLI switches off |
+| Worker | one long-lived Docker container on macOS arm64; no host mounts except the read-only OpenCode sign-in file; no worker profile. `GH_TOKEN` and `GITLAB_TOKEN` are only given to a run whose profile sets `allowGh` or `allowGlab`; the environment of the runs themselves was not inspected |
 | Installation | its own Compose project, loopback only, dev auth, own database |
 | Agent | Prepare (level 3), approval mode `writes` |
 | Token | fine-grained, this repository only: contents, issues and pull requests read/write |
@@ -172,5 +174,7 @@ the browser; no restart or duplicate-write case (#627). The repository had no br
 protection, workflows or other users.
 
 **Cleanup done.** Work source disabled, pull request closed unmerged and its branch
-deleted, the three issues closed, the four labels removed, team and agent deleted, the
-installation stopped. The token is revoked by its owner.
+deleted, the three issues closed, the four labels removed, team and agent deleted. The
+connection could not be deleted, because the agent was deleted first (see the cleanup
+order above); the stored token was overwritten and the installation removed with its
+database. Revoking the token on GitHub is its owner's step.
