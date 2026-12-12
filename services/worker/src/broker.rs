@@ -1203,7 +1203,7 @@ struct PolicyCheck {
 ///
 /// | effect | tools |
 /// |---|---|
-/// | read | `read`, `grep`, `glob`, `list`, `ls`, `find`, `toolsearch`, `listagents` |
+/// | read | `read`, `grep`, `glob`, `list`, `ls`, `find`, `toolsearch`, `listagents`, `taskstop` |
 /// | external_side_effect | `bash`, `shell`, `webfetch`, `websearch`, `monitor` |
 /// | write | `edit`, `write`, `patch`, `multiedit`, `apply_patch`, and anything unknown |
 ///
@@ -1278,6 +1278,10 @@ fn known_native_tool_effect(tool: &str) -> Option<CapabilityEffect> {
         "bash" | "shell" | "webfetch" | "websearch" => CapabilityEffect::ExternalSideEffect,
         // Claude Code's `Monitor` runs a shell command in the background.
         "monitor" => CapabilityEffect::ExternalSideEffect,
+        // Claude Code's `TaskStop` ends a background command or subagent the run itself
+        // started: nothing outside the run changes. Unclassified, stopping what an
+        // allowed `Monitor` started would need an approval of its own.
+        "taskstop" => CapabilityEffect::Read,
         // Dispatchers whose own work is done by other tools: `task`/`subagent` and
         // Claude Code's `Agent` (the name `Task` has there since 2.1.x; checked on
         // 2.1.337, where a subagent's own calls reach the hook) start an internal
@@ -2233,20 +2237,32 @@ mod tests {
             native_tool_effect("Monitor"),
             CapabilityEffect::ExternalSideEffect
         );
-        // Tools ORBIT has not classified stay writes: fail closed.
+        assert_eq!(native_tool_effect("TaskStop"), CapabilityEffect::Read);
+        // Tools ORBIT has not classified stay writes: fail closed. These are
+        // tools the headless CLI offers (its `init` event on 2.1.346).
         for unknown in [
             "Workflow",
             "CronCreate",
+            "CronDelete",
+            "CronList",
             "ScheduleWakeup",
-            "NotebookEdit",
             "SendMessage",
+            "PushNotification",
+            "EnterWorktree",
+            "ExitWorktree",
         ] {
+            assert!(known_native_tool_effect(unknown).is_none(), "{unknown}");
             assert_eq!(
                 native_tool_effect(unknown),
                 CapabilityEffect::Write,
                 "{unknown}"
             );
         }
+        // A file-writing tool ORBIT knows by name.
+        assert_eq!(
+            known_native_tool_effect("NotebookEdit"),
+            Some(CapabilityEffect::Write)
+        );
         // The subagent itself still cannot write at low autonomy: its own tool calls are
         // evaluated separately by the same policy hook.
         let req = request("task", None, json!({ "description": "delegate" }));

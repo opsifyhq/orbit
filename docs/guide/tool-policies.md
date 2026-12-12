@@ -88,7 +88,7 @@ from the ORBIT MCP server. A workspace tool with the same name is checked as a n
 
 | Effect | Tools |
 |---|---|
-| `read` | `read`, `grep`, `glob`, `list`, `ls`, `find`, the dispatchers `task`, `subagent`, `agent` and `codemode`, and the harness-internal `todowrite`, `todoread`, `question`, `skill`, `toolsearch`, `listagents` |
+| `read` | `read`, `grep`, `glob`, `list`, `ls`, `find`, the dispatchers `task`, `subagent`, `agent` and `codemode`, and the harness-internal `todowrite`, `todoread`, `question`, `skill`, `toolsearch`, `listagents`, `taskstop` |
 | `external_side_effect` | `bash`, `shell`, `webfetch`, `websearch`, `monitor` |
 | `write` | `edit`, `write`, `patch`, `multiedit`, `apply_patch`, `notebookedit` and **any unknown tool** |
 
