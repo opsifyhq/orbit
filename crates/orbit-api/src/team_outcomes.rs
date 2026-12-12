@@ -13,13 +13,13 @@ use crate::state::AppState;
 use crate::team_runs::{parse_definition, TeamDefinition};
 use crate::work_sources::{self, WorkSourceDefinition};
 
-struct WorkSourceConnector {
+pub(crate) struct WorkSourceConnector {
     source: WorkSourceDefinition,
     /// The connection's config, for its `allowedRepositories` / `allowedProjects` (#384).
     connection_config: Value,
-    base_url: String,
-    token: Option<String>,
-    client: reqwest::Client,
+    pub(crate) base_url: String,
+    pub(crate) token: Option<String>,
+    pub(crate) client: reqwest::Client,
 }
 
 /// After this long, give up retrying source-side side effects (labels/comments) and just
@@ -181,6 +181,14 @@ async fn apply_outcome_once(
         .as_ref()
         .and_then(|definition| definition.work_source.clone());
     let github = github_outcome(state, run, source.as_ref()).await?;
+    // A GitHub issue is brought up to date by its own recorded operations (#662), so
+    // the item closes on the decision and never waits for a comment or a label.
+    let synced = source.as_ref().filter(|source| {
+        source.provider == "github" && source.enabled && source.connection_id.is_some()
+    });
+    if let (Some(decided), Some(source)) = (&decided, synced) {
+        return close_and_sync(state, run, &item, source, decided).await;
+    }
     let connector = match source {
         Some(source) => match connector_for_work_source(state, run, &source).await {
             Ok(connector) => connector,
@@ -302,7 +310,69 @@ async fn apply_outcome_once(
     Ok(())
 }
 
-/// Apply a stored delivery result (#658): the done label and the completion comment
+/// Close the queue item on a stored delivery result and record what its GitHub issue
+/// should show (#662). The issue is then updated by `issue_sync`, now and, when that
+/// does not finish, on its own schedule. A pending result changes nothing.
+async fn close_and_sync(
+    state: &AppState,
+    run: &TeamRun,
+    item: &TeamQueueItem,
+    source: &WorkSourceDefinition,
+    decided: &crate::delivery_result::Decided,
+) -> anyhow::Result<()> {
+    use orbit_domain::completion::Delivery;
+    let result = &decided.result;
+    if result.pending() {
+        return Ok(());
+    }
+    let outcome = match result.result {
+        Delivery::Completed => "done",
+        Delivery::Cancelled => "cancelled",
+        _ if result.retry => "retry",
+        _ => "failed",
+    };
+    state
+        .store
+        .set_team_queue_delivery(run.id, result.result.as_str(), result.next_action.as_str())
+        .await?;
+    // Only the verified pull request is linked, never a URL from agent output.
+    let links: Vec<String> = decided
+        .pull
+        .map(|number| format!("Pull request #{number}"))
+        .into_iter()
+        .collect();
+    let comment = (outcome == "done").then(|| success_comment(&links));
+    crate::issue_sync::plan(state, run, item, source, outcome, comment.as_deref()).await?;
+    let reason = Some(result.reason.as_str());
+    match outcome {
+        "done" => {
+            state
+                .store
+                .close_team_queue_item_by_run(run.id, "succeeded", None)
+                .await?;
+        }
+        "retry" => {
+            // The ready labels go back before the task can be claimed again, so this
+            // run's labels never land on top of the next attempt's claim.
+            crate::issue_sync::run_now(state, run.id).await;
+            state
+                .store
+                .release_team_queue_item_for_retry(run.id, reason)
+                .await?;
+            return Ok(());
+        }
+        other => {
+            state
+                .store
+                .close_team_queue_item_by_run(run.id, other, reason)
+                .await?;
+        }
+    }
+    crate::issue_sync::run_now(state, run.id).await;
+    Ok(())
+}
+
+/// Apply a stored delivery result (#658) to a source that is not GitHub: the done label and the completion comment
 /// only for a verified completion, a retry only when nothing was attempted, and the
 /// failed label with the reason otherwise. A pending result changes nothing; the
 /// outcome reconciler comes back to it.
@@ -371,7 +441,7 @@ async fn close_decided(
     Ok(())
 }
 
-async fn definition_for_run(state: &AppState, run: &TeamRun) -> Option<TeamDefinition> {
+pub(crate) async fn definition_for_run(state: &AppState, run: &TeamRun) -> Option<TeamDefinition> {
     if let Some(value) = run.input.get("definition") {
         if let Ok(definition) = serde_json::from_value::<TeamDefinition>(value.clone()) {
             return Some(definition);
@@ -385,7 +455,7 @@ async fn definition_for_run(state: &AppState, run: &TeamRun) -> Option<TeamDefin
     parse_definition(&team).ok()
 }
 
-async fn connector_for_work_source(
+pub(crate) async fn connector_for_work_source(
     state: &AppState,
     run: &TeamRun,
     source: &WorkSourceDefinition,
@@ -528,7 +598,10 @@ async fn apply_outcome(
 
 /// The outcome writer only touches the work source's own repository or project, within
 /// the connection allowlist; the item's stored repository is caller data (#384).
-fn ensure_target_allowed(connector: &WorkSourceConnector, target: &str) -> anyhow::Result<()> {
+pub(crate) fn ensure_target_allowed(
+    connector: &WorkSourceConnector,
+    target: &str,
+) -> anyhow::Result<()> {
     if crate::work_sources::work_source_allows_target(
         &connector.source,
         &connector.connection_config,
@@ -620,7 +693,7 @@ fn gitlab_outcome_labels(
     (add, remove)
 }
 
-fn parse_number(external_key: &str) -> anyhow::Result<u64> {
+pub(crate) fn parse_number(external_key: &str) -> anyhow::Result<u64> {
     external_key
         .rsplit_once('#')
         .and_then(|(_, number)| number.parse::<u64>().ok())

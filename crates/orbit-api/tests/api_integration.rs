@@ -23069,9 +23069,20 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     let remote: Arc<std::sync::Mutex<Value>> = Arc::default();
     let hits: Arc<std::sync::Mutex<Vec<(String, String, Value)>>> = Arc::default();
     let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (answers, recorded, broken) = (remote.clone(), hits.clone(), down.clone());
+    // Labels and comments of each issue, as GitHub would hold them.
+    type Issues = std::collections::HashMap<String, (Vec<String>, Vec<Value>)>;
+    let issues: Arc<std::sync::Mutex<Issues>> = Arc::default();
+    // Faults the stand-in injects (#662): "labels-down" answers 500 to label writes
+    // without applying them, "forbidden" answers 403 to label writes, and
+    // "comment-lost" stores one comment and then fails its answer.
+    let faults: Arc<std::sync::Mutex<Vec<&'static str>>> = Arc::default();
+    let injected = faults.clone();
+    let (answers, recorded, broken, held) =
+        (remote.clone(), hits.clone(), down.clone(), issues.clone());
     let mock = axum::Router::new().fallback(move |request: axum::extract::Request| {
-        let (answers, recorded, broken) = (answers.clone(), recorded.clone(), broken.clone());
+        let (answers, recorded, broken, held) =
+            (answers.clone(), recorded.clone(), broken.clone(), held.clone());
+        let injected = injected.clone();
         async move {
             let method = request.method().to_string();
             let path = request.uri().path().to_string();
@@ -23079,17 +23090,70 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
                 .await
                 .unwrap_or_default();
             let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            recorded.lock().unwrap().push((method, path.clone(), body));
+            recorded
+                .lock()
+                .unwrap()
+                .push((method.clone(), path.clone(), body.clone()));
             if path == "/graphql" {
                 return (StatusCode::OK, axum::Json(answers.lock().unwrap().clone()));
             }
             if broken.load(std::sync::atomic::Ordering::SeqCst) {
                 return (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(Value::Null));
             }
-            (
-                StatusCode::OK,
-                axum::Json(json!({"number":1,"labels":[{"name":"agent-in-progress"}]})),
-            )
+            let parts: Vec<&str> = path.split('/').collect();
+            let key = parts[..parts.len().min(6)].join("/");
+            let mut held = held.lock().unwrap();
+            let (labels, comments) = held
+                .entry(key)
+                .or_insert_with(|| (vec!["agent-in-progress".into()], vec![]));
+            let fault = |name: &str| injected.lock().unwrap().contains(&name);
+            if method != "GET" && parts.get(6) == Some(&"labels") {
+                if fault("labels-down") {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(Value::Null));
+                }
+                if fault("forbidden") {
+                    return (StatusCode::FORBIDDEN, axum::Json(Value::Null));
+                }
+            }
+            if method == "POST" && parts.get(6) == Some(&"comments") && fault("comment-lost") {
+                injected.lock().unwrap().retain(|name| *name != "comment-lost");
+                comments.push(json!({"id": comments.len() + 1, "body": body["body"]}));
+                return (StatusCode::BAD_GATEWAY, axum::Json(Value::Null));
+            }
+            let answer = match (method.as_str(), parts.get(6).copied()) {
+                ("GET", Some("comments")) => json!(comments),
+                ("POST", Some("comments")) => {
+                    let comment = json!({"id": comments.len() + 1, "body": body["body"]});
+                    comments.push(comment.clone());
+                    comment
+                }
+                ("POST", Some("labels")) => {
+                    for label in body["labels"].as_array().unwrap() {
+                        let label = label.as_str().unwrap().to_owned();
+                        if !labels.contains(&label) {
+                            labels.push(label);
+                        }
+                    }
+                    json!([])
+                }
+                ("DELETE", Some("labels")) => {
+                    labels.retain(|label| Some(label.as_str()) != parts.get(7).copied());
+                    json!([])
+                }
+                // The whole-set update that runs without a completion policy still use.
+                ("PATCH", None) => {
+                    *labels = body["labels"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|l| l.as_str().unwrap().to_owned())
+                        .collect();
+                    json!({})
+                }
+                ("GET", None) => json!({"number": 1, "labels": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()}),
+                other => panic!("unexpected request {other:?} {path}"),
+            };
+            (StatusCode::OK, axum::Json(answer))
         }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -23504,12 +23568,8 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             if path.ends_with("/comments") {
                 comments.push(body["body"].as_str().unwrap().to_owned());
             } else {
-                labels = body["labels"]
-                    .as_array()
-                    .unwrap_or_else(|| panic!("{method} {path} {body}"))
-                    .iter()
-                    .map(|l| l.as_str().unwrap().to_owned())
-                    .collect();
+                // The labels the issue holds after the writes.
+                labels = issues.lock().unwrap()[&prefix].0.clone();
             }
         }
         (labels, comments, reads)
@@ -24188,9 +24248,10 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         (Some("succeeded"), Some("completed"))
     );
 
-    // A restart between team completion and queue synchronization: the issue could
-    // not be labelled, the decision is already stored, and the replay applies that
-    // decision once without reading GitHub again, whatever GitHub says by then.
+    // A restart between team completion and issue synchronization (#662): the issue
+    // could not be read, so the item closes on the stored decision and the comment and
+    // labels stay outstanding on their own. Two reconcilers then write them once,
+    // without reading the pull request again, whatever GitHub says by then.
     issue += 1;
     let restart = Case {
         name: "restart",
@@ -24207,16 +24268,57 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         "{labels:?} {comments:?}"
     );
     assert_eq!(reads, 1);
-    assert_eq!(queue_item(change_team, item_id).await["status"], "running");
+    let item = queue_item(change_team, item_id).await;
+    assert_eq!(
+        (item["status"].as_str(), item["syncState"].as_str()),
+        (Some("succeeded"), Some("pending")),
+        "{item}"
+    );
     let stored = store.get_team_run(org, run).await.unwrap();
     assert_eq!(stored.delivery.as_ref().unwrap()["result"], "completed");
+    let (_, sync) = send(
+        &app.router,
+        get(&format!("/api/v1/team-runs/{run}/issue-sync")),
+    )
+    .await;
+    let sync = sync.as_array().unwrap().clone();
+    assert_eq!(sync.len(), 2, "{sync:?}");
+    for operation in &sync {
+        assert_eq!(operation["state"], "pending", "{operation}");
+        assert_eq!(operation["attempts"], 1);
+        assert!(operation["nextAttemptAt"].is_string());
+        let reason = operation["reason"].as_str().unwrap();
+        assert!(
+            reason.starts_with("GitHub answered 500 to the "),
+            "{reason}"
+        );
+    }
     *remote.lock().unwrap() = listed(issue, "none");
     down.store(false, std::sync::atomic::Ordering::SeqCst);
     let restarted = build_router(app.state.clone());
+    // Not due yet: neither a replay of the outcome nor the schedule writes anything.
     replay(run).await.unwrap();
+    orbit_api::issue_sync::run_due(&app.state).await.unwrap();
     let (labels, comments, reads) = writes(issue);
-    assert_eq!((reads, comments.len()), (0, 1));
-    assert!(labels.iter().any(|l| l == "agent-done"));
+    assert!(labels.is_empty() && comments.is_empty() && reads == 0);
+    sqlx::query("UPDATE team_issue_sync SET next_attempt_at = now() WHERE team_run_id = $1")
+        .bind(run)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (first, second) = tokio::join!(
+        orbit_api::issue_sync::run_due(&app.state),
+        orbit_api::issue_sync::run_due(&app.state)
+    );
+    first.unwrap();
+    second.unwrap();
+    let (labels, comments, reads) = writes(issue);
+    assert_eq!((reads, comments.len()), (0, 1), "{comments:?}");
+    assert_eq!(labels, vec!["agent-done".to_string()]);
+    assert_eq!(
+        queue_item(change_team, item_id).await["syncState"],
+        "synchronized"
+    );
     let (_, body) = send(&restarted, get(&format!("/api/v1/team-runs/{run}"))).await;
     assert_eq!(
         body["run"]["delivery"]["decidedAt"],
@@ -24247,4 +24349,319 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     assert!(labels.is_empty() && comments.is_empty());
     let (_, body) = send(&restarted, get(&format!("/api/v1/team-runs/{run}"))).await;
     assert_eq!(body["run"]["delivery"]["result"], "completed");
+
+    // ---- Issue synchronization on its own (#662) ----
+    let completed = || Case {
+        name: "sync",
+        delivery: "completed",
+        item: ("succeeded", 0),
+        label: "agent-done",
+        next: "none",
+        ..base_like()
+    };
+    let sync_of = |run: Uuid| {
+        let app = &app;
+        async move {
+            let (status, body) = send(
+                &app.router,
+                get(&format!("/api/v1/team-runs/{run}/issue-sync")),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let state = |name: &str| {
+                body.as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|op| op["operation"] == name)
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            };
+            (state("comment"), state("labels"))
+        }
+    };
+    let retry = |run: Uuid| {
+        let app = &app;
+        async move {
+            send(
+                &app.router,
+                post(
+                    &format!("/api/v1/team-runs/{run}/issue-sync/retry"),
+                    json!({}),
+                ),
+            )
+            .await
+        }
+    };
+    let held_now = |issue: u64| {
+        let held = issues.lock().unwrap();
+        let (labels, comments) = &held[&format!("/repos/acme/app/issues/{issue}")];
+        let mut labels = labels.clone();
+        labels.sort();
+        (labels, comments.len())
+    };
+    let work = |run: Uuid| {
+        let store = store.clone();
+        async move {
+            (
+                store.team_run_execution_statuses(run).await.unwrap().len(),
+                store.github_write_receipts(run).await.unwrap().len(),
+            )
+        }
+    };
+    let due = |run: Uuid| {
+        let pool = &pool;
+        async move {
+            sqlx::query("UPDATE team_issue_sync SET next_attempt_at = now() WHERE team_run_id = $1 AND state = 'pending'")
+                .bind(run)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+    };
+
+    // 1. The comment is posted and the label write then fails. The item is closed, the
+    // comment is done, the labels are outstanding, and a retry writes only the labels.
+    issue += 1;
+    hits.lock().unwrap().clear();
+    faults.lock().unwrap().push("labels-down");
+    let (run, item_id) = attempt(&completed(), issue, false).await;
+    let before = work(run).await;
+    let (comment, labels) = sync_of(run).await;
+    assert_eq!(
+        (&comment["state"], &labels["state"]),
+        (&json!("synchronized"), &json!("pending"))
+    );
+    assert_eq!(comment["remoteId"], 1);
+    assert_eq!(labels["reason"], "GitHub answered 500 to the label update.");
+    assert_eq!(held_now(issue), (vec!["agent-in-progress".to_string()], 1));
+    let item = queue_item(change_team, item_id).await;
+    assert_eq!(
+        (
+            item["status"].as_str(),
+            item["delivery"].as_str(),
+            item["syncState"].as_str()
+        ),
+        (Some("succeeded"), Some("completed"), Some("pending"))
+    );
+    // A person edits the labels meanwhile: adds one of their own and removes the claim.
+    issues
+        .lock()
+        .unwrap()
+        .get_mut(&format!("/repos/acme/app/issues/{issue}"))
+        .unwrap()
+        .0 = vec!["bug".into()];
+    faults.lock().unwrap().clear();
+    writes(issue);
+    let (status, body) = retry(run).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.as_array()
+            .unwrap()
+            .iter()
+            .all(|op| op["state"] == "synchronized"),
+        "{body}"
+    );
+    assert_eq!(
+        held_now(issue),
+        (vec!["agent-done".to_string(), "bug".to_string()], 1)
+    );
+    // Only the missing label was sent: no comment, no removal, nothing of the person's.
+    let sent: Vec<_> = std::mem::take(&mut *hits.lock().unwrap())
+        .into_iter()
+        .filter(|(method, _, _)| method != "GET")
+        .collect();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].2, json!({"labels": ["agent-done"]}));
+    assert_eq!(
+        work(run).await,
+        before,
+        "a sync retry starts no work and writes no receipt"
+    );
+    // Nothing is outstanding now.
+    assert_eq!(retry(run).await.0, StatusCode::CONFLICT);
+
+    // 2. The answer to the comment is lost. The next attempt finds the comment by its
+    // marker and does not post it again.
+    issue += 1;
+    hits.lock().unwrap().clear();
+    faults.lock().unwrap().push("comment-lost");
+    let (run, _) = attempt(&completed(), issue, false).await;
+    let (comment, labels) = sync_of(run).await;
+    assert_eq!(
+        (&comment["state"], &labels["state"]),
+        (&json!("pending"), &json!("synchronized"))
+    );
+    assert_eq!(comment["reason"], "GitHub answered 502 to the comment.");
+    assert_eq!(held_now(issue).1, 1);
+    due(run).await;
+    let (first, second) = tokio::join!(
+        orbit_api::issue_sync::run_due(&app.state),
+        orbit_api::issue_sync::run_due(&app.state)
+    );
+    first.unwrap();
+    second.unwrap();
+    let (comment, _) = sync_of(run).await;
+    assert_eq!(
+        (&comment["state"], &comment["remoteId"]),
+        (&json!("synchronized"), &json!(1))
+    );
+    assert_eq!(held_now(issue), (vec!["agent-done".to_string()], 1));
+
+    // 3. The issue already carries the done label and has no comment. The label is no
+    // longer taken as proof that the comment exists.
+    issue += 1;
+    hits.lock().unwrap().clear();
+    issues.lock().unwrap().insert(
+        format!("/repos/acme/app/issues/{issue}"),
+        (vec!["agent-done".into(), "bug".into()], vec![]),
+    );
+    let (run, _) = attempt(&completed(), issue, false).await;
+    let (comment, labels) = sync_of(run).await;
+    assert_eq!(
+        (&comment["state"], &labels["state"]),
+        (&json!("synchronized"), &json!("synchronized"))
+    );
+    assert_eq!(
+        held_now(issue),
+        (vec!["agent-done".to_string(), "bug".to_string()], 1)
+    );
+
+    // One write in all: the comment. No label request was sent.
+    let sent: Vec<_> = std::mem::take(&mut *hits.lock().unwrap())
+        .into_iter()
+        .filter(|(method, path, _)| method != "GET" && path != "/graphql")
+        .collect();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].1.ends_with("/comments"));
+
+    // 4. A crash between recording a write and its answer. The claim lapses, the next
+    // attempt reads first and posts once.
+    issue += 1;
+    hits.lock().unwrap().clear();
+    faults.lock().unwrap().push("labels-down");
+    let (run, _) = attempt(&completed(), issue, false).await;
+    faults.lock().unwrap().clear();
+    due(run).await;
+    let claimed = store
+        .claim_issue_sync(run, "labels", false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(store.mark_issue_sync_write(&claimed).await.unwrap());
+    // Held by the crashed attempt: nobody else takes it, not even an operator.
+    orbit_api::issue_sync::run_due(&app.state).await.unwrap();
+    assert_eq!(retry(run).await.0, StatusCode::CONFLICT);
+    assert_eq!(held_now(issue).0, vec!["agent-in-progress".to_string()]);
+    sqlx::query("UPDATE team_issue_sync SET claimed_until = now() - interval '1 second' WHERE team_run_id = $1")
+        .bind(run)
+        .execute(&pool)
+        .await
+        .unwrap();
+    orbit_api::issue_sync::run_due(&app.state).await.unwrap();
+    assert_eq!(held_now(issue), (vec!["agent-done".to_string()], 1));
+    // The crashed attempt's late report changes nothing.
+    store
+        .finish_issue_sync(
+            &claimed,
+            orbit_store::issue_sync::SyncAttempt::Stop { reason: "late" },
+        )
+        .await
+        .unwrap();
+    assert_eq!(sync_of(run).await.1["state"], "synchronized");
+
+    // 5. The retry window runs out. A write that was sent and never answered needs
+    // review; a write GitHub refused has failed. Both stop repeating and stay visible.
+    for (fault, state, reason) in [
+        (
+            "labels-down",
+            "needs_review",
+            "GitHub answered 500 to the label update.",
+        ),
+        (
+            "forbidden",
+            "failed",
+            "GitHub answered 403 to the label update.",
+        ),
+    ] {
+        issue += 1;
+        hits.lock().unwrap().clear();
+        faults.lock().unwrap().push(fault);
+        let (run, item_id) = attempt(&completed(), issue, false).await;
+        let before = work(run).await;
+        for _ in 0..orbit_contracts::issue_sync::SYNC_BACKOFF_MINUTES.len() {
+            assert_eq!(sync_of(run).await.1["state"], "pending");
+            due(run).await;
+            orbit_api::issue_sync::run_due(&app.state).await.unwrap();
+        }
+        let (comment, labels) = sync_of(run).await;
+        assert_eq!(comment["state"], "synchronized");
+        assert_eq!(
+            (&labels["state"], &labels["reason"], &labels["attempts"]),
+            (&json!(state), &json!(reason), &json!(5)),
+            "{labels}"
+        );
+        assert!(labels["nextAttemptAt"].is_null() && labels["lastAttemptAt"].is_string());
+        // No further automatic attempt, and nothing about the task itself moved.
+        writes(issue);
+        due(run).await;
+        orbit_api::issue_sync::run_due(&app.state).await.unwrap();
+        assert!(hits.lock().unwrap().is_empty());
+        let item = queue_item(change_team, item_id).await;
+        assert_eq!(
+            (
+                item["status"].as_str(),
+                item["delivery"].as_str(),
+                item["syncState"].as_str()
+            ),
+            (Some("succeeded"), Some("completed"), Some(state))
+        );
+        assert_eq!(held_now(issue), (vec!["agent-in-progress".to_string()], 1));
+        // The operator repairs access and retries only the synchronization.
+        faults.lock().unwrap().clear();
+        let (status, body) = retry(run).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(held_now(issue), (vec!["agent-done".to_string()], 1));
+        assert_eq!(sync_of(run).await.1["state"], "synchronized");
+        assert_eq!(work(run).await, before);
+        assert_eq!(
+            queue_item(change_team, item_id).await["syncState"],
+            "synchronized"
+        );
+    }
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE action = 'team_run.issue_sync_retried' AND org_id = $1",
+    )
+    .bind(org)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 3);
+
+    // 6. The connection is removed. Nothing can be written, and that is recorded
+    // instead of the item closing without a trace.
+    issue += 1;
+    hits.lock().unwrap().clear();
+    faults.lock().unwrap().push("labels-down");
+    let (run, item_id) = attempt(&completed(), issue, false).await;
+    faults.lock().unwrap().clear();
+    sqlx::query("DELETE FROM connections WHERE id = $1")
+        .bind(connection)
+        .execute(&pool)
+        .await
+        .unwrap();
+    due(run).await;
+    orbit_api::issue_sync::run_due(&app.state).await.unwrap();
+    let (_, labels) = sync_of(run).await;
+    assert_eq!(
+        (&labels["state"], &labels["reason"]),
+        (
+            &json!("needs_review"),
+            &json!("The work source connection was removed.")
+        ),
+        "{labels}"
+    );
+    assert_eq!(
+        queue_item(change_team, item_id).await["syncState"],
+        "needs_review"
+    );
 }

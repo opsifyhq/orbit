@@ -587,7 +587,12 @@ export function useTeamRun(runId: string) {
     queryKey: queryKeys.teamRun(runId),
     queryFn: () => getTeamRun(runId),
     enabled: Boolean(runId),
-    refetchInterval: (query) => (query.state.data && TERMINAL_RUN.has(query.state.data.run.status) ? false : 3_000),
+    // A finished run keeps refreshing while its delivery result is still being decided.
+    refetchInterval: (query) => {
+      const run = query.state.data?.run;
+      if (!run || !TERMINAL_RUN.has(run.status)) return 3_000;
+      return run.delivery?.result === "pending" ? 5_000 : false;
+    },
   });
 }
 

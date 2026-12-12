@@ -9,6 +9,7 @@ pub mod connector;
 pub mod delivery;
 pub mod events;
 pub mod harness;
+pub mod issue_sync;
 pub mod output;
 pub mod portable;
 pub mod proposal;

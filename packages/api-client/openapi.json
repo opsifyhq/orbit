@@ -7937,6 +7937,116 @@
         }
       }
     },
+    "/api/v1/team-runs/{run_id}/issue-sync": {
+      "get": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "Whether the run's source issue shows its outcome: one entry per operation (#662).\nEmpty when the run has no GitHub issue to update.",
+        "operationId": "get_run_issue_sync",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/IssueSync"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/team-runs/{run_id}/issue-sync/retry": {
+      "post": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "Try the outstanding comment and label operations again, now. It only writes to the\nissue: no execution starts, no branch is pushed and no pull request is created.",
+        "operationId": "retry_run_issue_sync",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/IssueSync"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/team-runs/{run_id}/rerun": {
       "post": {
         "tags": [
@@ -14949,6 +15059,83 @@
         },
         "additionalProperties": false
       },
+      "IssueSync": {
+        "type": "object",
+        "description": "One operation's progress, as the API returns it.",
+        "required": [
+          "teamRunId",
+          "operation",
+          "outcome",
+          "repository",
+          "issue",
+          "state",
+          "attempts",
+          "updatedAt"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "issue": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "lastAttemptAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "nextAttemptAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Next automatic attempt. Absent once synchronized or when retries stopped."
+          },
+          "operation": {
+            "$ref": "#/components/schemas/SyncOperation"
+          },
+          "outcome": {
+            "type": "string",
+            "description": "The outcome being shown: `done`, `failed`, `retry` or `cancelled`."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last attempt did not finish. Fixed wording and an HTTP status only:\nnever a response body, a token or a URL."
+          },
+          "remoteId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "GitHub's id of the completion comment, once known.",
+            "minimum": 0
+          },
+          "repository": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/SyncState"
+          },
+          "teamRunId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "IssuedWorkerToken": {
         "type": "object",
         "required": [
@@ -17339,6 +17526,17 @@
                 "status": {
                   "type": "string"
                 },
+                "syncState": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/SyncState",
+                      "description": "Whether the source issue shows the outcome yet (#662). Separate from delivery."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "teamId": {
                   "type": "string",
                   "format": "uuid"
@@ -19424,6 +19622,22 @@
         },
         "additionalProperties": false
       },
+      "SyncOperation": {
+        "type": "string",
+        "enum": [
+          "comment",
+          "labels"
+        ]
+      },
+      "SyncState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "synchronized",
+          "failed",
+          "needs_review"
+        ]
+      },
       "TeamAccessSummary": {
         "type": "object",
         "required": [
@@ -19705,6 +19919,17 @@
           },
           "status": {
             "type": "string"
+          },
+          "syncState": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SyncState",
+                "description": "Whether the source issue shows the outcome yet (#662). Separate from delivery."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "teamId": {
             "type": "string",

@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import { errorMessage } from "@orbit/api-client";
 
 import { DeliveryBadge, DeliveryPanel } from "@/components/teams/delivery-result";
+import { IssueSyncPanel } from "@/components/teams/issue-sync";
 import { StepNumber, agentLookup, teamMode } from "@/components/teams/team-parts";
 import { WorkflowView } from "@/components/teams/workflow/workflow-view";
 import type { Workflow } from "@/lib/workflow";
@@ -176,6 +177,14 @@ export default function TeamRunPage() {
       ) : null}
 
       {detail.delivery ? <DeliveryPanel delivery={detail.delivery} /> : null}
+
+      <IssueSyncPanel
+        runId={detail.id}
+        finished={["succeeded", "failed", "cancelled"].includes(detail.status)}
+        delivery={detail.delivery?.result}
+        finishedAt={detail.finishedAt}
+        canRetry={Boolean(me.data?.permissions?.includes("executions:create"))}
+      />
 
       {workflow ? (
         <Card>

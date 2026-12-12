@@ -1139,6 +1139,54 @@ pub async fn verify_run_delivery(
     Ok(Json(result))
 }
 
+/// Whether the run's source issue shows its outcome: one entry per operation (#662).
+/// Empty when the run has no GitHub issue to update.
+#[utoipa::path(get, path = "/api/v1/team-runs/{run_id}/issue-sync", tag = "agent-teams", responses((status = 200, body = Vec<orbit_contracts::issue_sync::IssueSync>)))]
+pub async fn get_run_issue_sync(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(run_id): Path<Uuid>,
+) -> Result<Json<Vec<orbit_contracts::issue_sync::IssueSync>>, ApiError> {
+    auth.require(Permission::HarnessesRead)?;
+    let run = state.store.get_team_run(auth.org_id, run_id).await?;
+    require_team_view(&state, &auth, run.team_id).await?;
+    Ok(Json(state.store.issue_sync(auth.org_id, run.id).await?))
+}
+
+/// Try the outstanding comment and label operations again, now. It only writes to the
+/// issue: no execution starts, no branch is pushed and no pull request is created.
+#[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/issue-sync/retry", tag = "agent-teams", responses((status = 200, body = Vec<orbit_contracts::issue_sync::IssueSync>), (status = 409, description = "nothing is outstanding")))]
+pub async fn retry_run_issue_sync(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(run_id): Path<Uuid>,
+) -> Result<Json<Vec<orbit_contracts::issue_sync::IssueSync>>, ApiError> {
+    auth.require(Permission::ExecutionsCreate)?;
+    let run = state.store.get_team_run(auth.org_id, run_id).await?;
+    require_team_use(&state, &auth, run.team_id).await?;
+    let operations = state.store.retry_issue_sync(auth.org_id, run.id).await?;
+    if operations.is_empty() {
+        return Err(ApiError::conflict(
+            "no issue synchronization is outstanding for this run",
+        ));
+    }
+    crate::issue_sync::run_now(&state, run.id).await;
+    let result = state.store.issue_sync(auth.org_id, run.id).await?;
+    crate::audit::record(
+        &state,
+        &auth,
+        "team_run.issue_sync_retried",
+        Some("team_run"),
+        Some(run_id),
+        serde_json::json!({
+            "operations": operations,
+            "states": result.iter().map(|op| op.state.as_str()).collect::<Vec<_>>(),
+        }),
+    )
+    .await;
+    Ok(Json(result))
+}
+
 /// Start a fresh team run from a terminal run's input and definition snapshot.
 #[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/rerun", tag = "agent-teams", responses((status = 201, body = TeamRunDetail), (status = 409, description = "the run is still active")))]
 pub async fn rerun_run(
