@@ -1,6 +1,6 @@
 # GitHub support and release checks
 
-**Release verification is pending.** The [baseline runbook and results](https://github.com/opsifyhq/orbit/blob/481d4afd09160923c48c719b6ffe6216ec7537f5/docs/development/github-smoke.md)
+**Release verification is pending.** The [baseline runbook and results](../development/github-smoke.md)
 record one live approved change and one refused push on 12 December 2026.
 The release candidate still needs both live installation checks below.
 
@@ -10,7 +10,7 @@ The release candidate still needs both live installation checks below.
 |---|---|
 | Labelled issue to tested PR | [Live baseline](https://github.com/opsifyhq/orbit/pull/640) on ORBIT `e46b36db`, OpenCode 2.3.0, harness-managed `opencode-go/deepseek-v4.1-flash`, one pipeline agent. A failing test passed on the pushed commit. One claim and one linked PR took 3 min 4 s. |
 | Placement and permissions | [Baseline setup](https://github.com/opsifyhq/orbit/pull/640) used a long-lived Docker worker on macOS arm64 with a read-only OpenCode sign-in mount, loopback Compose, dev auth, one repository and Prepare level 3 with `writes`. A reviewer used the API. No worker profile was attached. Direct CLI injection was off by configuration. The actual process environment was not inspected. |
-| Rejection | [Live refusal](https://github.com/opsifyhq/orbit/pull/640) left no branch or PR after another poll. A stopped agent can still return success and apply a done label. Always inspect the remote. |
+| Rejection | [Live refusal](https://github.com/opsifyhq/orbit/pull/640) left no branch or PR after another poll. The baseline marked the refused task done. [Queue regressions](https://github.com/opsifyhq/orbit/pull/649) check the failure label, lack of retries and verified links with a local server. Repeat live before sign-off. |
 | Approval UI and interruption | [Browser checks](https://github.com/opsifyhq/orbit/pull/637) and [queue recovery](https://github.com/opsifyhq/orbit/pull/638) use Chromium, the Claude Code adapter with a CLI substitute, a real broker and local Git and HTTP fixtures. The API survives a pending decision. Worker loss and unconfirmed writes require [operator review](agent-teams.md#recover-a-github-queue-item). |
 | First result | [Local install](https://github.com/opsifyhq/orbit/pull/639) and [read-only guide](https://github.com/opsifyhq/orbit/pull/641) use a mock worker without a model key. The guide's browser test reads a controlled issue with no writes. |
 | Network and tokens | [Loopback defaults](https://github.com/opsifyhq/orbit/pull/632) restrict inbound host ports. Enforce egress at the infrastructure boundary. [Agent restrictions](https://github.com/opsifyhq/orbit/pull/633) reject unsupported host policies and per-run output caps. Provider response limits do not bound total run usage. |
@@ -46,7 +46,7 @@ Never include tokens, prompts, private issue text or raw service logs in reports
 1. Freeze a candidate commit after the version bump. Build all images from it.
    Record the SHA, image digests, OpenCode version from `versions.json`, model,
    placement, network controls, approval mode and direct CLI switches.
-2. Run the [live procedure](https://github.com/opsifyhq/orbit/blob/481d4afd09160923c48c719b6ffe6216ec7537f5/docs/development/github-smoke.md)
+2. Run the [live procedure](../development/github-smoke.md)
    once from a clean install and again after upgrading the previous stable tag.
    Preserve the old database and encryption key for the upgrade. Check access
    to the existing agent and connection. Disable direct CLI credentials.
