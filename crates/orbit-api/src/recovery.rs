@@ -457,6 +457,37 @@ async fn evidence_for(
         .map_err(|error| ApiError::internal(error.to_string()))?
         .ok_or_else(|| ApiError::conflict("this attempt declares no pull request to verify"))?;
     let status = fresh.status.as_str();
+    if kind == "absence" {
+        // Every branch the attempt wrote to, read now: no pull request, open or
+        // closed, and no branch. Anything less is not absence.
+        let branches = crate::github_delivery::read_branches(state, run)
+            .await
+            .map_err(|error| ApiError::internal(error.to_string()))?
+            .map_err(|reason| {
+                ApiError::conflict(format!(
+                    "GitHub could not be read, so nothing was resolved: {reason}"
+                ))
+            })?;
+        for state in &branches {
+            if state.pulls > 0 {
+                return Err(ApiError::conflict(format!(
+                    "{} pull request(s) of the branch {} exist, open or closed; reconcile \
+                     the pull request, or remove what must not stay, then read again",
+                    state.pulls, state.branch
+                )));
+            }
+            if let Some(sha) = &state.sha {
+                return Err(ApiError::conflict(format!(
+                    "the branch {} exists at {}; a new attempt would not push over it. Open \
+                     its pull request and reconcile, or delete the branch, then read again",
+                    state.branch,
+                    &sha[..sha.len().min(12)]
+                )));
+            }
+        }
+        let names: Vec<&str> = branches.iter().map(|b| b.branch.as_str()).collect();
+        return Ok((fresh, json!({ "pullRequests": 0, "branchesAbsent": names })));
+    }
     if status == DeliveryVerification::Unreadable.as_str()
         || status == DeliveryVerification::Unsupported.as_str()
     {
@@ -464,31 +495,6 @@ async fn evidence_for(
             "GitHub could not be read, so nothing was resolved: {}",
             fresh.reason
         )));
-    }
-    let remote = &fresh.observed["remote"];
-    let Some(pulls) = remote["pullRequests"].as_u64() else {
-        return Err(ApiError::conflict(format!(
-            "GitHub was not compared with this attempt, so nothing was resolved: {}",
-            fresh.reason
-        )));
-    };
-    if kind == "absence" {
-        if pulls > 0 {
-            return Err(ApiError::conflict(format!(
-                "{pulls} pull request(s) of the attempt's branch exist, open or closed; \
-                 reconcile the pull request, or close and delete what must not stay, then \
-                 read again"
-            )));
-        }
-        if let Some(sha) = remote["branchSha"].as_str() {
-            let branch = fresh.observed["branch"].as_str().unwrap_or_default();
-            return Err(ApiError::conflict(format!(
-                "the branch {branch} exists at {}; a new attempt would not push over it. \
-                 Open its pull request and reconcile, or delete the branch, then read again",
-                &sha[..sha.len().min(12)]
-            )));
-        }
-        return Ok((fresh, json!({ "pullRequests": 0, "branch": Value::Null })));
     }
     // Reconcile: the evaluator of the delivery result, on the fresh read. Only how the
     // run itself ended may be waived; every requirement about the work must hold.
@@ -630,8 +636,8 @@ pub async fn resolve_recovery(
     Ok(Json(build(&state, item).await?))
 }
 
-/// Record that GitHub holds nothing of a run that has no queue item, which allows one
-/// rerun of it. GitHub is read inside this call.
+/// Record that GitHub holds nothing of a run no queue item answers for (a rerun of an
+/// earlier run), which allows one rerun of it. GitHub is read inside this call.
 #[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/recovery/resolve", tag = "agent-teams", request_body = ResolveRequest, responses((status = 200, body = TeamRunResolution), (status = 409, description = "GitHub does not support the resolution, or the run was already resolved")))]
 pub async fn resolve_run(
     State(state): State<AppState>,
@@ -645,7 +651,7 @@ pub async fn resolve_run(
     let (kind, reason) = reason_of(&request)?;
     if kind != "absence" {
         return Err(ApiError::bad_request(
-            "a run without a queue item can only be resolved as absence",
+            "a run outside the queue can only be resolved as absence",
         ));
     }
     if !matches!(run.status.as_str(), "succeeded" | "failed" | "cancelled") {
@@ -653,9 +659,9 @@ pub async fn resolve_run(
             "only terminal team runs can be resolved",
         ));
     }
-    if run.input.get("queueItemId").is_some_and(|id| !id.is_null()) {
+    if state.store.team_run_is_queue_attempt(run.id).await? {
         return Err(ApiError::conflict(
-            "this run belongs to a queue item; resolve it in the item's recovery view",
+            "this run is a queue item's attempt; resolve it in the item's recovery view",
         ));
     }
     if run_hold(&state, &run)

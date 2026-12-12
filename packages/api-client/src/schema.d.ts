@@ -1947,8 +1947,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Record that GitHub holds nothing of a run that has no queue item, which allows one
-         *     rerun of it. GitHub is read inside this call.
+         * Record that GitHub holds nothing of a run no queue item answers for (a rerun of an
+         *     earlier run), which allows one rerun of it. GitHub is read inside this call.
          */
         post: operations["resolve_run"];
         delete?: never;

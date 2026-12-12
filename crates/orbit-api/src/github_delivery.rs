@@ -208,6 +208,61 @@ async fn read_pulls(
     interpret(status, &body, &snapshot.repository)
 }
 
+/// What GitHub holds for one branch an attempt wrote to.
+pub(crate) struct BranchState {
+    pub branch: String,
+    pub pulls: u64,
+    pub sha: Option<String>,
+}
+
+/// Read every branch the run's receipts name, for a resolution that claims nothing
+/// of the attempt exists (#663). `Err` carries why GitHub could not be read.
+pub(crate) async fn read_branches(
+    state: &AppState,
+    run: &TeamRun,
+) -> anyhow::Result<Result<Vec<BranchState>, String>> {
+    let Ok(Some(snapshot)) = GithubCompletionSnapshot::from_run_input(&run.input) else {
+        return Ok(Err("This attempt has no completion snapshot.".into()));
+    };
+    let receipts = state.store.github_write_receipts(run.id).await?;
+    if receipts.iter().any(|row| {
+        row.intent.connection_id != snapshot.connection_id
+            || !row
+                .intent
+                .repository
+                .eq_ignore_ascii_case(&snapshot.repository)
+    }) {
+        return Ok(Err(
+            "This attempt also wrote to another repository, which cannot be read here.".into(),
+        ));
+    }
+    let mut branches: Vec<&str> = receipts
+        .iter()
+        .map(|row| row.intent.branch.as_str())
+        .collect();
+    branches.sort_unstable();
+    branches.dedup();
+    if branches.len() > 5 {
+        return Ok(Err(
+            "This attempt wrote to too many branches to read.".into()
+        ));
+    }
+    let mut found = vec![];
+    for branch in branches {
+        match read_pulls(state, run, &snapshot, branch).await {
+            Read::Pulls {
+                total, branch_sha, ..
+            } => found.push(BranchState {
+                branch: branch.to_owned(),
+                pulls: total,
+                sha: branch_sha,
+            }),
+            Read::Final(_, reason) => return Ok(Err(reason)),
+        }
+    }
+    Ok(Ok(found))
+}
+
 fn receipt_json(row: &GithubWriteRow) -> Value {
     let intent = &row.intent.0;
     let confirmation = row.confirmation.as_ref().map(|c| &c.0);
@@ -326,7 +381,34 @@ pub(crate) async fn verify_run(
         .collect();
     let writes = match attempt_writes(&facts) {
         Ok(writes) => writes,
-        Err(early) => return save(early.status, early.reason, observed).await,
+        Err(early) => {
+            // No comparison is possible, but an operator recovering the item still
+            // needs to see what the attempt's branch holds (#663).
+            let mut branches: Vec<&str> = facts.iter().map(|f| f.branch).collect();
+            branches.sort_unstable();
+            branches.dedup();
+            if let [branch] = branches[..] {
+                if let Read::Pulls {
+                    pulls,
+                    total,
+                    branch_sha,
+                } = read_pulls(state, run, &snapshot, branch).await
+                {
+                    observed["branch"] = json!(branch);
+                    observed["pushedSha"] = json!(facts
+                        .iter()
+                        .rev()
+                        .find(|f| !f.pull)
+                        .and_then(|f| f.confirmed.as_ref().map(|c| c.sha).or(f.sha)));
+                    observed["remote"] = json!({
+                        "pullRequests": total,
+                        "pulls": pulls.iter().map(pull_json).collect::<Vec<_>>(),
+                        "branchSha": branch_sha,
+                    });
+                }
+            }
+            return save(early.status, early.reason, observed).await;
+        }
     };
     observed["branch"] = json!(writes.branch);
     observed["pushedSha"] = json!(writes.pushed_sha);

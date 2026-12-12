@@ -22661,7 +22661,7 @@ async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
                 );
                 assert_eq!(
                     body["variables"],
-                    json!({"owner":"acme","name":"app","branch":"orbit/issue"})
+                    json!({"owner":"acme","name":"app","branch":"orbit/issue","ref":"refs/heads/orbit/issue"})
                 );
                 reads += 1;
             } else {
@@ -24636,6 +24636,351 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     .await
     .unwrap();
     assert_eq!(audited, 3);
+
+    // ---- Recovery after a GitHub write (#663) ----
+    let recovery = |item: Uuid| {
+        let app = &app;
+        async move {
+            let (status, body) = send(
+                &app.router,
+                get(&format!(
+                    "/api/v1/agent-teams/{change_team}/queue/{item}/recovery"
+                )),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body
+        }
+    };
+    let resolve = |item: Uuid, kind: &'static str, reason: &'static str| {
+        let app = &app;
+        async move {
+            send(
+                &app.router,
+                post(
+                    &format!("/api/v1/agent-teams/{change_team}/queue/{item}/recovery/resolve"),
+                    json!({"kind": kind, "reason": reason}),
+                ),
+            )
+            .await
+        }
+    };
+    let allowed = |view: &Value, action: &str| {
+        view["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["action"] == action)
+            .unwrap_or_else(|| panic!("{action} not listed: {view}"))["allowed"]
+            .as_bool()
+            .unwrap()
+    };
+    // Every route that could start work again, and whether any of them did.
+    let refused_everywhere = |item: Uuid, run: Uuid| {
+        let (app, pool) = (&app, &pool);
+        async move {
+            let runs_before: i64 = sqlx::query_scalar("SELECT count(*) FROM team_runs")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+            for path in [
+                format!("/api/v1/agent-teams/{change_team}/queue/{item}/run"),
+                format!("/api/v1/agent-teams/{change_team}/queue/{item}/retry"),
+                format!("/api/v1/agent-teams/{change_team}/queue/{item}/requeue"),
+                format!("/api/v1/team-runs/{run}/rerun"),
+            ] {
+                let (status, body) = send(&app.router, post(&path, json!({}))).await;
+                assert_eq!(status, StatusCode::CONFLICT, "{path}: {body}");
+                let message = body["error"]["message"].as_str().unwrap();
+                assert!(message.contains("GitHub"), "{path}: {message}");
+            }
+            // The dispatcher's claim and the store statements carry the same condition.
+            assert!(app
+                .store
+                .claim_team_queue_item(org, item)
+                .await
+                .unwrap()
+                .is_none());
+            let _ = orbit_api::dispatcher::dispatch_tick(&app.state).await;
+            let runs_after: i64 = sqlx::query_scalar("SELECT count(*) FROM team_runs")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+            assert_eq!(runs_before, runs_after, "a held item started a run");
+        }
+    };
+
+    // 1. The pull request was created and its response was lost.
+    issue += 1;
+    let lost = Case {
+        exit: "lost",
+        pull: "lost",
+        ..completed()
+    };
+    let (run, item_id) = attempt(&lost, issue, false).await;
+    settle(run).await;
+    hits.lock().unwrap().clear();
+    let held = queue_item(change_team, item_id).await;
+    assert_eq!(
+        (&held["status"], &held["recoveryHold"], &held["heldRunId"]),
+        (&json!("failed"), &json!("write_unconfirmed"), &json!(run)),
+        "{held}"
+    );
+    refused_everywhere(item_id, run).await;
+    let view = recovery(item_id).await;
+    assert_eq!(view["hold"], "write_unconfirmed");
+    assert_eq!(view["expectedSha"], SHA);
+    assert_eq!(view["branch"], "orbit/issue");
+    assert_eq!(view["pulls"].as_array().unwrap().len(), 1, "{view}");
+    assert_eq!(view["pulls"][0]["number"], 7);
+    assert_eq!(view["lastConfirmed"]["capability"], "repo.push");
+    assert_eq!(view["unconfirmed"][0]["capability"], "pulls.create");
+    // The stand-in is not github.com: no link is invented for another host.
+    assert_eq!(view["links"], json!([]));
+    assert!(allowed(&view, "reconcile") && allowed(&view, "resolve_absence"));
+    assert!(!allowed(&view, "run") && !allowed(&view, "retry") && !allowed(&view, "requeue"));
+    // A reason is required, and absence is refused while the pull request exists.
+    assert_eq!(
+        resolve(item_id, "reconciled", "  ").await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, body) = resolve(item_id, "absence", "nothing there").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("1 pull request(s)"));
+    // GitHub cannot be read: nothing is resolved.
+    *remote.lock().unwrap() = listed(issue, "unreadable");
+    let (status, body) = resolve(item_id, "reconciled", "it is there").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    // The pull request moved to another commit: not what was authorized.
+    *remote.lock().unwrap() = listed(issue, "moved");
+    let (status, body) = resolve(item_id, "reconciled", "it is there").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(queue_item(change_team, item_id).await["status"], "failed");
+    // Two operators reconcile at once: one resolution, one answer of conflict.
+    *remote.lock().unwrap() = listed(issue, "ok");
+    hits.lock().unwrap().clear();
+    let (first, second) = tokio::join!(
+        resolve(item_id, "reconciled", "pull request 7 is the work"),
+        resolve(item_id, "reconciled", "pull request 7 is the work"),
+    );
+    let mut statuses = [first.0, second.0];
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        [StatusCode::OK, StatusCode::CONFLICT],
+        "{} / {}",
+        first.1,
+        second.1
+    );
+    let done = queue_item(change_team, item_id).await;
+    assert_eq!(
+        (&done["status"], &done["recoveryHold"], &done["resolution"]),
+        (&json!("succeeded"), &Value::Null, &json!("reconciled")),
+        "{done}"
+    );
+    let (labels, comments, _) = writes(issue);
+    assert!(labels.contains(&"agent-done".to_string()), "{labels:?}");
+    assert!(!labels.contains(&"agent-failed".to_string()), "{labels:?}");
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    assert!(comments[0].contains("#7"), "{comments:?}");
+    // The attempt keeps its own result; the resolution is recorded beside it.
+    let view = recovery(item_id).await;
+    assert_eq!(view["delivery"], "partial", "{view}");
+    assert_eq!(view["resolution"]["kind"], "reconciled");
+    assert_eq!(view["resolution"]["reason"], "pull request 7 is the work");
+    assert_eq!(view["resolution"]["outcome"]["pull"], 7);
+    assert_eq!(view["attempts"][0]["resolution"], "reconciled");
+    assert_eq!(
+        resolve(item_id, "reconciled", "again").await.0,
+        StatusCode::CONFLICT
+    );
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE action = 'team_queue.recovery_resolved'
+         AND metadata->>'itemId' = $1",
+    )
+    .bind(item_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 1);
+
+    // 2. The push never arrived: nothing exists, which GitHub must confirm.
+    issue += 1;
+    let dropped = Case {
+        exit: "lost",
+        push: "lost",
+        pull: "",
+        check: None,
+        remote: "none",
+        ..completed()
+    };
+    let (run, item_id) = attempt(&dropped, issue, false).await;
+    settle(run).await;
+    let held = queue_item(change_team, item_id).await;
+    assert_eq!(held["recoveryHold"], "write_unconfirmed", "{held}");
+    refused_everywhere(item_id, run).await;
+    // The branch exists after all: absence is refused and names it.
+    let mut with_branch = listed(issue, "none");
+    with_branch["data"]["repository"]["branch"] = json!({"target":{"oid":SHA}});
+    *remote.lock().unwrap() = with_branch;
+    let (status, body) = resolve(item_id, "absence", "the push never arrived").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("orbit/issue exists"));
+    // Nothing to reconcile with either.
+    *remote.lock().unwrap() = listed(issue, "none");
+    let (status, body) = resolve(item_id, "reconciled", "it is fine").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, body) = resolve(item_id, "absence", "the push never arrived").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["item"]["recoveryHold"], Value::Null);
+    assert_eq!(body["item"]["status"], "failed");
+    assert_eq!(body["resolution"]["kind"], "absence");
+    assert!(allowed(&body, "retry"), "{body}");
+    // Resolving started nothing. The operator starts the new attempt, which gets its
+    // own approvals: the old run's are not copied.
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{change_team}/queue/{item_id}/retry"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{change_team}/queue/{item_id}/run"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+    let second: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    assert_ne!(second, run);
+    let view = recovery(item_id).await;
+    let attempts = view["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 2, "{view}");
+    assert_eq!(attempts[0]["resolution"], "absence");
+    assert_eq!(attempts[1]["runId"], json!(second));
+    // The first attempt's evidence is still there.
+    assert_eq!(app.store.github_write_receipts(run).await.unwrap().len(), 1);
+    let (status, _) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{second}/cancel"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 3. A completed delivery holds nothing, and a member without the team cannot
+    // resolve.
+    issue += 1;
+    let (_, item_id) = attempt(&completed(), issue, false).await;
+    let fine = queue_item(change_team, item_id).await;
+    assert_eq!(fine["recoveryHold"], Value::Null, "{fine}");
+    assert_eq!(
+        resolve(item_id, "absence", "nothing").await.0,
+        StatusCode::CONFLICT
+    );
+
+    // 4. A rerun of that completed run is not the item's attempt. When it writes and
+    // fails, it cannot be rerun until its own absence is recorded, and then once.
+    let (first, _) = attempt(&completed(), issue + 5000, false).await;
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{first}/rerun"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let rerun: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let execution = app
+        .store
+        .current_team_step(rerun)
+        .await
+        .unwrap()
+        .unwrap()
+        .execution_id
+        .unwrap();
+    app.store
+        .claim_execution(execution, "result-worker")
+        .await
+        .unwrap()
+        .unwrap();
+    app.store
+        .bind_execution_worker_token(execution, worker.id)
+        .await
+        .unwrap();
+    post_worker(execution, "running", json!({})).await;
+    let dispatched = app
+        .store
+        .get_execution(org, execution)
+        .await
+        .unwrap()
+        .started_at
+        .unwrap();
+    post_worker(
+        execution,
+        "github-writes",
+        json!({"phase":"intent","version":1,
+        "writeId":Uuid::now_v7(),"capability":"repo.push","dispatchedAt":dispatched,
+        "connectionId":connection,"repository":"acme/app","branch":"orbit/issue","sha":SHA}),
+    )
+    .await;
+    app.store
+        .finish_execution(
+            execution,
+            orbit_domain::ExecutionStatus::Failed,
+            None,
+            Some(&json!({"code":"harness_unresponsive","message":"worker stopped answering"})),
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let stored = app.store.get_team_run(org, rerun).await.unwrap();
+    let _ = orbit_api::team_runs::advance(&app.state, stored).await;
+    settle(rerun).await;
+    *remote.lock().unwrap() = listed(issue, "none");
+    let again = || {
+        send(
+            &app.router,
+            post(&format!("/api/v1/team-runs/{rerun}/rerun"), json!({})),
+        )
+    };
+    let (status, body) = again().await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let resolve_run = |kind: &'static str| {
+        send(
+            &app.router,
+            post(
+                &format!("/api/v1/team-runs/{rerun}/recovery/resolve"),
+                json!({"kind": kind, "reason": "the push never arrived"}),
+            ),
+        )
+    };
+    assert_eq!(resolve_run("reconciled").await.0, StatusCode::BAD_REQUEST);
+    let (status, body) = resolve_run("absence").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(resolve_run("absence").await.0, StatusCode::CONFLICT);
+    let (status, body) = again().await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let third: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    // One absence allows one rerun.
+    let (status, body) = again().await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, _) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{third}/cancel"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 
     // 6. The connection is removed. Nothing can be written, and that is recorded
     // instead of the item closing without a trace.

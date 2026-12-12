@@ -8246,7 +8246,7 @@
         "tags": [
           "agent-teams"
         ],
-        "summary": "Record that GitHub holds nothing of a run that has no queue item, which allows one\nrerun of it. GitHub is read inside this call.",
+        "summary": "Record that GitHub holds nothing of a run no queue item answers for (a rerun of an\nearlier run), which allows one rerun of it. GitHub is read inside this call.",
         "operationId": "resolve_run",
         "parameters": [
           {

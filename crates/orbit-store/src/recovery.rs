@@ -148,6 +148,18 @@ impl Store {
         Ok(used.rows_affected() == 1)
     }
 
+    /// Whether a queue item currently answers for this run: it is the item's attempt
+    /// or the attempt the item is held for. A rerun of an item's earlier run is not.
+    pub async fn team_run_is_queue_attempt(&self, team_run_id: Uuid) -> StoreResult<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM team_queue_items
+             WHERE team_run_id = $1 OR held_run_id = $1)",
+        )
+        .bind(team_run_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Give back a start that was used and then did not happen.
     pub async fn restore_absence_resolution(&self, team_run_id: Uuid) -> StoreResult<()> {
         sqlx::query(
