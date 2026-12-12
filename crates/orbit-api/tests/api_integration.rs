@@ -25861,10 +25861,13 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     let refused_everywhere = |item: Uuid, run: Uuid| {
         let (app, pool) = (&app, &pool);
         Box::pin(async move {
-            let runs_before: i64 = sqlx::query_scalar("SELECT count(*) FROM team_runs")
-                .fetch_one(pool)
-                .await
-                .unwrap();
+            // Counted for this team only: other tests start runs in the same database.
+            let runs_before: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM team_runs WHERE team_id = $1")
+                    .bind(change_team)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
             for path in [
                 format!("/api/v1/agent-teams/{change_team}/queue/{item}/run"),
                 format!("/api/v1/agent-teams/{change_team}/queue/{item}/retry"),
@@ -25884,10 +25887,12 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
                 .unwrap()
                 .is_none());
             let _ = orbit_api::dispatcher::dispatch_tick(&app.state).await;
-            let runs_after: i64 = sqlx::query_scalar("SELECT count(*) FROM team_runs")
-                .fetch_one(pool)
-                .await
-                .unwrap();
+            let runs_after: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM team_runs WHERE team_id = $1")
+                    .bind(change_team)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
             assert_eq!(runs_before, runs_after, "a held item started a run");
         })
     };
