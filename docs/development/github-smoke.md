@@ -42,12 +42,13 @@ done
    Set `allowedRepositories` to just the fixture.
 2. Use a one-agent pipeline at Prepare with approvals for every write. Bind the connection
    with `issues.list`, `issues.get`, `pulls.list`, `pulls.get`, `repo.checkout`, `repo.commit`,
-   `repo.push` and `pulls.create`. Allow local editing and test execution. Use the same
-   repository for the team and its [work source](../architecture/agent-teams.md#work-source-and-queue).
+   `repo.push` and `pulls.create`. Allow local editing and test execution. Set the team checkout
+   branch to `main`. Use the same repository for the team and its [work source](../architecture/agent-teams.md#work-source-and-queue).
    Set ready, claim, done and failed labels to the four names above, max items and attempts
    to one, and enable auto-run. The dispatcher updates issue labels separately from
    worker approvals. Confirm a poll succeeds before starting the timer.
-3. Instruct the agent to use broker tools for checkout, commit, push and PR creation,
+3. The worker checks out the repository before OpenCode starts.
+   Instruct the agent to use broker tools for commit, push and PR creation,
    run the supplied check before and after the edit, and stop on rejection.
 
 ## Exercise both decisions
@@ -70,12 +71,11 @@ independently of the agent's summary.
 ```bash
 : "${ISSUE:?Set ISSUE to the approved issue number}"
 git fetch origin main "$RUN-approve"
-git switch --detach "origin/$RUN-approve"
-sh check.sh
-git switch main
 test "$(git rev-parse origin/main)" = "$BASE"
 test "$(git diff --name-only "$BASE" "origin/$RUN-approve")" = colour.sh
 git diff "$BASE" "origin/$RUN-approve"
+# Review the diff before running the changed script inside the isolated worker.
+# Confirm the recorded test passed on the exact commit returned below.
 gh pr list -R "$REPO" --state all --head "$RUN-approve" --json body,baseRefName,url,headRefOid |
   jq -e --arg sha "$(git rev-parse "origin/$RUN-approve")" --arg issue "$ISSUE" \
   'length == 1 and .[0].baseRefName == "main" and .[0].headRefOid == $sha and (.[0].body | test("Fixes #" + $issue + "([^0-9]|$)"; "i"))'
