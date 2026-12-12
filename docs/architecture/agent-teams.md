@@ -309,15 +309,24 @@ team's own repositories, the same rule as `POST …/runs` (#384):
 
 ### Declaring the expected result
 
-An enabled GitHub work source can record an optional `completionPolicy` for
-each new queue run. [ADR 0019](../decisions/0019-github-completion.md) gives
-both supported goals and their evidence requirements. Required check IDs
-select worker checks. The policy does not change permissions or how the run
-itself ends.
+An enabled GitHub or GitLab work source can record an optional
+`completionPolicy` for each new queue run.
+[ADR 0019](../decisions/0019-github-completion.md) gives both supported goals
+and their evidence requirements. Required check IDs select worker checks. The
+policy does not change permissions or how the run itself ends.
+
+A GitHub run stores the policy as a version 1 `completionSnapshot`. A GitLab
+run stores a version 2 `deliveryBinding` with the project id and path GitLab
+returned at start ([ADR 0020](../decisions/0020-shared-delivery-contracts.md)),
+and its start is refused when the project cannot be resolved. The same
+evaluator decides both. GitLab guarantees none of the evidence yet, so a
+finished GitLab policy run has the result `unverified`, never `completed`: see
+[GitLab policy runs](../decisions/0019-github-completion.md#gitlab-policy-runs-695).
 
 With a policy, the run gets a **delivery result** next to its status:
 `completed`, `incomplete`, `partial`, `validation_failed`, `rejected`,
-`cancelled`, `uncertain` or `pending`. It is decided once from control-plane
+`cancelled`, `uncertain`, `pending` or, on a code host whose delivery cannot be
+verified yet, `unverified`. It is decided once from control-plane
 records (write receipts, check receipts, reviewer decisions and the comparison
 with GitHub at `GET /api/v1/team-runs/{id}/delivery`) and stored in the run's
 `delivery` field with a reason, the evidence for each requirement and a next

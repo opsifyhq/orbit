@@ -14,7 +14,11 @@ pub struct CheckPlan {
 }
 
 impl CheckPlan {
+    /// The plan of a version 1 run. A version 2 run (ADR 0020) gets none from here:
+    /// check receipts bound to its attempt and revision are #696, and until then its
+    /// result is not a verified completion whatever a worker reports.
     pub fn from_run(input: &serde_json::Value) -> Result<Option<Self>, &'static str> {
+        crate::binding::contract_version(input)?;
         let Some(snapshot) = crate::completion::GithubCompletionSnapshot::from_run_input(input)?
         else {
             return Ok(None);

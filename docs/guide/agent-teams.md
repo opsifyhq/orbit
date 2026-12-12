@@ -260,6 +260,22 @@ completing is refused; recover its queue item first.
 - Team Studio (`/agent-teams/new`, `/agent-teams/<id>/edit`) asks before you leave with
   unsaved changes.
 
+## Completion policy on a GitLab work source
+
+A GitLab work source can carry the same `completionPolicy` as a GitHub one (read-only, or a
+tested change). It is set over the API; the team form has no field for it. When an item
+starts, ORBIT reads the project from GitLab and freezes the project, issue, goal and
+connection for that run. If the project cannot be read, lies outside the source or the
+connection's allowlist, or the item names another project, the item does not start and
+shows why.
+
+ORBIT cannot verify a delivery on GitLab yet. A run that finishes shows **Succeeded** with
+the delivery result **Not verified**, and the run page lists what is missing. The issue gets
+the failed label, not the done label, and the item is closed as failed: look at the issue,
+the branch and its merge requests yourself. Such a run is never started again automatically.
+Recovery holds do not exist for GitLab yet, so Retry and Requeue are not refused; check
+GitLab first. This behaviour was checked against a GitLab stand-in only.
+
 ## Recover a GitHub queue item
 
 When a run under a completion policy wrote to GitHub and did not complete, its queue item shows

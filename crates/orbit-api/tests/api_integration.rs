@@ -6988,6 +6988,854 @@ async fn github_check_receipts_are_bound_to_the_claim_and_replay_once() {
         .is_empty());
 }
 
+/// #695: a stand-in for one GitLab instance: projects by path or id, issues with
+/// labels, and notes. It records every request that changes something.
+#[derive(Clone, Default)]
+struct GitlabIntentFixture {
+    state: Arc<std::sync::Mutex<GitlabIntentState>>,
+    addr: Arc<std::sync::OnceLock<std::net::SocketAddr>>,
+}
+
+#[derive(Default)]
+struct GitlabIntentState {
+    /// What a project lookup answers with: `None` is 404.
+    projects: std::collections::BTreeMap<String, Option<(u64, String)>>,
+    labels: std::collections::BTreeMap<(String, u64), Vec<String>>,
+    /// Method, path and body of every request that is not a read.
+    writes: Vec<(String, String, Value)>,
+    lookups: usize,
+}
+
+impl GitlabIntentFixture {
+    const PROJECT: &'static str = "acme/platform/api";
+    const PROJECT_ID: u64 = 4711;
+
+    async fn start() -> Self {
+        let fixture = Self::default();
+        {
+            let mut state = fixture.state.lock().unwrap();
+            let known = Some((Self::PROJECT_ID, Self::PROJECT.to_string()));
+            state.projects.insert(Self::PROJECT.into(), known.clone());
+            state.projects.insert(Self::PROJECT_ID.to_string(), known);
+        }
+        let shared = fixture.state.clone();
+        let mock = axum::Router::new().fallback(move |request: axum::extract::Request| {
+            let shared = shared.clone();
+            async move {
+                use axum::response::IntoResponse;
+                let method = request.method().clone();
+                let path = request.uri().path().to_string();
+                let body = axum::body::to_bytes(request.into_body(), 1 << 20)
+                    .await
+                    .unwrap_or_default();
+                let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let mut state = shared.lock().unwrap();
+                let missing = || {
+                    (
+                        StatusCode::NOT_FOUND,
+                        axum::Json(json!({"message": "404 Project Not Found"})),
+                    )
+                        .into_response()
+                };
+                let Some(rest) = path.strip_prefix("/api/v4/projects/") else {
+                    return missing();
+                };
+                let segments: Vec<String> =
+                    rest.split('/').map(|s| s.replace("%2F", "/")).collect();
+                let project = segments[0].clone();
+                if method != axum::http::Method::GET {
+                    state
+                        .writes
+                        .push((method.to_string(), path.clone(), body.clone()));
+                }
+                match (method.as_str(), &segments[1..]) {
+                    ("GET", []) => {
+                        state.lookups += 1;
+                        match state.projects.get(&project).cloned().flatten() {
+                            Some((id, path)) => {
+                                axum::Json(json!({"id": id, "path_with_namespace": path}))
+                                    .into_response()
+                            }
+                            None => missing(),
+                        }
+                    }
+                    (verb, [issues, iid]) if issues == "issues" => {
+                        let iid: u64 = iid.parse().unwrap();
+                        let labels = state
+                            .labels
+                            .entry((project.clone(), iid))
+                            .or_insert_with(|| vec!["agent-in-progress".into(), "keep".into()]);
+                        if verb == "PUT" {
+                            let list = |name: &str| -> Vec<String> {
+                                body[name]
+                                    .as_str()
+                                    .unwrap_or_default()
+                                    .split(',')
+                                    .filter(|label| !label.is_empty())
+                                    .map(str::to_string)
+                                    .collect()
+                            };
+                            let (add, remove) = (list("add_labels"), list("remove_labels"));
+                            labels.retain(|label| !remove.contains(label));
+                            for label in add {
+                                if !labels.contains(&label) {
+                                    labels.push(label);
+                                }
+                            }
+                        }
+                        axum::Json(json!({"iid": iid, "state": "opened", "title": "t",
+                            "labels": labels.clone()}))
+                        .into_response()
+                    }
+                    ("POST", [issues, _, notes]) if issues == "issues" && notes == "notes" => {
+                        (StatusCode::CREATED, axum::Json(json!({"id": 1}))).into_response()
+                    }
+                    _ => missing(),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        fixture.addr.set(listener.local_addr().unwrap()).unwrap();
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        fixture
+    }
+
+    fn origin(&self) -> String {
+        format!("http://{}", self.addr.get().unwrap())
+    }
+
+    /// A team with a GitLab work source that only this test starts items for.
+    async fn team(&self, app: &TestApp, policy: Option<&Value>) -> (Uuid, Uuid) {
+        self.team_for(app, policy, None).await
+    }
+
+    /// The same for a group source when `group` is given, and for a project otherwise.
+    async fn team_for(
+        &self,
+        app: &TestApp,
+        policy: Option<&Value>,
+        group: Option<&str>,
+    ) -> (Uuid, Uuid) {
+        let gitlab = app
+            .store
+            .get_connector_by_slug(app.org_id, "gitlab")
+            .await
+            .unwrap()
+            .unwrap();
+        let connection = app
+            .store
+            .create_connection(
+                app.org_id,
+                gitlab.id,
+                &format!("gitlab-intent-{}", Uuid::now_v7()),
+                &json!({ "baseUrl": format!("{}/api/v4", self.origin()) }),
+                &[],
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .id;
+        let mut source = json!({
+            "provider": "gitlab", "enabled": true, "connectionId": connection,
+            "project": Self::PROJECT, "labels": ["ready"], "pollSeconds": 86400,
+            "maxAttempts": 3
+        });
+        if let Some(policy) = policy {
+            source["completionPolicy"] = policy.clone();
+        }
+        if let Some(group) = group {
+            source.as_object_mut().unwrap().remove("project");
+            source["groupId"] = json!(group);
+        }
+        let team = make_team(app, vec![app.agent_id], json!({ "workSource": source })).await;
+        sqlx::query("UPDATE agent_teams SET last_poll_at = now() WHERE id = $1")
+            .bind(team)
+            .execute(&raw_pool().await)
+            .await
+            .unwrap();
+        (team, connection)
+    }
+
+    fn labels(&self, iid: u64) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap()
+            .labels
+            .get(&(Self::PROJECT.to_string(), iid))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn writes(&self) -> Vec<(String, String, Value)> {
+        self.state.lock().unwrap().writes.clone()
+    }
+}
+
+/// Start a queue item through the API: the status and the response body. The item
+/// names the project of its key as its repository, as the dispatcher stores it;
+/// with `"itemRepository": null` in the payload it names none.
+async fn run_queue_item(
+    app: &TestApp,
+    team: Uuid,
+    key: &str,
+    mut payload: Value,
+) -> (StatusCode, Value, Uuid) {
+    let unnamed = payload
+        .as_object_mut()
+        .and_then(|object| object.remove("itemRepository"))
+        .is_some();
+    let project = key
+        .rsplit_once('#')
+        .map(|(project, _)| project.to_string())
+        .filter(|_| !unnamed);
+    let item = app
+        .store
+        .try_enqueue_team_item(app.org_id, team, key, project.as_deref(), &payload, 3)
+        .await
+        .unwrap()
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team}/queue/{}/run", item.id),
+            json!({}),
+        ),
+    )
+    .await;
+    (status, body, item.id)
+}
+
+/// #695: a GitLab work source with a completion policy. The project, issue, goal,
+/// connection and attempt are frozen at start as a version 2 binding; edits, payload
+/// overrides and unresolvable projects are refused; the same evaluator decides at
+/// finalization, replay and rerun; and nothing earns a verified completion while the
+/// GitLab adapter guarantees nothing.
+#[tokio::test]
+async fn gitlab_policy_is_frozen_evaluated_and_never_verified() {
+    use orbit_contracts::binding::{policy_hash, DeliveryBinding, RunContract};
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let pool = raw_pool().await;
+    let gitlab = GitlabIntentFixture::start().await;
+    let project = GitlabIntentFixture::PROJECT;
+    let change = json!({"version":"v1","goal":{"kind":"tested_pull_request","baseBranch":"main","headPrefix":"orbit/","requiredChecks":["unit"]}});
+    let read = json!({"version":"v1","goal":{"kind":"read_only"}});
+    let (team, connection) = gitlab.team(&app, None).await;
+    let path = format!("/api/v1/agent-teams/{team}");
+    let mut source =
+        store.get_agent_team(org, team).await.unwrap().definition["workSource"].clone();
+
+    // The policy is validated for GitLab as for GitHub, and accepted.
+    source["completionPolicy"] = change.clone();
+    source["completionPolicy"]["goal"]["requiredChecks"] = json!([]);
+    let (status, _) = send(
+        &app.router,
+        patch_json(&path, json!({"workSource": source})),
+    )
+    .await;
+    assert!(status.is_client_error());
+    source["completionPolicy"] = change.clone();
+    let (status, body) = send(
+        &app.router,
+        patch_json(&path, json!({"workSource": source})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    sqlx::query("UPDATE agent_teams SET last_poll_at = now() WHERE id = $1")
+        .bind(team)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // A direct start is not queue work and carries no contract.
+    let manual = start_run(&app, team).await;
+    let manual_input = store.get_team_run(org, manual).await.unwrap().input;
+    assert_eq!(
+        RunContract::of_run(manual, &manual_input),
+        Ok(RunContract::Legacy)
+    );
+
+    // Frozen at start. What the payload claims about the contract is not read.
+    let forged = json!({"task": "do it", "deliveryBinding": {"verified": true},
+        "completionSnapshot": {"policy": read}, "completionPolicy": read});
+    let (status, body, first_item) =
+        run_queue_item(&app, team, &format!("{project}#7"), forged).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let first: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let input = store.get_team_run(org, first).await.unwrap().input;
+    assert!(input.get("completionSnapshot").is_none());
+    assert_eq!(
+        input["deliveryBinding"],
+        json!({
+            "version": 2,
+            "work": {
+                "tenant": org,
+                "repository": {
+                    "instance": {"kind": "gitlab", "origin": gitlab.origin()},
+                    "id": GitlabIntentFixture::PROJECT_ID,
+                    "path": project
+                },
+                "issue": 7
+            },
+            "goal": {"kind": "tested_change", "baseBranch": "main", "headPrefix": "orbit/",
+                     "requiredChecks": ["unit"]},
+            "policyVersion": "v1",
+            "policyHash": policy_hash(&serde_json::from_value(change.clone()).unwrap()),
+            "attempt": first,
+            "connectionId": connection
+        })
+    );
+    let frozen = DeliveryBinding::from_run_input(first, &input)
+        .unwrap()
+        .unwrap();
+
+    // The team's policy is edited. The next item gets the new goal; the first run
+    // keeps the one it was started with.
+    source["completionPolicy"] = read.clone();
+    let (status, body) = send(
+        &app.router,
+        patch_json(&path, json!({"workSource": source})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body, second_item) =
+        run_queue_item(&app, team, &format!("{project}#8"), json!({"task": "read"})).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let second: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let second_input = store.get_team_run(org, second).await.unwrap().input;
+    assert_eq!(
+        second_input["deliveryBinding"]["goal"],
+        json!({"kind": "read_only"})
+    );
+    assert_eq!(
+        DeliveryBinding::from_run_input(
+            first,
+            &store.get_team_run(org, first).await.unwrap().input
+        ),
+        Ok(Some(frozen.clone()))
+    );
+
+    // Refused before any run exists, and never started as work without a policy:
+    // a project the instance does not know, a project that answers under another
+    // name, a payload that names another project, and a project outside the source.
+    let runs = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM team_runs WHERE team_id = $1")
+            .bind(team)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let before = runs().await;
+    let known = gitlab.state.lock().unwrap().projects[project].clone();
+    for (case, answer, key, payload, expected) in [
+        (
+            "unknown project",
+            None,
+            format!("{project}#9"),
+            json!({}),
+            "could not be resolved",
+        ),
+        (
+            "renamed project",
+            Some((4711, "acme/elsewhere/api".to_string())),
+            format!("{project}#10"),
+            json!({}),
+            "do not name the same project",
+        ),
+        (
+            "payload override",
+            known.clone(),
+            format!("{project}#11"),
+            json!({"repository": "acme/platform/other", "itemRepository": null}),
+            "",
+        ),
+        (
+            "foreign project",
+            known.clone(),
+            "acme/other/site#12".to_string(),
+            json!({}),
+            "",
+        ),
+    ] {
+        gitlab
+            .state
+            .lock()
+            .unwrap()
+            .projects
+            .insert(project.to_string(), answer);
+        let (status, body, item) = run_queue_item(&app, team, &key, payload).await;
+        // The repository rules of every queue start (#384) refuse the last two first.
+        assert!(
+            status == StatusCode::BAD_REQUEST || status == StatusCode::UNPROCESSABLE_ENTITY,
+            "{case}: {status} {body}"
+        );
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(message.contains(expected), "{case}: {message}");
+        let item = store.get_team_queue_item(org, item).await.unwrap();
+        assert_eq!(
+            (item.status.as_str(), item.team_run_id),
+            ("failed", None),
+            "{case}"
+        );
+    }
+    gitlab
+        .state
+        .lock()
+        .unwrap()
+        .projects
+        .insert(project.to_string(), known);
+    assert_eq!(runs().await, before, "a refused start created a run");
+
+    // The first run finishes well. One evaluator decides: no authorized commit and no
+    // verified merge request are on record, and the GitLab adapter guarantees
+    // nothing, so the result is not a completion and says what is missing.
+    store
+        .finish_team_run(
+            first,
+            "succeeded",
+            Some(&json!({"summary": "opened !5"})),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    let (status, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{first}"))).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    let delivery = shown["run"]["delivery"].clone();
+    assert_eq!(
+        (
+            delivery["result"].as_str(),
+            delivery["nextAction"].as_str(),
+            delivery["retry"].as_bool(),
+            delivery["executionStatus"].as_str()
+        ),
+        (
+            Some("unverified"),
+            Some("inspect_remote"),
+            Some(false),
+            Some("succeeded")
+        ),
+        "{delivery}"
+    );
+    let reason = delivery["reason"].as_str().unwrap();
+    assert_eq!(
+        reason,
+        "The run finished, but its delivery cannot be verified on this code host yet."
+    );
+    let requirements = delivery["requirements"].as_array().unwrap();
+    let state_of = |id: &str| {
+        requirements
+            .iter()
+            .find(|r| r["id"] == id)
+            .map(|r| r["state"].as_str().unwrap().to_string())
+    };
+    assert_eq!(state_of("execution").as_deref(), Some("satisfied"));
+    assert_eq!(state_of("approved_revision").as_deref(), Some("missing"));
+    assert_eq!(state_of("guarantees").as_deref(), Some("missing"));
+    let unproven = requirements
+        .iter()
+        .find(|r| r["id"] == "guarantees")
+        .unwrap();
+    assert!(
+        unproven["detail"]
+            .as_str()
+            .unwrap()
+            .contains("frozen policy, "),
+        "{unproven}"
+    );
+    let evidence = &delivery["evidence"];
+    assert_eq!(
+        (
+            &evidence["contract"],
+            &evidence["codeHost"],
+            &evidence["repository"],
+            &evidence["repositoryId"],
+            &evidence["issue"],
+            &evidence["goal"]
+        ),
+        (
+            &json!(2),
+            &json!("gitlab"),
+            &json!(project),
+            &json!(4711),
+            &json!(7),
+            &json!("tested_change")
+        )
+    );
+    assert_eq!(evidence["attemptDigest"], json!(frozen.attempt_digest()));
+    let owed: Vec<(&str, &str)> = evidence["missingGuarantees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["guarantee"].as_str().unwrap(),
+                m["owedBy"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    for expected in [
+        ("frozen_policy", "adapter"),
+        ("remote_verification", "adapter"),
+        ("stable_identity", "adapter"),
+        ("check_receipts", "worker"),
+        ("write_receipts", "worker"),
+    ] {
+        assert!(owed.contains(&expected), "{expected:?} in {owed:?}");
+    }
+    // The item is closed as needing a person: no done label, no completion comment,
+    // no further attempt although attempts remain. It did not take the path of a
+    // run without a policy, which would have closed it as succeeded.
+    let item = store.get_team_queue_item(org, first_item).await.unwrap();
+    assert_eq!(
+        (
+            item.status.as_str(),
+            item.delivery.as_deref(),
+            item.next_action.as_deref()
+        ),
+        ("failed", Some("unverified"), Some("inspect_remote"))
+    );
+    assert_eq!(item.error.as_deref(), Some(reason));
+    assert_eq!(gitlab.labels(7), ["keep", "agent-failed"]);
+    let label_writes = gitlab.writes();
+    assert!(label_writes
+        .iter()
+        .all(|(method, path, _)| method == "PUT" && path.ends_with("/issues/7")));
+    assert!(!label_writes.is_empty());
+
+    // Replay: the stored decision, word for word, and nothing written again.
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    let (_, again) = send(&app.router, get(&format!("/api/v1/team-runs/{first}"))).await;
+    assert_eq!(again["run"]["delivery"], delivery);
+    assert_eq!(gitlab.writes().len(), label_writes.len());
+
+    // A rerun is another attempt on the same frozen work: same goal, although the
+    // team's policy is read-only by now, and its own attempt.
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{first}/rerun"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let rerun: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let rerun_binding = DeliveryBinding::from_run_input(
+        rerun,
+        &store.get_team_run(org, rerun).await.unwrap().input,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(rerun_binding, frozen.for_attempt(rerun));
+    assert_eq!(rerun_binding.resource_digest(), frozen.resource_digest());
+    assert_ne!(rerun_binding.attempt_digest(), frozen.attempt_digest());
+
+    // The second run fails. Nothing proves that it wrote nothing, so it is not
+    // started again on its own, as a GitHub run with receipts would be.
+    store
+        .finish_team_run(second, "failed", None, Some("boom"))
+        .await
+        .unwrap()
+        .unwrap();
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    let (_, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{second}"))).await;
+    let delivery = &shown["run"]["delivery"];
+    assert_eq!(
+        (
+            delivery["result"].as_str(),
+            delivery["reason"].as_str(),
+            delivery["nextAction"].as_str(),
+            delivery["retry"].as_bool()
+        ),
+        (
+            Some("incomplete"),
+            Some("The run failed: boom"),
+            Some("inspect_remote"),
+            Some(false)
+        ),
+        "{delivery}"
+    );
+    let item = store.get_team_queue_item(org, second_item).await.unwrap();
+    assert_eq!(
+        (item.status.as_str(), item.team_run_id),
+        ("failed", Some(second)),
+        "closed, not released for another attempt"
+    );
+
+    // An approved write with no record of what became of it is unknown, not failed.
+    let (status, body, third_item) = run_queue_item(
+        &app,
+        team,
+        &format!("{project}#13"),
+        json!({"task": "read"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let third: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let execution = store.list_team_steps(third).await.unwrap()[0]
+        .execution_id
+        .unwrap();
+    for (capability, decision) in [("repo.push", "approved"), ("issues.comment", "rejected")] {
+        let approval = store
+            .create_approval(
+                org,
+                execution,
+                json!({"connector": "gitlab", "capability": capability, "connectionId": connection}),
+                None,
+            )
+            .await
+            .unwrap();
+        sqlx::query("UPDATE approvals SET status = $2 WHERE id = $1")
+            .bind(approval.id)
+            .bind(decision)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    store
+        .finish_team_run(third, "succeeded", Some(&json!({"summary": "done"})), None)
+        .await
+        .unwrap()
+        .unwrap();
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    let (_, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{third}"))).await;
+    let delivery = &shown["run"]["delivery"];
+    assert_eq!(
+        (
+            delivery["result"].as_str(),
+            delivery["reason"].as_str(),
+            delivery["nextAction"].as_str()
+        ),
+        (
+            Some("uncertain"),
+            Some("A GitLab write has no confirmed result."),
+            Some("reconcile_writes")
+        ),
+        "{delivery}"
+    );
+    assert_eq!(
+        delivery["evidence"]["writes"]["approvedWithoutRecord"],
+        json!(1)
+    );
+    assert_eq!(delivery["evidence"]["refused"], json!(["issues.comment"]));
+    assert_eq!(
+        store
+            .get_team_queue_item(org, third_item)
+            .await
+            .unwrap()
+            .status,
+        "failed"
+    );
+
+    // A stored binding that no longer reads back is an invalid contract. It is never
+    // taken for a run without a policy, and a rerun of it is refused.
+    let (status, body, broken_item) = run_queue_item(
+        &app,
+        team,
+        &format!("{project}#14"),
+        json!({"task": "read"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let broken: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    sqlx::query("UPDATE team_runs SET input = jsonb_set(input, '{deliveryBinding,work,issue}', '15') WHERE id = $1")
+        .bind(broken)
+        .execute(&pool)
+        .await
+        .unwrap();
+    store
+        .finish_team_run(broken, "succeeded", Some(&json!({"summary": "done"})), None)
+        .await
+        .unwrap()
+        .unwrap();
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    let (_, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{broken}"))).await;
+    let delivery = &shown["run"]["delivery"];
+    assert_eq!(delivery["result"], json!("incomplete"), "{delivery}");
+    assert!(delivery["reason"]
+        .as_str()
+        .unwrap()
+        .contains("delivery binding of this run is invalid"));
+    assert_eq!(
+        store
+            .get_team_queue_item(org, broken_item)
+            .await
+            .unwrap()
+            .status,
+        "failed"
+    );
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{broken}/rerun"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    // A group source: a project of the group is frozen under its own id and path, by
+    // the same rules; a project outside the group is not.
+    let (group_team, group_connection) = gitlab
+        .team_for(&app, Some(&read), Some("acme/platform"))
+        .await;
+    let (status, body, _) = run_queue_item(
+        &app,
+        group_team,
+        &format!("{project}#31"),
+        json!({"task": "read"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let grouped: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let grouped_binding = DeliveryBinding::from_run_input(
+        grouped,
+        &store.get_team_run(org, grouped).await.unwrap().input,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        (
+            grouped_binding.work.repository.id,
+            grouped_binding.work.repository.path.as_str(),
+            grouped_binding.work.issue,
+            grouped_binding.connection_id
+        ),
+        (
+            Some(GitlabIntentFixture::PROJECT_ID),
+            project,
+            31,
+            group_connection
+        )
+    );
+    let (status, body, outside) =
+        run_queue_item(&app, group_team, "acme/other/site#32", json!({})).await;
+    assert!(status.is_client_error(), "{status} {body}");
+    let outside = store.get_team_queue_item(org, outside).await.unwrap();
+    assert_eq!(
+        (outside.status.as_str(), outside.team_run_id),
+        ("failed", None)
+    );
+
+    // A version 2 run proposes no GitHub change: check plans and GitHub verification
+    // are version 1 records, and none is produced for it.
+    assert_eq!(
+        orbit_contracts::checks::CheckPlan::from_run(&input),
+        Ok(None)
+    );
+    let (status, _) = send(
+        &app.router,
+        get(&format!("/api/v1/team-runs/{first}/delivery")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// #695: rows stored before this change read back as they were. A GitLab run without
+/// a policy is closed on how the process ended and shows no delivery result; a
+/// version 1 GitHub run keeps the result its evaluator stored; neither gains a
+/// verified status, and a version 1 run that is still in flight is decided by the
+/// version 1 rules.
+#[tokio::test]
+async fn stored_github_and_legacy_gitlab_runs_are_read_as_before() {
+    use orbit_contracts::binding::RunContract;
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let pool = raw_pool().await;
+    let gitlab = GitlabIntentFixture::start().await;
+    let project = GitlabIntentFixture::PROJECT;
+
+    // Legacy GitLab: a source without a policy. Started and finished as before.
+    let (team, _) = gitlab.team(&app, None).await;
+    let (status, body, item) = run_queue_item(
+        &app,
+        team,
+        &format!("{project}#21"),
+        json!({"task": "do it"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let run: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let input = store.get_team_run(org, run).await.unwrap().input;
+    assert_eq!(RunContract::of_run(run, &input), Ok(RunContract::Legacy));
+    assert_eq!(
+        gitlab.state.lock().unwrap().lookups,
+        0,
+        "no policy, no project lookup"
+    );
+    store
+        .finish_team_run(run, "succeeded", Some(&json!({"summary": "done"})), None)
+        .await
+        .unwrap()
+        .unwrap();
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    let (_, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
+    assert!(shown["run"]["delivery"].is_null(), "{shown}");
+    let item = store.get_team_queue_item(org, item).await.unwrap();
+    assert_eq!(
+        (item.status.as_str(), item.delivery.as_deref()),
+        ("succeeded", None)
+    );
+    assert_eq!(gitlab.labels(21), ["keep", "agent-done"]);
+
+    // GitHub version 1, exactly as stored today: the fixtures of the contract crate.
+    let fixture = |name: &str| -> Value {
+        let path = format!(
+            "{}/../orbit-contracts/tests/fixtures/github-v1/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let (github_team, _) = github_outcome_fixture(&app).await;
+    let stored_input = fixture("run-input.json");
+    let stored_delivery = fixture("delivery-result.json");
+    let old = store
+        .create_team_run(org, github_team, &stored_input, None)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE team_runs SET status = 'succeeded', finished_at = now(), delivery = $2 WHERE id = $1",
+    )
+    .bind(old.id)
+    .bind(&stored_delivery)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let read_back = store.get_team_run(org, old.id).await.unwrap();
+    assert_eq!(read_back.input, stored_input);
+    assert_eq!(read_back.delivery.as_ref(), Some(&stored_delivery));
+    assert!(matches!(
+        RunContract::of_run(old.id, &read_back.input),
+        Ok(RunContract::V1(_))
+    ));
+    let (status, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{}", old.id))).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(shown["run"]["delivery"], stored_delivery);
+    // Deciding again returns the stored result and rewrites nothing.
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.get_team_run(org, old.id).await.unwrap().delivery,
+        Some(stored_delivery)
+    );
+}
+
 #[tokio::test]
 async fn github_completion_snapshot_survives_edits_and_rerun() {
     let Some(app) = test_app_allowing_loopback().await else {

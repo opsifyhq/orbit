@@ -1,8 +1,8 @@
 //! Executable contract for ADR 0020: shared work identity, guarantees and versioned
 //! delivery records. Adapters are changed against these tests (#695 to #704).
 use orbit_contracts::binding::{
-    contract_version, evidence_basis, BoundChange, DeliveryBinding, Goal, V1Binding,
-    BINDING_VERSION,
+    contract_version, evidence_basis, policy_hash, BoundChange, DeliveryBinding, Goal, RunContract,
+    V1Binding, BINDING_VERSION,
 };
 use orbit_contracts::checks::CheckReport;
 use orbit_contracts::completion::GithubCompletionSnapshot;
@@ -574,4 +574,158 @@ fn github_version_1_work_needs_a_worker_that_declares_its_receipts() {
         ),
         Ok(())
     );
+}
+
+/// #695: a GitLab item with a policy is frozen as a version 2 binding. The item, its
+/// payload and the resolved project must name one project, and what is read back from
+/// a run must be exactly what was frozen for that run.
+#[test]
+fn a_gitlab_policy_is_frozen_for_one_project_issue_and_attempt() {
+    let host = gitlab("https://gitlab.internal.example/api/v4");
+    let repository = project(&host, 4711, "platform/tools/cli");
+    let policy: orbit_domain::completion::GithubCompletionPolicy = serde_json::from_value(json!({
+        "version": "v1",
+        "goal": {"kind": "tested_pull_request", "baseBranch": "main",
+                 "headPrefix": "orbit/", "requiredChecks": ["node-test-v1"]}
+    }))
+    .unwrap();
+    let attempt = Uuid::from_u128(0xa1);
+    let connection = Uuid::from_u128(0xc1);
+    let freeze = |key: &str, item: Option<&str>, payload: Option<&str>| {
+        DeliveryBinding::freeze(
+            tenant(),
+            repository.clone(),
+            key,
+            item,
+            payload,
+            &policy,
+            attempt,
+            connection,
+        )
+    };
+    let frozen = freeze(
+        "platform/tools/cli#7",
+        Some("Platform/Tools/CLI"),
+        Some("platform/tools/cli"),
+    )
+    .unwrap();
+    assert_eq!(frozen.version, BINDING_VERSION);
+    assert_eq!(frozen.work.issue, 7);
+    assert_eq!(frozen.work.repository.id, Some(4711));
+    assert_eq!(frozen.goal, goal());
+    assert_eq!(frozen.policy_hash, policy_hash(&policy));
+    assert_eq!(
+        (frozen.attempt, frozen.connection_id),
+        (attempt, connection)
+    );
+    // A source configured with the project's id names it by id.
+    assert_eq!(freeze("4711#7", Some("4711"), None).unwrap(), frozen);
+    // Unresolvable intent and overrides are refused, never ignored.
+    for (key, item, payload) in [
+        ("platform/tools/cli", None, None),
+        ("platform/tools/cli#0", None, None),
+        ("platform/tools/cli#07", None, None),
+        ("platform/tools/api#7", None, None),
+        ("4712#7", None, None),
+        ("platform/tools/cli#7", Some("platform/tools/api"), None),
+        ("platform/tools/cli#7", None, Some("platform/other")),
+        ("platform/tools/cli#7", None, Some("4712")),
+    ] {
+        assert!(
+            freeze(key, item, payload).is_err(),
+            "{key} {item:?} {payload:?}"
+        );
+    }
+    // An invalid policy freezes nothing.
+    let invalid: orbit_domain::completion::GithubCompletionPolicy = serde_json::from_value(json!({
+        "version": "v1",
+        "goal": {"kind": "tested_pull_request", "baseBranch": "main",
+                 "headPrefix": "orbit", "requiredChecks": ["node-test-v1"]}
+    }))
+    .unwrap();
+    assert!(DeliveryBinding::freeze(
+        tenant(),
+        repository.clone(),
+        "platform/tools/cli#7",
+        None,
+        None,
+        &invalid,
+        attempt,
+        connection
+    )
+    .is_err());
+
+    // The run input, as the control plane stores it.
+    let input = json!({
+        "task": "Fix the parser",
+        "externalKey": "platform/tools/cli#7",
+        "definition": {"workSource": {"provider": "gitlab", "completionPolicy": policy}},
+        "deliveryBinding": frozen,
+    });
+    assert_eq!(
+        RunContract::of_run(attempt, &input),
+        Ok(RunContract::V2(Box::new(frozen.clone())))
+    );
+    assert_eq!(contract_version(&input), Ok(Some(ContractVersion::V2)));
+    // Not this run's binding.
+    assert!(RunContract::of_run(Uuid::from_u128(0xa2), &input).is_err());
+    // Every edit of the stored record or of what it was frozen from is an error and
+    // never a run without a policy.
+    // (The project's id has no second copy in the input: the binding is where it is
+    // frozen. Evidence is tied to it through the attempt digest.)
+    let edits: [(&str, Value); 6] = [
+        ("/deliveryBinding/work/issue", json!(8)),
+        (
+            "/deliveryBinding/work/repository/path",
+            json!("platform/tools/api"),
+        ),
+        ("/deliveryBinding/goal/baseBranch", json!("release")),
+        ("/deliveryBinding/policyHash", json!("0".repeat(64))),
+        (
+            "/definition/workSource/completionPolicy/goal/requiredChecks",
+            json!(["other-v1"]),
+        ),
+        ("/externalKey", json!("platform/tools/cli#8")),
+    ];
+    for (pointer, value) in edits {
+        let mut edited = input.clone();
+        *edited.pointer_mut(pointer).unwrap() = value;
+        assert!(RunContract::of_run(attempt, &edited).is_err(), "{pointer}");
+    }
+    let mut unknown = input.clone();
+    unknown["deliveryBinding"]["verified"] = json!(true);
+    assert!(RunContract::of_run(attempt, &unknown).is_err());
+    let mut no_policy = input.clone();
+    no_policy["definition"]["workSource"]
+        .as_object_mut()
+        .unwrap()
+        .remove("completionPolicy");
+    assert!(RunContract::of_run(attempt, &no_policy).is_err());
+    let mut both = input.clone();
+    both["completionSnapshot"] = fixture("run-input.json")["completionSnapshot"].clone();
+    assert!(RunContract::of_run(attempt, &both).is_err());
+    assert!(RunContract::declared(&both));
+
+    // A rerun is another attempt on the same work: same resource, other evidence.
+    let mut other_id = frozen.clone();
+    other_id.work.repository.id = Some(4712);
+    assert_ne!(other_id.attempt_digest(), frozen.attempt_digest());
+    let rerun = frozen.for_attempt(Uuid::from_u128(0xa2));
+    assert_eq!(rerun.resource_digest(), frozen.resource_digest());
+    assert_ne!(rerun.attempt_digest(), frozen.attempt_digest());
+
+    // Version 1 and legacy inputs classify as before, whatever run reads them.
+    let v1 = fixture("run-input.json");
+    assert!(matches!(
+        RunContract::of_run(attempt, &v1),
+        Ok(RunContract::V1(snapshot)) if snapshot.repository == "acme/app" && snapshot.issue == 12
+    ));
+    assert_eq!(
+        RunContract::of_run(attempt, &fixture("run-input-legacy.json")),
+        Ok(RunContract::Legacy)
+    );
+    assert!(!RunContract::declared(&fixture("run-input-legacy.json")));
+    let mut corrupt = v1.clone();
+    corrupt["completionSnapshot"]["issue"] = json!(13);
+    assert!(RunContract::of_run(attempt, &corrupt).is_err());
 }

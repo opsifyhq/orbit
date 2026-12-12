@@ -1242,6 +1242,11 @@ pub(super) async fn validate_git_proposal(
     }
     if let Some(run) = execution.team_run_id {
         let input = state.store.get_team_run(org, run).await?.input;
+        // A run bound to another code host (ADR 0020) has no GitHub change of its
+        // own to propose. It is not treated as a run without a policy.
+        if input.get("deliveryBinding").is_some() {
+            return Err(stale());
+        }
         if let Some(snapshot) =
             GithubCompletionSnapshot::from_run_input(&input).map_err(ApiError::conflict)?
         {

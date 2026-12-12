@@ -124,12 +124,6 @@ pub fn validate_work_source(source: &WorkSourceDefinition) -> Vec<ValidationIssu
         ));
     }
     if let Some(policy) = &source.completion_policy {
-        if source.provider != "github" {
-            issues.push(ValidationIssue::new(
-                "workSource.completionPolicy",
-                "only GitHub supports completion policies",
-            ));
-        }
         if let Err(message) = policy.validate() {
             issues.push(ValidationIssue::new("workSource.completionPolicy", message));
         }
@@ -846,6 +840,30 @@ pub async fn get_github_issue(
             .and_then(serde_json::Value::as_str)
             .is_some_and(|state| state == "closed"),
     })
+}
+
+/// A GitLab project as the instance knows it now: its id, which survives a rename or
+/// a transfer, and its full path. `project` is a path or an id.
+pub async fn get_gitlab_project(
+    client: &reqwest::Client,
+    base_url: &str,
+    token: Option<&str>,
+    project: &str,
+) -> anyhow::Result<(u64, String)> {
+    let url = format!(
+        "{}/projects/{}",
+        base_url.trim_end_matches('/'),
+        encode_gitlab_segment(project)
+    );
+    let item = http_json(client, reqwest::Method::GET, &url, token, None, "gitlab").await?;
+    let id = item.get("id").and_then(serde_json::Value::as_u64);
+    let path = item
+        .get("path_with_namespace")
+        .and_then(serde_json::Value::as_str);
+    match (id, path) {
+        (Some(id), Some(path)) if id > 0 && !path.is_empty() => Ok((id, path.to_string())),
+        _ => anyhow::bail!("the project record has no id or no path"),
+    }
 }
 
 pub async fn get_gitlab_issue(

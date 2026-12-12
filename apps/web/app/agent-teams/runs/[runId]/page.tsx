@@ -25,7 +25,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ExecutionStatusBadge } from "@/components/ui/status-badge";
 import { useConfirm } from "@/components/ui/confirm";
 import { queryKeys, useAgentTeam, useAllAgents, useMe, useTeamRun } from "@/lib/queries";
-import { ranButNotDelivered } from "@/lib/delivery-result";
+import { ranButNotDelivered, resultCodeHost } from "@/lib/delivery-result";
 import { canStopTeamRun } from "@/lib/run-controls";
 import { cancelTeamRun, rerunTeamRun } from "@/lib/teams";
 import { cn, formatDateTime, formatDuration, relativeTime } from "@/lib/utils";
@@ -151,7 +151,7 @@ export default function TeamRunPage() {
         meta={
           <>
             <ExecutionStatusBadge status={detail.status} />
-            <DeliveryBadge result={detail.delivery?.result} />
+            <DeliveryBadge result={detail.delivery?.result} codeHost={resultCodeHost(detail.delivery)} />
             <span className="text-[13px] text-muted-foreground">
               Started {relativeTime(detail.createdAt)}
               {total ? `, ${detail.finishedAt ? "took" : "running for"} ${total}` : ""}
@@ -171,7 +171,14 @@ export default function TeamRunPage() {
       ) : null}
 
       {ranButNotDelivered(detail.status, detail.delivery?.result) ? (
-        <Callout tone="warning" title="The run finished, but the work was not delivered">
+        <Callout
+          tone="warning"
+          title={
+            detail.delivery?.result === "unverified"
+              ? "The run finished, but ORBIT cannot verify what it delivered"
+              : "The run finished, but the work was not delivered"
+          }
+        >
           {detail.delivery?.reason}
         </Callout>
       ) : null}

@@ -45,6 +45,8 @@ pub(crate) async fn run_hold(
     state: &AppState,
     run: &TeamRun,
 ) -> anyhow::Result<Option<RecoveryHold>> {
+    // Holds follow GitHub write receipts, which only a version 1 run has. A version
+    // 2 run records none yet; holding and recovering it is #702.
     if !matches!(
         GithubCompletionSnapshot::from_run_input(&run.input),
         Ok(Some(_))

@@ -6455,6 +6455,37 @@ async fn team_run_idempotency_keys_are_unique_per_org() {
             .unwrap();
         assert!(run.idempotency_key.is_none());
     }
+
+    // #695: the caller may choose the id, so the input can name its own run. The id
+    // is stored as given, the key rules are the same, and an id is used once.
+    let chosen = uuid::Uuid::now_v7();
+    let input = serde_json::json!({"deliveryBinding": {"attempt": chosen}});
+    let named = store
+        .create_team_run_as(org, team.id, chosen, &input, Some(user), Some("k-2"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (named.id, &named.input, named.status.as_str()),
+        (chosen, &input, "running")
+    );
+    assert_eq!(store.get_team_run(org, chosen).await.unwrap().input, input);
+    let same_key = store
+        .create_team_run_as(
+            org,
+            team.id,
+            uuid::Uuid::now_v7(),
+            &input,
+            Some(user),
+            Some("k-2"),
+        )
+        .await
+        .unwrap_err();
+    assert!(same_key.is_unique_violation(), "{same_key}");
+    let same_id = store
+        .create_team_run_as(org, team.id, chosen, &input, Some(user), None)
+        .await
+        .unwrap_err();
+    assert!(same_id.is_unique_violation(), "{same_id}");
 }
 
 #[tokio::test]
