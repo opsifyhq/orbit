@@ -46,8 +46,8 @@ pub enum Guarantee {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Party {
-    /// The control plane's adapter for the provider.
-    Provider,
+    /// The control plane's adapter for the code host.
+    Adapter,
     /// The worker that runs the attempt, for that provider.
     Worker,
 }
@@ -90,7 +90,7 @@ impl Guarantee {
     pub fn party(self) -> Party {
         match self {
             Self::CheckReceipts | Self::ExactReview | Self::WriteReceipts => Party::Worker,
-            _ => Party::Provider,
+            _ => Party::Adapter,
         }
     }
 }
@@ -154,7 +154,7 @@ pub struct WorkerGuarantees {
     /// know is kept and never looked up, so a newer worker's declaration still
     /// parses.
     #[serde(default)]
-    pub providers: BTreeMap<String, GuaranteeSet>,
+    pub code_hosts: BTreeMap<String, GuaranteeSet>,
 }
 
 pub const WORKER_GUARANTEES_VERSION: u8 = 1;
@@ -165,7 +165,7 @@ impl WorkerGuarantees {
     pub fn for_provider(declared: Option<&Self>, provider: CodeHostKind) -> GuaranteeSet {
         declared
             .filter(|d| d.version == WORKER_GUARANTEES_VERSION)
-            .and_then(|d| d.providers.get(provider.as_str()))
+            .and_then(|d| d.code_hosts.get(provider.as_str()))
             .map(|set| GuaranteeSet::of(set.iter().filter(|g| g.party() == Party::Worker)))
             .unwrap_or_default()
     }
@@ -177,12 +177,12 @@ impl WorkerGuarantees {
 /// GitLab: nothing. Its connector can list issues and create merge requests, and none
 /// of the properties above has been tested for it. Each one is added here by the
 /// change that proves it (#695 to #702), never before.
-pub fn provider_guarantees(provider: CodeHostKind) -> GuaranteeSet {
+pub fn adapter_guarantees(provider: CodeHostKind) -> GuaranteeSet {
     match provider {
         CodeHostKind::Github => GuaranteeSet::of(
             Guarantee::ALL
                 .into_iter()
-                .filter(|g| g.party() == Party::Provider && *g != Guarantee::StableIdentity),
+                .filter(|g| g.party() == Party::Adapter && *g != Guarantee::StableIdentity),
         ),
         CodeHostKind::Gitlab => GuaranteeSet::none(),
     }
@@ -254,7 +254,7 @@ fn name<S: Serializer>(guarantee: &Guarantee, serializer: S) -> Result<S::Ok, S:
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Refusal {
-    pub provider: CodeHostKind,
+    pub code_host: CodeHostKind,
     pub missing: Vec<MissingGuarantee>,
 }
 
@@ -277,14 +277,14 @@ impl std::fmt::Display for Refusal {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        let (provider, worker) = (of(Party::Provider), of(Party::Worker));
+        let (adapter, worker) = (of(Party::Adapter), of(Party::Worker));
         write!(
             f,
             "Verified delivery is not available for this {} item.",
-            self.provider.as_str()
+            self.code_host.as_str()
         )?;
-        if !provider.is_empty() {
-            write!(f, " This ORBIT version does not guarantee: {provider}.")?;
+        if !adapter.is_empty() {
+            write!(f, " This ORBIT version does not guarantee: {adapter}.")?;
         }
         if !worker.is_empty() {
             write!(f, " The worker does not guarantee: {worker}.")?;
@@ -306,7 +306,7 @@ pub fn negotiate(
     let missing: Vec<_> = required
         .iter()
         .filter(|g| match g.party() {
-            Party::Provider => !provided.has(*g),
+            Party::Adapter => !provided.has(*g),
             Party::Worker => !worker.has(*g),
         })
         .map(|guarantee| MissingGuarantee {
@@ -317,7 +317,10 @@ pub fn negotiate(
     if missing.is_empty() {
         Ok(())
     } else {
-        Err(Refusal { provider, missing })
+        Err(Refusal {
+            code_host: provider,
+            missing,
+        })
     }
 }
 
@@ -344,19 +347,39 @@ impl EvidenceBasis {
         }
     }
 
-    /// Whether a stored run may be shown as verified, and under which version.
+    /// What a stored run may be shown as.
     ///
-    /// Only the delivery result the version 1 evaluator stored decides, and only
-    /// `completed` counts. A snapshot alone proves nothing, a result is never
-    /// recomputed under newer rules, and no stored run is a version 2 result.
-    pub fn verified(self, stored: Option<crate::completion::Delivery>) -> Option<ContractVersion> {
+    /// The delivery result the version 1 evaluator stored decides, and only
+    /// `completed` is verified. A snapshot alone proves nothing, and a result is
+    /// never recomputed under newer rules. An attempt an operator reconciled (#663)
+    /// keeps its stored result; it is shown as accepted by an operator, which is not
+    /// the same claim. No stored run is a version 2 result.
+    pub fn status(
+        self,
+        stored: Option<crate::completion::Delivery>,
+        reconciled: bool,
+    ) -> StoredStatus {
+        use crate::completion::Delivery;
         match (self, stored) {
-            (Self::GithubV1, Some(crate::completion::Delivery::Completed)) => {
-                Some(ContractVersion::V1)
+            (Self::GithubV1, Some(Delivery::Completed)) => {
+                StoredStatus::Verified(ContractVersion::V1)
             }
-            _ => None,
+            (Self::GithubV1, Some(_)) if reconciled => StoredStatus::AcceptedByOperator,
+            _ => StoredStatus::NotVerified,
         }
     }
+}
+
+/// What a stored run may be shown as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredStatus {
+    /// The evaluator of this version found every requirement met.
+    Verified(ContractVersion),
+    /// The evaluator did not complete it. An operator accepted the change request
+    /// after a fresh comparison with the remote verified it (#663). The stored result
+    /// and the resolution both stay on record.
+    AcceptedByOperator,
+    NotVerified,
 }
 
 #[cfg(test)]
@@ -368,7 +391,7 @@ mod tests {
     fn current_worker(provider: CodeHostKind) -> WorkerGuarantees {
         WorkerGuarantees {
             version: WORKER_GUARANTEES_VERSION,
-            providers: [(
+            code_hosts: [(
                 provider.as_str().to_owned(),
                 GuaranteeSet::of([CheckReceipts, ExactReview, WriteReceipts]),
             )]
@@ -397,7 +420,7 @@ mod tests {
             negotiate(
                 Github,
                 &tested,
-                &provider_guarantees(Github),
+                &adapter_guarantees(Github),
                 Some(&current_worker(Github))
             ),
             Ok(())
@@ -406,7 +429,7 @@ mod tests {
         let refusal = negotiate(
             Gitlab,
             &tested,
-            &provider_guarantees(Gitlab),
+            &adapter_guarantees(Gitlab),
             Some(&current_worker(Github)),
         )
         .unwrap_err();
@@ -422,7 +445,7 @@ mod tests {
         assert!(negotiate(
             Gitlab,
             &required(ContractVersion::V1, GoalKind::ReadOnly),
-            &provider_guarantees(Gitlab),
+            &adapter_guarantees(Gitlab),
             None
         )
         .is_err());
@@ -431,7 +454,7 @@ mod tests {
     #[test]
     fn a_worker_guarantees_only_what_it_declares_for_that_provider() {
         let tested = required(ContractVersion::V1, GoalKind::TestedChange);
-        let provided = provider_guarantees(Github);
+        let provided = adapter_guarantees(Github);
         let worker_missing = |worker: Option<&WorkerGuarantees>| {
             negotiate(Github, &tested, &provided, worker)
                 .err()
@@ -456,7 +479,7 @@ mod tests {
         assert_eq!(worker_missing(Some(&future)), all);
         // A partial one.
         let mut partial = current_worker(Github);
-        partial.providers.insert(
+        partial.code_hosts.insert(
             "github".into(),
             GuaranteeSet::of([CheckReceipts, WriteReceipts]),
         );
@@ -464,16 +487,16 @@ mod tests {
         // A worker cannot declare what only the control plane can do.
         let mut overreach = current_worker(Github);
         overreach
-            .providers
+            .code_hosts
             .insert("gitlab".into(), GuaranteeSet::of(Guarantee::ALL));
         let refusal = negotiate(
             Gitlab,
             &tested,
-            &provider_guarantees(Gitlab),
+            &adapter_guarantees(Gitlab),
             Some(&overreach),
         )
         .unwrap_err();
-        assert!(refusal.missing.iter().all(|m| m.party == Party::Provider));
+        assert!(refusal.missing.iter().all(|m| m.party == Party::Adapter));
         assert!(refusal
             .missing
             .iter()
@@ -493,14 +516,14 @@ mod tests {
         assert_eq!(worker_missing(Some(&empty)), all);
         let sent: WorkerGuarantees = serde_json::from_value(serde_json::json!({
             "version": 1,
-            "providers": {"github": ["check_receipts", "exact_review", "write_receipts"]}
+            "codeHosts": {"github": ["check_receipts", "exact_review", "write_receipts"]}
         }))
         .unwrap();
         assert_eq!(sent, current_worker(Github));
         // A newer worker names a code host this build does not know. The rest counts.
         let newer: WorkerGuarantees = serde_json::from_value(serde_json::json!({
             "version": 1,
-            "providers": {
+            "codeHosts": {
                 "forgejo": ["write_receipts"],
                 "github": ["check_receipts", "exact_review", "write_receipts", "something_new"]
             }
@@ -515,13 +538,13 @@ mod tests {
             let refusal = negotiate(
                 provider,
                 &required(ContractVersion::V2, GoalKind::TestedChange),
-                &provider_guarantees(provider),
+                &adapter_guarantees(provider),
                 Some(&current_worker(provider)),
             )
             .unwrap_err();
             assert!(refusal.missing.contains(&MissingGuarantee {
                 guarantee: StableIdentity,
-                party: Party::Provider
+                party: Party::Adapter
             }));
         }
     }
@@ -529,14 +552,22 @@ mod tests {
     #[test]
     fn old_evidence_keeps_its_status_and_gains_none() {
         use crate::completion::Delivery;
+        use StoredStatus::*;
+        let v1 = EvidenceBasis::GithubV1;
         // A stored version 1 result stays verified, as version 1 and nothing newer.
         assert_eq!(
-            EvidenceBasis::GithubV1.verified(Some(Delivery::Completed)),
-            Some(ContractVersion::V1)
+            v1.status(Some(Delivery::Completed), false),
+            Verified(ContractVersion::V1)
+        );
+        assert_eq!(
+            v1.status(Some(Delivery::Completed), true),
+            Verified(ContractVersion::V1)
         );
         // A snapshot whose run stored no result (a worker that sent no receipts, a run
         // that never finished) is not verified, and neither is any other result.
-        assert_eq!(EvidenceBasis::GithubV1.verified(None), None);
+        assert_eq!(v1.status(None, false), NotVerified);
+        // A resolution without a stored result is not an acceptance of anything.
+        assert_eq!(v1.status(None, true), NotVerified);
         for delivery in [
             Delivery::Pending,
             Delivery::Incomplete,
@@ -546,30 +577,34 @@ mod tests {
             Delivery::Cancelled,
             Delivery::Uncertain,
         ] {
-            assert_eq!(EvidenceBasis::GithubV1.verified(Some(delivery)), None);
+            assert_eq!(v1.status(Some(delivery), false), NotVerified);
+            // Reconciled by an operator after a verified comparison (#663): accepted,
+            // and not the same claim as verified.
+            assert_eq!(v1.status(Some(delivery), true), AcceptedByOperator);
         }
         // Without a frozen policy nothing is verified, whatever was stored.
-        assert_eq!(
-            EvidenceBasis::Legacy.verified(Some(Delivery::Completed)),
-            None
-        );
+        for reconciled in [false, true] {
+            assert_eq!(
+                EvidenceBasis::Legacy.status(Some(Delivery::Completed), reconciled),
+                NotVerified
+            );
+        }
         assert!(EvidenceBasis::Legacy.ceiling().is_empty());
         // Version 1 named the repository by path.
-        assert!(!EvidenceBasis::GithubV1.ceiling().has(StableIdentity));
+        assert!(!v1.ceiling().has(StableIdentity));
         let v2 = required(ContractVersion::V2, GoalKind::TestedChange);
-        assert!(!v2.iter().all(|g| EvidenceBasis::GithubV1.ceiling().has(g)));
+        assert!(!v2.iter().all(|g| v1.ceiling().has(g)));
     }
 
     #[test]
     fn a_short_worker_makes_work_wait_and_a_short_adapter_refuses_it() {
         let tested = required(ContractVersion::V1, GoalKind::TestedChange);
-        let old_worker =
-            negotiate(Github, &tested, &provider_guarantees(Github), None).unwrap_err();
+        let old_worker = negotiate(Github, &tested, &adapter_guarantees(Github), None).unwrap_err();
         assert!(old_worker.another_worker_may_do());
         let gitlab = negotiate(
             Gitlab,
             &tested,
-            &provider_guarantees(Gitlab),
+            &adapter_guarantees(Gitlab),
             Some(&current_worker(Gitlab)),
         )
         .unwrap_err();
@@ -579,7 +614,7 @@ mod tests {
     #[test]
     fn every_guarantee_has_one_party_and_github_covers_version_1() {
         let worker = WorkerGuarantees::for_provider(Some(&current_worker(Github)), Github);
-        let provided = provider_guarantees(Github);
+        let provided = adapter_guarantees(Github);
         for guarantee in required(ContractVersion::V1, GoalKind::TestedChange).iter() {
             assert!(
                 provided.has(guarantee) ^ worker.has(guarantee),
@@ -587,6 +622,6 @@ mod tests {
                 guarantee.as_str()
             );
         }
-        assert!(provider_guarantees(Gitlab).is_empty());
+        assert!(adapter_guarantees(Gitlab).is_empty());
     }
 }

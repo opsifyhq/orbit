@@ -7,9 +7,11 @@ use orbit_contracts::binding::{
 use orbit_contracts::checks::CheckReport;
 use orbit_contracts::completion::GithubCompletionSnapshot;
 use orbit_contracts::delivery::{DeliveryResult, GithubWriteReceipt};
+use orbit_contracts::proposal::GitProposal;
+use orbit_contracts::review::ReviewEvidence;
 use orbit_domain::guarantees::{
-    negotiate, provider_guarantees, required, ContractVersion, EvidenceBasis, GoalKind, Guarantee,
-    Party,
+    adapter_guarantees, negotiate, required, ContractVersion, EvidenceBasis, GoalKind, Guarantee,
+    Party, StoredStatus,
 };
 use orbit_domain::work::{
     ChangeRequestRef, CodeHost, CodeHostKind, IdentityStrength, RepositoryRef, Revision, Sameness,
@@ -100,6 +102,21 @@ fn version_1_records_are_read_and_written_back_unchanged() {
     let result: DeliveryResult = serde_json::from_value(stored.clone()).unwrap();
     assert_eq!(result.version, DeliveryResult::VERSION);
     assert_eq!(serde_json::to_value(&result).unwrap(), stored);
+    // An approval stores the digest of its proposal. A reordered or renamed field
+    // would change it and orphan every stored approval.
+    let stored = fixture("proposal.json");
+    let proposal: GitProposal = serde_json::from_value(stored.clone()).unwrap();
+    assert!(proposal.valid());
+    assert_eq!(serde_json::to_value(&proposal).unwrap(), stored);
+    assert_eq!(
+        proposal.digest(),
+        "80ce69f91b0456691f1fdba8947f42dc202d1de6702f56cc73b6f1cfe1b93370"
+    );
+    let stored = fixture("review-evidence.json");
+    let review: ReviewEvidence = serde_json::from_value(stored.clone()).unwrap();
+    assert_eq!(review.digest, proposal.digest());
+    assert!(review.valid_for(&proposal));
+    assert_eq!(serde_json::to_value(&review).unwrap(), stored);
     for name in ["run-input.json", "run-input-read-only.json"] {
         let input = fixture(name);
         let snapshot = GithubCompletionSnapshot::from_run_input(&input)
@@ -131,6 +148,12 @@ fn version_1_types_take_no_new_fields() {
     let mut report = fixture("check-report.json");
     report["attemptDigest"] = json!("00");
     assert!(serde_json::from_value::<CheckReport>(report).is_err());
+    let mut proposal = fixture("proposal.json");
+    proposal["repositoryId"] = json!(42);
+    assert!(serde_json::from_value::<GitProposal>(proposal).is_err());
+    let mut review = fixture("review-evidence.json");
+    review["attemptDigest"] = json!("00");
+    assert!(serde_json::from_value::<ReviewEvidence>(review).is_err());
 }
 
 #[test]
@@ -193,16 +216,27 @@ fn stored_runs_keep_their_status_and_gain_none() {
     assert_eq!(v1, EvidenceBasis::GithubV1);
     // The stored result decides, as version 1.
     assert_eq!(
-        v1.verified(Some(completed.result)),
-        Some(ContractVersion::V1)
+        v1.status(Some(completed.result), false),
+        StoredStatus::Verified(ContractVersion::V1)
     );
     // The same snapshot from a worker that sent no receipts: no result was stored.
-    assert_eq!(v1.verified(None), None);
-    assert_eq!(v1.verified(Some(Delivery::Uncertain)), None);
+    assert_eq!(v1.status(None, false), StoredStatus::NotVerified);
+    assert_eq!(
+        v1.status(Some(Delivery::Uncertain), false),
+        StoredStatus::NotVerified
+    );
+    // An uncertain attempt an operator reconciled (#663) is accepted, not verified.
+    assert_eq!(
+        v1.status(Some(Delivery::Uncertain), true),
+        StoredStatus::AcceptedByOperator
+    );
     // A run without a frozen policy is legacy, and legacy is never verified.
     let legacy = evidence_basis(&fixture("run-input-legacy.json")).unwrap();
     assert_eq!(legacy, EvidenceBasis::Legacy);
-    assert_eq!(legacy.verified(Some(Delivery::Completed)), None);
+    assert_eq!(
+        legacy.status(Some(Delivery::Completed), true),
+        StoredStatus::NotVerified
+    );
     // A corrupt snapshot is an error. It never falls back to legacy.
     for broken in [json!(null), json!({}), json!("acme/app#12")] {
         let mut input = fixture("run-input.json");
@@ -269,7 +303,14 @@ fn a_binding_has_a_pinned_wire_form() {
         "72e933a6e7a4f8afe8c897c9611c49d4e2e6282972e5aca6ea8555e7853f25e5",
         "resource digest changed: stored evidence would no longer match"
     );
-    assert_eq!(binding.attempt_digest().len(), 64);
+    assert_eq!(
+        binding.attempt_digest(),
+        "ecdb84e9abebf0e69105fb8f9a0e3f530585d84c9a5d90eaa586caf416e1d6d8"
+    );
+    assert_eq!(
+        binding.work.ownership_key().as_deref(),
+        Some("00000000-0000-0000-0000-00000000007e:gitlab:https://git.internal:42#7")
+    );
     // Unknown fields and other versions are refused, not ignored.
     let mut extra = stored.clone();
     extra["mergeWhenGreen"] = json!(true);
@@ -483,17 +524,17 @@ fn a_gitlab_item_that_needs_verified_delivery_is_refused_before_dispatch() {
     assert_eq!(binding.goal.kind(), GoalKind::TestedChange);
     let needs = required(ContractVersion::V2, binding.goal.kind());
     let kind = binding.work.repository.instance.kind;
-    let refusal = negotiate(kind, &needs, &provider_guarantees(kind), None).unwrap_err();
+    let refusal = negotiate(kind, &needs, &adapter_guarantees(kind), None).unwrap_err();
     // Nothing is guaranteed for GitLab yet, by the adapter or by any worker.
     assert_eq!(refusal.missing.len(), needs.iter().count());
     assert!(!refusal.another_worker_may_do());
     assert!(refusal
         .missing
         .iter()
-        .any(|m| m.guarantee == Guarantee::RemoteVerification && m.party == Party::Provider));
+        .any(|m| m.guarantee == Guarantee::RemoteVerification && m.party == Party::Adapter));
     // The refusal is a record the API can return as it is.
     let wire = serde_json::to_value(&refusal).unwrap();
-    assert_eq!(wire["provider"], "gitlab");
+    assert_eq!(wire["codeHost"], "gitlab");
     assert!(wire["missing"]
         .as_array()
         .unwrap()
@@ -507,13 +548,13 @@ fn github_version_1_work_needs_a_worker_that_declares_its_receipts() {
         .unwrap()
         .unwrap();
     let needs = required(ContractVersion::V1, GoalKind::of_v1(&snapshot.policy));
-    let provided = provider_guarantees(CodeHostKind::Github);
+    let provided = adapter_guarantees(CodeHostKind::Github);
     // A worker from before the declaration existed: the work waits for another one.
     let waiting = negotiate(CodeHostKind::Github, &needs, &provided, None).unwrap_err();
     assert!(waiting.another_worker_may_do());
     let declared = serde_json::from_value(json!({
         "version": 1,
-        "providers": { "github": ["check_receipts", "exact_review", "write_receipts"] }
+        "codeHosts": { "github": ["check_receipts", "exact_review", "write_receipts"] }
     }))
     .unwrap();
     assert_eq!(

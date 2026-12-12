@@ -32,7 +32,7 @@ stored runs and workers that are still running.
 
 ## Decision
 
-1. **Work has an identity of its own**: tenant, code host instance, the
+1. **Work has an identity of its own**: tenant (the organization id), code host instance, the
    provider's stable repository id, and the issue number or IID. The path is
    kept for display and for addressing the API and is not the identity. The
    connection is a separate fact.
@@ -129,15 +129,17 @@ version 2, as a new versioned type. The version 1 types are not edited.
 | `write_recovery` | Adapter | #663 / #691 |
 | `stable_identity` | Adapter | Nobody yet. Version 2 only |
 
-- `provider_guarantees(github)` is every adapter guarantee except
-  `stable_identity`. `provider_guarantees(gitlab)` is empty. A guarantee is
+- `adapter_guarantees(github)` is every adapter guarantee except
+  `stable_identity`. `adapter_guarantees(gitlab)` is empty. A guarantee is
   added for GitLab by the change that proves it (#695 to #702), never before
   (rule 6 of AGENTS.md).
 - A read-only goal requires `frozen_policy`, `source_pagination`,
   `claim_recovery` and `issue_sync`. A tested change requires all version 1
   guarantees. Version 2 also requires `stable_identity`.
 - A worker declares its guarantees per code host:
-  `{"version": 1, "providers": {"github": ["check_receipts", "exact_review", "write_receipts"]}}`.
+  `{"version": 1, "codeHosts": {"github": ["check_receipts", "exact_review", "write_receipts"]}}`.
+  The wire names say `codeHost`, not `provider`: "provider" already means a
+  model provider in the API.
   The declaration is optional on the wire. Absent, of an unknown version, or
   for another code host, it is empty. A name this build does not know is
   dropped; an unknown code host is kept and never looked up. A worker cannot
@@ -155,16 +157,25 @@ version 2, as a new versioned type. The version 1 types are not edited.
 | Run without one | `EvidenceBasis::Legacy`: before ADR 0019, a direct start, a source without a policy |
 | Snapshot that does not parse or does not match its item | An error. Never legacy |
 
-A stored run is verified only when its basis is `GithubV1` and the delivery
-result the version 1 evaluator stored is `completed`, and then as version 1.
-A snapshot alone proves nothing: a run whose worker sent no receipts has no
-completed result. A result is never recomputed under newer rules. No stored
-run is a version 2 result, and a version 1 identity cannot be stored as a
-version 2 binding.
+What a stored run may be shown as (`EvidenceBasis::status`):
+
+| Basis | Stored delivery result | Reconciled by an operator (#663) | Status |
+| --- | --- | --- | --- |
+| `GithubV1` | `completed` | Either | Verified, as version 1 |
+| `GithubV1` | Any other | Yes | Accepted by an operator. Not the same claim as verified: the stored result and the resolution both stay on record |
+| `GithubV1` | Any other | No | Not verified |
+| `GithubV1` | None (the worker sent no receipts, the run never finished) | Either | Not verified |
+| `Legacy` | Any | Either | Not verified |
+
+A snapshot alone proves nothing. A result is never recomputed under newer
+rules. No stored run is a version 2 result, and a version 1 identity cannot
+be stored as a version 2 binding.
 
 The files in `crates/orbit-contracts/tests/fixtures/github-v1` are the stored
-shapes. The contract test reads each with the current types and writes it
-back unchanged, and shows that each type refuses an added field.
+shapes, written by hand from the version 1 types with invented values (they
+are not captured from a database). The contract test reads each with the
+current types and writes it back unchanged, shows that each type refuses an
+added field, and pins the digest of the proposal, because approvals store it.
 
 ## Inventory
 
@@ -214,11 +225,14 @@ The rules below bind the changes that wire it in.
   after it in code order: #703 adds the declaration to the claim and the
   filter to dispatch together, so no release has the filter without workers
   able to pass it.
-- **Rollback.** An API rolled back to a build without version 2 cannot read a
-  `deliveryBinding`: those runs show as having no policy (legacy) and are
-  never verified, which is the safe direction. Their items must not be
-  retried on the older build. Version 1 runs are unaffected by a rollback.
-  A worker rolled back stops declaring and gets no policy work.
+- **Rollback.** An API rolled back to a build from before version 2 does not
+  know `deliveryBinding`. It treats such a run as one without a policy: the
+  item is closed on how the process ended, labels are written, and no hold is
+  set after a write. That is not safe. Finish or cancel every version 2 item
+  before rolling the API back past the first build that captures a binding
+  (#695); that build is the rollback limit for version 2 work. Version 1 runs
+  are unaffected by a rollback. A worker rolled back stops declaring and gets
+  no policy work.
 - **Migrations** are append-only (rule 7). Version 2 records get new columns
   or tables. `github_write_receipts`, `github_delivery_verifications` and the
   version 1 columns are kept and are not rewritten or backfilled: there is no
@@ -254,5 +268,10 @@ The rules below bind the changes that wire it in.
   be captured in a running system. The types refuse one without it.
 - `from_api_base` normalizes text. It does not follow redirects or resolve
   aliases: two host names for one instance are two instances.
+- A base URL with credentials, a query, or path characters other than
+  letters, digits, `-`, `_` and `.` gives no instance, so no binding can be
+  captured for a connection configured that way. Connection validation
+  accepts more than this today; #695 has to refuse or report such a
+  connection when a policy is set.
 - A version 1 record whose connection was deleted has no known instance.
 - Nothing here was run against a live GitHub or GitLab.

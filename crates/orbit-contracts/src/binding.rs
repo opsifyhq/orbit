@@ -234,10 +234,12 @@ pub struct V1Binding {
 }
 
 impl V1Binding {
-    /// `api_base` is the base URL of the snapshot's connection. It is read from the
-    /// connection today because version 1 did not store the instance; when the
-    /// connection is gone, pass `None`: the record then names github.com only if it
-    /// was the default, which cannot be known, so no identity is produced.
+    /// `api_base` is the base URL of the snapshot's connection, read from the
+    /// connection because version 1 did not store the instance. For a connection
+    /// that exists and has no `baseUrl`, pass the connector's default
+    /// (`https://api.github.com`). Pass `None` only when the connection is gone:
+    /// which instance it pointed at cannot be known then, so no identity is
+    /// produced.
     pub fn from_v1(
         tenant: Uuid,
         snapshot: &GithubCompletionSnapshot,

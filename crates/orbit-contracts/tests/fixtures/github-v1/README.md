@@ -6,4 +6,5 @@ the current types and writes them back unchanged. A change that breaks one of
 these files breaks stored runs and workers that are still running: add a new
 version beside it instead.
 
-All values are invented.
+The files are written by hand from the version 1 types. They are not captured
+from a database, and all values are invented.
