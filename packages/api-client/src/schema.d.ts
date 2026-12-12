@@ -1068,6 +1068,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/executions/{execution_id}/manifests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["manifests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/executions/{execution_id}/rerun": {
         parameters: {
             query?: never;
@@ -3340,6 +3356,26 @@ export interface components {
             op: string;
             text: string;
         };
+        DispatchManifest: {
+            /** Format: uuid */
+            agentVersionId: string;
+            approvalMode: components["schemas"]["ApprovalMode"];
+            /** Format: int32 */
+            autonomyLevel: number;
+            directGithubCli: boolean;
+            directGitlabCli: boolean;
+            harness: string;
+            harnessVersion?: string | null;
+            imageDigest?: string | null;
+            model?: components["schemas"]["ModelIdentity"] | null;
+            policyIds: string[];
+            policySha256: string;
+            skills: components["schemas"]["SkillIdentity"][];
+            subagents: components["schemas"]["SubagentVersion"][];
+            /** Format: uuid */
+            workerProfileId?: string | null;
+            workerVersion?: string | null;
+        };
         DocCategory: {
             id: string;
             pages: components["schemas"]["DocSummary"][];
@@ -3794,6 +3830,11 @@ export interface components {
              */
             license: components["schemas"]["PublicLicense"];
             version: string;
+        };
+        ModelIdentity: {
+            model?: string | null;
+            /** Format: uuid */
+            providerId?: string | null;
         };
         /** @enum {string} */
         ModelManagement: "harness" | "platform";
@@ -4971,6 +5012,13 @@ export interface components {
             payload?: unknown;
             repository?: string | null;
         };
+        RecordedDispatch: {
+            /** Format: date-time */
+            capturedAt: string;
+            /** Format: date-time */
+            dispatchedAt: string;
+            manifest: components["schemas"]["DispatchManifest"];
+        };
         RepositorySpec: {
             branch?: string | null;
             /** Format: uuid */
@@ -5064,6 +5112,13 @@ export interface components {
             version: number;
             visibility: string;
         };
+        SkillIdentity: {
+            /** Format: uuid */
+            id: string;
+            sha256: string;
+            /** Format: int32 */
+            version: number;
+        };
         /** @description One immutable skill version. */
         SkillVersion: {
             checksum: string;
@@ -5116,6 +5171,13 @@ export interface components {
              */
             intervalSeconds?: number | null;
             task?: string | null;
+        };
+        SubagentVersion: {
+            /** Format: uuid */
+            agentId: string;
+            model?: components["schemas"]["ModelIdentity"] | null;
+            /** Format: uuid */
+            versionId: string;
         };
         TeamAccessSummary: {
             /** @description Whether the caller may change this team's membership. */
@@ -8294,6 +8356,34 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    manifests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                execution_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordedDispatch"][];
+                };
             };
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];

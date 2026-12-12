@@ -4,6 +4,7 @@
 //! token's organization (and profile, when present). The worker never receives database,
 //! NATS or master-key credentials.
 
+mod manifest;
 use std::collections::BTreeMap;
 
 use axum::extract::{Path, Query, State};
@@ -600,6 +601,7 @@ async fn build_context(
     }
     let model = resolve_model(&state.store, org_id, &spec, access.as_ref()).await?;
     let mut subagent_models = Vec::new();
+    let mut subagents = Vec::new();
     let mut subagent_instructions = std::collections::HashMap::new();
     for (agent_id, name, subagent_override) in team_subagents(execution) {
         let agent = state
@@ -631,6 +633,11 @@ async fn build_context(
             override_model.apply(&mut sub_spec.model);
         }
         let resolved = resolve_model(&state.store, org_id, &sub_spec, access.as_ref()).await?;
+        subagents.push(orbit_contracts::manifest::SubagentVersion {
+            agent_id,
+            version_id: version.id,
+            model: resolved.as_ref().map(manifest::identity),
+        });
         subagent_models.push(WorkerSubagentModel {
             agent_id,
             model: resolved,
@@ -677,7 +684,7 @@ async fn build_context(
             .effective_tool_policy_rules(org_id, execution.agent_id)
             .await,
     )?;
-    Ok(WorkerExecutionContext {
+    let context = WorkerExecutionContext {
         execution: with_subagent_instructions(execution, &subagent_instructions),
         spec,
         model,
@@ -686,7 +693,11 @@ async fn build_context(
         skills,
         tool_policies,
         env,
-    })
+    };
+    let snapshot = manifest::project(&context, profile, subagents)
+        .map_err(|_| ApiError::internal("could not fingerprint dispatch"))?;
+    state.store.record_dispatch(execution, &snapshot).await?;
+    Ok(context)
 }
 
 fn team_ids(execution: &ExecutionRecord, key: &str) -> Vec<Uuid> {

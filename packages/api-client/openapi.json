@@ -4664,6 +4664,60 @@
         }
       }
     },
+    "/api/v1/executions/{execution_id}/manifests": {
+      "get": {
+        "tags": [
+          "executions"
+        ],
+        "operationId": "manifests",
+        "parameters": [
+          {
+            "name": "execution_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RecordedDispatch"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/executions/{execution_id}/rerun": {
       "post": {
         "tags": [
@@ -13120,6 +13174,102 @@
           }
         }
       },
+      "DispatchManifest": {
+        "type": "object",
+        "required": [
+          "agentVersionId",
+          "subagents",
+          "skills",
+          "policyIds",
+          "policySha256",
+          "autonomyLevel",
+          "approvalMode",
+          "harness",
+          "directGithubCli",
+          "directGitlabCli"
+        ],
+        "properties": {
+          "agentVersionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "approvalMode": {
+            "$ref": "#/components/schemas/ApprovalMode"
+          },
+          "autonomyLevel": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "directGithubCli": {
+            "type": "boolean"
+          },
+          "directGitlabCli": {
+            "type": "boolean"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "harnessVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "imageDigest": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ModelIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "policyIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "policySha256": {
+            "type": "string"
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkillIdentity"
+            }
+          },
+          "subagents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SubagentVersion"
+            }
+          },
+          "workerProfileId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "workerVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "DocCategory": {
         "type": "object",
         "required": [
@@ -14555,6 +14705,25 @@
             "type": "string"
           }
         }
+      },
+      "ModelIdentity": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "providerId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
       },
       "ModelManagement": {
         "type": "string",
@@ -17809,6 +17978,27 @@
           }
         }
       },
+      "RecordedDispatch": {
+        "type": "object",
+        "required": [
+          "dispatchedAt",
+          "capturedAt",
+          "manifest"
+        ],
+        "properties": {
+          "capturedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "dispatchedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/DispatchManifest"
+          }
+        }
+      },
       "RepositorySpec": {
         "type": "object",
         "required": [
@@ -18063,6 +18253,28 @@
           }
         }
       },
+      "SkillIdentity": {
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "sha256"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
       "SkillVersion": {
         "type": "object",
         "description": "One immutable skill version.",
@@ -18202,6 +18414,34 @@
             ]
           }
         }
+      },
+      "SubagentVersion": {
+        "type": "object",
+        "required": [
+          "agentId",
+          "versionId"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "model": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ModelIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "versionId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
       },
       "TeamAccessSummary": {
         "type": "object",

@@ -898,3 +898,18 @@ on the broker or `/policy` being present:
 Approval mode therefore applies to native tools in every run of these harnesses, also
 for an agent without connectors or tool policy rules (#303; previously the broker only
 started when one of those existed, see #110).
+
+## Dispatch manifests
+
+At successful worker context resolution, ORBIT records an immutable manifest for
+the dispatch before releasing the context. The execution ID and dispatch start
+time identify the attempt. A later context fetch cannot replace its record.
+No prompt, skill source, environment value, provider configuration, tool argument
+or rule text belongs in this contract. The skill digest covers content and files.
+The policy digest covers resolved rules, grants and effective autonomy. CLI flags
+record the presence of injected tokens, never their values.
+
+The manifest describes what the API resolved at dispatch. A harness may select
+a model internally. Unreported versions and image digests are null. A mutable
+image tag or a harness release tested in CI cannot establish binary identity.
+Older runs have no backfilled manifest. Reruns resolve current permissions again.

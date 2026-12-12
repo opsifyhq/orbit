@@ -1083,3 +1083,44 @@ fn push_contains(query: &mut sqlx::QueryBuilder<sqlx::Postgres>, needle: &str, c
     }
     query.push(")");
 }
+
+#[derive(serde::Serialize, utoipa::ToSchema, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordedDispatch {
+    pub dispatched_at: chrono::DateTime<chrono::Utc>,
+    pub captured_at: chrono::DateTime<chrono::Utc>,
+    #[sqlx(json)]
+    pub manifest: orbit_contracts::manifest::DispatchManifest,
+}
+
+impl Store {
+    pub async fn record_dispatch(
+        &self,
+        execution: &ExecutionRecord,
+        manifest: &orbit_contracts::manifest::DispatchManifest,
+    ) -> StoreResult<()> {
+        sqlx::query(
+            "INSERT INTO dispatch_manifests (execution_id,dispatched_at,manifest)
+            SELECT id,started_at,$4 FROM executions WHERE org_id=$1 AND id=$2 AND started_at=$3
+            AND status IN ('dispatched','running','awaiting_approval')
+            ON CONFLICT (execution_id,dispatched_at) DO NOTHING",
+        )
+        .bind(execution.org_id)
+        .bind(execution.id)
+        .bind(execution.started_at)
+        .bind(sqlx::types::Json(manifest))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn dispatches(
+        &self,
+        org_id: Uuid,
+        execution_id: Uuid,
+    ) -> StoreResult<Vec<RecordedDispatch>> {
+        Ok(sqlx::query_as("SELECT m.dispatched_at,m.captured_at,m.manifest FROM dispatch_manifests m
+          JOIN executions e ON e.id=m.execution_id WHERE e.org_id=$1 AND e.id=$2 ORDER BY m.dispatched_at DESC")
+        .bind(org_id).bind(execution_id).fetch_all(&self.pool).await?)
+    }
+}

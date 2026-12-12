@@ -7171,6 +7171,102 @@ async fn claim_as(app: &TestApp, token: &str, worker_id: &str) -> Option<Uuid> {
 
 /// #306: unknown event and memory kinds are validation errors, not database errors.
 #[tokio::test]
+async fn dispatch_manifests_pin_skills_and_policy_without_private_content() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let user = owner_user(&app).await;
+    let skill = store
+        .create_skill(
+            org,
+            "pinned",
+            "Pinned",
+            "",
+            "sentinel-skill",
+            &json!({"note":"sentinel-file"}),
+        )
+        .await
+        .unwrap();
+    let mut def = definition();
+    def["metadata"]["name"] = json!("History");
+    def["spec"]["instructions"]["system"] = json!("sentinel-prompt");
+    def["spec"]["skills"] = json!(["pinned"]);
+    def["spec"]["resources"]["maxConcurrentExecutions"] = json!(2);
+    let (agent, version) = store
+        .create_agent(org, Some(user.id), &serde_json::from_value(def).unwrap())
+        .await
+        .unwrap();
+    let token = worker_token(store, org, "manifest-worker").await;
+    let mut records = Vec::new();
+    for index in 0..2 {
+        if index == 1 {
+            store
+                .update_skill(org, skill.id, None, None, Some("sentinel-new"), None)
+                .await
+                .unwrap();
+            store
+                .create_tool_policy(
+                    org,
+                    Some(agent.id),
+                    "sentinel-rule",
+                    1,
+                    true,
+                    "deny",
+                    &json!({"tool":"github_*"}),
+                    Some("sentinel-reason"),
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+        let id = new_execution(&app, agent.id).await;
+        assert_eq!(claim_as(&app, &token, "manifest-worker").await, Some(id));
+        let path = format!("/api/v1/executions/{id}/manifests");
+        let (status, result) = send(&app.router, get(&path)).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result[0]["manifest"]["agentVersionId"], json!(version.id));
+        assert!(!result.to_string().contains("sentinel"));
+        records.push((id, result));
+    }
+    let (id, original) = &records[0];
+    let latest = &records[1].1;
+    for field in ["policySha256", "skills"] {
+        assert_ne!(original[0]["manifest"][field], latest[0]["manifest"][field]);
+    }
+    assert_eq!(original[0]["manifest"]["skills"][0]["version"], 1);
+    assert_eq!(latest[0]["manifest"]["skills"][0]["version"], 2);
+    let (status, _) = send(
+        &app.router,
+        worker_request(
+            "GET",
+            &format!("/api/v1/worker/executions/{id}/context"),
+            &token,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        send(
+            &app.router,
+            get(&format!("/api/v1/executions/{id}/manifests"))
+        )
+        .await
+        .1,
+        *original
+    );
+    let stored: String =
+        sqlx::query_scalar("SELECT manifest::text FROM dispatch_manifests WHERE execution_id=$1")
+            .bind(id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert!(!stored.contains("sentinel"));
+}
+
+#[tokio::test]
 async fn worker_event_and_memory_kinds_are_validated() {
     let Some(app) = test_app(true).await else {
         return;
@@ -11185,6 +11281,23 @@ async fn worker_context_injects_gh_token_from_agent_connection() {
     assert!(env
         .iter()
         .any(|item| item["envVar"] == "GITLAB_TOKEN" && item["value"] == "glab-test-token"));
+    let history = app
+        .store
+        .dispatches(app.org_id, execution.id)
+        .await
+        .unwrap();
+    let snapshot = &history[0].manifest;
+    assert!(snapshot.direct_github_cli && snapshot.direct_gitlab_cli);
+    assert_eq!(snapshot.worker_profile_id, Some(profile.id));
+    let stored = serde_json::to_string(snapshot).unwrap();
+    for secret in [
+        "gh-test-token",
+        "glab-test-token",
+        reference.as_str(),
+        gitlab_reference.as_str(),
+    ] {
+        assert!(!stored.contains(secret));
+    }
 }
 
 #[tokio::test]
