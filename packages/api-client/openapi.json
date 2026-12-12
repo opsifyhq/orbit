@@ -4781,6 +4781,59 @@
         }
       }
     },
+    "/api/v1/github-preview": {
+      "post": {
+        "tags": [
+          "executions"
+        ],
+        "operationId": "preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GithubPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GithubPreview"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/harnesses": {
       "get": {
         "tags": [
@@ -13622,6 +13675,81 @@
           "rejected"
         ]
       },
+      "GithubPreview": {
+        "type": "object",
+        "required": [
+          "agent",
+          "repositories",
+          "bound",
+          "readIssue",
+          "push",
+          "createPr"
+        ],
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "bound": {
+            "type": "boolean"
+          },
+          "createPr": {
+            "$ref": "#/components/schemas/PolicyDecision"
+          },
+          "directCli": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "push": {
+            "$ref": "#/components/schemas/PolicyDecision"
+          },
+          "readIssue": {
+            "$ref": "#/components/schemas/PolicyDecision"
+          },
+          "repositories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "GithubPreviewRequest": {
+        "type": "object",
+        "properties": {
+          "agentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "autoApprove": {
+            "type": "boolean"
+          },
+          "profileId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "teamId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
       "HarnessCapabilities": {
         "type": "object",
         "description": "Capabilities a harness advertises. The UI and dispatch logic must branch on these,\nnever on a hardcoded harness name.",
@@ -17178,6 +17306,14 @@
           "local",
           "docker",
           "kubernetes"
+        ]
+      },
+      "PolicyDecision": {
+        "type": "string",
+        "enum": [
+          "allow",
+          "require_approval",
+          "deny"
         ]
       },
       "PortableDocument": {
