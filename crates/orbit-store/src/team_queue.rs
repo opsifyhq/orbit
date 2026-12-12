@@ -22,6 +22,33 @@ pub struct TeamQueueItem {
     pub updated_at: DateTime<Utc>,
     pub attempts: i32,
     pub max_attempts: i32,
+    /// The claim at the work source (#661): `claiming` (the label write is not
+    /// confirmed), `claimed`, or `ambiguous` (an operator must decide). Absent for
+    /// items without a source claim. Only absent and `claimed` items can start.
+    pub claim_state: Option<String>,
+    /// Failed attempts to confirm the claim.
+    pub claim_attempts: i32,
+    /// When the claim is checked again.
+    pub claim_next_at: Option<DateTime<Utc>>,
+    /// Why the claim is not confirmed.
+    pub claim_error: Option<String>,
+    /// The connection the item was claimed through.
+    pub source_connection_id: Option<Uuid>,
+}
+
+/// Minutes between attempts to confirm a source claim. After the last one the claim
+/// becomes `ambiguous`.
+pub const CLAIM_BACKOFF_MINUTES: [i32; 4] = [1, 5, 30, 120];
+
+/// Result of [`Store::enqueue_source_item`].
+#[derive(Debug)]
+pub enum SourceEnqueue {
+    /// Stored with claim state `claiming`. The caller now writes the claim.
+    Stored(Box<TeamQueueItem>),
+    /// This team already has an item for the key.
+    AlreadyQueued,
+    /// Another team holds an unfinished item for the same connection and key.
+    OwnedElsewhere,
 }
 
 /// A manual queue item to insert (see [`Store::enqueue_team_items`]).
@@ -157,7 +184,8 @@ impl Store {
         Ok(stored)
     }
 
-    /// Oldest pending items first; what the auto-run loop needs.
+    /// Oldest pending items first; what the auto-run loop needs. Items whose source
+    /// claim is not confirmed are left out (#661).
     pub async fn list_pending_team_queue(
         &self,
         org_id: Uuid,
@@ -168,6 +196,7 @@ impl Store {
             r#"
             SELECT * FROM team_queue_items
             WHERE org_id = $1 AND team_id = $2 AND status = 'pending'
+              AND (claim_state IS NULL OR claim_state = 'claimed')
             ORDER BY created_at ASC, id ASC
             LIMIT $3
             "#,
@@ -210,6 +239,181 @@ impl Store {
         .fetch_optional(&self.pool)
         .await
         .map_err(Into::into)
+    }
+
+    /// Store an item found at a work source, with its claim still to be written
+    /// (`claiming`). Nothing is stored when this team already has the key, or when
+    /// another team holds an unfinished source item for the same connection and key.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn enqueue_source_item(
+        &self,
+        org_id: Uuid,
+        team_id: Uuid,
+        connection_id: Uuid,
+        external_key: &str,
+        repository: Option<&str>,
+        payload: &Value,
+        max_attempts: i32,
+    ) -> StoreResult<SourceEnqueue> {
+        // No conflict target: both the per-team key and the cross-team owner index count.
+        let stored = sqlx::query_as::<_, TeamQueueItem>(
+            r#"
+            INSERT INTO team_queue_items
+                (id, org_id, team_id, external_key, repository, payload, max_attempts,
+                 claim_state, source_connection_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, 'claiming', $8)
+            ON CONFLICT DO NOTHING
+            RETURNING *
+            "#,
+        )
+        .bind(orbit_domain::new_id())
+        .bind(org_id)
+        .bind(team_id)
+        .bind(external_key)
+        .bind(repository)
+        .bind(payload)
+        .bind(max_attempts)
+        .bind(connection_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(item) = stored {
+            return Ok(SourceEnqueue::Stored(Box::new(item)));
+        }
+        let own: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM team_queue_items WHERE team_id = $1 AND external_key = $2)",
+        )
+        .bind(team_id)
+        .bind(external_key)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(if own {
+            SourceEnqueue::AlreadyQueued
+        } else {
+            SourceEnqueue::OwnedElsewhere
+        })
+    }
+
+    /// The source confirmed the claim: the item may start.
+    pub async fn confirm_source_claim(&self, item_id: Uuid) -> StoreResult<bool> {
+        let result = sqlx::query(
+            r#"
+            UPDATE team_queue_items
+            SET claim_state = 'claimed', claim_next_at = NULL, claim_error = NULL,
+                updated_at = now()
+            WHERE id = $1 AND claim_state = 'claiming'
+            "#,
+        )
+        .bind(item_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// The claim could not be confirmed this time. It is checked again after the next
+    /// step of [`CLAIM_BACKOFF_MINUTES`]; after the last step it becomes `ambiguous`.
+    pub async fn defer_source_claim(
+        &self,
+        item_id: Uuid,
+        error: &str,
+    ) -> StoreResult<Option<TeamQueueItem>> {
+        Ok(sqlx::query_as::<_, TeamQueueItem>(
+            r#"
+            UPDATE team_queue_items
+            SET claim_attempts = claim_attempts + 1,
+                claim_state = CASE WHEN claim_attempts >= cardinality($3::int[])
+                                   THEN 'ambiguous' ELSE 'claiming' END,
+                claim_next_at = CASE WHEN claim_attempts >= cardinality($3::int[]) THEN NULL
+                    ELSE now() + make_interval(mins => ($3::int[])[claim_attempts + 1]) END,
+                claim_error = $2, updated_at = now()
+            WHERE id = $1 AND claim_state = 'claiming'
+            RETURNING *
+            "#,
+        )
+        .bind(item_id)
+        .bind(error)
+        .bind(&CLAIM_BACKOFF_MINUTES[..])
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// The source's state does not say whose the issue is: an operator decides.
+    pub async fn mark_source_claim_ambiguous(
+        &self,
+        item_id: Uuid,
+        reason: &str,
+    ) -> StoreResult<bool> {
+        let result = sqlx::query(
+            r#"
+            UPDATE team_queue_items
+            SET claim_state = 'ambiguous', claim_next_at = NULL, claim_error = $2,
+                updated_at = now()
+            WHERE id = $1 AND claim_state = 'claiming'
+            "#,
+        )
+        .bind(item_id)
+        .bind(reason)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Pending items of a team whose claim is due for a check, oldest first.
+    pub async fn due_source_claims(
+        &self,
+        team_id: Uuid,
+        limit: i64,
+    ) -> StoreResult<Vec<TeamQueueItem>> {
+        Ok(sqlx::query_as::<_, TeamQueueItem>(
+            r#"
+            SELECT * FROM team_queue_items
+            WHERE team_id = $1 AND status = 'pending' AND claim_state = 'claiming'
+              AND (claim_next_at IS NULL OR claim_next_at <= now())
+            ORDER BY created_at ASC, id ASC
+            LIMIT $2
+            "#,
+        )
+        .bind(team_id)
+        .bind(limit.clamp(1, 100))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Pending items of a team that wait for an operator's decision on their claim.
+    pub async fn count_ambiguous_source_claims(&self, team_id: Uuid) -> StoreResult<i64> {
+        Ok(sqlx::query_scalar(
+            "SELECT count(*) FROM team_queue_items WHERE team_id = $1 AND status = 'pending' AND claim_state = 'ambiguous'",
+        )
+        .bind(team_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// An operator's decision on an unconfirmed claim of a pending item: `confirm`
+    /// vouches that the issue is this team's, anything else has it checked again from
+    /// the start. `None` when the item has no unconfirmed claim.
+    pub async fn resolve_source_claim(
+        &self,
+        org_id: Uuid,
+        item_id: Uuid,
+        confirm: bool,
+    ) -> StoreResult<Option<TeamQueueItem>> {
+        Ok(sqlx::query_as::<_, TeamQueueItem>(
+            r#"
+            UPDATE team_queue_items
+            SET claim_state = CASE WHEN $3 THEN 'claimed' ELSE 'claiming' END,
+                claim_attempts = 0, claim_next_at = NULL,
+                claim_error = CASE WHEN $3 THEN NULL ELSE claim_error END,
+                updated_at = now()
+            WHERE org_id = $1 AND id = $2 AND status = 'pending'
+              AND claim_state IN ('claiming', 'ambiguous')
+            RETURNING *
+            "#,
+        )
+        .bind(org_id)
+        .bind(item_id)
+        .bind(confirm)
+        .fetch_optional(&self.pool)
+        .await?)
     }
 
     /// Most recent external keys for dedupe. Bounded; `try_enqueue_team_item` remains the
@@ -266,6 +470,8 @@ impl Store {
             UPDATE team_queue_items
             SET status = 'running', error = NULL, team_run_id = NULL, updated_at = now()
             WHERE org_id = $1 AND id = $2 AND status IN ('pending', 'failed')
+              -- An unconfirmed source claim is no proof the issue is ours (#661).
+              AND (claim_state IS NULL OR claim_state = 'claimed')
             RETURNING *
             "#,
         )

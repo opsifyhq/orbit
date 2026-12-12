@@ -1243,6 +1243,13 @@ pub(crate) async fn start_queue_item(
         .claim_team_queue_item(auth.org_id, item.id)
         .await?
     else {
+        // An unconfirmed source claim is no proof that the issue is this team's (#661).
+        if matches!(item.claim_state.as_deref(), Some("claiming" | "ambiguous")) {
+            return Err(ApiError::conflict(
+                "the item's claim at the work source is not confirmed; it starts once the \
+                 claim is confirmed (recheck or confirm it, or cancel the item)",
+            ));
+        }
         return Err(ApiError::conflict(
             "queue item is not startable (already running, succeeded or cancelled)",
         ));

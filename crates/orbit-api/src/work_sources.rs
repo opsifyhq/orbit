@@ -234,7 +234,22 @@ pub struct ExternalIssue {
     pub title: String,
     pub labels: Vec<String>,
     pub url: Option<String>,
+    /// The issue is closed at the source. Listings only return open issues.
+    pub closed: bool,
 }
+
+/// The provider received the request and refused it (a 4xx answer): nothing was
+/// changed. Any other failure of a write leaves its outcome unknown (#661).
+#[derive(Debug)]
+pub struct ProviderRefusal(pub String);
+
+impl std::fmt::Display for ProviderRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ProviderRefusal {}
 
 /// `owner/repo`: two non-empty segments with no whitespace and none of the characters
 /// that would end the path of a request URL (`?`, `#`) or add a segment (`/`).
@@ -345,7 +360,12 @@ async fn http_json(
             .or_else(|| payload.get("error"))
             .and_then(serde_json::Value::as_str)
             .unwrap_or("connector API error");
-        anyhow::bail!("connector returned {status}: {message}");
+        let text = format!("connector returned {status}: {message}");
+        // 408 and 429 say nothing about whether a write was applied.
+        if status.is_client_error() && !matches!(status.as_u16(), 408 | 429) {
+            return Err(anyhow::Error::new(ProviderRefusal(text)));
+        }
+        anyhow::bail!(text);
     }
     Ok(payload)
 }
@@ -654,6 +674,7 @@ pub async fn github_issue_page(
                 .get("html_url")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_string),
+            closed: false,
         });
     }
     Ok(result)
@@ -749,6 +770,7 @@ pub async fn gitlab_issue_page(
                 .get("web_url")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_string),
+            closed: false,
         });
     }
     Ok(result)
@@ -796,6 +818,10 @@ pub async fn get_github_issue(
             .get("html_url")
             .and_then(serde_json::Value::as_str)
             .map(str::to_string),
+        closed: item
+            .get("state")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|state| state == "closed"),
     })
 }
 
@@ -837,6 +863,10 @@ pub async fn get_gitlab_issue(
             .get("web_url")
             .and_then(serde_json::Value::as_str)
             .map(str::to_string),
+        closed: item
+            .get("state")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|state| state == "closed"),
     })
 }
 

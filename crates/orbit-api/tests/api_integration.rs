@@ -6367,9 +6367,11 @@ async fn enqueue_happens_before_claim_and_claim_failure_withdraws_the_item() {
 
     // Claim only runs after the item is durable.
     let store = app.store.clone();
+    let connection = Uuid::now_v7();
     let outcome = enqueue_then_claim(
         &app.store,
         &team,
+        connection,
         "gh#6",
         None,
         &payload,
@@ -6388,17 +6390,35 @@ async fn enqueue_happens_before_claim_and_claim_failure_withdraws_the_item() {
     assert_eq!(outcome, EnqueueOutcome::Enqueued);
 
     // Already queued: no claim attempted.
-    let outcome = enqueue_then_claim(&app.store, &team, "gh#6", None, &payload, 1, || async {
-        anyhow::bail!("must not claim")
-    })
+    let outcome = enqueue_then_claim(
+        &app.store,
+        &team,
+        connection,
+        "gh#6",
+        None,
+        &payload,
+        1,
+        || async { anyhow::bail!("must not claim") },
+    )
     .await
     .unwrap();
     assert_eq!(outcome, EnqueueOutcome::AlreadyQueued);
 
-    // Claim failure withdraws the item so the next poll retries.
-    let outcome = enqueue_then_claim(&app.store, &team, "gh#7", None, &payload, 1, || async {
-        anyhow::bail!("label update failed")
-    })
+    // A refusal by the source withdraws the item so the next poll retries.
+    let outcome = enqueue_then_claim(
+        &app.store,
+        &team,
+        connection,
+        "gh#7",
+        None,
+        &payload,
+        1,
+        || async {
+            Err(anyhow::Error::new(
+                orbit_api::work_sources::ProviderRefusal("label update refused".into()),
+            ))
+        },
+    )
     .await
     .unwrap();
     assert!(matches!(outcome, EnqueueOutcome::ClaimFailed(_)));
@@ -6413,10 +6433,19 @@ async fn enqueue_happens_before_claim_and_claim_failure_withdraws_the_item() {
     let mut broken = team.clone();
     broken.id = Uuid::now_v7();
     let claimed = std::sync::atomic::AtomicBool::new(false);
-    let result = enqueue_then_claim(&app.store, &broken, "gh#8", None, &payload, 1, || async {
-        claimed.store(true, std::sync::atomic::Ordering::SeqCst);
-        Ok(())
-    })
+    let result = enqueue_then_claim(
+        &app.store,
+        &broken,
+        connection,
+        "gh#8",
+        None,
+        &payload,
+        1,
+        || async {
+            claimed.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        },
+    )
     .await;
     assert!(result.is_err());
     assert!(!claimed.load(std::sync::atomic::Ordering::SeqCst));
@@ -20713,4 +20742,723 @@ async fn work_source_scan_pages_past_ineligible_records_within_bounds() {
         .unwrap();
     assert_eq!(poll(&app.state, team).await, (vec![1, 2], None, 1));
     assert_eq!(queued(team).await, ["acme/app#361"]);
+}
+
+/// #661: the two interruption windows of a source claim. Before the fix, window A
+/// left a startable item for an issue nobody had claimed, and window B deleted the
+/// item of an issue that was claimed at the source.
+#[tokio::test]
+async fn interrupted_source_claims_are_neither_started_nor_lost() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let fixture = ClaimFixture::start().await;
+    let connection = fixture.connection(&app).await;
+    let team_id = fixture.team(&app, connection, false).await;
+    let team = store.get_agent_team(org, team_id).await.unwrap();
+
+    // Window A: the process stops after the item is stored and before the label write.
+    fixture.issue(1, &["ready", "keep"]);
+    fixture.interrupt_claim(&app, &team, connection, 1).await;
+    let item = store.list_team_queue(org, team_id, 10, None).await.unwrap();
+    assert_eq!(item.len(), 1, "the stored item survives the interruption");
+    assert!(
+        store
+            .claim_team_queue_item(org, item[0].id)
+            .await
+            .unwrap()
+            .is_none(),
+        "window A: an item whose source claim never happened must not start"
+    );
+
+    // Window B: GitHub applies the label write and the answer is lost.
+    fixture.issue(2, &["ready", "keep"]);
+    fixture.lose_answer_for(2);
+    orbit_api::dispatcher::dispatch_team_now(&app.state, team.clone())
+        .await
+        .unwrap();
+    assert_eq!(fixture.labels(2), ["agent-in-progress", "keep"]);
+    let items = store.list_team_queue(org, team_id, 10, None).await.unwrap();
+    let keys: Vec<&str> = items
+        .iter()
+        .map(|item| item.external_key.as_str())
+        .collect();
+    assert_eq!(
+        keys,
+        ["acme/app#1", "acme/app#2"],
+        "window B: the issue was claimed at the source, so its item must not be discarded"
+    );
+    // That same poll settled window A first: the issue still had its source label, so
+    // the claim was written, from the labels read at that moment.
+    assert_eq!(fixture.labels(1), ["agent-in-progress", "keep"]);
+    assert_eq!(fixture.writes(), [1, 2]);
+    assert_eq!(items[0].claim_state.as_deref(), Some("claimed"));
+    // Window B's item waits: not startable by hand or by auto-run, and the operator
+    // sees why.
+    let lost = &items[1];
+    assert_eq!(
+        (
+            lost.claim_state.as_deref(),
+            lost.claim_attempts,
+            lost.status.as_str()
+        ),
+        (Some("claiming"), 1, "pending")
+    );
+    assert!(lost.claim_error.as_deref().unwrap().contains("502"));
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team_id}/queue/{}/run", lost.id),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("claim at the work source is not confirmed"));
+    let startable: Vec<String> = store
+        .list_pending_team_queue(org, team_id, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|item| item.external_key)
+        .collect();
+    assert_eq!(startable, ["acme/app#1"]);
+    let poll_error = store
+        .get_agent_team(org, team_id)
+        .await
+        .unwrap()
+        .last_poll_error
+        .unwrap();
+    assert!(
+        poll_error.contains("acme/app#2 is not confirmed"),
+        "{poll_error}"
+    );
+
+    // Not due yet: a poll reads the listing and nothing else.
+    let reads = fixture.reads();
+    orbit_api::dispatcher::dispatch_team_now(&app.state, team.clone())
+        .await
+        .unwrap();
+    assert_eq!(fixture.reads(), reads + 1);
+    // Once due, one read of the issue confirms the claim. No second label write.
+    fixture.make_claims_due(team_id).await;
+    orbit_api::dispatcher::dispatch_team_now(&app.state, team.clone())
+        .await
+        .unwrap();
+    assert_eq!(fixture.reads(), reads + 3);
+    assert_eq!(fixture.writes(), [1, 2]);
+    let items = store.list_team_queue(org, team_id, 10, None).await.unwrap();
+    assert_eq!(items.len(), 2);
+    for item in &items {
+        assert_eq!(item.claim_state.as_deref(), Some("claimed"));
+        assert!(store
+            .claim_team_queue_item(org, item.id)
+            .await
+            .unwrap()
+            .is_some());
+    }
+    // Ordinary manual work has no source claim and starts as before.
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team_id}/queue"),
+            json!({ "items": [{ "externalKey": "manual-1", "payload": { "task": "by hand" } }] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert!(body[0]["claimState"].is_null(), "{body}");
+    let manual = Uuid::parse_str(body[0]["id"].as_str().unwrap()).unwrap();
+    assert!(store
+        .claim_team_queue_item(org, manual)
+        .await
+        .unwrap()
+        .is_some());
+}
+
+/// #661: what cannot be settled from the source is kept for an operator, retries are
+/// bounded, and nothing is taken or dropped while the source cannot be used.
+#[tokio::test]
+async fn unconfirmed_source_claims_are_bounded_and_left_to_the_operator() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let pool = raw_pool().await;
+    let fixture = ClaimFixture::start().await;
+    let connection = fixture.connection(&app).await;
+    let team_id = fixture.team(&app, connection, false).await;
+    let team = store.get_agent_team(org, team_id).await.unwrap();
+    let poll = || orbit_api::dispatcher::dispatch_team_now(&app.state, team.clone());
+    let item = |number: u64| {
+        let store = store.clone();
+        async move {
+            store
+                .list_team_queue(org, team_id, 50, None)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|item| item.external_key == format!("acme/app#{number}"))
+        }
+    };
+    let decide = |id: Uuid, action: &'static str| {
+        send(
+            &app.router,
+            post(
+                &format!("/api/v1/agent-teams/{team_id}/queue/{id}/claim"),
+                json!({ "action": action }),
+            ),
+        )
+    };
+
+    // The ready label disappeared and no claim label is there: nobody can tell from
+    // the source whose issue it is. The item is kept, blocked and shown.
+    fixture.issue(3, &["keep"]);
+    fixture.interrupt_claim(&app, &team, connection, 3).await;
+    // Closed in the meantime.
+    fixture.issue(4, &["ready"]);
+    fixture.interrupt_claim(&app, &team, connection, 4).await;
+    fixture.close(4);
+    poll().await.unwrap();
+    let (three, four) = (item(3).await.unwrap(), item(4).await.unwrap());
+    assert_eq!(three.claim_state.as_deref(), Some("ambiguous"));
+    assert!(three
+        .claim_error
+        .as_deref()
+        .unwrap()
+        .contains("neither the source labels"));
+    assert_eq!(four.claim_state.as_deref(), Some("ambiguous"));
+    assert!(four.claim_error.as_deref().unwrap().contains("closed"));
+    assert_eq!(
+        fixture.writes(),
+        Vec::<u64>::new(),
+        "nothing is written on a guess"
+    );
+    let note = store
+        .get_agent_team(org, team_id)
+        .await
+        .unwrap()
+        .last_poll_error
+        .unwrap();
+    assert!(
+        note.contains("2 queue item(s)") && note.contains("Recheck, confirm or cancel"),
+        "{note}"
+    );
+    assert!(store
+        .claim_team_queue_item(org, three.id)
+        .await
+        .unwrap()
+        .is_none());
+    // The operator confirms one and cancels the other. Neither is discarded silently.
+    let (status, body) = decide(three.id, "confirm").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["claimState"], "claimed");
+    assert_eq!(decide(three.id, "confirm").await.0, StatusCode::CONFLICT);
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team_id}/queue/{}/cancel", four.id),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(decide(four.id, "recheck").await.0, StatusCode::CONFLICT);
+    assert!(store
+        .claim_team_queue_item(org, three.id)
+        .await
+        .unwrap()
+        .is_some());
+
+    // Provider errors: one read per due check, with a growing wait, then the operator.
+    fixture.issue(5, &["ready"]);
+    fixture.interrupt_claim(&app, &team, connection, 5).await;
+    fixture.fail_reads(Some(503));
+    let mut waits = Vec::new();
+    for attempt in 1..=4 {
+        let reads = fixture.reads();
+        // The listing fails as well, so the poll reports an error; the claim check ran.
+        let _ = poll().await;
+        assert_eq!(
+            fixture.reads(),
+            reads + 2,
+            "one issue read and one listing read"
+        );
+        let five = item(5).await.unwrap();
+        assert_eq!(
+            (five.claim_state.as_deref(), five.claim_attempts),
+            (Some("claiming"), attempt)
+        );
+        waits.push((five.claim_next_at.unwrap() - chrono::Utc::now()).num_seconds() as f64 / 60.0);
+        // Not due: the next poll does not read the issue.
+        let _ = poll().await;
+        assert_eq!(fixture.reads(), reads + 3);
+        fixture.make_claims_due(team_id).await;
+    }
+    for (wait, expected) in waits.iter().zip([1.0, 5.0, 30.0, 120.0]) {
+        assert!((wait - expected).abs() < 0.2, "{waits:?}");
+    }
+    let _ = poll().await;
+    let five = item(5).await.unwrap();
+    assert_eq!(
+        (five.claim_state.as_deref(), five.claim_attempts),
+        (Some("ambiguous"), 5)
+    );
+    assert!(five
+        .claim_error
+        .as_deref()
+        .unwrap()
+        .contains("could not read the issue"));
+    // Ambiguous items are not checked again on their own.
+    let reads = fixture.reads();
+    let _ = poll().await;
+    assert_eq!(fixture.reads(), reads + 1);
+    // The operator asks for a recheck once the provider is back: the claim is written.
+    fixture.fail_reads(None);
+    let (status, body) = decide(five.id, "recheck").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (body["claimState"].as_str(), body["claimAttempts"].as_i64()),
+        (Some("claiming"), Some(0))
+    );
+    poll().await.unwrap();
+    assert_eq!(
+        item(5).await.unwrap().claim_state.as_deref(),
+        Some("claimed")
+    );
+    assert_eq!(fixture.labels(5), ["agent-in-progress"]);
+
+    // A refusal proves nothing changed at the source: the item is withdrawn, the poll
+    // does not try again, and the next poll starts over.
+    fixture.issue(6, &["ready"]);
+    fixture.interrupt_claim(&app, &team, connection, 6).await;
+    fixture.refuse_writes(Some(403));
+    let writes = fixture.writes().len();
+    poll().await.unwrap();
+    assert!(item(6).await.is_none());
+    assert_eq!(
+        fixture.writes().len(),
+        writes + 1,
+        "one refused write in this poll"
+    );
+    assert_eq!(fixture.labels(6), ["ready"], "the issue is still offered");
+    fixture.refuse_writes(None);
+    poll().await.unwrap();
+    assert_eq!(
+        item(6).await.unwrap().claim_state.as_deref(),
+        Some("claimed")
+    );
+
+    // Source switched off, or its connection gone: nothing is read or written, the
+    // open claim stays blocked and visible, and it settles after the source is back.
+    fixture.issue(7, &["ready"]);
+    fixture.interrupt_claim(&app, &team, connection, 7).await;
+    let seven = item(7).await.unwrap();
+    let definition = store.get_agent_team(org, team_id).await.unwrap().definition;
+    let (reads, writes) = (fixture.reads(), fixture.writes().len());
+    for (path, value) in [
+        ("{workSource,enabled}", json!(false)),
+        ("{workSource,connectionId}", json!(Uuid::now_v7())),
+    ] {
+        sqlx::query(
+            "UPDATE agent_teams SET definition = jsonb_set($2, $3::text[], $4) WHERE id = $1",
+        )
+        .bind(team_id)
+        .bind(&definition)
+        .bind(path)
+        .bind(&value)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let changed = store.get_agent_team(org, team_id).await.unwrap();
+        let _ = orbit_api::dispatcher::dispatch_team_now(&app.state, changed).await;
+        assert_eq!((fixture.reads(), fixture.writes().len()), (reads, writes));
+        assert_eq!(
+            item(7).await.unwrap().claim_state.as_deref(),
+            Some("claiming")
+        );
+        assert!(store
+            .claim_team_queue_item(org, seven.id)
+            .await
+            .unwrap()
+            .is_none());
+    }
+    sqlx::query("UPDATE agent_teams SET definition = $2 WHERE id = $1")
+        .bind(team_id)
+        .bind(&definition)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The source is repointed to another working connection: a claim made with the
+    // first one is not settled with the second credential.
+    let elsewhere = fixture.connection(&app).await;
+    sqlx::query("UPDATE agent_teams SET definition = jsonb_set($2, '{workSource,connectionId}', $3) WHERE id = $1")
+        .bind(team_id)
+        .bind(&definition)
+        .bind(json!(elsewhere))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let repointed = store.get_agent_team(org, team_id).await.unwrap();
+    orbit_api::dispatcher::dispatch_team_now(&app.state, repointed)
+        .await
+        .unwrap();
+    let seven = item(7).await.unwrap();
+    assert_eq!(seven.claim_state.as_deref(), Some("ambiguous"));
+    assert!(seven
+        .claim_error
+        .as_deref()
+        .unwrap()
+        .contains("another connection"));
+    assert_eq!(
+        fixture.labels(7),
+        ["ready"],
+        "nothing was written with the other credential"
+    );
+    sqlx::query("UPDATE agent_teams SET definition = $2 WHERE id = $1")
+        .bind(team_id)
+        .bind(&definition)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(decide(seven.id, "recheck").await.0, StatusCode::OK);
+    // A fresh state from the database alone, as after a restart: no event is needed.
+    let restarted = app.state.clone();
+    orbit_api::dispatcher::dispatch_team_now(&restarted, team.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        item(7).await.unwrap().claim_state.as_deref(),
+        Some("claimed")
+    );
+}
+
+/// #661: competing pollers. One replica per team at a time, and one team per issue.
+#[tokio::test]
+async fn competing_pollers_claim_each_issue_once_for_one_team() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let fixture = ClaimFixture::start().await;
+    let connection = fixture.connection(&app).await;
+    let first = fixture.team(&app, connection, false).await;
+    let second = fixture.team(&app, connection, false).await;
+    for number in 10..=13 {
+        fixture.issue(number, &["ready"]);
+    }
+    let team = |id: Uuid| {
+        let store = store.clone();
+        async move { store.get_agent_team(org, id).await.unwrap() }
+    };
+    let poll = |team: orbit_store::models::AgentTeam| {
+        orbit_api::dispatcher::dispatch_team_now(&app.state, team)
+    };
+    // Two replicas poll the first team while a third polls the second team.
+    let (a, b, c) = tokio::join!(
+        poll(team(first).await),
+        poll(team(first).await),
+        poll(team(second).await)
+    );
+    for result in [a, b, c] {
+        result.unwrap();
+    }
+    let keys = |id: Uuid| {
+        let store = store.clone();
+        async move {
+            store
+                .list_team_queue(org, id, 50, None)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|item| {
+                    assert_eq!(item.claim_state.as_deref(), Some("claimed"));
+                    item.external_key
+                })
+                .collect::<Vec<_>>()
+        }
+    };
+    let (mine, theirs) = (keys(first).await, keys(second).await);
+    let mut all: Vec<String> = mine.iter().chain(&theirs).cloned().collect();
+    all.sort();
+    assert_eq!(
+        all,
+        ["acme/app#10", "acme/app#11", "acme/app#12", "acme/app#13"],
+        "every issue has exactly one owner: {mine:?} {theirs:?}"
+    );
+    let mut writes = fixture.writes();
+    writes.sort();
+    assert_eq!(writes, [10, 11, 12, 13], "one label write per issue");
+
+    // Someone puts the ready label back on an issue a team still holds. The other
+    // team does not take it over, and writes nothing.
+    let (owner, other, held) = if mine.is_empty() {
+        (second, first, theirs[0].clone())
+    } else {
+        (first, second, mine[0].clone())
+    };
+    let number: u64 = held.rsplit('#').next().unwrap().parse().unwrap();
+    fixture.issue(number, &["ready", "agent-in-progress"]);
+    poll(team(other).await).await.unwrap();
+    assert!(!keys(other).await.contains(&held));
+    assert_eq!(fixture.writes().len(), 4);
+    // Once the owner gives the item up, the issue is free for the other team.
+    let item = store
+        .list_team_queue(org, owner, 50, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| item.external_key == held)
+        .unwrap();
+    store
+        .cancel_team_queue_item(org, item.id, Some("given up"))
+        .await
+        .unwrap()
+        .unwrap();
+    poll(team(other).await).await.unwrap();
+    assert!(keys(other).await.contains(&held));
+    assert_eq!(fixture.writes().len(), 5);
+    // The former owner cannot revive its item while the other team holds the issue.
+    for action in ["requeue", "retry"] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                &format!("/api/v1/agent-teams/{owner}/queue/{}/{action}", item.id),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{action}: {body}");
+        assert!(body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("another team now holds this issue"));
+    }
+    let item = store.get_team_queue_item(org, item.id).await.unwrap();
+    assert_eq!(item.status, "cancelled");
+}
+
+/// A GitHub fixture for claim tests: issues with labels, a counted label write that
+/// can lose its answer or refuse, and a counted issue read.
+#[derive(Clone, Default)]
+struct ClaimFixture {
+    state: Arc<std::sync::Mutex<ClaimFixtureState>>,
+    addr: Arc<std::sync::OnceLock<std::net::SocketAddr>>,
+}
+
+#[derive(Default)]
+struct ClaimFixtureState {
+    issues: std::collections::BTreeMap<u64, (Vec<String>, bool)>,
+    /// Apply the next label write to this issue, then answer 502.
+    lose_answer: Option<u64>,
+    /// Answer label writes with this status without applying them.
+    refuse_writes: Option<u16>,
+    /// Answer every read (list and issue) with this status.
+    fail_reads: Option<u16>,
+    writes: Vec<u64>,
+    reads: usize,
+}
+
+impl ClaimFixture {
+    async fn start() -> Self {
+        let fixture = Self::default();
+        let shared = fixture.state.clone();
+        let mock = axum::Router::new().fallback(move |request: axum::extract::Request| {
+            let shared = shared.clone();
+            async move {
+                let method = request.method().clone();
+                let path = request.uri().path().to_string();
+                let body = axum::body::to_bytes(request.into_body(), 1 << 20)
+                    .await
+                    .unwrap_or_default();
+                let mut state = shared.lock().unwrap();
+                let record = |number: u64, labels: &[String], closed: bool| {
+                    json!({"number": number, "title": format!("t{number}"),
+                        "state": if closed { "closed" } else { "open" },
+                        "html_url": format!("https://example.test/{number}"),
+                        "labels": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()})
+                };
+                if method == axum::http::Method::GET {
+                    state.reads += 1;
+                    if let Some(status) = state.fail_reads {
+                        return (
+                            StatusCode::from_u16(status).unwrap(),
+                            axum::Json(json!({"message": "unavailable"})),
+                        );
+                    }
+                    if path == "/repos/acme/app/issues" {
+                        let listed: Vec<Value> = state
+                            .issues
+                            .iter()
+                            .filter(|(_, (labels, closed))| {
+                                !closed && labels.iter().any(|l| l == "ready")
+                            })
+                            .map(|(number, (labels, closed))| record(*number, labels, *closed))
+                            .collect();
+                        return (StatusCode::OK, axum::Json(json!(listed)));
+                    }
+                    let number: u64 = path.rsplit('/').next().unwrap().parse().unwrap();
+                    let (labels, closed) = state.issues[&number].clone();
+                    return (StatusCode::OK, axum::Json(record(number, &labels, closed)));
+                }
+                let number: u64 = path.rsplit('/').next().unwrap().parse().unwrap();
+                state.writes.push(number);
+                if let Some(status) = state.refuse_writes {
+                    return (
+                        StatusCode::from_u16(status).unwrap(),
+                        axum::Json(json!({"message": "refused"})),
+                    );
+                }
+                let labels: Vec<String> = serde_json::from_slice::<Value>(&body).unwrap()["labels"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|l| l.as_str().unwrap().to_string())
+                    .collect();
+                state.issues.get_mut(&number).unwrap().0 = labels;
+                if state.lose_answer == Some(number) {
+                    state.lose_answer = None;
+                    return (
+                        StatusCode::BAD_GATEWAY,
+                        axum::Json(json!({"message": "bad gateway"})),
+                    );
+                }
+                (StatusCode::OK, axum::Json(json!({"number": number})))
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        fixture.addr.set(listener.local_addr().unwrap()).unwrap();
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        fixture
+    }
+
+    async fn connection(&self, app: &TestApp) -> Uuid {
+        let github = app
+            .store
+            .get_connector_by_slug(app.org_id, "github")
+            .await
+            .unwrap()
+            .unwrap();
+        app.store
+            .create_connection(
+                app.org_id,
+                github.id,
+                &format!("claims-{}", Uuid::now_v7()),
+                &json!({ "baseUrl": format!("http://{}", self.addr.get().unwrap()) }),
+                &[],
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .id
+    }
+
+    /// A team on the fixture's repository that only this test polls: created disabled
+    /// and marked as just polled, so another test's global tick leaves it alone.
+    async fn team(&self, app: &TestApp, connection: Uuid, auto_run: bool) -> Uuid {
+        let team = make_team(
+            app,
+            vec![app.agent_id],
+            json!({ "workSource": {
+                "provider": "github", "enabled": false, "connectionId": connection,
+                "repository": "acme/app", "labels": ["ready"], "maxItems": 5,
+                "pollSeconds": 86400, "autoRun": auto_run
+            } }),
+        )
+        .await;
+        sqlx::query(
+            "UPDATE agent_teams SET last_poll_at = now(),
+             definition = jsonb_set(definition, '{workSource,enabled}', 'true') WHERE id = $1",
+        )
+        .bind(team)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+        team
+    }
+
+    fn issue(&self, number: u64, labels: &[&str]) {
+        self.state.lock().unwrap().issues.insert(
+            number,
+            (labels.iter().map(|l| l.to_string()).collect(), false),
+        );
+    }
+
+    fn labels(&self, number: u64) -> Vec<String> {
+        self.state.lock().unwrap().issues[&number].0.clone()
+    }
+
+    fn lose_answer_for(&self, number: u64) {
+        self.state.lock().unwrap().lose_answer = Some(number);
+    }
+
+    fn writes(&self) -> Vec<u64> {
+        self.state.lock().unwrap().writes.clone()
+    }
+
+    fn reads(&self) -> usize {
+        self.state.lock().unwrap().reads
+    }
+
+    fn close(&self, number: u64) {
+        self.state
+            .lock()
+            .unwrap()
+            .issues
+            .get_mut(&number)
+            .unwrap()
+            .1 = true;
+    }
+
+    fn fail_reads(&self, status: Option<u16>) {
+        self.state.lock().unwrap().fail_reads = status;
+    }
+
+    fn refuse_writes(&self, status: Option<u16>) {
+        self.state.lock().unwrap().refuse_writes = status;
+    }
+
+    /// Window A: store the item as the dispatcher does, then stop before the label
+    /// write, as a crash or a cancelled task would.
+    async fn interrupt_claim(
+        &self,
+        app: &TestApp,
+        team: &orbit_store::models::AgentTeam,
+        connection: Uuid,
+        number: u64,
+    ) {
+        let interrupted = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            orbit_api::dispatcher::enqueue_then_claim(
+                &app.store,
+                team,
+                connection,
+                &format!("acme/app#{number}"),
+                Some("acme/app"),
+                &json!({ "task": format!("t{number}"), "number": number }),
+                1,
+                std::future::pending::<anyhow::Result<()>>,
+            ),
+        )
+        .await;
+        assert!(interrupted.is_err(), "the claim was interrupted");
+    }
+
+    async fn make_claims_due(&self, team: Uuid) {
+        sqlx::query(
+            "UPDATE team_queue_items SET claim_next_at = now() WHERE team_id = $1 AND claim_next_at IS NOT NULL",
+        )
+        .bind(team)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    }
 }
