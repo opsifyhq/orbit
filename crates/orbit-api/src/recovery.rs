@@ -256,7 +256,7 @@ fn view(item: TeamQueueItem, loaded: Loaded, resolutions: &[(Uuid, String)]) -> 
     // run, an agent or a response supplied.
     let web = loaded
         .public_host
-        .then(|| repository.as_deref())
+        .then_some(repository.as_deref())
         .flatten()
         .filter(|name| crate::work_sources::github_repo_segments(name).is_ok())
         .map(|name| format!("https://github.com/{name}"));
@@ -597,6 +597,13 @@ pub async fn resolve_recovery(
     let run = loaded
         .run
         .expect("checked: the item is held for an attempt");
+    // The issue update is planned again after a reconciliation. An update in flight
+    // would be replaced under it, so the operator waits for it instead.
+    if kind == "reconciled" && state.store.issue_sync_claimed(run.org_id, run.id).await? {
+        return Err(ApiError::conflict(
+            "the issue is being updated right now; try again in a moment",
+        ));
+    }
     let (fresh, outcome) = evidence_for(&state, &run, kind).await?;
     let verification = json!({
         "status": fresh.status, "reason": fresh.reason,
@@ -610,7 +617,7 @@ pub async fn resolve_recovery(
             team_run_id: run.id,
             queue_item_id: Some(item.id),
             kind,
-            actor_user_id: auth.user_id.into(),
+            actor_user_id: auth.user_id,
             reason,
             verification: &verification,
             outcome: &outcome,
@@ -690,7 +697,7 @@ pub async fn resolve_run(
             team_run_id: run.id,
             queue_item_id: None,
             kind,
-            actor_user_id: auth.user_id.into(),
+            actor_user_id: auth.user_id,
             reason,
             verification: &verification,
             outcome: &outcome,

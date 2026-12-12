@@ -499,7 +499,9 @@ impl Store {
         Ok(sqlx::query_as::<_, TeamQueueItem>(
             r#"
             UPDATE team_queue_items
-            SET status = 'running', error = NULL, team_run_id = NULL, updated_at = now()
+            SET status = 'running', error = NULL, team_run_id = NULL, updated_at = now(),
+                -- The resolution belonged to the earlier attempt, which keeps its record.
+                resolution = NULL, held_run_id = NULL
             WHERE org_id = $1 AND id = $2 AND status IN ('pending', 'failed')
               -- An unresolved GitHub write of the last attempt (#663).
               AND recovery_hold IS NULL

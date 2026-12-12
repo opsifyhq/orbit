@@ -240,7 +240,8 @@ and cannot be rerun on its own"). The execution page shows "Open team run" inste
 a fresh run from the original task, payload and definition snapshot. The original run must
 be terminal; an active run returns 409. Over the API this is
 `POST /api/v1/team-runs/{run_id}/rerun`. `autoApprove` is only carried over when the caller
-may decide approvals.
+may decide approvals. A run that wrote to GitHub under a completion policy without
+completing is refused; recover its queue item first.
 
 ## Screens
 
@@ -251,20 +252,55 @@ may decide approvals.
   skills shared with every agent, and an **In the queue** card.
 - In the queue, **Add to queue** takes one item per line: `key` or `key|repository`.
   Items with the same key are added once. A pending item has **Run**; **Run N pending**
-  starts all pending items. Failed or cancelled items offer **Retry** and **Requeue** in
-  their "More actions" menu, and a running item offers **Cancel item**. **Open run** goes
+  starts all pending items. Failed or cancelled items offer **Retry**, **Requeue** and
+  **What GitHub holds** in their "More actions" menu, and a running item offers
+  **Cancel item**. An item held after a GitHub write shows **Recover** instead; see
+  [Recover a GitHub queue item](#recover-a-github-queue-item). **Open run** goes
   to the team run of an item.
 - Team Studio (`/agent-teams/new`, `/agent-teams/<id>/edit`) asks before you leave with
   unsaved changes.
 
 ## Recover a GitHub queue item
 
-- After an API restart, reopen Approvals. The worker reconnects to the same decision until its deadline or retry budget runs out. Check the target again. Changed arguments require a new decision.
-- After worker loss, wait for the heartbeat reaper and inspect the queue error and execution timeline. Fetch the remote branch and compare its commit before resuming. Do not force push over existing work.
-- After an unconfirmed PR request, search open **and closed** PRs by head, base and repository. If it exists, use that PR and resolve the source labels manually. If it is absent, check for ongoing work and confirm the remote outcome before manually retrying. Leave uncertain items failed until verified.
+When a run under a completion policy wrote to GitHub and did not complete, its queue item shows
+"Cannot start: the last attempt wrote to GitHub and needs your decision" and a **Recover**
+button. Run, Retry, Requeue and Run again are refused for it, over the API as well, until
+you resolve that attempt. Runs without a completion policy are not held; inspect the remote
+yourself before retrying those.
+
+**Recover** opens what ORBIT recorded (the attempt, the last confirmed write, writes without
+an answer, the commit pushed) beside what GitHub holds (branch head, pull requests of the
+branch open and closed, the comparison and the issue update). **Read GitHub again** refreshes
+it and changes nothing. Only the actions that apply are offered; the others are listed with
+the reason.
+
+| Action | Use it when | What it does |
+| --- | --- | --- |
+| **Accept the pull request** | The attempt's pull request exists and is the work | Reads GitHub; if the authorized commit, its required checks, the pull request and its issue link all hold, the item becomes succeeded and the issue gets the done label and comment. Starts no run |
+| **Confirm nothing exists** | The write never arrived, or you closed the pull request and deleted the branch | Reads GitHub; if the branch is gone and no pull request of it is open or merged, records that. Retry, Requeue and Run apply again |
+| **Update issue** | Only the issue's comment or labels are missing | Writes those. Starts no run and uses no attempt |
+| **Retry** | You want a new attempt and attempts are left | Queues attempt N of the maximum. The new run pushes and opens its own pull request and asks for its own approvals |
+| **Requeue** | Same, without counting an attempt | Queues the item again; the attempt count is unchanged |
+
+Each resolution needs a reason and is stored with your name, the time and what GitHub
+showed. An attempt can be resolved once, and its evidence stays with it when a new attempt
+starts. If a refusal names what GitHub holds (an open pull request, a branch, a missing
+issue link), fix that on GitHub and submit again.
+
+- A pull request of a run whose agent process failed cannot be accepted: its checks did not
+  run. Close it, delete the branch and confirm that nothing exists.
+- After an API restart, reopen Approvals. The worker reconnects to the same decision until its deadline or retry budget runs out. Changed arguments require a new decision.
+- After worker loss, wait for the heartbeat reaper, then open **Recover**. Do not force push over existing work.
+- If the connection was removed or is no longer shared with the team, GitHub cannot be read and nothing can be resolved until the team has a usable connection again.
+
+Over the API: `GET /api/v1/agent-teams/{team_id}/queue/{item_id}/recovery`,
+`POST …/recovery/refresh` and `POST …/recovery/resolve` with
+`{"kind": "reconciled" | "absence", "reason": "…"}`.
 
 Run `./scripts/review/test.sh` after the [browser test setup](../development/ui-test-plan.md).
 The recovery pass starts queue items through the API with retry capacity, uses a
 local Git HTTP remote and counts PR requests. It drops a response after recording
 creation and ages the lost worker heartbeat to trigger normal reconciliation.
+The hold pass runs policy items in a checkout with a real required check, loses an
+answer or a request, and recovers in the browser and through the API.
 The live label poll and a real GitHub write still need separate verification.

@@ -22898,11 +22898,13 @@ async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
             StatusCode::NO_CONTENT
         );
     }
-    // A pushed branch without a pull request is missing, decided without any read.
+    // A pushed branch without a pull request is missing whatever GitHub lists. One
+    // read-only query records what the branch holds, for the recovery view (#663).
     finish(run, execution).await;
     let (_, body) = delivery(run).await;
     assert_eq!(body["status"], "missing", "{body}");
-    assert_eq!(reads(), 0);
+    assert_eq!(reads(), 1);
+    assert_eq!(body["observed"]["branch"], "orbit/issue", "{body}");
 
     // GitHub is unreadable: record it, schedule a read, write nothing.
     issue += 1;

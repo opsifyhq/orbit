@@ -290,8 +290,8 @@ export interface paths {
          * Resolve the item's held attempt. GitHub is read inside this call.
          * @description `reconciled` needs the attempt's pull request to be there with the authorized
          *     commit, its issue link and its checks; the item then closes as succeeded and the
-         *     issue gets the done label and the comment. `absence` needs no open or closed pull
-         *     request and no branch; the hold lifts and new work is allowed. One resolution per
+         *     issue gets the done label and the comment. `absence` needs no open or merged pull
+         *     request and no branch (closed ones are recorded); the hold lifts and new work is allowed. One resolution per
          *     attempt. It starts no run.
          */
         post: operations["resolve_recovery"];

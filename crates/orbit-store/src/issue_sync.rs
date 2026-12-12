@@ -147,6 +147,18 @@ impl Store {
         Ok(())
     }
 
+    /// Whether an attempt holds one of the run's operations right now.
+    pub async fn issue_sync_claimed(&self, org_id: Uuid, team_run_id: Uuid) -> StoreResult<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM team_issue_sync
+             WHERE org_id = $1 AND team_run_id = $2 AND claimed_until > now())",
+        )
+        .bind(org_id)
+        .bind(team_run_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Drop a run's plan so a new one can be recorded. Only for an attempt an operator
     /// reconciled (#663): its earlier plan showed a failed result. An operation an
     /// attempt holds right now makes this fail, so nothing is written twice.

@@ -1289,7 +1289,7 @@ async fn rerun_checked(
     let started = async {
         let first = start_first_steps(state, &run, &definition).await?;
         for step in &first.started {
-            auto_launch_step(state, &run, &definition, step, Some(&auth)).await?;
+            auto_launch_step(state, &run, &definition, step, Some(auth)).await?;
         }
         Ok::<_, ApiError>(first)
     }
