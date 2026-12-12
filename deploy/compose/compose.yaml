@@ -1,12 +1,8 @@
 name: orbit
 
 # Local development stack. Production/Kubernetes uses the Helm chart, not this file.
-# Postgres and NATS are bound to 127.0.0.1 so their dev credentials are never reachable
-# from other hosts. The launcher (Docker socket, dev token) and the NATS monitor are not
-# published at all; the API reaches the launcher over the Compose network. The API and
-# web stay on all interfaces because worker containers started by the launcher reach the
-# API through host.docker.internal (the bridge IP on Linux); they run dev auth, so don't
-# expose this stack on an untrusted network.
+# Only the API joins both networks. Workers reach api:8080 without a host port,
+# and cannot resolve the database, event bus or launcher on their own network.
 #   docker compose -f deploy/compose/compose.yaml up --build
 
 services:
@@ -55,7 +51,7 @@ services:
       ORBIT_PUBLIC_BASE_URL: ${ORBIT_PUBLIC_BASE_URL:-http://localhost:8080}
       # The web container proxies browser traffic; believe its X-Forwarded-For.
       ORBIT_TRUSTED_PROXIES: ${ORBIT_TRUSTED_PROXIES:-172.16.0.0/12}
-      ORBIT_WORKER_API_URL: http://host.docker.internal:8080
+      ORBIT_WORKER_API_URL: http://api:8080
       ORBIT_LAUNCHER_URL: http://launcher:8090
       ORBIT_WORKER_TOOLS: ${ORBIT_WORKER_TOOLS:-}
       ORBIT_LAUNCHER_TOKEN: ${ORBIT_LAUNCHER_TOKEN:-orbit-dev-launcher-token}
@@ -63,8 +59,9 @@ services:
       # launcher alias below they resolve to the locally built <name>:dev images.
       ORBIT_IMAGE_TAG: ${ORBIT_IMAGE_TAG:-dev}
       ORBIT_LOG_FORMAT: ${ORBIT_LOG_FORMAT:-text}
+    networks: [default, workers]
     ports:
-      - "8080:8080"  # all interfaces: launcher-started worker containers reach the API via host.docker.internal (bridge IP on Linux)
+      - "127.0.0.1:8080:8080"
     depends_on:
       db:
         condition: service_healthy
@@ -81,14 +78,13 @@ services:
       ORBIT_ENV: ${ORBIT_ENV:-development}
       ORBIT_WORKER_HARNESSES: mock
       ORBIT_WORKER_TARGET: docker
-      ORBIT_API_URL: http://host.docker.internal:8080
+      ORBIT_API_URL: http://api:8080
       ORBIT_WORKER_TOKEN: ${ORBIT_WORKER_TOKEN:?ORBIT_WORKER_TOKEN is required}
       ORBIT_WORKER_POLL_MS: ${ORBIT_WORKER_POLL_MS:-500}
       ORBIT_WORKER_CONCURRENCY: ${ORBIT_WORKER_CONCURRENCY:-4}
       ORBIT_WORKSPACE_ROOT: /tmp/orbit-workspaces
       ORBIT_LOG_FORMAT: ${ORBIT_LOG_FORMAT:-text}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    networks: [workers]
     depends_on:
       api:
         condition: service_started
@@ -106,6 +102,7 @@ services:
     image: orbit-launcher:dev
     environment:
       ORBIT_LAUNCHER_TOKEN: ${ORBIT_LAUNCHER_TOKEN:-orbit-dev-launcher-token}
+      ORBIT_LAUNCHER_DOCKER_NETWORK: "${COMPOSE_PROJECT_NAME}_workers"
       ORBIT_LAUNCHER_NAMESPACE: ${ORBIT_LAUNCHER_NAMESPACE:-orbit}
       ORBIT_WORKER_TOOLS: ${ORBIT_WORKER_TOOLS:-}
       # Build with: docker build -f deploy/docker/worker-tools.Dockerfile -t orbit-worker-tools:dev .
@@ -138,11 +135,15 @@ services:
       ORBIT_API_INTERNAL_URL: http://api:8080
       ORBIT_WEB_DEV_TOKEN: ${ORBIT_DEV_TOKEN:-orbit-dev-token}
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       api:
         condition: service_started
     restart: unless-stopped
+
+networks:
+  workers:
+    name: "${COMPOSE_PROJECT_NAME}_workers"
 
 volumes:
   orbit-db:
