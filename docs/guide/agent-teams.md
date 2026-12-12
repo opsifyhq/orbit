@@ -18,8 +18,8 @@ An Agent Team coordinates several agents for one outcome. Teams have three modes
 - `harness` for the team's steps, `timeoutSeconds` per step (one hour when empty), and
   an optional `workerProfileId` with `autoLaunch` for automatic worker launch
 - Optional **work source**: GitHub or GitLab provider, connection, labels, claim, done and
-  failed labels, `maxItems` (1-100), `maxAttempts` (1-10), `pollSeconds` (60 by default,
-  at least 5) and `autoRun`. GitHub needs `repository` (owner/repo); GitLab needs a
+  failed labels, `maxItems` (1-100, the issues one poll may queue), `maxAttempts` (1-10),
+  `pollSeconds` (60 by default, at least 5) and `autoRun`. Issues are queued oldest first. GitHub needs `repository` (owner/repo); GitLab needs a
   `project` or a `groupId`, and can use a `boardId`.
   `autoRun` starts claimed items as the team's owner, so the team needs an owner who can
   use its agents and connections.
