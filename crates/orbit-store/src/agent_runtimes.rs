@@ -28,6 +28,11 @@ pub struct AgentRuntime {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub stopped_at: Option<DateTime<Utc>>,
+    /// When an operator last restarted the runtime in place.
+    pub restarted_at: Option<DateTime<Utc>>,
+    /// When the runtime's latest execution was created.
+    #[serde(skip)]
+    pub last_launch_at: Option<DateTime<Utc>>,
     /// The worker hosting this runtime's long-running harness instance, while it holds
     /// the lease. Read it through [`AgentRuntime::current_instance`], which ignores a lapsed one.
     #[serde(skip)]
@@ -45,10 +50,19 @@ pub struct AgentRuntime {
     #[serde(skip)]
     pub instance_acquired_at: Option<DateTime<Utc>>,
     /// The long-running harness instance a worker holds for this runtime, when there is
-    /// one. Not a column: filled by [`AgentRuntime::with_instance`] for API responses.
+    /// one. Not a column: filled by [`AgentRuntime::presented`] for API responses.
     #[sqlx(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<RuntimeInstance>,
+    /// What the runtime is doing: `status` refined with `starting` and `degraded`. Not
+    /// a column: read from the row by [`AgentRuntime::presented`] for API responses.
+    #[sqlx(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<orbit_domain::RuntimePhase>,
+    /// Why the runtime is `starting` or `degraded`, in one sentence.
+    #[sqlx(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_reason: Option<String>,
 }
 
 /// A runtime's instance as its holder last reported it.
@@ -66,13 +80,44 @@ pub struct RuntimeInstance {
 }
 
 impl AgentRuntime {
-    /// The instance a worker currently holds for this runtime: `None` when no worker
-    /// holds the lease, the lease lapsed, or the runtime is not running.
-    pub fn with_instance(mut self, now: DateTime<Utc>) -> Self {
+    /// The runtime as the API shows it: with the instance a worker currently holds and
+    /// with its phase. Every response goes through here. `last_execution_status` is the
+    /// status of `last_execution_id`'s execution.
+    pub fn presented(mut self, now: DateTime<Utc>, last_execution_status: Option<&str>) -> Self {
         self.instance = self.current_instance(now);
+        let condition = self.condition(now, last_execution_status);
+        self.phase = Some(condition.phase);
+        self.phase_reason = condition.reason;
         self
     }
 
+    /// What the runtime is doing at `now`. Without the latest execution's status it is
+    /// read from the row alone, where the failure count lags (see
+    /// [`orbit_domain::RuntimeFacts`]).
+    pub fn condition(
+        &self,
+        now: DateTime<Utc>,
+        last_execution_status: Option<&str>,
+    ) -> orbit_domain::RuntimeCondition {
+        let instance = self.current_instance(now);
+        orbit_domain::runtime_condition(&orbit_domain::RuntimeFacts {
+            status: &self.status,
+            now,
+            created_at: self.created_at,
+            restarted_at: self.restarted_at,
+            last_launch_at: self.last_launch_at,
+            last_heartbeat_at: self.last_heartbeat_at,
+            consecutive_failures: self.consecutive_failures,
+            last_run: last_execution_status.map(orbit_domain::LastRun::from_status),
+            last_failure_counted: self.last_execution_id.is_some()
+                && self.failed_execution_id == self.last_execution_id,
+            has_last_error: self.last_error.is_some(),
+            instance_state: instance.as_ref().map(|instance| instance.state.as_str()),
+        })
+    }
+
+    /// The instance a worker currently holds for this runtime: `None` when no worker
+    /// holds the lease, the lease lapsed, or the runtime is not running.
     pub fn current_instance(&self, now: DateTime<Utc>) -> Option<RuntimeInstance> {
         if self.status != "running" {
             return None;
@@ -310,9 +355,47 @@ impl Store {
     //                          halt_agent_runtime           (agent gone/inactive)
     //   running  -> stopped    halt_running_agent_runtime   (permanent tick error)
     //   running  -> stopped    record_agent_runtime_failure (stop = true; max failures)
+    //   running  -> running    restart_agent_runtime        (WHERE status = 'running')
     //
     // Tick bookkeeping (`advance_*`, `record_*`) never writes `status` except the last
-    // row above. There is deliberately no unconditional "set status" function.
+    // failure row above. There is deliberately no unconditional "set status" function.
+    // `starting` and `degraded` are not stored: see `AgentRuntime::condition`.
+
+    /// Operator Restart, in place: the runtime keeps its id and stays `running`.
+    ///
+    /// - The instance lease is taken from its holder (the fence is kept: it only grows
+    ///   with a grant), so the holder stops its instance at its next renewal and the
+    ///   next execution starts a new one.
+    /// - The failure count and the backoff are cleared and the next execution is due
+    ///   now. The latest execution is marked as accounted for, so the tick does not
+    ///   count a failure the operator has just answered with a restart.
+    ///
+    /// The caller cancels the latest execution. Returns `None` unless the runtime is
+    /// `running`: a `stopping` or `stopped` runtime is never revived.
+    pub async fn restart_agent_runtime(
+        &self,
+        runtime_id: Uuid,
+    ) -> StoreResult<Option<AgentRuntime>> {
+        Ok(sqlx::query_as::<_, AgentRuntime>(
+            r#"
+            UPDATE agent_runtimes
+            SET restarted_at = now(),
+                consecutive_failures = 0,
+                failed_execution_id = last_execution_id,
+                last_error = NULL,
+                next_run_at = now(),
+                instance_worker_id = NULL, instance_token_id = NULL,
+                instance_lease_until = NULL, instance_state = NULL,
+                instance_acquired_at = NULL,
+                updated_at = now()
+            WHERE id = $1 AND status = 'running'
+            RETURNING *
+            "#,
+        )
+        .bind(runtime_id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
 
     /// Operator Stop: `running -> stopping` (idempotent for `stopping`). Returns `None`
     /// when the runtime is already stopped.
@@ -483,6 +566,7 @@ impl Store {
                 consecutive_failures = CASE WHEN status = 'running' AND $3 THEN 0 ELSE consecutive_failures END,
                 failed_execution_id = CASE WHEN status = 'running' AND $3 THEN NULL ELSE failed_execution_id END,
                 next_run_at = CASE WHEN status = 'running' THEN $4 ELSE next_run_at END,
+                last_launch_at = now(),
                 updated_at = now()
             WHERE id = $1 AND status IN ('running','stopping')
             RETURNING *

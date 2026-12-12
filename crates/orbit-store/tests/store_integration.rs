@@ -6578,3 +6578,98 @@ async fn concurrent_instance_lease_requests_grant_one() {
     }
     assert_eq!(granted, 1);
 }
+
+/// #88: a restart keeps a running runtime, takes the instance lease from its holder
+/// without resetting the fence, and never revives a runtime that is stopping or stopped.
+#[tokio::test]
+async fn restarting_a_runtime_is_in_place_and_only_for_a_running_one() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, _) = store
+        .create_agent(org, Some(user), &definition("Restarted runtime"))
+        .await
+        .unwrap();
+    let runtime = store
+        .create_agent_runtime(org, agent.id, "watch", "mock", 60, Some(user))
+        .await
+        .unwrap();
+    let now = chrono::Utc::now;
+    assert_eq!(
+        runtime.condition(now(), None).phase,
+        orbit_domain::RuntimePhase::Starting
+    );
+    assert!(runtime.restarted_at.is_none());
+
+    let token = uuid::Uuid::now_v7();
+    store
+        .acquire_runtime_instance(org, runtime.id, token, "worker-a", 90)
+        .await
+        .unwrap()
+        .expect("lease");
+    store
+        .advance_agent_runtime(
+            runtime.id,
+            Some("boom"),
+            now() + chrono::Duration::minutes(10),
+        )
+        .await
+        .unwrap();
+
+    let restarted = store
+        .restart_agent_runtime(runtime.id)
+        .await
+        .unwrap()
+        .expect("a running runtime restarts");
+    assert_eq!(restarted.id, runtime.id);
+    assert_eq!(restarted.status, "running");
+    assert!(restarted.restarted_at.is_some());
+    assert!(restarted.last_error.is_none());
+    assert!(restarted.next_run_at <= now());
+    assert!(restarted.current_instance(now()).is_none());
+    assert_eq!(restarted.instance_fence, 1, "the fence is kept");
+    let shown = restarted.clone().presented(now(), None);
+    assert_eq!(shown.phase, Some(orbit_domain::RuntimePhase::Starting));
+    assert!(shown.phase_reason.unwrap().contains("restarted"));
+
+    // The previous holder can neither renew nor release; a new grant gets a new fence.
+    assert!(!store
+        .renew_runtime_instance(org, runtime.id, token, "worker-a", 1, "idle", 90)
+        .await
+        .unwrap());
+    assert!(!store
+        .release_runtime_instance(org, runtime.id, token, "worker-a", 1)
+        .await
+        .unwrap());
+    let again = store
+        .acquire_runtime_instance(org, runtime.id, uuid::Uuid::now_v7(), "worker-b", 90)
+        .await
+        .unwrap()
+        .expect("the lease is free after a restart");
+    assert_eq!(again.instance_fence, 2);
+
+    // Stopping and stopped runtimes stay as they are.
+    store.request_agent_runtime_stop(runtime.id).await.unwrap();
+    assert!(store
+        .restart_agent_runtime(runtime.id)
+        .await
+        .unwrap()
+        .is_none());
+    store.finish_agent_runtime_stop(runtime.id).await.unwrap();
+    assert!(store
+        .restart_agent_runtime(runtime.id)
+        .await
+        .unwrap()
+        .is_none());
+    let stopped = store
+        .get_agent_runtime_by_id(org, runtime.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stopped.status, "stopped");
+    assert_eq!(
+        stopped.condition(now(), None).phase,
+        orbit_domain::RuntimePhase::Stopped
+    );
+}

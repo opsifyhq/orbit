@@ -19271,3 +19271,331 @@ async fn runtime_instance_lease_is_granted_to_one_worker_and_shown() {
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
+
+/// #88: every runtime response says what the runtime is doing (`phase`), and Restart
+/// acts on a running runtime in place: its run is cancelled, the backoff is cleared
+/// without counting the failure again, the next run is due at once, and the worker
+/// that keeps its instance loses the lease.
+#[tokio::test]
+async fn restarting_a_runtime_keeps_it_clears_the_backoff_and_takes_the_instance() {
+    let Some(app) = test_app(false).await else {
+        return;
+    };
+    let _serial = RUNTIME_TICK_LOCK.lock().await;
+    let pool = raw_pool().await;
+    let user = app
+        .store
+        .ensure_user(app.org_id, "api@test.local", "API Test", UserRole::Owner)
+        .await
+        .unwrap();
+    let agent_id = create_demo_agent(&app.store, app.org_id, user.id).await;
+    let path = format!("/api/v1/agents/{agent_id}/runtime");
+    let restart = format!("{path}/restart");
+    let tick = || async {
+        orbit_api::background::runtime_tick(&app.state)
+            .await
+            .unwrap()
+    };
+    let shown = || async {
+        let (status, body) = send(&app.router, auth_get(&path, "test-token")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    };
+
+    // Nothing to restart yet.
+    let (status, body) = send(&app.router, auth_post(&restart, "test-token", json!({}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    // Started: `starting` until its first execution exists, then `running`.
+    let (status, started) = send(
+        &app.router,
+        auth_post(&path, "test-token", json!({ "harness": "mock" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{started}");
+    assert_eq!(started["status"], "running");
+    assert_eq!(started["phase"], "starting");
+    assert!(started["phaseReason"]
+        .as_str()
+        .unwrap()
+        .contains("first execution"));
+    let runtime_id: Uuid = started["id"].as_str().unwrap().parse().unwrap();
+    tick().await;
+    let first = runtime_row(&app, agent_id).await.last_execution_id.unwrap();
+    let body = shown().await;
+    assert_eq!(body["phase"], "running");
+    assert!(body.get("phaseReason").is_none(), "{body}");
+    assert!(body.get("restartedAt").is_none_or(Value::is_null), "{body}");
+
+    // A worker takes the instance: `starting` until it reports the instance as up.
+    let worker = worker_token(&app.store, app.org_id, "restart-a").await;
+    let lease = |action: &'static str, body: Value| {
+        send(
+            &app.router,
+            worker_request(
+                "POST",
+                &format!("/api/v1/worker/runtimes/{runtime_id}/instance/{action}"),
+                &worker,
+                Some(body),
+            ),
+        )
+    };
+    let (status, grant) = lease("lease", json!({ "workerId": "a" })).await;
+    assert_eq!(status, StatusCode::OK, "{grant}");
+    assert_eq!(grant["fence"], 1);
+    let body = shown().await;
+    assert_eq!(body["phase"], "starting");
+    assert_eq!(body["phaseReason"], "its harness instance is starting");
+    let (_, renewed) = lease(
+        "renew",
+        json!({ "workerId": "a", "fence": 1, "state": "degraded" }),
+    )
+    .await;
+    assert_eq!(renewed["held"], true);
+    let body = shown().await;
+    assert_eq!(body["phase"], "degraded");
+    assert_eq!(body["phaseReason"], "its harness instance is degraded");
+    lease(
+        "renew",
+        json!({ "workerId": "a", "fence": 1, "state": "idle" }),
+    )
+    .await;
+    assert_eq!(shown().await["phase"], "running");
+
+    // A failed execution degrades the runtime at once. The loop counts it only when the
+    // next execution is due, an interval later; then it is backing off.
+    fail_execution(&pool, first).await;
+    let body = shown().await;
+    assert_eq!(body["phase"], "degraded");
+    assert_eq!(body["phaseReason"], "the last execution failed");
+    assert_eq!(body["consecutiveFailures"], 0, "not counted yet");
+    make_runtime_due(&pool, runtime_id).await;
+    tick().await;
+    let body = shown().await;
+    assert_eq!(body["phase"], "degraded");
+    assert_eq!(
+        body["phaseReason"],
+        "the last execution failed; retrying with backoff"
+    );
+    assert_eq!(body["consecutiveFailures"], 1);
+
+    // Restart ends one execution and causes the next: it needs both permissions.
+    for (name, scopes) in [
+        (
+            "restart-no-create",
+            ["agents:read", "executions:read", "executions:cancel"],
+        ),
+        (
+            "restart-no-cancel",
+            ["agents:read", "executions:read", "executions:create"],
+        ),
+    ] {
+        let token = token_with_scopes(&app.store, app.org_id, user.id, name, &scopes).await;
+        let (status, body) = send(&app.router, auth_post(&restart, &token, json!({}))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{name}: {body}");
+    }
+    assert_eq!(runtime_row(&app, agent_id).await.consecutive_failures, 1);
+
+    let (status, body) = send(&app.router, auth_post(&restart, "test-token", json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["id"], runtime_id.to_string(), "restarted in place");
+    assert_eq!(body["status"], "running");
+    assert_eq!(body["phase"], "starting");
+    assert!(body["phaseReason"].as_str().unwrap().contains("restarted"));
+    assert!(body["restartedAt"].is_string());
+    assert_eq!(body["consecutiveFailures"], 0);
+    assert!(body.get("lastError").is_none_or(Value::is_null), "{body}");
+    assert!(body.get("instance").is_none(), "{body}");
+    let row = runtime_row(&app, agent_id).await;
+    assert_eq!(row.failed_execution_id, Some(first));
+    assert!(row.next_run_at <= chrono::Utc::now());
+    assert!(row.instance_worker_id.is_none() && row.instance_lease_until.is_none());
+    assert_eq!(row.instance_fence, 1, "the fence only grows with a grant");
+
+    // The holder learns it at its next renewal and can take a new lease.
+    let (_, renewed) = lease(
+        "renew",
+        json!({ "workerId": "a", "fence": 1, "state": "idle" }),
+    )
+    .await;
+    assert_eq!(renewed["held"], false);
+    let (status, _) = lease("release", json!({ "workerId": "a", "fence": 1 })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // The next execution is created at once, and the failure is not counted again.
+    tick().await;
+    let row = runtime_row(&app, agent_id).await;
+    let second = row.last_execution_id.unwrap();
+    assert_ne!(second, first);
+    assert_eq!(row.consecutive_failures, 0);
+    assert_eq!(shown().await["phase"], "running");
+    let (status, grant) = lease("lease", json!({ "workerId": "a" })).await;
+    assert_eq!(status, StatusCode::OK, "{grant}");
+    assert_eq!(grant["fence"], 2);
+
+    // A failure the tick has not seen yet is answered by the restart, not counted
+    // afterwards: no backoff follows.
+    fail_execution(&pool, second).await;
+    let (status, body) = send(&app.router, auth_post(&restart, "test-token", json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    tick().await;
+    let row = runtime_row(&app, agent_id).await;
+    let third = row.last_execution_id.unwrap();
+    assert_ne!(third, second);
+    assert_eq!(row.consecutive_failures, 0);
+    assert!(row.last_error.is_none());
+
+    // An execution in progress is cancelled, and a cancelled one is not a failure.
+    let (status, _) = send(&app.router, auth_post(&restart, "test-token", json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (state, cancel): (String, bool) =
+        sqlx::query_as("SELECT status, cancel_requested FROM executions WHERE id = $1")
+            .bind(third)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((state.as_str(), cancel), ("cancelled", true));
+    tick().await;
+    let row = runtime_row(&app, agent_id).await;
+    assert_ne!(row.last_execution_id, Some(third));
+    assert_eq!(row.consecutive_failures, 0);
+    assert_eq!(execution_count(&pool, agent_id).await, 4);
+
+    let (rows, _) = app
+        .store
+        .list_audit_logs(app.org_id, 10, None, Some("agent.runtime_restarted"))
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.target_id == Some(agent_id))
+            .count(),
+        3
+    );
+
+    // A stopping runtime is not revived, and a stopped one is gone.
+    let (status, body) = send(
+        &app.router,
+        auth_post(&format!("{path}/stop"), "test-token", json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["phase"], "stopping");
+    let (status, body) = send(&app.router, auth_post(&restart, "test-token", json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "conflict");
+    assert_eq!(runtime_row(&app, agent_id).await.status, "stopping");
+    tick().await;
+    assert_eq!(runtime_row(&app, agent_id).await.status, "stopped");
+    let (status, _) = send(&app.router, auth_post(&restart, "test-token", json!({}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// #88: the failure count on the runtime row lags. The loop counts a failure when the
+/// next execution is due and clears the count when it creates the execution after a
+/// successful one. The phase reads the latest execution, so a runtime that recovered is
+/// not shown as degraded for another interval.
+#[tokio::test]
+async fn a_runtimes_phase_follows_its_latest_execution_not_the_lagging_count() {
+    let Some(app) = test_app(false).await else {
+        return;
+    };
+    let _serial = RUNTIME_TICK_LOCK.lock().await;
+    let pool = raw_pool().await;
+    let user = app
+        .store
+        .ensure_user(app.org_id, "api@test.local", "API Test", UserRole::Owner)
+        .await
+        .unwrap();
+    let agent_id = create_demo_agent(&app.store, app.org_id, user.id).await;
+    let path = format!("/api/v1/agents/{agent_id}/runtime");
+    let tick = || async {
+        orbit_api::background::runtime_tick(&app.state)
+            .await
+            .unwrap()
+    };
+    let shown = || async {
+        let (status, body) = send(&app.router, auth_get(&path, "test-token")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    };
+    let (status, started) = send(
+        &app.router,
+        auth_post(
+            &path,
+            "test-token",
+            json!({ "harness": "mock", "intervalSeconds": 3600 }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{started}");
+    let runtime_id: Uuid = started["id"].as_str().unwrap().parse().unwrap();
+    tick().await;
+    let first = runtime_row(&app, agent_id).await.last_execution_id.unwrap();
+
+    // Failed and counted: backing off.
+    fail_execution(&pool, first).await;
+    make_runtime_due(&pool, runtime_id).await;
+    tick().await;
+    assert_eq!(shown().await["phase"], "degraded");
+
+    // The retry is created after the backoff. Until it ends, nothing says it worked.
+    make_runtime_due(&pool, runtime_id).await;
+    tick().await;
+    let retry = runtime_row(&app, agent_id).await.last_execution_id.unwrap();
+    assert_ne!(retry, first);
+    let body = shown().await;
+    assert_eq!(body["phase"], "degraded");
+    assert_eq!(body["phaseReason"], "retrying after a failed execution");
+
+    // It succeeds. The count stays until the next execution is created, an hour from
+    // now; the runtime is running now.
+    sqlx::query("UPDATE executions SET status = 'succeeded', finished_at = now() WHERE id = $1")
+        .bind(retry)
+        .execute(&pool)
+        .await
+        .unwrap();
+    tick().await;
+    let row = runtime_row(&app, agent_id).await;
+    assert_eq!(
+        row.last_execution_id,
+        Some(retry),
+        "the next one is not due"
+    );
+    assert_eq!(row.consecutive_failures, 1, "the count is cleared later");
+    let body = shown().await;
+    assert_eq!(body["phase"], "running");
+    assert!(body.get("phaseReason").is_none(), "{body}");
+    assert_eq!(body["consecutiveFailures"], 1);
+
+    // The loop could not create the next execution and says why: not `running`.
+    state_store_delay(&app, runtime_id).await;
+    let body = shown().await;
+    assert_eq!(body["phase"], "degraded");
+    assert_eq!(
+        body["phaseReason"],
+        "the runtime loop reported a problem; see the last error"
+    );
+    assert_eq!(body["lastError"], "run delayed: too many runs this hour");
+
+    let (status, _) = send(
+        &app.router,
+        auth_post(&format!("{path}/stop"), "test-token", json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    tick().await;
+    assert_eq!(runtime_row(&app, agent_id).await.status, "stopped");
+}
+
+/// What the runtime loop records when a quota delays the next execution.
+async fn state_store_delay(app: &TestApp, runtime_id: Uuid) {
+    app.store
+        .advance_agent_runtime(
+            runtime_id,
+            Some("run delayed: too many runs this hour"),
+            chrono::Utc::now() + chrono::Duration::minutes(5),
+        )
+        .await
+        .unwrap();
+}

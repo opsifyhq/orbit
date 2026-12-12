@@ -162,6 +162,11 @@ empty workspace), and runs beyond `ORBIT_INSTANCE_MAX` instances.
 - **Stopping.** After `ORBIT_INSTANCE_IDLE_SECONDS` without a turn, at worker shutdown,
   and when the worker no longer holds the runtime's instance lease (below). Retry and
   backoff after a failed turn stay in the control plane's runtime loop.
+- **Asking again.** A run that finds its worker's lease gone stops the old instance and
+  asks for the lease once more. It is granted when the lease is free, which is what an
+  operator's Restart leaves behind: the same run then gets a new instance. It is refused
+  when the runtime stopped or another worker holds the lease, and the run goes on
+  demand.
 
 ### The instance lease
 
@@ -204,15 +209,58 @@ the worker API (`POST /api/v1/worker/runtimes/{id}/instance/{lease,renew,release
 - **Visibility.** `GET /api/v1/agents/{id}/runtime` returns `instance`
   (`workerId`, `state`, `since`, `leaseUntil`) while a worker holds a valid lease on a
   running runtime; the agent page shows it. The fence and the token are not exposed.
+- **Restart.** `POST /api/v1/agents/{id}/runtime/restart` takes the lease from its
+  holder (the holder columns are cleared; the fence is kept, because it only grows with
+  a grant). The holder is told `held: false` at its next renewal, or before its next
+  turn, and stops its instance. Nothing is sent to the worker: a restart reaches it
+  within one renewal interval (30 seconds), or with the runtime's next execution. See
+  [AgentRuntime](domain-model.md#agentruntime) for what else a restart does.
+
+  What a restart costs: it frees the lease while the holder's instance is still alive.
+  Until that worker's next renewal, another worker can be granted the runtime and start
+  a second instance, so for up to 30 seconds two instances of one runtime can exist. Two
+  turns cannot run at once: a turn belongs to an execution, the runtime has one
+  execution at a time, and one worker claims it. The earlier holder runs no further
+  turn, because it renews before every turn.
+
+### Failover
+
+Tested with two workers against the real control plane (the API in-process over
+PostgreSQL, each worker with its own token and the lease client a deployed worker uses)
+and the mock harness: `a_runtimes_instance_fails_over_between_two_workers` and
+`restarting_a_runtime_replaces_its_instance_on_the_worker` in
+`services/worker/src/instances.rs`.
+
+- While one worker holds the instance, another is refused and runs on demand.
+- A worker that shuts down gives the lease back; another is granted at once.
+- A worker that vanishes keeps the lease until it lapses (90 seconds). Then another
+  takes over with a higher fence. When the first returns, it is fenced off: it stops
+  its instance and removes its workspace, and its release changes nothing.
+- A restarted worker (same id and token, instance lost with the process) is granted its
+  own runtime again, and what is left of its earlier grant is fenced off.
+
+What failover does not promise: the session. The new holder starts its instance with
+the previous `session_ref`, and whether that continues the conversation depends on
+where the harness keeps its sessions. OpenCode keeps them under the worker's `HOME`, so
+a worker with another home starts a new session and says so (see "OpenCode
+instances"). An execution that was running on the lost worker is not moved or run
+again. The control plane fails it with `worker_lost` once the worker's heartbeat is 90
+seconds old, as it does for any run of a lost worker. The runtime creates no execution
+before that, and then counts the run as a failure: the next execution follows after the
+backoff and goes to whichever worker claims it.
+
+Both tests drive the workers' instance supervisors directly (the routing of a run and
+its turn). They show the lease and the instances. The chain from a dead worker to the
+runtime's next execution on another worker (reaper, runtime loop, claim) is covered by
+each part's own tests and has not been run end to end.
 
 Not done yet (#88):
 
 - A rotated model credential reaches the instance only when it is replaced.
-- There is no restart endpoint, and no `starting`/`degraded` runtime status: the
-  runtime's `instance.state` is what the holder last reported.
-- The session lives in the holder's workspace. After a takeover the new holder starts
-  an instance with the previous `session_ref`, which only helps where the harness can
-  resume it from there.
+- Sessions do not move between workers (see "Failover").
+- Failover and restart are tested with the mock harness. With OpenCode, starting an
+  instance for a session that is not there is tested; a takeover between two workers
+  running OpenCode is not.
 - Pi has no instance adapter. Forwarding a turn's tool calls through a real harness is
   tested for OpenCode only.
 - Skills are written into the workspace before every run. An instance's harness is

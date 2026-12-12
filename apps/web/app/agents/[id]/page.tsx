@@ -55,6 +55,7 @@ import { queryKeys, unwrap, useAgent, useAgentVersions, useExecutions, useOutput
 import { errorMessage } from "@orbit/api-client";
 import { useConfirmAgentDelete } from "@/components/agents/use-confirm-agent-delete";
 import { deleteFailureMessage } from "@/lib/delete-impact";
+import { canRestartRuntime, runtimePhase, runtimeReason, runtimeTone } from "@/lib/runtime-phase";
 import { formatDateTime, formatDuration, formatTimeout, relativeTime, titleCase } from "@/lib/utils";
 import type { ExecutionRecord } from "@/lib/types";
 import { autonomyName, brandName, capabilityLabel, cronDescription } from "@/lib/presentation";
@@ -101,6 +102,9 @@ export default function AgentDetailPage() {
       request<{
         id: string;
         status: string;
+        phase?: string | null;
+        phaseReason?: string | null;
+        restartedAt?: string | null;
         lastHeartbeatAt: string;
         lastExecutionId?: string | null;
         lastError?: string | null;
@@ -135,6 +139,19 @@ export default function AgentDetailPage() {
       void queryClient.invalidateQueries({ queryKey: ["agent-runtime", agentId] });
     },
     onError: (error) => toast.error(errorMessage(error)),
+  });
+  const restartRuntime = useMutation({
+    mutationFn: () =>
+      request(`/api/v1/agents/${agentId}/runtime/restart`, { method: "POST" }),
+    onSuccess: () => {
+      toast.success("24/7 runtime restarted");
+      void queryClient.invalidateQueries({ queryKey: ["agent-runtime", agentId] });
+      void queryClient.invalidateQueries({ queryKey: ["executions"] });
+    },
+    onError: (error) => {
+      toast.error(errorMessage(error));
+      void queryClient.invalidateQueries({ queryKey: ["agent-runtime", agentId] });
+    },
   });
 
   const lifecycle = useMutation({
@@ -233,6 +250,16 @@ export default function AgentDetailPage() {
       destructive: true,
     });
     if (confirmed) remove.mutate(false);
+  }
+
+  async function restartAgentRuntime() {
+    const confirmed = await confirm({
+      title: "Restart the 24/7 runtime?",
+      description:
+        "The run in progress is cancelled and the next one starts right away. A harness instance kept alive for this agent is replaced by a new one, and the count of failed runs is cleared.",
+      confirmLabel: "Restart",
+    });
+    if (confirmed) restartRuntime.mutate();
   }
 
   async function deleteAgent() {
@@ -356,19 +383,35 @@ export default function AgentDetailPage() {
       ) : null}
       {runtime.data ? (
         <Callout
-          tone={runtime.data.status === "running" ? "info" : runtime.data.status === "stopping" ? "warning" : "neutral"}
-          title={`24/7 runtime · ${titleCase(runtime.data.status)}`}
+          tone={runtimeTone(runtimePhase(runtime.data))}
+          title={`24/7 runtime · ${titleCase(runtimePhase(runtime.data))}`}
           action={
-            runtime.data.lastExecutionId ? (
-              <Button asChild size="sm" variant="outline">
-                <Link href={`/executions/${runtime.data.lastExecutionId}`}>Open last run</Link>
-              </Button>
+            runtime.data.lastExecutionId || canRestartRuntime(runtime.data) ? (
+              <>
+                {runtime.data.lastExecutionId ? (
+                  <Button asChild size="sm" variant="outline">
+                    <Link href={`/executions/${runtime.data.lastExecutionId}`}>Open last run</Link>
+                  </Button>
+                ) : null}
+                {canRestartRuntime(runtime.data) ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    loading={restartRuntime.isPending}
+                    onClick={() => void restartAgentRuntime()}
+                  >
+                    <RotateCcw /> Restart
+                  </Button>
+                ) : null}
+              </>
             ) : undefined
           }
         >
+          {runtimeReason(runtime.data) ? `${runtimeReason(runtime.data)} ` : ""}
           Heartbeat {relativeTime(runtime.data.lastHeartbeatAt)}
+          {runtime.data.restartedAt ? ` · restarted ${relativeTime(runtime.data.restartedAt)}` : ""}
           {runtime.data.lastError ? ` · ${runtime.data.lastError}` : ""}
-          {runtime.data.consecutiveFailures
+          {runtime.data.consecutiveFailures && !runtime.data.phase
             ? ` · ${runtime.data.consecutiveFailures} consecutive failed ${runtime.data.consecutiveFailures === 1 ? "run" : "runs"}, retrying with backoff`
             : ""}. This runtime creates
           the next execution when the previous one finishes and resumes its session.

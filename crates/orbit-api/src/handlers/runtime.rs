@@ -52,6 +52,23 @@ async fn managed_agent(
     Ok((agent, spec, version))
 }
 
+/// The runtime as every response shows it: with the instance a worker holds and with
+/// its phase. The phase reads how the latest execution stands, because the failure
+/// count on the row lags by up to an interval; when that execution cannot be read the
+/// row decides.
+async fn shown(state: &AppState, runtime: AgentRuntime) -> AgentRuntime {
+    let last = match runtime.last_execution_id {
+        Some(id) => state
+            .store
+            .get_execution(runtime.org_id, id)
+            .await
+            .ok()
+            .map(|execution| execution.status),
+        None => None,
+    };
+    runtime.presented(chrono::Utc::now(), last.as_deref())
+}
+
 #[utoipa::path(post, path = "/api/v1/agents/{agent_id}/runtime", tag = "runtime", request_body = StartRuntimeRequest, responses(
     (status = 201, body = AgentRuntime, description = "A new continuous runtime was started"),
     (status = 200, body = AgentRuntime, description = "A continuous runtime was already running; the existing runtime is returned")
@@ -70,10 +87,7 @@ pub async fn start(
         ));
     }
     if let Some(existing) = state.store.get_agent_runtime(auth.org_id, agent_id).await? {
-        return Ok((
-            StatusCode::OK,
-            Json(existing.with_instance(chrono::Utc::now())),
-        ));
+        return Ok((StatusCode::OK, Json(shown(&state, existing).await)));
     }
     let harness = match body.harness.as_deref() {
         Some(value) => crate::preflight::parse_harness("harness", value)?,
@@ -130,7 +144,7 @@ pub async fn start(
         serde_json::json!({ "runtimeId": runtime.id, "harness": harness.as_str() }),
     )
     .await;
-    Ok((StatusCode::CREATED, Json(runtime)))
+    Ok((StatusCode::CREATED, Json(shown(&state, runtime).await)))
 }
 
 #[utoipa::path(get, path = "/api/v1/agents/{agent_id}/runtime", tag = "runtime", responses((status = 200, body = AgentRuntime)))]
@@ -141,14 +155,12 @@ pub async fn get(
 ) -> Result<Json<AgentRuntime>, ApiError> {
     auth.require(Permission::ExecutionsRead)?;
     let _ = managed_agent(&state, &auth, agent_id).await?;
-    Ok(Json(
-        state
-            .store
-            .get_agent_runtime(auth.org_id, agent_id)
-            .await?
-            .ok_or_else(|| ApiError::not_found("agent runtime"))?
-            .with_instance(chrono::Utc::now()),
-    ))
+    let runtime = state
+        .store
+        .get_agent_runtime(auth.org_id, agent_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("agent runtime"))?;
+    Ok(Json(shown(&state, runtime).await))
 }
 
 #[utoipa::path(post, path = "/api/v1/agents/{agent_id}/runtime/stop", tag = "runtime", responses((status = 200, body = AgentRuntime)))]
@@ -184,5 +196,66 @@ pub async fn stop(
         serde_json::json!({ "runtimeId": runtime.id }),
     )
     .await;
-    Ok(Json(runtime))
+    Ok(Json(shown(&state, runtime).await))
+}
+
+/// Restart a running runtime in place: it keeps its id and its task.
+///
+/// The execution in progress is cancelled, the failure count and backoff are cleared,
+/// the next execution is due at once, and a worker that keeps a harness instance for
+/// the runtime loses its lease, so it stops that instance and the next execution starts
+/// a new one. A runtime that is stopping is not revived (409); start it again once it
+/// has stopped.
+#[utoipa::path(post, path = "/api/v1/agents/{agent_id}/runtime/restart", tag = "runtime", responses(
+    (status = 200, body = AgentRuntime, description = "The runtime was restarted in place"),
+    (status = 404, description = "The agent has no running runtime"),
+    (status = 409, description = "The runtime is stopping")
+))]
+pub async fn restart(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(agent_id): Path<Uuid>,
+) -> Result<Json<AgentRuntime>, ApiError> {
+    // A restart ends one execution and causes the next.
+    auth.require(Permission::ExecutionsCancel)?;
+    auth.require(Permission::ExecutionsCreate)?;
+    let _ = managed_agent(&state, &auth, agent_id).await?;
+    let runtime = state
+        .store
+        .get_agent_runtime(auth.org_id, agent_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("agent runtime"))?;
+    let stopping =
+        || ApiError::conflict("the runtime is stopping; start it again once it has stopped");
+    if runtime.status != "running" {
+        return Err(stopping());
+    }
+    // First the row, then the cancel: a runtime that was stopped in between is left
+    // alone, and its execution is the stop's to cancel. The execution to cancel is the
+    // one on the row as it was restarted, which a tick may have replaced since the read.
+    let restarted = state
+        .store
+        .restart_agent_runtime(runtime.id)
+        .await?
+        .ok_or_else(stopping)?;
+    if let Some(execution_id) = restarted.last_execution_id {
+        let _ = state
+            .store
+            .request_execution_cancel(auth.org_id, execution_id)
+            .await;
+    }
+    audit::record(
+        &state,
+        &auth,
+        "agent.runtime_restarted",
+        Some("agent"),
+        Some(agent_id),
+        serde_json::json!({
+            "runtimeId": restarted.id,
+            "cancelledExecutionId": restarted.last_execution_id,
+            "instanceWorkerId": runtime.instance_worker_id,
+        }),
+    )
+    .await;
+    Ok(Json(shown(&state, restarted).await))
 }

@@ -2384,6 +2384,60 @@
         }
       }
     },
+    "/api/v1/agents/{agent_id}/runtime/restart": {
+      "post": {
+        "tags": [
+          "runtime"
+        ],
+        "summary": "Restart a running runtime in place: it keeps its id and its task.",
+        "description": "The execution in progress is cancelled, the failure count and backoff are cleared,\nthe next execution is due at once, and a worker that keeps a harness instance for\nthe runtime loses its lease, so it stops that instance and the next execution starts\na new one. A runtime that is stopping is not revived (409); start it again once it\nhas stopped.",
+        "operationId": "restart",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The runtime was restarted in place",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRuntime"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/agents/{agent_id}/runtime/stop": {
       "post": {
         "tags": [
@@ -10632,7 +10686,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/RuntimeInstance",
-                "description": "The long-running harness instance a worker holds for this runtime, when there is\none. Not a column: filled by [`AgentRuntime::with_instance`] for API responses."
+                "description": "The long-running harness instance a worker holds for this runtime, when there is\none. Not a column: filled by [`AgentRuntime::presented`] for API responses."
               },
               {
                 "type": "null"
@@ -10667,6 +10721,32 @@
           "orgId": {
             "type": "string",
             "format": "uuid"
+          },
+          "phase": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RuntimePhase",
+                "description": "What the runtime is doing: `status` refined with `starting` and `degraded`. Not\na column: read from the row by [`AgentRuntime::presented`] for API responses."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "phaseReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the runtime is `starting` or `degraded`, in one sentence."
+          },
+          "restartedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When an operator last restarted the runtime in place."
           },
           "status": {
             "type": "string"
@@ -17741,6 +17821,17 @@
             "description": "The worker hosting the instance."
           }
         }
+      },
+      "RuntimePhase": {
+        "type": "string",
+        "description": "What a continuous runtime is doing.",
+        "enum": [
+          "starting",
+          "running",
+          "degraded",
+          "stopping",
+          "stopped"
+        ]
       },
       "ShareRequest": {
         "type": "object",

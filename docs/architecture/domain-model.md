@@ -101,15 +101,16 @@ The `agent_instances` table exists (`agent_version_id`, `harness_id`, `state`,
 `harness_instance_ref`, `health`, `config`), but no code creates or reads instances; the
 `GET /api/v1/agent-instances` endpoint, which always returned an empty list, was removed
 (#452). `HarnessAdapter::start_instance` defines a long-running instance (see the harness
-adapter contract). Only the mock adapter implements it, and a worker hosts instances only
+adapter contract). The mock adapter and OpenCode implement it, and a worker hosts instances only
 with `ORBIT_WORKER_INSTANCES=true`; they live in worker memory and are not recorded in
 this table. Which worker holds a runtime's instance is recorded on the `AgentRuntime`
 row. Continuous operation is modelled by `AgentRuntime`.
 
 ### AgentRuntime
 The continuous "keep running" mode of an agent, controlled with
-`GET/POST /api/v1/agents/{id}/runtime` and `POST …/runtime/stop`. It is not a harness
-process: it is a row that makes the API start one normal execution after another.
+`GET/POST /api/v1/agents/{id}/runtime`, `POST …/runtime/stop` and
+`POST …/runtime/restart`. It is not a harness process: it is a row that makes the API
+start one normal execution after another.
 
 | Field | Notes |
 |---|---|
@@ -118,6 +119,7 @@ process: it is a row that makes the API start one normal execution after another
 | `interval_seconds` | delay between runs, default 60, minimum 5 |
 | `next_run_at`, `last_execution_id`, `last_heartbeat_at` | scheduling and liveness |
 | `consecutive_failures`, `failed_execution_id`, `last_error` | failure accounting |
+| `restarted_at`, `last_launch_at` | when an operator last restarted the runtime, and when its latest execution was created. Only the shown phase reads them |
 | `instance_worker_id`, `instance_token_id`, `instance_fence`, `instance_lease_until`, `instance_state`, `instance_acquired_at` | the lease of the runtime's long-running harness instance: holder (worker id and worker token), fencing token, expiry and last reported state. The API returns it as `instance` while the lease is valid. See [the instance lease](runtime-contract.md#the-instance-lease) |
 
 At most one `running` or `stopping` runtime exists per agent and organization. A loop in
@@ -134,6 +136,45 @@ at 15 minutes), and the runtime moves to `stopped` after 5 consecutive failures
 also stops with a recorded `last_error` when the agent is deleted, is no longer `active`,
 the creator lost access, or the harness is unknown. Stop sets `stopping`, cancels the
 active execution and becomes `stopped` once it is terminal.
+
+**Restart** (`POST …/runtime/restart`) acts on a `running` runtime in place: it keeps its
+id, task and interval, and `status` stays `running`. The handler cancels the latest
+execution, as Stop does, after one conditional update that
+
+- clears `consecutive_failures` and `last_error` and makes the next execution due now;
+- sets `failed_execution_id` to the latest execution, so a failure the tick has not
+  counted yet is not counted after the restart (no backoff follows);
+- takes the instance lease from its holder, so a worker that keeps a harness instance
+  for the runtime stops it and the next execution starts a new one (see
+  [the instance lease](runtime-contract.md#the-instance-lease)). Without an instance a
+  restart is the cancel, the cleared backoff and the immediate next run.
+
+A `stopping` runtime is not revived (`409`); a stopped one is started again with
+`POST …/runtime`, which creates a new runtime. Restart is audited as
+`agent.runtime_restarted`.
+
+**Phase.** `status` is the stored lifecycle and only changes through the guarded
+transitions above. What the API and the agent page show in addition is `phase`, read
+on every response from the row and the status of its latest execution, and never stored
+(`orbit_domain::runtime_condition`). The first row that applies wins:
+
+| `phase` | When |
+|---|---|
+| `stopping`, `stopped` | `status` says so (`failed` reads as `stopped`) |
+| `degraded` | the runtime loop has not visited the runtime for 60 seconds (such a runtime will not start on its own) |
+| `starting` | no execution was created since the runtime was started or restarted, and the loop recorded no error |
+| `degraded` | the latest execution is `failed` or `timed_out`; or it has not succeeded yet and `consecutive_failures` is above zero (a retry in progress) |
+| `degraded` | the loop recorded a `last_error` (a quota or licence limit delayed the next execution) |
+| `degraded` | the leased instance reports `degraded` or `failed` |
+| `starting` | the leased instance has not reported since its lease was granted |
+| `running` | otherwise, with or without an instance |
+
+The latest execution is read because `consecutive_failures` lags: the loop counts a
+failure when the next execution is due and clears the count when it creates the
+execution after a successful one. So a runtime is `degraded` as soon as its execution
+fails, and `running` again as soon as a retry succeeds, while the count still says
+otherwise for up to one interval. `phaseReason` gives the reason for `starting` and
+`degraded` in one sentence.
 
 ### Harness (registration)
 `kind ∈ {mock, opencode, claude_code, pi, generic}`. Carries a capability document
