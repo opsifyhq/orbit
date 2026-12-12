@@ -18,7 +18,7 @@ impl Store {
         // Preserve the ability to record and replay historical refusals without
         // a proposal. Such a record can never be approved or consumed.
         let bound = if requested_action.get("proposal").is_some() {
-            orbit_contracts::proposal::GitProposal::read(&requested_action)
+            orbit_contracts::proposal::Proposal::read(&requested_action)
                 .map_err(|e| StoreError::Invalid(e.into()))?
         } else {
             None
@@ -31,7 +31,7 @@ impl Store {
             )
             .bind(execution_id)
             .bind(org_id)
-            .bind(proposal.dispatched_at)
+            .bind(proposal.git().dispatched_at)
             .fetch_optional(&mut *tx)
             .await?;
             if active.is_none() {
@@ -53,11 +53,12 @@ impl Store {
             sqlx::query(
                 "UPDATE approvals SET status='expired',decided_at=clock_timestamp()
                 WHERE org_id=$1 AND execution_id=$2 AND status='pending'
-                AND requested_action->>'capability'=$3 AND requested_action->>'connector'='github'",
+                AND requested_action->>'capability'=$3 AND requested_action->>'connector'=$4",
             )
             .bind(org_id)
             .bind(execution_id)
-            .bind(&proposal.operation)
+            .bind(&proposal.git().operation)
+            .bind(proposal.connector())
             .execute(&mut *tx)
             .await?;
             let created = sqlx::query_as::<_, Approval>(
@@ -99,10 +100,10 @@ impl Store {
         token: Uuid,
         digest: &str,
     ) -> StoreResult<()> {
-        use orbit_contracts::proposal::GitProposal;
+        use orbit_contracts::proposal::Proposal;
         let conflict =
             || StoreError::Conflict("approval is unavailable or the proposal changed".into());
-        let p = GitProposal::read(&approval.requested_action)
+        let p = Proposal::read(&approval.requested_action)
             .ok()
             .flatten()
             .ok_or_else(conflict)?;
@@ -113,7 +114,7 @@ impl Store {
         let active:Option<Uuid>=sqlx::query_scalar(
             "SELECT id FROM executions WHERE id=$1 AND org_id=$2 AND worker_token_id=$3
               AND started_at=$4 AND NOT cancel_requested AND status IN ('running','awaiting_approval') FOR UPDATE")
-            .bind(approval.execution_id).bind(approval.org_id).bind(token).bind(p.dispatched_at)
+            .bind(approval.execution_id).bind(approval.org_id).bind(token).bind(p.git().dispatched_at)
             .fetch_optional(&mut *tx).await?;
         if active.is_none() {
             return Err(conflict());
@@ -220,7 +221,7 @@ impl Store {
         if decision == "approved" {
             let original = self.get_approval(org_id, approval_id).await?;
             if let Some(proposal) =
-                orbit_contracts::proposal::GitProposal::read(&original.requested_action)
+                orbit_contracts::proposal::Proposal::read(&original.requested_action)
                     .map_err(|e| StoreError::Conflict(e.into()))?
             {
                 if comment != Some(proposal.review_comment().as_str()) {

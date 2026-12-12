@@ -67,7 +67,7 @@ export function useApprovalReview(approvalId: string) {
 }
 
 /**
- * The review of one proposed GitHub change: what approving does, the resolved target, the
+ * The review of one proposed Git change on GitHub or GitLab: what approving does, the resolved target, the
  * checks for exactly this revision, every changed file, and the confirmation. `onConfirm`
  * receives the reviewed object ID once the reviewer has confirmed it, else null.
  */
@@ -170,13 +170,29 @@ export function GitReview({
 function Facts({ review }: { review: ApprovalReview }) {
   const files = review.evidence?.files;
   const rows: Array<[string, React.ReactNode]> = [
-    ["Repository", review.repository],
+    review.codeHost === "gitlab"
+      ? ["Project", <>
+          {review.repository}
+          {review.repositoryId ? <span className="text-muted-foreground"> · project {review.repositoryId}</span> : null}
+          {review.instance ? <span className="text-muted-foreground"> on {review.instance}</span> : null}
+        </>]
+      : ["Repository", review.repository],
     [
       "Source issue",
       review.sourceIssue ? `${review.sourceIssue.repository}#${review.sourceIssue.number}` : "None; this run did not come from an issue queue",
     ],
-    [review.operation === "pulls.create" ? "Head branch" : "Branch", review.branch],
-    ["Base", <>{review.base} at <Oid value={review.baseSha} /></>],
+    [
+      review.operation === "pulls.create"
+        ? "Head branch"
+        : review.operation === "merge_requests.create"
+          ? "Source branch"
+          : "Branch",
+      review.branch,
+    ],
+    [
+      review.operation === "merge_requests.create" ? "Target branch" : "Base",
+      <>{review.base} at <Oid value={review.baseSha} /></>,
+    ],
     review.operation === "repo.commit"
       ? ["Staged tree", <>
           <Oid value={review.tree} /> on top of <Oid value={review.head} />

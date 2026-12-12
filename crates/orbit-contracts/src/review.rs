@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::proposal::{valid_oid, GitProposal};
+use crate::proposal::{valid_oid, BoundProposal, GitProposal, Proposal};
 
 /// Files listed with content. A pull request with more changed files lists the first
 /// ones and counts the rest in `files_omitted`.
@@ -163,13 +163,24 @@ impl ReviewEvidence {
     /// True when this record describes exactly the change the proposal names. A commit
     /// or push proposal lists its paths, and the two lists must be the same.
     pub fn valid_for(&self, p: &GitProposal) -> bool {
+        self.describes(&p.digest(), p, p.operation == "pulls.create")
+    }
+
+    /// [`Self::valid_for`] for a proposal of either version. A version 2 record is
+    /// bound to the digest of the whole proposal, with its instance, project id and
+    /// attempt.
+    pub fn valid_for_proposal(&self, p: &Proposal) -> bool {
+        self.describes(&p.digest(), p.git(), p.opens_change_request())
+    }
+
+    fn describes(&self, digest: &str, p: &GitProposal, change_request: bool) -> bool {
         let mut seen: Vec<&str> = self.files.iter().map(|f| f.path.as_str()).collect();
         seen.sort_unstable();
         let unique = seen.windows(2).all(|w| w[0] != w[1]);
         let mut listed: Vec<&str> = p.paths.iter().map(String::as_str).collect();
         listed.sort_unstable();
         self.version == 1
-            && self.digest == p.digest()
+            && self.digest == digest
             && self.base == p.base_sha
             && self.target == Self::target_of(p)
             && self.files.len() <= MAX_FILES
@@ -182,7 +193,7 @@ impl ReviewEvidence {
                 .map(String::len)
                 .sum::<usize>()
                 <= MAX_TOTAL_PATCH_BYTES
-            && (p.operation == "pulls.create" || (self.files_omitted == 0 && seen == listed))
+            && (change_request || (self.files_omitted == 0 && seen == listed))
     }
 
     /// True when every changed file is listed and shown completely.
@@ -197,6 +208,51 @@ impl ReviewEvidence {
 pub struct ReviewUpload {
     pub proposal: GitProposal,
     pub evidence: ReviewEvidence,
+}
+
+/// The upload for a version 2 proposal (#697).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BoundReviewUpload {
+    pub proposal: BoundProposal,
+    pub evidence: ReviewEvidence,
+}
+
+/// What the review evidence endpoint accepts: an upload of either version.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AnyReviewUpload {
+    V1(ReviewUpload),
+    V2(BoundReviewUpload),
+}
+
+impl AnyReviewUpload {
+    pub fn new(proposal: &Proposal, evidence: ReviewEvidence) -> Self {
+        match proposal {
+            Proposal::V1(p) => Self::V1(ReviewUpload {
+                proposal: p.clone(),
+                evidence,
+            }),
+            Proposal::V2(p) => Self::V2(BoundReviewUpload {
+                proposal: p.clone(),
+                evidence,
+            }),
+        }
+    }
+
+    pub fn proposal(&self) -> Proposal {
+        match self {
+            Self::V1(upload) => Proposal::V1(upload.proposal.clone()),
+            Self::V2(upload) => Proposal::V2(upload.proposal.clone()),
+        }
+    }
+
+    pub fn evidence(&self) -> &ReviewEvidence {
+        match self {
+            Self::V1(upload) => &upload.evidence,
+            Self::V2(upload) => &upload.evidence,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -282,6 +338,65 @@ mod tests {
         let mut partial = evidence(&pull, vec![file("a.txt")]);
         partial.files_omitted = 3;
         assert!(partial.valid_for(&pull) && !partial.complete());
+    }
+
+    #[test]
+    fn version_two_evidence_is_bound_to_the_project_and_attempt() {
+        use crate::proposal::{BoundProposal, Proposal};
+        let mut change = proposal("repo.push", &["a.txt"]);
+        change.version = 2;
+        change.repository = "acme/platform/app".into();
+        let bound = BoundProposal {
+            version: 2,
+            instance: orbit_domain::work::CodeHost::from_api_base(
+                orbit_domain::work::CodeHostKind::Gitlab,
+                "https://gitlab.example/api/v4",
+            )
+            .unwrap(),
+            repository_id: 4711,
+            attempt_digest: Some("d".repeat(64)),
+            change: change.clone(),
+        };
+        let reviewed = Proposal::V2(bound.clone());
+        let mut record = evidence(&change, vec![file("a.txt")]);
+        // The record of the Git change alone is not evidence for the bound proposal.
+        assert!(!record.valid_for_proposal(&reviewed));
+        record.digest = bound.digest();
+        assert!(record.valid_for_proposal(&reviewed));
+        // The same change in another project, or for another attempt, is another review.
+        for other in [
+            BoundProposal {
+                repository_id: 4712,
+                ..bound.clone()
+            },
+            BoundProposal {
+                attempt_digest: Some("e".repeat(64)),
+                ..bound.clone()
+            },
+        ] {
+            assert!(!record.valid_for_proposal(&Proposal::V2(other)));
+        }
+        // A merge request may leave files out, visibly; a push may not.
+        let mut merge = bound.clone();
+        merge.change.operation = "merge_requests.create".into();
+        merge.change.paths.clear();
+        let mut partial = evidence(&merge.change, vec![file("a.txt")]);
+        partial.digest = merge.digest();
+        partial.files_omitted = 2;
+        assert!(partial.valid_for_proposal(&Proposal::V2(merge)) && !partial.complete());
+        // The upload carries its version: either shape is read back as it was sent.
+        let upload = AnyReviewUpload::new(&reviewed, record.clone());
+        let read: AnyReviewUpload =
+            serde_json::from_value(serde_json::to_value(&upload).unwrap()).unwrap();
+        assert_eq!(read.proposal(), reviewed);
+        let v1 = proposal("repo.push", &["a.txt"]);
+        let upload = AnyReviewUpload::new(
+            &Proposal::V1(v1.clone()),
+            evidence(&v1, vec![file("a.txt")]),
+        );
+        let read: AnyReviewUpload =
+            serde_json::from_value(serde_json::to_value(&upload).unwrap()).unwrap();
+        assert_eq!(read.proposal(), Proposal::V1(v1));
     }
 
     #[test]

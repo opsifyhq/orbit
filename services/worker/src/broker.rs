@@ -31,6 +31,8 @@ use crate::github::{self, GitHubClientConfig};
 mod github_proposal;
 #[path = "github_receipt.rs"]
 mod github_receipt;
+#[path = "gitlab_proposal.rs"]
+mod gitlab_proposal;
 use crate::gitlab::{self, GitLabClientConfig};
 use crate::x::{self, XClientConfig};
 use orbit_kubernetes::KubernetesClientConfig;
@@ -58,6 +60,7 @@ struct BrokerRuntime {
     http: reqwest::Client,
     pause: orbit_contracts::PauseClock,
     cancel: tokio_util::sync::CancellationToken,
+    attempt: Option<orbit_contracts::binding::AttemptRef>,
 }
 
 struct BrokerState {
@@ -79,6 +82,9 @@ struct BrokerState {
     pause: orbit_contracts::PauseClock,
     /// The execution's cancellation token: aborts in-flight git commit/push.
     cancel: tokio_util::sync::CancellationToken,
+    /// The attempt of a run held to a delivery binding (#697): its digest goes on
+    /// GitLab proposals, and a write to another project is refused before review.
+    attempt: Option<orbit_contracts::binding::AttemptRef>,
     /// Actions a person rejected in this run (capability + arguments). The same
     /// action is refused without asking again.
     rejected: std::sync::Mutex<std::collections::HashSet<String>>,
@@ -797,6 +803,7 @@ fn is_served_connector(slug: &str) -> bool {
 
 /// Start the broker for one execution. Starts when the agent has connector tools or
 /// tool-policy rules (native harness tools use the `/policy` endpoint).
+#[allow(clippy::too_many_arguments)]
 pub async fn start(
     client: WorkerClient,
     spec: &AgentSpec,
@@ -805,6 +812,7 @@ pub async fn start(
     tool_policies: &[ToolPolicyRule],
     pause: orbit_contracts::PauseClock,
     cancel: tokio_util::sync::CancellationToken,
+    attempt: Option<orbit_contracts::binding::AttemptRef>,
 ) -> anyhow::Result<Option<BrokerHandle>> {
     start_with_http(
         client,
@@ -816,6 +824,7 @@ pub async fn start(
             http: orbit_security::guarded_client(Duration::from_secs(30)),
             pause,
             cancel,
+            attempt,
         },
     )
     .await
@@ -959,6 +968,7 @@ async fn start_with_http(
         secrets,
         pause: runtime.pause,
         cancel: runtime.cancel,
+        attempt: runtime.attempt,
         rejected: Default::default(),
     });
 
@@ -1110,7 +1120,7 @@ async fn call_tool(
     if decision == PolicyDecision::RequireApproval {
         let proposal=match github_proposal::prepare(&state,tool,&call.arguments).await{
             Ok(value)=>value,
-            Err(_)=>return tool_error(&state,tool,&call.arguments,"Cannot assemble complete GitHub review evidence. Check repository, staged changes and remote refs.").await,
+            Err(_)=>return tool_error(&state,tool,&call.arguments,if state.binding(tool).slug=="gitlab"{"Cannot assemble complete GitLab review evidence. Check project, staged changes and remote refs."}else{"Cannot assemble complete GitHub review evidence. Check repository, staged changes and remote refs."}).await,
         };
         if let Some(p) = &proposal {
             github_proposal::upload_evidence(&state, tool, p).await;
@@ -1181,7 +1191,10 @@ async fn call_tool(
             &state,
             tool,
             &call.arguments,
-            reviewed,
+            reviewed.and_then(|p| match p {
+                orbit_contracts::proposal::Proposal::V1(p) => Some(p),
+                orbit_contracts::proposal::Proposal::V2(_) => None,
+            }),
             approval_id,
             write_id,
         )
@@ -1279,20 +1292,39 @@ async fn call_tool(
                 None => Err(anyhow::anyhow!("branch is required")),
             }
         };
+        // A reviewed GitLab push is confirmed on the reviewed project, read by id.
+        let outcome = match (outcome, reviewed) {
+            (Ok(value), Some(orbit_contracts::proposal::Proposal::V2(bound)))
+                if tool.capability == "repo.push" =>
+            {
+                gitlab_proposal::confirm_push(&state, tool, bound)
+                    .await
+                    .map(|()| value)
+            }
+            (outcome, _) => outcome,
+        };
         outcome.map_err(|error| error.to_string())
     } else {
         match &state.binding(tool).client {
             ConnectorClient::Github(config) => {
                 let args = normalize_github_args(&call.arguments);
-                if let Some(p) = reviewed {
+                if let Some(orbit_contracts::proposal::Proposal::V1(p)) = reviewed {
                     github::reviewed_pull(&state.http, config, &args, p).await
+                } else if reviewed.is_some() {
+                    Err("wrong proposal".into())
                 } else {
                     github::invoke(&state.http, config, &tool.capability, &args).await
                 }
             }
-            ConnectorClient::Gitlab(config) => {
-                gitlab::invoke(&state.http, config, &tool.capability, &call.arguments).await
-            }
+            ConnectorClient::Gitlab(config) => match reviewed {
+                Some(orbit_contracts::proposal::Proposal::V2(p)) => {
+                    gitlab::reviewed_merge_request(&state.http, config, &call.arguments, p).await
+                }
+                Some(_) => Err("wrong proposal".into()),
+                None => {
+                    gitlab::invoke(&state.http, config, &tool.capability, &call.arguments).await
+                }
+            },
             ConnectorClient::Kubernetes(config) => {
                 config.invoke(&tool.capability, &call.arguments).await
             }
@@ -1780,7 +1812,7 @@ async fn request_approval(
     tool: &ToolSpec,
     arguments: &Value,
     policy: Option<&ToolPolicyOutcome>,
-    proposal: Option<&orbit_contracts::proposal::GitProposal>,
+    proposal: Option<&orbit_contracts::proposal::Proposal>,
 ) -> anyhow::Result<Approval> {
     let binding = state.binding(tool);
     let connection_id = Some(binding.connection.id);
@@ -1798,7 +1830,7 @@ async fn request_approval(
     });
     let mut action = with_approval_arguments(action, arguments);
     if let Some(p) = proposal {
-        action["proposal"] = json!(p);
+        action["proposal"] = p.to_value();
         action["proposalDigest"] = json!(p.digest());
     }
     request_approval_action(state, &tool.capability, action, arguments).await
@@ -2777,6 +2809,7 @@ mod tests {
                     http: reqwest::Client::new(),
                     pause: pause.clone(),
                     cancel: tokio_util::sync::CancellationToken::new(),
+                    attempt: None,
                 },
             )
             .await
@@ -2917,6 +2950,7 @@ mod tests {
                     http: reqwest::Client::new(),
                     pause: pause.clone(),
                     cancel: tokio_util::sync::CancellationToken::new(),
+                    attempt: None,
                 },
             )
             .await
@@ -3370,6 +3404,7 @@ mod tests {
                 http,
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
                 cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
             },
         )
         .await
@@ -3455,6 +3490,7 @@ mod tests {
             http: reqwest::Client::new(),
             pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
             cancel: tokio_util::sync::CancellationToken::new(),
+            attempt: None,
         };
         let mut execution = broker_execution();
         execution.harness_kind = "opencode".into();
@@ -3520,6 +3556,7 @@ mod tests {
                 http: reqwest::Client::new(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
                 cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
             },
         )
         .await
@@ -3636,6 +3673,7 @@ mod tests {
                 http: reqwest::Client::new(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
                 cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
             },
         )
         .await
@@ -3885,6 +3923,7 @@ mod tests {
                 ),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
                 cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
             },
         )
         .await
