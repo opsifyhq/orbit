@@ -20126,3 +20126,130 @@ async fn state_store_delay(app: &TestApp, runtime_id: Uuid) {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn archived_connection_cleanup_preserves_history_and_protects_live_work() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, c) = send(
+        &app.router,
+        post(
+            "/api/v1/connections",
+            json!({"connectorSlug":"github","name":"Cleanup fixture","credential":"fixture-only"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let cid: Uuid = c["id"].as_str().unwrap().parse().unwrap();
+    let path = format!("/api/v1/connections/{cid}");
+    let reference = app
+        .store
+        .get_connection(app.org_id, cid)
+        .await
+        .unwrap()
+        .credential_ref
+        .unwrap();
+    let mut def = definition();
+    def["metadata"]["name"] = json!("Cleanup fixture");
+    def["spec"]["triggers"] = json!([]);
+    def["spec"]["connectors"] =
+        json!([{"connector":"github","connectionId":cid,"capabilities":["issues.get"]}]);
+    let (_, a) = send(&app.router, post("/api/v1/agents", def)).await;
+    let agent = format!("/api/v1/agents/{}", a["id"].as_str().unwrap());
+    assert_eq!(
+        send(&app.router, delete_req(&path)).await.0,
+        StatusCode::CONFLICT
+    );
+    let (status, x) = send(
+        &app.router,
+        post(&format!("{agent}/executions"), json!({"task":"read"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{x}");
+    let token = worker_token(&app.store, app.org_id, "cleanup-worker").await;
+    let execution_id: Uuid = x["id"].as_str().unwrap().parse().unwrap();
+    let (_,claim)=send(&app.router,worker_request("POST","/api/v1/worker/claim",&token,Some(json!({"workerId":"cleanup-worker","harnesses":["mock"],"target":"local","connectors":["github"]})))).await;
+    assert_eq!(claim["execution"]["execution"]["id"], x["id"]);
+    let lease = || {
+        worker_request(
+            "GET",
+            &format!("/api/v1/worker/connections/{cid}?executionId={execution_id}"),
+            &token,
+            None,
+        )
+    };
+    assert_eq!(send(&app.router, lease()).await.0, StatusCode::OK);
+    assert_eq!(
+        send(&app.router, delete_req(&agent)).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&app.router, delete_req(&path)).await.0,
+        StatusCode::CONFLICT
+    );
+    app.store
+        .finish_execution(
+            execution_id,
+            orbit_domain::ExecutionStatus::Cancelled,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let viewer = app
+        .store
+        .ensure_user(
+            app.org_id,
+            "cleanup-viewer@test.local",
+            "Viewer",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, viewer.id, "cleanup-viewer").await;
+    assert_eq!(
+        send(&app.router, auth_delete(&path, &token)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(&app.router, delete_req(&path)).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(send(&app.router, lease()).await.0, StatusCode::NOT_FOUND);
+    assert!(app.store.get_connection(app.org_id, cid).await.is_err());
+    assert!(app
+        .store
+        .get_secret_value_for_org(app.org_id, &reference)
+        .await
+        .unwrap()
+        .is_none());
+    let (status, archived) = send(&app.router, get(&agent)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(archived["versionId"], a["versionId"]);
+    assert_eq!(archived["spec"]["connectors"][0]["connectionId"], c["id"]);
+    assert_eq!(
+        app.store
+            .get_execution(app.org_id, x["id"].as_str().unwrap().parse().unwrap())
+            .await
+            .unwrap()
+            .status,
+        "cancelled"
+    );
+
+    let (status, _) = send(&app.router, post(&format!("{agent}/activate"), json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, error) = send(
+        &app.router,
+        post(&format!("{agent}/executions"), json!({"task":"retry"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{error}");
+    assert!(error["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("choose another connection"));
+}
