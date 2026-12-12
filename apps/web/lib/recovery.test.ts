@@ -7,6 +7,7 @@ import {
   canRefresh,
   holdLine,
   holdText,
+  needsDecision,
   needsReason,
   offered,
   readWords,
@@ -25,10 +26,16 @@ const state = (action: RecoveryActionState["action"], allowed: boolean): Recover
 
 test("a hold always reads as a hold, and no hold reads as nothing", () => {
   assert.equal(holdText(null), null);
-  assert.equal(holdLine(undefined), null);
+  assert.equal(holdLine({ status: "failed" }), null);
   for (const hold of ["write_unconfirmed", "write_attempted", "something new"]) {
     assert.match(holdText(hold)!, /Nothing starts/);
-    assert.match(holdLine(hold)!, /Cannot start/);
+    for (const status of ["failed", "cancelled", "pending"]) {
+      assert.match(holdLine({ recoveryHold: hold, status })!, /Cannot start/);
+      assert.equal(needsDecision({ recoveryHold: hold, status }), true);
+    }
+    // The hold begins with the first write. A running item keeps its own actions.
+    assert.equal(holdLine({ recoveryHold: hold, status: "running" }), null);
+    assert.equal(needsDecision({ recoveryHold: hold, status: "running" }), false);
   }
   assert.match(holdText("write_unconfirmed")!, /without a confirmed answer/);
 });

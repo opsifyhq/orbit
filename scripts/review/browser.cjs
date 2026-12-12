@@ -779,7 +779,7 @@ async function held({ connection }) {
     const row = async () =>
       (await request(queue + "?limit=200")).items.find((i) => i.id === item.id);
     // Approve what the attempt asks for, as a reviewer who read it, until it ends.
-    const attempt = async () => {
+    const attempt = async (beforePull) => {
       const started = await request(queue + "/" + item.id + "/run", {});
       const run = started.run.id;
       const pending =
@@ -788,6 +788,16 @@ async function held({ connection }) {
         "'";
       await until(async () => {
         const id = sql(pending).split("\n")[0];
+        if (id && beforePull) {
+          // The push is done and the pull request waits for its approval.
+          const capability = sql(
+            "select requested_action->>'capability' from approvals where id='" + id + "'",
+          );
+          if (capability === "pulls.create") {
+            await beforePull();
+            beforePull = null;
+          }
+        }
         if (id) {
           const sha = sql(
             "select requested_action->'proposal'->>'head' from approvals where id='" + id + "'",
@@ -918,7 +928,26 @@ async function held({ connection }) {
     console.log("lost answer, API");
     t = await begin("hold-api", 3, " policy-unlinked");
     lose = "after";
-    run = await t.attempt();
+    let midRun = false;
+    run = await t.attempt(async () => {
+      // Mid-run, after the push: the hold exists already, and the row is still an
+      // ordinary running item with Cancel item, not one that asks for a decision.
+      assert.equal((await t.row()).status, "running");
+      assert.equal((await t.row()).recoveryHold, "write_unconfirmed");
+      const live = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+      live.setDefaultTimeout(9000);
+      await live.goto(web + "/agent-teams/" + t.team.id + "#queue");
+      const more = live.getByRole("button", { name: "More actions for sample/docs#3" });
+      await more.waitFor();
+      assert.equal(await live.getByRole("button", { name: "Recover", exact: true }).count(), 0);
+      assert.equal(await live.getByText(/needs your decision/).count(), 0);
+      await more.focus();
+      await live.keyboard.press("Enter");
+      await live.getByRole("menuitem", { name: "Cancel item" }).waitFor();
+      await live.close();
+      midRun = true;
+    });
+    assert.ok(midRun);
     await refusedEverywhere(t, run);
     assert.equal((await post(t.queue + "/" + t.item.id + "/recovery/resolve", { kind: "reconciled", reason: "looks fine" }))[0], 409);
     link(t);

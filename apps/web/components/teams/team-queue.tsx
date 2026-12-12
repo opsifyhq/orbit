@@ -38,7 +38,7 @@ import {
 import type { AgentTeam } from "@/lib/types";
 import { nextStep } from "@/lib/delivery-result";
 import { queueSyncBadge } from "@/lib/issue-sync";
-import { holdLine } from "@/lib/recovery";
+import { holdLine, needsDecision } from "@/lib/recovery";
 import { relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
@@ -182,8 +182,8 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                   {item.status !== "pending" && nextStep(item.nextAction) ? (
                     <p className="break-words text-[13px] text-muted-foreground">{nextStep(item.nextAction)}</p>
                   ) : null}
-                  {holdLine(item.recoveryHold) ? (
-                    <p className="break-words text-[13px] text-destructive">{holdLine(item.recoveryHold)}</p>
+                  {holdLine(item) ? (
+                    <p className="break-words text-[13px] text-destructive">{holdLine(item)}</p>
                   ) : null}
                   {claimUnconfirmed(item) ? (
                     <p className="break-words text-[13px] text-destructive">
@@ -210,12 +210,12 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                       <Link href={`/agent-teams/runs/${item.teamRunId}`}>Open run</Link>
                     </Button>
                   ) : null}
-                  {item.recoveryHold ? (
+                  {needsDecision(item) ? (
                     <Button size="sm" variant="outline" onClick={() => setRecovering(item)}>
                       Recover
                     </Button>
                   ) : null}
-                  {item.status === "pending" && !claimUnconfirmed(item) && !item.recoveryHold ? (
+                  {item.status === "pending" && !claimUnconfirmed(item) && !needsDecision(item) ? (
                     <Button
                       size="sm"
                       variant="outline"
@@ -226,7 +226,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                       <Play /> Run
                     </Button>
                   ) : null}
-                  {!item.recoveryHold && (item.status === "failed" || item.status === "cancelled" || item.status === "running" || claimUnconfirmed(item)) ? (
+                  {!needsDecision(item) && (item.status === "failed" || item.status === "cancelled" || item.status === "running" || claimUnconfirmed(item)) ? (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button size="icon-sm" variant="ghost" aria-label={`More actions for ${item.externalKey}`}>

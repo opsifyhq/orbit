@@ -13,9 +13,18 @@ export function holdText(hold: string | null | undefined): string | null {
   return "The last attempt wrote to GitHub and did not complete. Nothing starts until you decide what GitHub holds.";
 }
 
+/**
+ * Whether the item waits for an operator. The hold begins with the run's first write,
+ * so a running item carries it too; that one needs no decision and keeps its own
+ * actions (Cancel item).
+ */
+export function needsDecision(item: { recoveryHold?: string | null; status: string }): boolean {
+  return Boolean(item.recoveryHold) && item.status !== "running";
+}
+
 /** The short line a queue row shows for a held item. */
-export function holdLine(hold: string | null | undefined): string | null {
-  return hold ? "Cannot start: the last attempt wrote to GitHub and needs your decision." : null;
+export function holdLine(item: { recoveryHold?: string | null; status: string }): string | null {
+  return needsDecision(item) ? "Cannot start: the last attempt wrote to GitHub and needs your decision." : null;
 }
 
 const LABELS: Record<Action, string> = {

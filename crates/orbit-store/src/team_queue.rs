@@ -597,6 +597,9 @@ impl Store {
     }
 
     /// A run failed and attempts remain: back to `pending`, consuming an attempt.
+    ///
+    /// An item held for recovery (#663) is never queued again by itself, whatever the
+    /// caller decided: it becomes `failed` and waits for the operator.
     pub async fn release_team_queue_item_for_retry(
         &self,
         team_run_id: Uuid,
@@ -605,8 +608,12 @@ impl Store {
         let result = sqlx::query(
             r#"
             UPDATE team_queue_items
-            SET status = 'pending', error = $2, attempts = attempts + 1, sync_state = NULL,
-                team_run_id = NULL, updated_at = now()
+            SET status = CASE WHEN recovery_hold IS NULL THEN 'pending' ELSE 'failed' END,
+                error = $2,
+                attempts = attempts + CASE WHEN recovery_hold IS NULL THEN 1 ELSE 0 END,
+                sync_state = CASE WHEN recovery_hold IS NULL THEN NULL ELSE sync_state END,
+                team_run_id = CASE WHEN recovery_hold IS NULL THEN NULL ELSE team_run_id END,
+                updated_at = now()
             WHERE team_run_id = $1 AND status = 'running'
             "#,
         )

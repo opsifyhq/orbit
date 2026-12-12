@@ -265,7 +265,8 @@ completing is refused; recover its queue item first.
 When a run under a completion policy wrote to GitHub and did not complete, its queue item shows
 "Cannot start: the last attempt wrote to GitHub and needs your decision" and a **Recover**
 button. The hold begins with the run's first write, before its result is known, and
-lifts by itself when the delivery completes. Run, Retry, Requeue and Run again are refused for it, over the API as well, until
+lifts by itself when the delivery completes. While the run is still going the item is an
+ordinary running item and keeps **Cancel item**. Run, Retry, Requeue and Run again are refused for it, over the API as well, until
 you resolve that attempt. Runs without a completion policy are not held; inspect the remote
 yourself before retrying those.
 

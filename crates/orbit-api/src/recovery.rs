@@ -448,15 +448,20 @@ async fn evidence_for(
     state: &AppState,
     run: &TeamRun,
     kind: &str,
-) -> Result<(GithubDeliveryVerification, Value), ApiError> {
+) -> Result<(Value, Value), ApiError> {
     let fresh = crate::github_delivery::verify_run(state, run)
         .await
-        .map_err(|error| ApiError::internal(error.to_string()))?
-        .ok_or_else(|| ApiError::conflict("this attempt declares no pull request to verify"))?;
-    let status = fresh.status.as_str();
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    let comparison = |fresh: &GithubDeliveryVerification| {
+        json!({
+            "status": fresh.status, "reason": fresh.reason,
+            "checkedAt": fresh.checked_at, "observed": fresh.observed,
+        })
+    };
     if kind == "absence" {
-        // Every branch the attempt wrote to, read now: no pull request, open or
-        // closed, and no branch. Anything less is not absence.
+        // Every branch the attempt wrote to, read now: no branch, and no open or
+        // merged pull request. This needs no pull request comparison, so it also
+        // works for a run whose goal declares none (a read-only task that wrote).
         let branches = crate::github_delivery::read_branches(state, run)
             .await
             .map_err(|error| ApiError::internal(error.to_string()))?
@@ -489,8 +494,17 @@ async fn evidence_for(
             .iter()
             .map(|b| json!({ "branch": b.branch, "closedPullRequests": b.closed }))
             .collect();
-        return Ok((fresh, json!({ "openPullRequests": 0, "branches": absent })));
+        let verification = fresh.as_ref().map(comparison).unwrap_or_else(
+            || json!({ "status": "not_compared", "checkedAt": chrono::Utc::now() }),
+        );
+        return Ok((
+            verification,
+            json!({ "openPullRequests": 0, "branches": absent }),
+        ));
     }
+    let fresh = fresh
+        .ok_or_else(|| ApiError::conflict("this attempt declares no pull request to accept"))?;
+    let status = fresh.status.as_str();
     if status == DeliveryVerification::Unreadable.as_str()
         || status == DeliveryVerification::Unsupported.as_str()
     {
@@ -538,7 +552,7 @@ async fn evidence_for(
         return Err(ApiError::conflict("no verified pull request was found"));
     };
     Ok((
-        fresh,
+        comparison(&fresh),
         json!({
             "pull": pull,
             "runEnded": run.status,
@@ -604,11 +618,7 @@ pub async fn resolve_recovery(
             "the issue is being updated right now; try again in a moment",
         ));
     }
-    let (fresh, outcome) = evidence_for(&state, &run, kind).await?;
-    let verification = json!({
-        "status": fresh.status, "reason": fresh.reason,
-        "checkedAt": fresh.checked_at, "observed": fresh.observed,
-    });
+    let (verification, outcome) = evidence_for(&state, &run, kind).await?;
     state
         .store
         .resolve_team_run(&NewResolution {
@@ -641,7 +651,7 @@ pub async fn resolve_recovery(
         json!({
             "itemId": item.id, "externalKey": item.external_key, "runId": run.id,
             "kind": kind, "reason": reason, "outcome": outcome,
-            "verification": fresh.status,
+            "verification": verification["status"],
         }),
     )
     .await;
@@ -684,11 +694,7 @@ pub async fn resolve_run(
     {
         return Err(ApiError::conflict("nothing of this run is unresolved"));
     }
-    let (fresh, outcome) = evidence_for(&state, &run, kind).await?;
-    let verification = json!({
-        "status": fresh.status, "reason": fresh.reason,
-        "checkedAt": fresh.checked_at, "observed": fresh.observed,
-    });
+    let (verification, outcome) = evidence_for(&state, &run, kind).await?;
     let resolution = state
         .store
         .resolve_team_run(&NewResolution {
@@ -710,7 +716,7 @@ pub async fn resolve_run(
         "team_run.recovery_resolved",
         Some("team_run"),
         Some(run_id),
-        json!({ "kind": kind, "reason": reason, "outcome": outcome, "verification": fresh.status }),
+        json!({ "kind": kind, "reason": reason, "outcome": outcome, "verification": verification["status"] }),
     )
     .await;
     Ok(Json(resolution))

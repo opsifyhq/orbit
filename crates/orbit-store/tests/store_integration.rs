@@ -7984,6 +7984,28 @@ async fn held_queue_items_start_nothing_until_resolved_once() {
         }
     };
 
+    // A running item that already wrote is held too. An automatic retry leaves it
+    // failed, with its attempts and its run, instead of queueing it again.
+    let (run, item) = attempt("acme/app#9", "running").await;
+    assert!(store
+        .hold_team_queue_item(run, "write_unconfirmed")
+        .await
+        .unwrap());
+    assert!(store
+        .release_team_queue_item_for_retry(run, Some("retry"))
+        .await
+        .unwrap());
+    let kept = store.get_team_queue_item(org, item).await.unwrap();
+    assert_eq!(
+        (kept.status.as_str(), kept.attempts, kept.team_run_id),
+        ("failed", 1, Some(run))
+    );
+    assert!(store
+        .claim_team_queue_item(org, item)
+        .await
+        .unwrap()
+        .is_none());
+
     // A failed, a cancelled and a still-pending item are all held; a succeeded one is not.
     for (key, status) in [("acme/app#1", "failed"), ("acme/app#2", "cancelled")] {
         let (run, item) = attempt(key, status).await;

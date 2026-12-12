@@ -25044,6 +25044,42 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
+    // A read-only task that pushed anyway: no pull request is declared, so there is
+    // nothing to accept, and absence is decided on the branch alone.
+    issue += 1;
+    let wrote = Case {
+        read_only: true,
+        pull: "",
+        check: None,
+        remote: "none",
+        ..completed()
+    };
+    let (_, item_id) = attempt(&wrote, issue, false).await;
+    let held = queue_item(read_team, item_id).await;
+    assert_eq!(held["status"], "failed", "{held}");
+    assert_eq!(held["recoveryHold"], "write_attempted", "{held}");
+    let resolve_read = |kind: &'static str| {
+        send(
+            &app.router,
+            post(
+                &format!("/api/v1/agent-teams/{read_team}/queue/{item_id}/recovery/resolve"),
+                json!({"kind": kind, "reason": "checked the branch"}),
+            ),
+        )
+    };
+    let (status, body) = resolve_read("reconciled").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let mut with_branch = listed(issue, "none");
+    with_branch["data"]["repository"]["branch"] = json!({"target":{"oid":SHA}});
+    *remote.lock().unwrap() = with_branch;
+    let (status, body) = resolve_read("absence").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    *remote.lock().unwrap() = listed(issue, "none");
+    let (status, body) = resolve_read("absence").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["item"]["recoveryHold"], Value::Null, "{body}");
+    assert_eq!(body["resolution"]["kind"], "absence");
+
     // 5. The result is not decided yet (an unconfirmed write keeps it open for two
     // minutes) and the operator cancelled: the item is held from the write on.
     issue += 1;
