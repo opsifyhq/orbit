@@ -234,7 +234,8 @@ pub async fn retry(
     let updated = state
         .store
         .retry_team_queue_item(auth.org_id, item_id, None)
-        .await?
+        .await
+        .map_err(held_elsewhere)?
         .ok_or_else(|| {
             ApiError::conflict(
                 "item cannot be retried (only failed or cancelled items with attempts left; use requeue to reset)",
@@ -259,7 +260,8 @@ pub async fn requeue(
     let updated = state
         .store
         .requeue_team_queue_item(auth.org_id, item_id)
-        .await?
+        .await
+        .map_err(held_elsewhere)?
         .ok_or_else(|| {
             ApiError::conflict("only pending, failed or cancelled items can be requeued")
         })?;
@@ -334,6 +336,62 @@ pub async fn cancel(
             .await;
     }
     audit_item(&state, &auth, "team_queue.cancelled", &updated, run_id).await;
+    Ok(Json(updated))
+}
+
+/// Reviving a finished source item fails when another team took the issue meanwhile:
+/// one team holds an issue per connection (#661).
+fn held_elsewhere(error: orbit_store::StoreError) -> ApiError {
+    if error.is_unique_violation() {
+        return ApiError::conflict(
+            "another team now holds this issue from the same work source connection",
+        );
+    }
+    error.into()
+}
+
+/// An operator's decision on a source claim that is not confirmed (#661).
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClaimDecision {
+    /// `recheck` has the dispatcher compare the item with the source again at the
+    /// next poll. `confirm` records that the issue is this team's, so the item can
+    /// start.
+    pub action: ClaimAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaimAction {
+    Recheck,
+    Confirm,
+}
+
+/// Decide an unconfirmed source claim of a pending item. To give the issue up, cancel
+/// the item instead.
+#[utoipa::path(post, path = "/api/v1/agent-teams/{team_id}/queue/{item_id}/claim", tag = "agent-teams", request_body = ClaimDecision, responses((status = 200, body = orbit_store::team_queue::TeamQueueItem)))]
+pub async fn resolve_claim(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path((team_id, item_id)): Path<(Uuid, Uuid)>,
+    Json(decision): Json<ClaimDecision>,
+) -> Result<Json<TeamQueueItem>, ApiError> {
+    auth.require(Permission::ExecutionsCreate)?;
+    fetch_item(&state, &auth, team_id, item_id).await?;
+    let confirm = decision.action == ClaimAction::Confirm;
+    let updated = state
+        .store
+        .resolve_source_claim(auth.org_id, item_id, confirm)
+        .await?
+        .ok_or_else(|| {
+            ApiError::conflict("the item is not pending with an unconfirmed source claim")
+        })?;
+    let action = if confirm {
+        "team_queue.claim_confirmed"
+    } else {
+        "team_queue.claim_recheck_requested"
+    };
+    audit_item(&state, &auth, action, &updated, None).await;
     Ok(Json(updated))
 }
 

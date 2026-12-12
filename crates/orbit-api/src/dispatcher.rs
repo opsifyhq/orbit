@@ -131,14 +131,18 @@ async fn dispatch_team_locked(
     team: &AgentTeam,
     source: &WorkSourceDefinition,
 ) -> anyhow::Result<()> {
-    let existing = state
+    let connector = WorkSourceConnection::new(state, team, source).await?;
+    let started = std::time::Instant::now();
+    // First settle claims an earlier poll left open (#661), then look for new work.
+    let withdrawn =
+        reconcile_claims(state, team, source, &connector, started + SCAN_TIME_BUDGET).await?;
+    let mut existing = state
         .store
         .list_team_queue_external_keys(team.id, 5000)
         .await?
         .into_iter()
         .collect::<std::collections::HashSet<_>>();
-
-    let connector = WorkSourceConnection::new(state, team, source).await?;
+    existing.extend(withdrawn);
     let client = connector.client.clone();
     let base_url = connector.base_url.clone();
     let token = connector.token.clone();
@@ -148,7 +152,6 @@ async fn dispatch_team_locked(
     // requests, issues already queued) must not hide the eligible ones behind them.
     let budget = source.max_items.max(1) as usize;
     let start_page = team.work_source_page.max(1) as u32;
-    let started = std::time::Instant::now();
     let mut page = start_page;
     let mut wrapped = false;
     let mut pages = 0usize;
@@ -241,6 +244,7 @@ async fn dispatch_team_locked(
             let claimed = enqueue_then_claim(
                 &state.store,
                 team,
+                connector.connection_id,
                 &issue.key,
                 repository.as_deref(),
                 &payload,
@@ -260,8 +264,15 @@ async fn dispatch_team_locked(
             .await?;
             match claimed {
                 EnqueueOutcome::Enqueued => dispatched += 1,
-                EnqueueOutcome::AlreadyQueued => {}
+                // Another team's issue, or one this team already has: not ours to take.
+                EnqueueOutcome::AlreadyQueued | EnqueueOutcome::OwnedElsewhere => {}
                 EnqueueOutcome::ClaimFailed(error) => last_error = Some(error),
+                EnqueueOutcome::ClaimUnconfirmed(error) => {
+                    last_error = Some(format!(
+                        "The claim of {} is not confirmed ({error}). It is checked again before the item can start.",
+                        issue.key
+                    ));
+                }
             }
         }
         if dispatched >= budget || started.elapsed() >= SCAN_TIME_BUDGET {
@@ -292,6 +303,15 @@ async fn dispatch_team_locked(
         }
     };
 
+    let unresolved = state.store.count_ambiguous_source_claims(team.id).await?;
+    if unresolved > 0 {
+        last_error.get_or_insert_with(|| {
+            format!(
+                "{unresolved} queue item(s) have a source claim that could not be confirmed. \
+                 Recheck, confirm or cancel them in the queue."
+            )
+        });
+    }
     state
         .store
         .set_team_scan_progress(
@@ -402,18 +422,32 @@ async fn refuse_auto_run(state: &AppState, team: &AgentTeam, message: &str) -> a
 /// Result of [`enqueue_then_claim`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum EnqueueOutcome {
+    /// Stored and claimed at the source: the item can start.
     Enqueued,
     AlreadyQueued,
+    /// Another team holds the issue through the same connection. Nothing was written.
+    OwnedElsewhere,
+    /// The source refused the claim, so nothing changed there. The item was withdrawn
+    /// and the next poll starts over.
     ClaimFailed(String),
+    /// The claim's outcome is unknown. The item is kept, cannot start, and is
+    /// reconciled against the source by a later poll.
+    ClaimUnconfirmed(String),
 }
 
-/// Persist the queue item, then claim the issue at the source (which removes its source
-/// labels). The order matters: if persisting fails nothing was claimed, so the issue is
-/// not lost. If the claim fails the freshly enqueued item is withdrawn so the next poll
-/// retries the whole thing.
+/// Store the queue item with its claim open, claim the issue at the source (which
+/// removes its source labels), then record the claim as confirmed (#661).
+///
+/// The item is durable before the source is touched, so a stored item without a
+/// confirmed claim is the record of an interruption: a crash before the label write,
+/// or a label write whose answer never arrived. Such an item cannot start. Only a
+/// refusal by the source (a 4xx answer) proves that nothing changed there and
+/// withdraws the item.
+#[allow(clippy::too_many_arguments)]
 pub async fn enqueue_then_claim<F, Fut>(
     store: &orbit_store::Store,
     team: &AgentTeam,
+    connection_id: Uuid,
     external_key: &str,
     repository: Option<&str>,
     payload: &Value,
@@ -424,29 +458,237 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<()>>,
 {
-    let Some(item) = store
-        .try_enqueue_team_item(
+    use orbit_store::team_queue::SourceEnqueue;
+    let item = match store
+        .enqueue_source_item(
             team.org_id,
             team.id,
+            connection_id,
             external_key,
             repository,
             payload,
             max_attempts,
         )
         .await?
-    else {
-        return Ok(EnqueueOutcome::AlreadyQueued);
+    {
+        SourceEnqueue::Stored(item) => item,
+        SourceEnqueue::AlreadyQueued => return Ok(EnqueueOutcome::AlreadyQueued),
+        SourceEnqueue::OwnedElsewhere => return Ok(EnqueueOutcome::OwnedElsewhere),
     };
-    if let Err(error) = claim().await {
-        if let Err(undo) = store
-            .delete_pending_team_queue_item(team.org_id, item.id)
-            .await
-        {
-            tracing::warn!(error = %undo, queue_item = %item.id, "failed to withdraw queue item after claim failure");
+    match claim().await {
+        Ok(()) => {
+            // If this write fails the item stays `claiming`; the next poll finds the
+            // claim label at the source and confirms it.
+            if let Err(error) = store.confirm_source_claim(item.id).await {
+                tracing::warn!(%error, queue_item = %item.id, "source claim not recorded; it is reconciled at the next poll");
+            }
+            Ok(EnqueueOutcome::Enqueued)
         }
-        return Ok(EnqueueOutcome::ClaimFailed(error.to_string()));
+        Err(error) if error.is::<work_sources::ProviderRefusal>() => {
+            if let Err(undo) = store
+                .delete_pending_team_queue_item(team.org_id, item.id)
+                .await
+            {
+                tracing::warn!(error = %undo, queue_item = %item.id, "failed to withdraw queue item after claim refusal");
+            }
+            Ok(EnqueueOutcome::ClaimFailed(error.to_string()))
+        }
+        Err(error) => {
+            let message = error.to_string();
+            if let Err(error) = store.defer_source_claim(item.id, &message).await {
+                tracing::warn!(%error, queue_item = %item.id, "failed to record the unconfirmed source claim");
+            }
+            Ok(EnqueueOutcome::ClaimUnconfirmed(message))
+        }
     }
-    Ok(EnqueueOutcome::Enqueued)
+}
+
+/// What the source's current state says about an unconfirmed claim.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ClaimCheck {
+    /// The issue still carries a source label: the claim was not applied. Write it.
+    Apply,
+    /// The claim label is there and the source labels are gone: the claim landed.
+    Confirmed,
+    /// The source does not say whose the issue is. An operator decides.
+    Unclear(&'static str),
+}
+
+/// Decide from a fresh read of the issue. Ownership between teams is not decided
+/// here: the store lets only one team hold an issue per connection.
+pub fn check_claim(
+    issue: &work_sources::ExternalIssue,
+    source: &WorkSourceDefinition,
+) -> ClaimCheck {
+    let has = |label: &String| issue.labels.contains(label);
+    if issue.closed {
+        return ClaimCheck::Unclear("the issue is closed at the source");
+    }
+    if source.labels.iter().any(has) {
+        return ClaimCheck::Apply;
+    }
+    if has(&source.claim_label) {
+        return ClaimCheck::Confirmed;
+    }
+    if source.labels.is_empty() {
+        return ClaimCheck::Apply;
+    }
+    ClaimCheck::Unclear("the issue has neither the source labels nor the claim label")
+}
+
+/// Unconfirmed claims checked per poll.
+const CLAIMS_PER_POLL: i64 = 10;
+
+/// Settle this team's unconfirmed claims against the source's current state. Runs
+/// under the team lock, before the scan. Returns the keys withdrawn in this poll,
+/// which the scan leaves alone until the next one.
+async fn reconcile_claims(
+    state: &AppState,
+    team: &AgentTeam,
+    source: &WorkSourceDefinition,
+    connector: &WorkSourceConnection,
+    deadline: std::time::Instant,
+) -> anyhow::Result<std::collections::HashSet<String>> {
+    let mut withdrawn = std::collections::HashSet::new();
+    let token = connector.token.as_deref();
+    for item in state
+        .store
+        .due_source_claims(team.id, CLAIMS_PER_POLL)
+        .await?
+    {
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        let target = item
+            .repository
+            .clone()
+            .or_else(|| source.repository.clone())
+            .or_else(|| source.project.clone());
+        let number = item
+            .payload
+            .get("number")
+            .and_then(Value::as_u64)
+            .or_else(|| item.external_key.rsplit('#').next()?.parse().ok());
+        let (Some(target), Some(number)) = (target, number) else {
+            state
+                .store
+                .mark_source_claim_ambiguous(item.id, "the item does not name its issue")
+                .await?;
+            continue;
+        };
+        // The claim was made, and is owned, under one connection. Another credential
+        // must not settle it.
+        if item.source_connection_id != Some(connector.connection_id) {
+            state
+                .store
+                .mark_source_claim_ambiguous(
+                    item.id,
+                    "the work source now uses another connection than the one the claim was made with",
+                )
+                .await?;
+            continue;
+        }
+        // The same allowlist the first claim was held to.
+        if !work_sources::connection_allows_target(&connector.config, &target) {
+            state
+                .store
+                .mark_source_claim_ambiguous(
+                    item.id,
+                    "the repository is no longer in the connection's allowlist",
+                )
+                .await?;
+            continue;
+        }
+        let read = match source.provider.as_str() {
+            "github" => {
+                work_sources::get_github_issue(
+                    &connector.client,
+                    &connector.base_url,
+                    token,
+                    &target,
+                    number,
+                )
+                .await
+            }
+            _ => {
+                work_sources::get_gitlab_issue(
+                    &connector.client,
+                    &connector.base_url,
+                    token,
+                    &target,
+                    number,
+                )
+                .await
+            }
+        };
+        let issue = match read {
+            Ok(issue) => issue,
+            Err(error) => {
+                state
+                    .store
+                    .defer_source_claim(item.id, &format!("could not read the issue: {error}"))
+                    .await?;
+                continue;
+            }
+        };
+        match check_claim(&issue, source) {
+            ClaimCheck::Confirmed => {
+                state.store.confirm_source_claim(item.id).await?;
+            }
+            ClaimCheck::Unclear(reason) => {
+                state
+                    .store
+                    .mark_source_claim_ambiguous(item.id, reason)
+                    .await?;
+            }
+            // Written from the labels just read, so changes made since the first
+            // attempt are kept.
+            ClaimCheck::Apply => {
+                let written = match source.provider.as_str() {
+                    "github" => {
+                        claim_github(
+                            &connector.client,
+                            &connector.base_url,
+                            token,
+                            source,
+                            &issue,
+                        )
+                        .await
+                    }
+                    _ => {
+                        claim_gitlab(
+                            &connector.client,
+                            &connector.base_url,
+                            token,
+                            source,
+                            &issue,
+                        )
+                        .await
+                    }
+                };
+                match written {
+                    Ok(()) => {
+                        state.store.confirm_source_claim(item.id).await?;
+                    }
+                    Err(error) if error.is::<work_sources::ProviderRefusal>() => {
+                        // Nothing changed at the source: start over at a later poll.
+                        state
+                            .store
+                            .delete_pending_team_queue_item(team.org_id, item.id)
+                            .await?;
+                        withdrawn.insert(item.external_key.clone());
+                    }
+                    Err(error) => {
+                        state
+                            .store
+                            .defer_source_claim(item.id, &error.to_string())
+                            .await?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(withdrawn)
 }
 
 async fn start_queue_item(
@@ -459,6 +701,7 @@ async fn start_queue_item(
 }
 
 struct WorkSourceConnection {
+    connection_id: Uuid,
     config: Value,
     base_url: String,
     token: Option<String>,
@@ -505,6 +748,7 @@ impl WorkSourceConnection {
             .await
             .map_err(|error| anyhow::anyhow!("work source baseUrl refused: {error}"))?;
         Ok(Self {
+            connection_id,
             config: connection.config.clone(),
             base_url,
             token,
@@ -654,6 +898,63 @@ mod tests {
         assert_eq!(advisory_lock_id(id), 0);
         let other = Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
         assert_eq!(advisory_lock_id(other), 0, "last 8 bytes are ignored");
+    }
+
+    #[test]
+    fn claim_check_follows_the_source_labels() {
+        let source = WorkSourceDefinition {
+            provider: "github".into(),
+            labels: vec!["ready".into()],
+            ..WorkSourceDefinition::default()
+        };
+        let issue = |labels: &[&str], closed: bool| work_sources::ExternalIssue {
+            key: "acme/app#1".into(),
+            repository: None,
+            project: None,
+            number: 1,
+            title: String::new(),
+            labels: labels.iter().map(|label| label.to_string()).collect(),
+            url: None,
+            closed,
+        };
+        let claim = source.claim_label.as_str();
+        for (labels, closed, expected) in [
+            (vec!["ready", "x"], false, ClaimCheck::Apply),
+            // Half applied: the source label is still there, so the write is repeated.
+            (vec!["ready", claim], false, ClaimCheck::Apply),
+            (vec![claim, "x"], false, ClaimCheck::Confirmed),
+        ] {
+            assert_eq!(
+                check_claim(&issue(&labels, closed), &source),
+                expected,
+                "{labels:?}"
+            );
+        }
+        assert!(matches!(
+            check_claim(&issue(&["x"], false), &source),
+            ClaimCheck::Unclear(_)
+        ));
+        assert!(matches!(
+            check_claim(&issue(&["ready"], true), &source),
+            ClaimCheck::Unclear(_)
+        ));
+        assert!(matches!(
+            check_claim(&issue(&[claim], true), &source),
+            ClaimCheck::Unclear(_)
+        ));
+        // A source without labels offers every open issue.
+        let unlabelled = WorkSourceDefinition {
+            labels: vec![],
+            ..source.clone()
+        };
+        assert_eq!(
+            check_claim(&issue(&["x"], false), &unlabelled),
+            ClaimCheck::Apply
+        );
+        assert_eq!(
+            check_claim(&issue(&[claim], false), &unlabelled),
+            ClaimCheck::Confirmed
+        );
     }
 
     #[test]
