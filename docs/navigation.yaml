@@ -16,6 +16,8 @@ sections:
     pages:
       - path: README.md
         title: Introduction
+      - path: guide/github-support.md
+        title: GitHub support and release checks
       - path: guide/README.md
         title: How ORBIT fits together
       - path: development/local.md

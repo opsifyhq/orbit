@@ -57,7 +57,7 @@ done
    and stop on rejection. The worker excludes generated harness paths even when
    Git ignores them. Keep the policy plugin in place throughout the test.
 
-## Exercise both decisions
+## Exercise approval, refusal and cancellation
 
 ```bash
 submit() {
@@ -71,7 +71,9 @@ submit approve
 Record the issue number as `ISSUE`. Issues and pull requests share one numbering, so
 the second issue is not the next number. Watch one queue claim and one team run. Review the
 repository, branch and proposed change before approving each write. Before approving
-the push, verify the remote branch is absent. Before approving PR creation, verify
+the push, verify the remote branch is absent. Restart the API while the push awaits
+approval. Confirm that the same approval ID and proposed change survive the restart.
+Decide it only once. Before approving PR creation, verify
 no PR exists. Stop if anything targets a different repository. Verify remote state
 independently of the agent's summary.
 
@@ -86,15 +88,17 @@ git diff "$BASE" "origin/$RUN-approve"
 gh pr list -R "$REPO" --state all --head "$RUN-approve" --json body,baseRefName,url,headRefOid |
   jq -e --arg sha "$(git rev-parse "origin/$RUN-approve")" --arg issue "$ISSUE" \
   'length == 1 and .[0].baseRefName == "main" and .[0].headRefOid == $sha and (.[0].body | test("Fixes #" + $issue + "([^0-9]|$)"; "i"))'
+# After a further poll, the issue must show done, no claim and one completion
+# comment containing the verified PR URL exactly once. Recheck the PR count.
 date -u
 submit reject
 ```
 
 Allow the second local commit, reject **repo.push**, and wait for the run to end
 and a further poll. Verify no retry, no remote branch or PR and no change to main.
-A run whose agent stops after a rejection ends `succeeded`, and the issue gets the done
-label and the completion comment like any other finished run. The labels alone do not
-show that a pull request exists; the remote checks below do.
+The harness may exit successfully. The team run and queue item must still fail
+and name the refused push. Check the failed label, no claim or done label and
+no success comment. Confirm the remote state independently.
 
 ```bash
 refs=$(git ls-remote origin "refs/heads/$RUN-reject")
@@ -103,13 +107,20 @@ test "$(gh pr list -R "$REPO" --state all --head "$RUN-reject" --json number -q 
 test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$BASE"
 ```
 
+Run `submit cancel` and cancel the team run with the push awaiting approval.
+Reload the pending decision and verify it can no longer be approved. Confirm
+the queue item is cancelled, the claim is released and no success comment
+appears. After another poll, repeat the remote checks above with `$RUN-cancel`
+and verify there was no retry. Repeat all three cases on the upgraded installation
+using a fresh label prefix and the preserved database and encryption key.
+
 Record elapsed time, queue/run IDs, test exits (1 then 0), approval decisions, remote
 SHA, PR count and rejection checks for each case. Record the first failed step if
 blocked. Never include tokens, raw logs or private content. A runbook alone is not
 evidence of a passing live test.
 
 Disable the work source first. Close the test PR without merging, remove its branch,
-close both issues and remove the four labels. Revoke the temporary credential on GitHub.
+close all three issues and remove the four labels. Revoke the temporary credential on GitHub.
 In ORBIT, finish or cancel outstanding executions and remove the test team's bindings
 and work source. Archive the agent or edit out its binding. Check connection usage for
 other agents, environment mappings and profiles, then delete the connection and stop
