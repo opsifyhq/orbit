@@ -23,7 +23,7 @@ export function ApprovalDetails({ approval }: { approval: ApprovalWithExecution 
   const shown = approvalArguments(action);
   const args = shown.args;
   const notice = truncationNotice(shown);
-  const rows = actionRows(action.capability, args);
+  const rows = actionRows(action.capability, args, Boolean(action.proposal && typeof action.proposal === "object"));
   const tone = effectTone(action.effect);
   return (
     <div className="space-y-3 rounded-lg border bg-subtle p-3 text-[13px]">
@@ -85,6 +85,7 @@ export function ApprovalDetails({ approval }: { approval: ApprovalWithExecution 
 function actionRows(
   capability: string | undefined,
   args: Record<string, unknown>,
+  resolved: boolean,
 ): Array<[string, string]> {
   const rows: Array<[string, string]> = [];
   const push = (label: string, value: unknown) => {
@@ -93,7 +94,8 @@ function actionRows(
     }
   };
   // Where it happens comes first: the same action on another repository is another decision.
-  push("repository", [args.owner, args.repo ?? args.project].filter(Boolean).join("/"));
+  // A reviewed GitHub change shows the repository the broker resolved instead (#659).
+  if (!resolved) push("repository", [args.owner, args.repo ?? args.project].filter(Boolean).join("/"));
   if (capability === "repo.commit") push("message", args.message);
   if (capability === "repo.push") push("branch", args.branch);
   if (capability === "pulls.create") {

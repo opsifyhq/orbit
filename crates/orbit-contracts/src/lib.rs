@@ -13,6 +13,7 @@ pub mod output;
 pub mod portable;
 pub mod proposal;
 pub mod provider;
+pub mod review;
 pub mod tools;
 pub mod worker;
 

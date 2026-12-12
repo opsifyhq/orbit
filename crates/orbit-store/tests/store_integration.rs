@@ -7217,3 +7217,143 @@ async fn check_history_survives_reconnect_and_separates_dispatches() {
         orbit_contracts::checks::ResultKind::Cancelled
     );
 }
+
+/// #659: review evidence is written once, by the worker holding the dispatch, for the
+/// proposal it describes, and read only inside its organisation.
+#[tokio::test]
+async fn review_evidence_is_bound_to_the_dispatch_and_written_once() {
+    use orbit_contracts::proposal::GitProposal;
+    use orbit_contracts::review::{ReviewEvidence, ReviewUpload};
+    use uuid::Uuid;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Evidence"))
+        .await
+        .unwrap();
+    let run = queued_execution(&store, org, user, &agent, &version).await;
+    let token = store
+        .create_worker_token(org, None, "evidence", "pre", "hash-evidence", &[])
+        .await
+        .unwrap();
+    store.claim_execution(run.id, "evidence").await.unwrap();
+    store
+        .bind_execution_worker_token(run.id, token.id)
+        .await
+        .unwrap();
+    store.mark_execution_running(run.id, None).await.unwrap();
+    let execution = store.get_execution(org, run.id).await.unwrap();
+    let proposal = GitProposal {
+        version: 1,
+        operation: "repo.push".into(),
+        connection_id: Uuid::now_v7(),
+        repository: "acme/app".into(),
+        base: "main".into(),
+        base_sha: "1".repeat(40),
+        branch: "orbit/1".into(),
+        head: "2".repeat(40),
+        tree: "3".repeat(40),
+        paths: vec!["a.txt".into()],
+        arguments_hash: "a".repeat(64),
+        policy_hash: "b".repeat(64),
+        dispatched_at: execution.started_at.unwrap(),
+    };
+    let evidence = |patch: &str| -> ReviewEvidence {
+        serde_json::from_value(serde_json::json!({"version":1,"digest":proposal.digest(),
+            "base":proposal.base_sha,"target":proposal.head,"filesOmitted":0,"files":[
+            {"path":"a.txt","change":"added","kind":"text","oldMode":null,"newMode":"100644","oldId":null,
+             "newId":"4".repeat(40),"oldBytes":null,"newBytes":2,"additions":1,"deletions":0,
+             "sameContentAs":null,"patch":patch,"withheld":null,"redacted":false}]}))
+        .unwrap()
+    };
+    let upload = |patch: &str| ReviewUpload {
+        proposal: proposal.clone(),
+        evidence: evidence(patch),
+    };
+    let first = upload("@@ -0,0 +1 @@\n+a\n");
+    // Another worker's token and another dispatch are refused.
+    assert!(matches!(
+        store
+            .record_review_evidence(&execution, Uuid::now_v7(), &first)
+            .await,
+        Err(orbit_store::StoreError::Conflict(_))
+    ));
+    let mut earlier = first.clone();
+    earlier.proposal.dispatched_at -= chrono::Duration::seconds(5);
+    earlier.evidence.digest = earlier.proposal.digest();
+    assert!(matches!(
+        store
+            .record_review_evidence(&execution, token.id, &earlier)
+            .await,
+        Err(orbit_store::StoreError::Conflict(_))
+    ));
+    // Evidence that does not describe its proposal never reaches the table.
+    let mut wrong = first.clone();
+    wrong.evidence.files.clear();
+    assert!(matches!(
+        store
+            .record_review_evidence(&execution, token.id, &wrong)
+            .await,
+        Err(orbit_store::StoreError::Invalid(_))
+    ));
+    for _ in 0..2 {
+        store
+            .record_review_evidence(&execution, token.id, &first)
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        store
+            .record_review_evidence(&execution, token.id, &upload("@@ -0,0 +1 @@\n+b\n"))
+            .await,
+        Err(orbit_store::StoreError::Conflict(_))
+    ));
+    let digest = proposal.digest();
+    let saved = store
+        .review_evidence(org, run.id, &digest)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved, first.evidence);
+    assert!(saved.valid_for(&proposal));
+    assert!(store
+        .review_evidence(Uuid::now_v7(), run.id, &digest)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store
+        .review_evidence(org, run.id, &"0".repeat(64))
+        .await
+        .unwrap()
+        .is_none());
+
+    // A reviewer's note is kept with the decision, beside the comment.
+    let approval = store
+        .create_approval(org, run.id, serde_json::json!({"capability":"bash"}), None)
+        .await
+        .unwrap();
+    let decided = store
+        .decide_approval_noted(org, approval.id, "rejected", user, None, Some("not today"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (decided.comment.as_deref(), decided.review_note.as_deref()),
+        (None, Some("not today"))
+    );
+    assert_eq!(
+        store
+            .get_approval(org, approval.id)
+            .await
+            .unwrap()
+            .review_note
+            .as_deref(),
+        Some("not today")
+    );
+    assert!(store
+        .approval_superseded_by(&decided)
+        .await
+        .unwrap()
+        .is_none());
+}
