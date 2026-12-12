@@ -2921,6 +2921,25 @@ async fn expired_approvals_cannot_be_decided() {
     assert_eq!(stored.status, "expired");
     assert!(stored.decided_by.is_none());
 
+    // A persisted deadline wins over a fresh, longer worker wait after reconnect.
+    let overdue = store
+        .create_approval(
+            org,
+            execution.id,
+            serde_json::json!({}),
+            Some(chrono::Utc::now()),
+        )
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        store.await_approval(org, overdue.id, std::time::Duration::from_secs(60)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(result.status, "expired");
+
     // A live approval is still decidable, and pending ones are counted.
     let live = store
         .create_approval(
@@ -3031,6 +3050,21 @@ async fn terminal_executions_expire_their_pending_approvals() {
         .unwrap()
         .decided_by
         .is_none());
+
+    // A denied call can fail the harness before its next cancellation poll.
+    let late = store
+        .create_execution(make_execution("late-report"))
+        .await
+        .unwrap();
+    store.claim_execution(late.id, "late-worker").await.unwrap();
+    store.mark_execution_running(late.id, None).await.unwrap();
+    store.request_execution_cancel(org, late.id).await.unwrap();
+    let ended = store
+        .finish_execution(late.id, ExecutionStatus::Failed, None, None, None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended.status, "cancelled");
 
     // The user cancel path expires approvals too, even before the worker reports back.
     let queued = store

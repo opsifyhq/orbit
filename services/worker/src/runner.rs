@@ -739,9 +739,11 @@ async fn run_execution_inner(
         orbit_contracts::max_approval_wait_seconds(),
     ));
 
-    // Policy-enforcing tool broker: only for harnesses that can consume MCP today
-    // (OpenCode). It is execution-scoped and dropped at the end of this function.
-    let broker = if matches!(harness_kind, HarnessKind::OpenCode | HarnessKind::Pi) {
+    // Each MCP-capable harness needs an execution-scoped broker.
+    let broker = if matches!(
+        harness_kind,
+        HarnessKind::OpenCode | HarnessKind::Pi | HarnessKind::ClaudeCode
+    ) {
         match crate::broker::start(
             state.client.clone(),
             &spec,
