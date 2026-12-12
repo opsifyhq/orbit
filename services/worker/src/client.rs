@@ -435,6 +435,20 @@ impl WorkerClient {
             .await
     }
 
+    /// The diff a reviewer is shown for a proposal (#659). Best effort: without it the
+    /// approval still works and the reviewer is told to use a checkout.
+    pub async fn review_evidence(
+        &self,
+        id: Uuid,
+        upload: &orbit_contracts::review::ReviewUpload,
+    ) -> anyhow::Result<()> {
+        self.post_empty(
+            &format!("/api/v1/worker/executions/{id}/review-evidence"),
+            upload,
+        )
+        .await
+    }
+
     pub async fn create_approval(
         &self,
         execution_id: Uuid,

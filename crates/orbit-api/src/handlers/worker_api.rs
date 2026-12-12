@@ -1028,6 +1028,26 @@ pub async fn check_receipt(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// #659: the diff a reviewer is shown for a proposal. Accepted only from the worker that
+/// holds the dispatch, and only when it describes exactly the proposal it names.
+pub async fn review_evidence(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(id): Path<Uuid>,
+    crate::extract::ApiJson(upload): crate::extract::ApiJson<orbit_contracts::review::ReviewUpload>,
+) -> Result<StatusCode, ApiError> {
+    let execution = ensure_execution(&state, &auth, id).await?;
+    let size = serde_json::to_vec(&upload.evidence).map_or(usize::MAX, |bytes| bytes.len());
+    if size > orbit_contracts::review::MAX_EVIDENCE_BYTES {
+        return Err(ApiError::payload_too_large("review evidence is too large"));
+    }
+    state
+        .store
+        .record_review_evidence(&execution, auth.token_id, &upload)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn event(
     State(state): State<AppState>,
     auth: WorkerAuth,

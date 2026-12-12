@@ -123,3 +123,42 @@ cargo test --locked -p orbit-worker checks::tests
 cargo test --locked -p orbit-api --test api_integration github_check_receipts
 cargo test --locked -p orbit-store --test store_integration check_history
 ```
+
+## Review evidence in the web app (#659)
+
+#656 kept patches out of the approval on purpose and sent reviewers to a
+checkout. In #642 that made an informed decision depend on Docker and Git
+access. The objects of a commit or push exist only in the worker's checkout
+until they are pushed, so the control plane cannot produce the diff itself and
+must not run Git.
+
+Decision: the worker builds a bounded diff from the two objects the proposal
+names and uploads it before it asks for approval. The record is separate from
+the approval and keyed by execution and proposal digest. `GitProposal` v1, the
+approval's `requested_action` and the confirmation `reviewed <object ID>` are
+unchanged, so the binding of #656 holds whether or not evidence exists.
+
+- The evidence is a view for people. Nothing downstream trusts it. The API
+  accepts it only from the worker holding the dispatch, only once per digest,
+  and only when its digest, base, reviewed object and (for a commit or push)
+  path list equal the proposal's.
+- The worker classifies content from bytes and file modes, not from
+  `.gitattributes`, and computes the diff itself. Limits: 1 MiB per blob,
+  96 KiB of patch per file, 640 KiB in total, 300 files, 1 MiB serialised.
+  What is left out is listed with a reason; nothing is dropped silently.
+- A credential leased to the run that appears in a patch is replaced, and the
+  file then counts as not shown in full.
+- The web app sends the confirmation only after every changed file was shown in
+  full for exactly that digest. Otherwise the reviewer confirms the object ID
+  from a checkout, as before. It remains an attestation.
+- A missing upload (older worker, failed request, pull request commits absent
+  from the checkout) leaves the approval usable through a checkout.
+
+Consequence: repository content is now stored in PostgreSQL in
+`approval_review_evidence` until the execution is deleted. It is served only by
+`GET /api/v1/approvals/{id}/review` to people who may decide the request, and
+is excluded from events, audit entries, logs and the approvals list.
+
+Known limits: a pull request whose commits are not in the worker's checkout has
+no diff here. Rename detection is limited to identical content. A commit
+request cannot show check results for its own commit.

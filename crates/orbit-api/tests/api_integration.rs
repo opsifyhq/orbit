@@ -2811,6 +2811,531 @@ async fn github_proposals_require_review_and_single_use() {
     );
 }
 
+/// #659: a reviewer decides in the web app from what the worker uploaded for exactly the
+/// proposed objects. The diff is bound to the proposal, shown only to people who may
+/// decide, and a lost race or a replaced proposal is reported as what actually happened.
+#[tokio::test]
+async fn git_review_shows_the_diff_checks_and_the_actual_decision() {
+    use orbit_contracts::proposal::{policy_hash, GitProposal};
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let owner = owner_user(&app).await;
+    let connection = private_github_connection(&app, owner.id, "web-review").await;
+    let mut def: orbit_domain::AgentDefinition = serde_json::from_value(definition()).unwrap();
+    def.metadata.name = "Web reviewed".into();
+    def.spec.autonomy.level = 3;
+    def.spec.connectors = vec![orbit_domain::ConnectorBinding {
+        connector: "github".into(),
+        connection_id: Some(connection),
+        capabilities: vec!["repo.push".into(), "issues.comment".into()],
+    }];
+    let (agent, version) = store.create_agent(org, Some(owner.id), &def).await.unwrap();
+    store
+        .set_agent_status(org, agent.id, orbit_domain::AgentStatus::Active)
+        .await
+        .unwrap();
+    let execution = new_execution(&app, agent.id).await;
+    let issued = orbit_security::issue_worker_token();
+    let worker = store
+        .create_worker_token(
+            org,
+            None,
+            "web-review-worker",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    let token = issued.token;
+    let stranger = worker_token(store, org, "web-review-stranger").await;
+    store
+        .claim_execution(execution, "web-review-worker")
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .bind_execution_worker_token(execution, worker.id)
+        .await
+        .unwrap();
+    let base = format!("/api/v1/worker/executions/{execution}");
+    let (status, _) = send(
+        &app.router,
+        worker_request("POST", &format!("{base}/running"), &token, Some(json!({}))),
+    )
+    .await;
+    assert!(status.is_success());
+    let record = store.get_execution(org, execution).await.unwrap();
+    let conn = store.get_connection(org, connection).await.unwrap();
+    let args = json!({"branch":"orbit/12"});
+    let rules = store
+        .effective_tool_policy_rules(org, agent.id)
+        .await
+        .unwrap();
+    let proposal = |head: &str| GitProposal {
+        version: 1,
+        operation: "repo.push".into(),
+        connection_id: connection,
+        repository: "acme/app".into(),
+        base: "main".into(),
+        branch: "orbit/12".into(),
+        base_sha: "1".repeat(40),
+        head: head.repeat(40),
+        tree: "3".repeat(40),
+        paths: vec!["README.md".into(), "logo.png".into()],
+        dispatched_at: record.started_at.unwrap(),
+        arguments_hash: orbit_domain::canonical_checksum(&args),
+        policy_hash: policy_hash(
+            version.id,
+            3,
+            def.spec.autonomy.approval_mode,
+            &rules,
+            &conn.config,
+        ),
+    };
+    let evidence = |p: &GitProposal| {
+        json!({"version":1,"digest":p.digest(),"base":p.base_sha,"target":p.head,"filesOmitted":0,"files":[
+            {"path":"README.md","change":"modified","kind":"text","oldMode":"100644","newMode":"100644",
+             "oldId":"a".repeat(40),"newId":"b".repeat(40),"oldBytes":4,"newBytes":9,"additions":1,"deletions":1,
+             "sameContentAs":null,"patch":"@@ -1 +1 @@\n-old\n+new line\n","withheld":null,"redacted":false},
+            {"path":"logo.png","change":"deleted","kind":"binary","oldMode":"100644","newMode":null,
+             "oldId":"c".repeat(40),"newId":null,"oldBytes":900,"newBytes":null,"additions":null,"deletions":null,
+             "sameContentAs":null,"patch":null,"withheld":"binary","redacted":false}]})
+    };
+    let upload = |key: &str, p: &GitProposal, evidence: Value| {
+        worker_request(
+            "POST",
+            &format!("{base}/review-evidence"),
+            key,
+            Some(json!({"proposal":p,"evidence":evidence})),
+        )
+    };
+    let p = proposal("2");
+
+    // Only the worker holding the dispatch may supply evidence, and only evidence that
+    // describes exactly the proposal it names.
+    assert_eq!(
+        send(&app.router, upload(&stranger, &p, evidence(&p)))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let mut fewer = evidence(&p);
+    fewer["files"].as_array_mut().unwrap().pop();
+    let mut another = evidence(&p);
+    another["digest"] = json!(proposal("9").digest());
+    let mut elsewhere = evidence(&p);
+    elsewhere["target"] = json!(p.tree);
+    for bad in [fewer, another, elsewhere] {
+        let (status, body) = send(&app.router, upload(&token, &p, bad)).await;
+        assert!(status.is_client_error(), "{status} {body}");
+    }
+    for _ in 0..2 {
+        let (status, body) = send(&app.router, upload(&token, &p, evidence(&p))).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+    let mut rewritten = evidence(&p);
+    rewritten["files"][0]["patch"] = json!("@@ -1 +1 @@\n-old\n+harmless\n");
+    assert_eq!(
+        send(&app.router, upload(&token, &p, rewritten)).await.0,
+        StatusCode::CONFLICT
+    );
+
+    let request = |p: &GitProposal| {
+        json!({"executionId":execution,"action":{"connector":"github","capability":"repo.push","connectionId":connection,
+        "connectionName":"web-review","effect":"write","arguments":args,"argumentsTruncated":false,
+        "proposal":p,"proposalDigest":p.digest()}})
+    };
+    let submit =
+        |body: Value| worker_request("POST", "/api/v1/worker/approvals", &token, Some(body));
+    let (status, first) = send(&app.router, submit(request(&p))).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let first = first["id"].as_str().unwrap().to_owned();
+    let review = |id: &str| get(&format!("/api/v1/approvals/{id}/review"));
+
+    let (status, shown) = send(&app.router, review(&first)).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    for (field, value) in [
+        ("status", json!("pending")),
+        ("operation", json!("repo.push")),
+        ("effect", json!("write")),
+        ("agentName", json!("Web reviewed")),
+        ("connectionName", json!("web-review")),
+        ("repository", json!("acme/app")),
+        ("branch", json!("orbit/12")),
+        ("base", json!("main")),
+        ("baseSha", json!(p.base_sha)),
+        ("reviewedKind", json!("commit")),
+        ("reviewedObject", json!(p.head)),
+        ("digest", json!(p.digest())),
+        ("staleReason", Value::Null),
+        ("supersededBy", Value::Null),
+        ("consumedAt", Value::Null),
+        // A removed binary file is fully described by its path.
+        ("evidenceComplete", json!(true)),
+    ] {
+        assert_eq!(shown[field], value, "{field}: {shown}");
+    }
+    assert_eq!(
+        shown["evidence"]["files"][0]["patch"],
+        "@@ -1 +1 @@\n-old\n+new line\n"
+    );
+    assert_eq!(shown["evidence"]["files"][1]["withheld"], "binary");
+    assert_eq!(
+        shown["checks"],
+        json!({"policy":"none","applicable":true,"items":[]})
+    );
+
+    // A client that polls for state leaves the unchanging diff out.
+    let (_, light) = send(
+        &app.router,
+        get(&format!("/api/v1/approvals/{first}/review?evidence=false")),
+    )
+    .await;
+    assert_eq!(
+        (&light["evidence"], &light["evidenceComplete"]),
+        (&Value::Null, &json!(true))
+    );
+
+    // The patch stays in its own record: not in the queue, the events or the audit log.
+    let (_, queue) = send(&app.router, get("/api/v1/approvals?status=pending")).await;
+    assert!(queue.to_string().contains(&first));
+    let (_, events) = send(
+        &app.router,
+        get(&format!("/api/v1/executions/{execution}/events")),
+    )
+    .await;
+    let (_, audit) = send(&app.router, get("/api/v1/audit-logs")).await;
+    for body in [&queue, &events, &audit] {
+        assert!(!body.to_string().contains("new line"), "{body}");
+    }
+
+    // Seeing the diff needs what deciding needs.
+    let viewer = operator(&app, "web-review-viewer@test.local").await;
+    let viewer_token = token_for(store, org, viewer.id, "viewer").await;
+    let (status, _) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/approvals/{first}/review"), &viewer_token),
+    )
+    .await;
+    assert!(
+        matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+        "{status}"
+    );
+    // Another kind of request has no Git review.
+    let (_, plain) = send(
+        &app.router,
+        submit(json!({"executionId":execution,"action":{"connector":"github","capability":"issues.comment","arguments":{"number":1}}})),
+    )
+    .await;
+    assert_eq!(
+        send(&app.router, review(plain["id"].as_str().unwrap()))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // The agent changes the proposal: the first request is replaced, not timed out, and
+    // the evidence of the first change is not shown for the second.
+    let changed = proposal("4");
+    let (_, second) = send(&app.router, submit(request(&changed))).await;
+    let second = second["id"].as_str().unwrap().to_owned();
+    let (_, old) = send(&app.router, review(&first)).await;
+    assert_eq!(
+        (old["status"].as_str(), old["supersededBy"].as_str()),
+        (Some("expired"), Some(second.as_str()))
+    );
+    let decide =
+        |id: &str, verb: &str, body: Value| post(&format!("/api/v1/approvals/{id}/{verb}"), body);
+    let (status, refused) = send(
+        &app.router,
+        decide(&first, "approve", json!({"comment":p.review_comment()})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("changed this proposal"),
+        "{refused}"
+    );
+    assert_eq!(
+        refused["error"]["details"][0],
+        json!({"path":"status","message":"superseded"})
+    );
+    assert_eq!(
+        refused["error"]["details"][1],
+        json!({"path":"supersededBy","message":second})
+    );
+    let (_, fresh) = send(&app.router, review(&second)).await;
+    assert_eq!(fresh["reviewedObject"], changed.head);
+    assert_eq!(fresh["evidence"], Value::Null, "{fresh}");
+    assert_eq!(fresh["evidenceComplete"], false);
+
+    // Two reviewers: the first decision stands and the second reviewer is told which.
+    let long = "x".repeat(2001);
+    let (status, _) = send(&app.router, decide(&second, "reject", json!({"note":long}))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, rejected) = send(
+        &app.router,
+        decide(&second, "reject", json!({"note":"  wrong branch  "})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rejected}");
+    assert_eq!(rejected["reviewNote"], "wrong branch");
+    let (status, late) = send(
+        &app.router,
+        decide(
+            &second,
+            "approve",
+            json!({"comment":changed.review_comment()}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        late["error"]["message"],
+        format!("approval was already rejected by {}", owner.email)
+    );
+    assert_eq!(
+        late["error"]["details"][0],
+        json!({"path":"status","message":"rejected"})
+    );
+    assert_eq!(
+        late["error"]["details"][1],
+        json!({"path":"decidedBy","message":owner.email})
+    );
+    let (_, history) = send(&app.router, get("/api/v1/approvals?status=decided")).await;
+    assert!(history.to_string().contains("wrong branch"), "{history}");
+
+    // A note travels with an approval too, beside the object confirmation.
+    let third = proposal("5");
+    let (_, body) = send(&app.router, submit(request(&third))).await;
+    let third_id = body["id"].as_str().unwrap().to_owned();
+    let (status, approved) = send(
+        &app.router,
+        decide(
+            &third_id,
+            "approve",
+            json!({"comment":third.review_comment(),"note":"read all of it"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    assert_eq!(
+        (
+            approved["comment"].as_str(),
+            approved["reviewNote"].as_str()
+        ),
+        (
+            Some(third.review_comment().as_str()),
+            Some("read all of it")
+        )
+    );
+    let (_, unused) = send(&app.router, review(&third_id)).await;
+    assert_eq!(
+        (unused["status"].as_str(), &unused["consumedAt"]),
+        (Some("approved"), &Value::Null)
+    );
+    let (status, _) = send(
+        &app.router,
+        worker_request(
+            "POST",
+            &format!("/api/v1/worker/approvals/{third_id}/consume"),
+            &token,
+            Some(json!({"executionId":execution,"digest":third.digest()})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, used) = send(&app.router, review(&third_id)).await;
+    assert!(used["consumedAt"].is_string(), "{used}");
+
+    // A policy change after the request makes it unapprovable; the reviewer sees why
+    // before deciding.
+    let fourth = proposal("6");
+    let (_, body) = send(&app.router, submit(request(&fourth))).await;
+    let fourth_id = body["id"].as_str().unwrap().to_owned();
+    store
+        .create_tool_policy(
+            org,
+            Some(agent.id),
+            "stop",
+            1,
+            true,
+            "deny",
+            &json!({}),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let (_, stale) = send(&app.router, review(&fourth_id)).await;
+    assert_eq!(
+        (stale["status"].as_str(), stale["staleReason"].as_str()),
+        (
+            Some("pending"),
+            Some("GitHub proposal no longer matches the execution, policy or target")
+        )
+    );
+}
+
+/// #659: checks are shown per required check for exactly the proposed revision.
+#[tokio::test]
+async fn git_review_reports_checks_for_the_proposed_revision_only() {
+    use orbit_contracts::proposal::GitProposal;
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let (team, _) = github_outcome_fixture(&app).await;
+    let store = &app.store;
+    let org = app.org_id;
+    let mut source =
+        store.get_agent_team(org, team).await.unwrap().definition["workSource"].clone();
+    source["completionPolicy"] = json!({"version":"v1","goal":{"kind":"tested_pull_request","baseBranch":"main","headPrefix":"orbit/","requiredChecks":["node-test-v1","cargo-test-v1","python-unittest-v1"]}});
+    let path = format!("/api/v1/agent-teams/{team}");
+    let (status, body) = send(&app.router, patch_json(&path, json!({"workSource":source}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let item = store
+        .try_enqueue_team_item(org, team, "acme/app#12", Some("acme/app"), &json!({}), 3)
+        .await
+        .unwrap()
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        post(&format!("{path}/queue/{}/run", item.id), json!({})),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+    let token = worker_token(store, org, "review-check-worker").await;
+    let id = claim_as(&app, &token, "review-check-worker").await.unwrap();
+    let base = format!("/api/v1/worker/executions/{id}");
+    let (_, context) = send(
+        &app.router,
+        worker_request("GET", &format!("{base}/context"), &token, None),
+    )
+    .await;
+    let (status, _) = send(
+        &app.router,
+        worker_request("POST", &format!("{base}/running"), &token, Some(json!({}))),
+    )
+    .await;
+    assert!(status.is_success());
+    let dispatched = context["execution"]["startedAt"].clone();
+    let (head, tree, earlier) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
+    let now = chrono::Utc::now();
+    let receipt = |check: &str, commit: &str, code: i32| {
+        json!({"check":check,"phase":"final","dispatchedAt":dispatched,"startedAt":now,"finishedAt":now,
+            "commit":commit,"tree":tree,"exitCode":code,"result":if code == 0 {"passed"} else {"failed"}})
+    };
+    for report in [
+        receipt("node-test-v1", &head, 0),
+        receipt("cargo-test-v1", &earlier, 0),
+    ] {
+        let (status, body) = send(
+            &app.router,
+            worker_request("POST", &format!("{base}/checks"), &token, Some(report)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+    let record = store.get_execution(org, id).await.unwrap();
+    let connection: Uuid = context["checkPlan"]["connectionId"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let action = |operation: &str| {
+        let args = if operation == "repo.commit" {
+            json!({"message":"fix"})
+        } else {
+            json!({"branch":"orbit/12"})
+        };
+        let p = GitProposal {
+            version: 1,
+            operation: operation.into(),
+            connection_id: connection,
+            repository: "acme/app".into(),
+            base: "main".into(),
+            branch: "orbit/12".into(),
+            base_sha: "1".repeat(40),
+            head: head.clone(),
+            tree: tree.clone(),
+            paths: vec!["README.md".into()],
+            dispatched_at: record.started_at.unwrap(),
+            arguments_hash: orbit_domain::canonical_checksum(&args),
+            policy_hash: "0".repeat(64),
+        };
+        json!({"connector":"github","capability":operation,"connectionId":connection,"arguments":args,
+            "argumentsTruncated":false,"proposal":p,"proposalDigest":p.digest()})
+    };
+    let expires = Some(now + chrono::Duration::minutes(5));
+    let push = store
+        .create_approval(org, id, action("repo.push"), expires)
+        .await
+        .unwrap();
+    let (status, shown) = send(
+        &app.router,
+        get(&format!("/api/v1/approvals/{}/review", push.id)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(
+        shown["sourceIssue"],
+        json!({"repository":"acme/app","number":12})
+    );
+    assert_eq!(
+        (
+            shown["checks"]["policy"].as_str(),
+            &shown["checks"]["applicable"]
+        ),
+        (Some("required"), &json!(true))
+    );
+    let items = shown["checks"]["items"].as_array().unwrap();
+    let state = |i: usize| {
+        (
+            items[i]["check"].as_str().unwrap(),
+            items[i]["state"].as_str().unwrap(),
+            items[i]["commit"].as_str(),
+        )
+    };
+    // Passed on exactly this commit; passed on an earlier commit; never reported.
+    assert_eq!(state(0), ("node-test-v1", "passed", Some(head.as_str())));
+    assert_eq!(
+        state(1),
+        ("cargo-test-v1", "other_revision", Some(earlier.as_str()))
+    );
+    assert_eq!(state(2), ("python-unittest-v1", "missing", None));
+    assert_eq!(items[0]["command"], json!(["node", "--test"]));
+    assert!(items[0]["finishedAt"].is_string() && items[2]["finishedAt"].is_null());
+    // The policy hash above is not the run's: the request is shown as no longer current.
+    assert!(shown["staleReason"].is_string(), "{shown}");
+
+    // A commit does not exist until it is approved, so no check can vouch for it.
+    let commit = store
+        .create_approval(org, id, action("repo.commit"), expires)
+        .await
+        .unwrap();
+    let (_, shown) = send(
+        &app.router,
+        get(&format!("/api/v1/approvals/{}/review", commit.id)),
+    )
+    .await;
+    assert_eq!(
+        (
+            shown["reviewedKind"].as_str(),
+            shown["reviewedObject"].as_str()
+        ),
+        (Some("tree"), Some(tree.as_str()))
+    );
+    assert_eq!(shown["checks"]["applicable"], false);
+    assert_eq!(shown["checks"]["items"][0]["state"], "other_revision");
+}
+
 #[tokio::test]
 async fn worker_approvals_are_bound_to_the_execution_and_clamped() {
     let Some(app) = test_app(true).await else {
