@@ -82,32 +82,17 @@ but have not been verified against a live repository yet.
 
 ## Quick start
 
-You need Docker with Compose v2, `curl` and `jq`. The first build compiles the Rust
-services and takes a few minutes.
+From a clean checkout on macOS or Linux with Docker Compose v2 and Python 3.9+
+installed, run one command. The first build compiles the Rust services.
 
 ```bash
-git clone https://github.com/opsifyhq/orbit.git && cd orbit
-cp .env.example .env
-touch .orbit-auth-export.json   # mounted by the launcher; only OpenCode workers need real content
-
-# 1. Database, NATS and API. The worker token does not exist yet, so pass a placeholder.
-ORBIT_WORKER_TOKEN=pending docker compose --env-file .env -f deploy/compose/compose.yaml \
-  up -d --build db nats api
-
-# 2. Issue a worker token for the mock harness and save it.
-TOKEN=$(curl -sf --retry 30 --retry-delay 2 --retry-connrefused \
-  -X POST http://localhost:8080/api/v1/worker-tokens \
-  -H 'Authorization: Bearer orbit-dev-token' \
-  -H 'content-type: application/json' \
-  -d '{"name":"local-mock","harnesses":["mock"]}' | jq -r .token)
-echo "ORBIT_WORKER_TOKEN=$TOKEN" >> .env
-
-# 3. Worker, launcher and web app.
-docker compose --env-file .env -f deploy/compose/compose.yaml up -d --build
+./scripts/start-local.py
 ```
 
-`--env-file .env` is required: Compose looks for `.env` next to the Compose file, not in
-the directory you run it from.
+The command creates missing local configuration, starts the private development
+stack, issues a mock-only worker token once and prints a link to a successful
+mock execution. Rerun it to check the installation again. No GitHub account or
+model key is needed. See [local setup and recovery](./docs/development/local.md).
 
 | | |
 |---|---|
@@ -117,7 +102,7 @@ the directory you run it from.
 
 The stack seeds demo agents that use the mock harness, so nothing needs a model key.
 Choose **Start work** in the sidebar, pick a demo agent and watch the run's live
-timeline. To run a real harness, continue with
+timeline. For a real repository, add a GitHub connection scoped to one repository with read-only issue access. To run a real harness, continue with
 [workers and profiles](./docs/guide/worker-profiles.md) and
 [model providers](./docs/guide/providers.md).
 
