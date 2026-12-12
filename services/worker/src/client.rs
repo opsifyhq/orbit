@@ -76,6 +76,8 @@ impl WorkerModel {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerExecutionContext {
+    #[serde(default)]
+    pub check_plan: Option<orbit_contracts::checks::CheckPlan>,
     pub execution: ExecutionRecord,
     pub spec: AgentSpec,
     pub model: Option<WorkerModel>,
@@ -422,6 +424,15 @@ impl WorkerClient {
             "/api/v1/worker/connections/{connection_id}?executionId={execution_id}"
         ))
         .await
+    }
+
+    pub async fn check_receipt(
+        &self,
+        id: Uuid,
+        report: &orbit_contracts::checks::CheckReport,
+    ) -> anyhow::Result<()> {
+        self.post_empty(&format!("/api/v1/worker/executions/{id}/checks"), report)
+            .await
     }
 
     pub async fn create_approval(

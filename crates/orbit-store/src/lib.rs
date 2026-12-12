@@ -38,6 +38,7 @@ pub mod approvals;
 pub mod audit;
 pub mod catalog;
 pub mod changes;
+pub mod checks;
 pub mod custom_roles;
 pub mod dashboard;
 pub mod env_mappings;

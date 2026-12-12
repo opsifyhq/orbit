@@ -1,0 +1,156 @@
+//! Frozen, versioned checks. A check ID never expands to caller-supplied shell text.
+use chrono::{DateTime, Utc};
+use orbit_domain::completion::{GithubCompletionPolicy, GithubGoal};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CheckPlan {
+    pub repository: String,
+    pub connection_id: Uuid,
+    pub required: Vec<String>,
+    pub baseline: bool,
+}
+
+impl CheckPlan {
+    pub fn from_run(input: &serde_json::Value) -> Result<Option<Self>, &'static str> {
+        let Some(snapshot) = crate::completion::GithubCompletionSnapshot::from_run_input(input)?
+        else {
+            return Ok(None);
+        };
+        let GithubCompletionPolicy::V1 {
+            goal: GithubGoal::TestedPullRequest {
+                required_checks, ..
+            },
+        } = snapshot.policy
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            repository: snapshot.repository,
+            connection_id: snapshot.connection_id,
+            required: required_checks,
+            baseline: input
+                .pointer("/definition/workSource/checkBaseline")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        }))
+    }
+}
+
+/// Immutable IDs. Any argv change requires a new version.
+pub fn command(id: &str) -> Option<&'static [&'static str]> {
+    match id {
+        "node-test-v1" => Some(&["node", "--test"]),
+        "cargo-test-v1" => Some(&["cargo", "test", "--locked", "--offline"]),
+        "python-unittest-v1" => Some(&["python3", "-I", "-m", "unittest", "discover"]),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Baseline,
+    Final,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultKind {
+    Passed,
+    Failed,
+    Missing,
+    Skipped,
+    TimedOut,
+    Cancelled,
+    Stale,
+    Terminated,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CheckReport {
+    pub dispatched_at: DateTime<Utc>,
+    pub check: String,
+    pub phase: Phase,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: DateTime<Utc>,
+    pub commit: Option<String>,
+    pub tree: Option<String>,
+    pub exit_code: Option<i32>,
+    pub result: ResultKind,
+}
+
+impl CheckReport {
+    pub fn valid_for(&self, plan: &CheckPlan) -> bool {
+        use ResultKind::*;
+        let oid = |s: &String| s.len() == 40 && s.bytes().all(|c| c.is_ascii_hexdigit());
+        if !plan.required.contains(&self.check)
+            || (self.phase == Phase::Baseline && !plan.baseline)
+            || self.finished_at < self.started_at
+            || self.commit.is_some() != self.tree.is_some()
+            || !self.commit.iter().chain(&self.tree).all(oid)
+        {
+            return false;
+        }
+        if command(&self.check).is_none() && self.result != Missing {
+            return false;
+        }
+        match self.result {
+            Passed => self.commit.is_some() && self.exit_code == Some(0),
+            Failed => self.commit.is_some() && self.exit_code.is_some_and(|c| c > 0),
+            Stale => true,
+            _ => self.exit_code.is_none(),
+        }
+    }
+
+    /// Commit-only v1. A new commit, even with an identical tree, needs a new check.
+    pub fn proves(&self, plan: &CheckPlan, head: &str, tree: &str) -> bool {
+        self.valid_for(plan)
+            && self.phase == Phase::Final
+            && self.result == ResultKind::Passed
+            && self.commit.as_deref() == Some(head)
+            && self.tree.as_deref() == Some(tree)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_a_known_final_process_exit_on_the_same_revision_counts() {
+        let mut plan = CheckPlan {
+            repository: "acme/app".into(),
+            connection_id: Uuid::nil(),
+            required: vec!["node-test-v1".into()],
+            baseline: true,
+        };
+        let sha = "a".repeat(40);
+        let tree = "b".repeat(40);
+        let mut report = CheckReport {
+            dispatched_at: Utc::now(),
+            check: plan.required[0].clone(),
+            phase: Phase::Final,
+            started_at: Utc::now(),
+            finished_at: Utc::now(),
+            commit: Some(sha.clone()),
+            tree: Some(tree.clone()),
+            exit_code: Some(0),
+            result: ResultKind::Passed,
+        };
+        assert!(report.proves(&plan, &sha, &tree));
+        assert!(!report.proves(&plan, &tree, &tree));
+        assert!(!report.proves(&plan, &sha, &sha));
+        report.phase = Phase::Baseline;
+        assert!(!report.proves(&plan, &sha, &tree));
+        report.phase = Phase::Final;
+        report.exit_code = Some(1);
+        assert!(!report.valid_for(&plan));
+        report.exit_code = Some(0);
+        report.check = "node --test || true".into();
+        plan.required.push(report.check.clone());
+        assert!(!report.valid_for(&plan));
+    }
+}

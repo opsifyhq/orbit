@@ -81,6 +81,8 @@ pub struct WorkerSubagentModel {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerExecutionContext {
+    #[serde(default)]
+    pub check_plan: Option<orbit_contracts::checks::CheckPlan>,
     pub execution: ExecutionRecord,
     pub spec: AgentSpec,
     pub model: Option<WorkerModel>,
@@ -685,6 +687,7 @@ async fn build_context(
             .await,
     )?;
     let context = WorkerExecutionContext {
+        check_plan: state.store.check_plan(execution).await?,
         execution: with_subagent_instructions(execution, &subagent_instructions),
         spec,
         model,
@@ -1008,6 +1011,20 @@ pub async fn running(
             )));
         }
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn check_receipt(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(id): Path<Uuid>,
+    crate::extract::ApiJson(report): crate::extract::ApiJson<orbit_contracts::checks::CheckReport>,
+) -> Result<StatusCode, ApiError> {
+    let execution = ensure_execution(&state, &auth, id).await?;
+    state
+        .store
+        .record_check(&execution, auth.token_id, &report)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
