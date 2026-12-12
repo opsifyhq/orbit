@@ -7649,3 +7649,260 @@ async fn delivery_result_is_stored_once_and_mirrored_to_the_queue_item() {
     assert_eq!(store.team_run_decisions(run.id).await.unwrap().len(), 0);
     assert!(store.team_run_checks(run.id).await.unwrap().is_empty());
 }
+
+/// #662: issue synchronization is recorded per run and operation, claimed by one
+/// caller at a time, retried on a bounded schedule and ends as `failed` or, when a
+/// write may have landed, `needs_review`. The queue item mirrors the worst state.
+#[tokio::test]
+async fn issue_sync_is_claimed_once_bounded_and_mirrored() {
+    use orbit_contracts::issue_sync::{SyncOperation, SyncState, SYNC_BACKOFF_MINUTES};
+    use orbit_store::issue_sync::{NewIssueSync, SyncAttempt};
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(org, "sync", "", &json!({}), Some(user))
+        .await
+        .unwrap();
+    let run = store
+        .create_team_run(org, team.id, &json!({}), Some(user))
+        .await
+        .unwrap();
+    let item = store
+        .try_enqueue_team_item(org, team.id, "acme/app#9", Some("acme/app"), &json!({}), 3)
+        .await
+        .unwrap()
+        .unwrap();
+    let pool = store.pool().clone();
+    sqlx::query("UPDATE team_queue_items SET status='running', team_run_id=$2 WHERE id=$1")
+        .bind(item.id)
+        .bind(run.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.queue_item_current_run(item.id).await.unwrap(),
+        Some(run.id)
+    );
+    let marker = uuid::Uuid::new_v4();
+    let (add, remove) = (vec!["done".to_string()], vec!["claim".to_string()]);
+    let plan = |body: &'static str| {
+        let (store, add, remove) = (&store, &add, &remove);
+        async move {
+            store
+                .plan_issue_sync(
+                    org,
+                    team.id,
+                    run.id,
+                    item.id,
+                    "acme/app",
+                    9,
+                    &[
+                        NewIssueSync {
+                            operation: SyncOperation::Comment,
+                            outcome: "done",
+                            marker,
+                            body: Some(body),
+                            add_labels: &[],
+                            remove_labels: &[],
+                        },
+                        NewIssueSync {
+                            operation: SyncOperation::Labels,
+                            outcome: "done",
+                            marker,
+                            body: None,
+                            add_labels: add,
+                            remove_labels: remove,
+                        },
+                    ],
+                )
+                .await
+                .unwrap()
+        }
+    };
+    plan("first").await;
+    // Planning again keeps the first plan: the marker and body never change.
+    plan("second").await;
+    let mirrored = || {
+        let pool = &pool;
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT sync_state FROM team_queue_items WHERE id = $1",
+            )
+            .bind(item.id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(mirrored().await.as_deref(), Some("pending"));
+    let due = store.due_issue_sync(200).await.unwrap();
+    assert_eq!(due.iter().filter(|(id, _)| *id == run.id).count(), 2);
+
+    // One claim per operation; the second caller gets nothing and it is no longer due.
+    let comment = store
+        .claim_issue_sync(run.id, "comment", false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (comment.body.as_deref(), comment.attempts),
+        (Some("first"), 1)
+    );
+    assert_eq!(comment.marker, marker);
+    assert!(store
+        .claim_issue_sync(run.id, "comment", true)
+        .await
+        .unwrap()
+        .is_none());
+    let due = store.due_issue_sync(200).await.unwrap();
+    assert!(!due.contains(&(run.id, "comment".to_string())));
+    store
+        .finish_issue_sync(
+            &comment,
+            SyncAttempt::Synchronized {
+                remote_id: Some(77),
+                note: None,
+            },
+        )
+        .await
+        .unwrap();
+    // A second report under the same claim changes nothing.
+    store
+        .finish_issue_sync(&comment, SyncAttempt::Stop { reason: "late" })
+        .await
+        .unwrap();
+    assert!(store
+        .claim_issue_sync(run.id, "comment", true)
+        .await
+        .unwrap()
+        .is_none());
+
+    // Labels: a refused write is retried on the schedule and ends as failed.
+    let view = || {
+        let store = &store;
+        async move {
+            let all = store.issue_sync(org, run.id).await.unwrap();
+            assert_eq!(all[0].operation, SyncOperation::Comment);
+            assert_eq!(
+                (all[0].state, all[0].remote_id),
+                (SyncState::Synchronized, Some(77))
+            );
+            all[1].clone()
+        }
+    };
+    for attempt in 1..=SYNC_BACKOFF_MINUTES.len() + 1 {
+        // Not due before its time.
+        if attempt > 1 {
+            assert!(store
+                .claim_issue_sync(run.id, "labels", false)
+                .await
+                .unwrap()
+                .is_none());
+        }
+        let labels = store
+            .claim_issue_sync(run.id, "labels", true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(labels.attempts as usize, attempt);
+        assert_eq!((&labels.add_labels, &labels.remove_labels), (&add, &remove));
+        store
+            .finish_issue_sync(
+                &labels,
+                SyncAttempt::Retry {
+                    reason: "GitHub answered 403 to the label update.",
+                    nothing_written: true,
+                },
+            )
+            .await
+            .unwrap();
+        let now = view().await;
+        if attempt <= SYNC_BACKOFF_MINUTES.len() {
+            assert_eq!(now.state, SyncState::Pending);
+            let wait = now.next_attempt_at.unwrap() - chrono::Utc::now();
+            let expected = SYNC_BACKOFF_MINUTES[attempt - 1];
+            assert!(
+                (expected - 1..=expected).contains(&wait.num_minutes()),
+                "{wait}"
+            );
+        } else {
+            assert_eq!(now.state, SyncState::Failed);
+            assert!(now.next_attempt_at.is_none());
+        }
+    }
+    assert_eq!(mirrored().await.as_deref(), Some("failed"));
+    assert!(store
+        .claim_issue_sync(run.id, "labels", true)
+        .await
+        .unwrap()
+        .is_none());
+
+    // An operator's retry reopens only what is outstanding, with a fresh budget.
+    assert_eq!(
+        store.retry_issue_sync(org, run.id).await.unwrap(),
+        vec!["labels".to_string()]
+    );
+    assert_eq!(mirrored().await.as_deref(), Some("pending"));
+    let labels = store
+        .claim_issue_sync(run.id, "labels", false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(labels.attempts, 1);
+    // A write that was sent and has no definite answer ends as needs_review, and a
+    // stale holder cannot mark a write.
+    assert!(store.mark_issue_sync_write(&labels).await.unwrap());
+    assert!(!store.mark_issue_sync_write(&comment).await.unwrap());
+    store
+        .finish_issue_sync(
+            &labels,
+            SyncAttempt::Stop {
+                reason: "The work source connection was removed.",
+            },
+        )
+        .await
+        .unwrap();
+    let now = view().await;
+    assert_eq!(now.state, SyncState::NeedsReview);
+    assert_eq!(
+        now.reason.as_deref(),
+        Some("The work source connection was removed.")
+    );
+    assert_eq!(mirrored().await.as_deref(), Some("needs_review"));
+    // Another organization sees and retries nothing.
+    let (other, _) = seed_org(&store).await;
+    assert!(store.issue_sync(other, run.id).await.unwrap().is_empty());
+    assert!(store
+        .retry_issue_sync(other, run.id)
+        .await
+        .unwrap()
+        .is_empty());
+    // Synchronized after the operator's retry: the mark is cleared with it.
+    store.retry_issue_sync(org, run.id).await.unwrap();
+    let labels = store
+        .claim_issue_sync(run.id, "labels", false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(labels.write_sent_at.is_some());
+    store
+        .finish_issue_sync(
+            &labels,
+            SyncAttempt::Synchronized {
+                remote_id: None,
+                note: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(view().await.state, SyncState::Synchronized);
+    assert_eq!(mirrored().await.as_deref(), Some("synchronized"));
+    assert!(store
+        .retry_issue_sync(org, run.id)
+        .await
+        .unwrap()
+        .is_empty());
+}
