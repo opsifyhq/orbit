@@ -138,11 +138,11 @@ function Body({
   return (
     <>
       <DialogHeader>
-        <DialogTitle>Recover {item.externalKey}</DialogTitle>
+        <DialogTitle>{item.recoveryHold ? "Recover" : "Runs of"} {item.externalKey}</DialogTitle>
         <DialogDescription>
           {view
             ? (holdText(view.hold) ?? "Nothing of the last attempt is unresolved. This is what was recorded.")
-            : "What the last attempt left on GitHub."}
+            : "What the last attempt recorded."}
         </DialogDescription>
       </DialogHeader>
       {recovery.isLoading ? (
