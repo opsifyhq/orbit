@@ -3353,9 +3353,7 @@ export interface components {
         /**
          * @description Requested network egress mode.
          *
-         *     **Not yet enforced by the platform.** The value is validated and recorded on the
-         *     agent spec only; no ORBIT component restricts outbound traffic. Enforce egress at
-         *     the network layer (for example a Kubernetes NetworkPolicy).
+         *     Only the deployment default is supported. Restrictive legacy values block starts.
          * @enum {string}
          */
         EgressMode: "default" | "allowlist" | "denied";
@@ -3776,12 +3774,10 @@ export interface components {
         /**
          * @description Desired network egress policy for an agent.
          *
-         *     **Recorded but not yet enforced by the platform.** Neither the worker nor any
-         *     harness adapter reads these values; enforce egress at the network layer (for
-         *     example a Kubernetes NetworkPolicy).
+         *     Restrictive settings remain readable for migration but fail validation.
          */
         NetworkPolicy: {
-            /** @description Hostnames or `*.suffix` patterns. A bare `*` is rejected. Recorded but not yet enforced. */
+            /** @description Legacy host patterns. Nonempty lists are unsupported. */
             allowedHosts?: string[];
             mode?: components["schemas"]["EgressMode"] | null;
         };
@@ -4952,7 +4948,10 @@ export interface components {
             cpuMillis?: number;
             /** Format: int32 */
             maxConcurrentExecutions?: number;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Legacy read-only field. Remove it before saving or running an agent. No harness enforces a run-wide token cap.
+             */
             maxOutputTokens?: number | null;
             /** Format: int32 */
             memoryMb?: number;

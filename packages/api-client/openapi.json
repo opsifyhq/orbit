@@ -13166,7 +13166,7 @@
       },
       "EgressMode": {
         "type": "string",
-        "description": "Requested network egress mode.\n\n**Not yet enforced by the platform.** The value is validated and recorded on the\nagent spec only; no ORBIT component restricts outbound traffic. Enforce egress at\nthe network layer (for example a Kubernetes NetworkPolicy).",
+        "description": "Requested network egress mode.\n\nOnly the deployment default is supported. Restrictive legacy values block starts.",
         "enum": [
           "default",
           "allowlist",
@@ -14466,20 +14466,20 @@
       },
       "NetworkPolicy": {
         "type": "object",
-        "description": "Desired network egress policy for an agent.\n\n**Recorded but not yet enforced by the platform.** Neither the worker nor any\nharness adapter reads these values; enforce egress at the network layer (for\nexample a Kubernetes NetworkPolicy).",
+        "description": "Desired network egress policy for an agent.\n\nRestrictive settings remain readable for migration but fail validation.",
         "properties": {
           "allowedHosts": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Hostnames or `*.suffix` patterns. A bare `*` is rejected. Recorded but not yet enforced."
+            "description": "Legacy host patterns. Nonempty lists are unsupported."
           },
           "mode": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/EgressMode",
-                "description": "Requested egress mode. Recorded but not yet enforced."
+                "description": "Only default is supported."
               },
               {
                 "type": "null"
@@ -17723,6 +17723,7 @@
               "null"
             ],
             "format": "int32",
+            "description": "Legacy read-only field. Remove it before saving or running an agent. No harness enforces a run-wide token cap.",
             "minimum": 0
           },
           "memoryMb": {

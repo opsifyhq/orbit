@@ -61,6 +61,10 @@ const resourceLimitsSchema = z.object({
   network: networkPolicySchema.nullish(),
 });
 
+export function hasUnsupportedNetwork(network: z.infer<typeof networkPolicySchema> | null | undefined) {
+  return network?.mode === "denied" || network?.mode === "allowlist" || Boolean(network?.allowedHosts.length);
+}
+
 export const agentSpecSchema = z.object({
   harness: z
     .object({
@@ -117,7 +121,14 @@ export const agentDefinitionSchema = z.object({
     description: z.string().max(2000).default(""),
     labels: z.record(z.string(), z.string()).default({}),
   }),
-  spec: agentSpecSchema,
+  // Keep the read schema permissive so Studio can repair older definitions.
+  spec: agentSpecSchema.refine((spec) => spec.resources.maxOutputTokens == null, {
+    path: ["resources", "maxOutputTokens"],
+    message: "Remove the unsupported output token cap under Run limits before saving.",
+  }).refine((spec) => !hasUnsupportedNetwork(spec.resources.network), {
+    path: ["resources", "network"],
+    message: "Enforce isolation on the worker network before removing unsupported egress restrictions.",
+  }),
 });
 export type AgentDefinition = z.infer<typeof agentDefinitionSchema>;
 

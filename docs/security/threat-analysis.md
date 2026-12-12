@@ -291,7 +291,7 @@ The full matrix is in [idor-matrix.md](idor-matrix.md).
 These are known gaps. They are not mitigated by ORBIT today:
 
 - **No per-agent network egress control.** An agent's `spec.resources.network` setting
-  is recorded but not enforced. The chart's NetworkPolicies (`networkPolicy.enabled=true`,
+  blocks execution when it requests restrictions. The chart's NetworkPolicies (`networkPolicy.enabled=true`,
   on in the production example) keep workers away from the database, NATS, the launcher
   and private ranges, but every agent on a worker gets the same public egress. They are
   off in the default values and need a CNI that enforces them.

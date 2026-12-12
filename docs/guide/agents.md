@@ -18,9 +18,22 @@ contain an execution loop; a worker runs it through a harness adapter.
 | `spec.requiredTools` | Command-line tools (`kubectl`, `helm`, `jq`, …) a worker must have to run the agent, at most 16; see [Required tools](worker-profiles.md#required-tools) |
 | `spec.triggers` | `manual`, `schedule` (cron, an optional IANA `timezone` that is UTC when omitted, and an optional `task`), `event` or `webhook`. Only manual and schedule start runs today; see [Triggers](#triggers) |
 | `spec.autonomy` | `level` 1–4 (default 2, Recommend), `approvalMode` and `maxExecutionsPerHour` (1–10000) |
-| `spec.resources` | Execution timeout (`timeoutSeconds`, default 300 = 5 minutes; Agent Studio edits it in minutes), concurrency, max output tokens. Worker CPU/memory live on the worker profile. `network` (egress mode and allowed hosts) is validated and recorded but **not yet enforced** (see below) |
+| `spec.resources` | Execution timeout (`timeoutSeconds`, default 300 = 5 minutes; Agent Studio edits it in minutes) and concurrency. Worker CPU/memory live on the worker profile. `network` (egress mode and allowed hosts) accepts only deployment defaults (see below) |
 | `spec.memory` | `enabled`, `strategy` (`none`, `short_term` or `summary`; required when memory is enabled) and `retentionDays` (1–3650). When enabled, the worker adds stored memory entries to the run's payload. Agent Studio has no control for memory; set it through the API or an import |
 | `spec.skills` | SKILL.md bundles materialized into the workspace |
+
+## Upgrading agents with an output token cap
+
+ORBIT reports token usage when available. A provider response limit applies to a
+single model response. One run can involve many calls, and no supported harness
+enforces a total token budget. Existing versions with `spec.resources.maxOutputTokens`
+remain readable and exportable. New runs, reruns of those versions, imports and saves
+are blocked. Already running work is unaffected.
+
+If you accept running without a token budget, open **Autonomy and limits → Run limits** in
+Agent Studio, choose **Remove cap** and save a new version. For YAML imports,
+omit the field. Check affected schedules and continuous runtimes after upgrading
+and re-enable any that stopped. Keep the agent paused if you need a hard cap.
 
 ## Autonomy
 
@@ -49,12 +62,16 @@ tool policy layer can add argument-level restrictions and approvals on top
 
 ## Network egress (not enforced yet)
 
-`spec.resources.network` (`mode`: `default`, `allowlist`, `denied`; `allowedHosts`) is
-validated and stored with the agent version, but **the platform does not enforce it**: no
-worker or harness adapter reads it. Do not rely on it for isolation. Restrict outbound
-traffic at the network layer instead, for example with a Kubernetes NetworkPolicy for the
-worker or Job pods. `allowedHosts` accepts hostnames and `*.domain` patterns; a bare `*`,
-empty or malformed entries are rejected.
+Omit `spec.resources.network` or use `mode: default` with no hosts. ORBIT adds no
+egress isolation. Saves, imports and starts (including schedules) reject `denied`,
+`allowlist` and any nonempty `allowedHosts`. Previous versions remain readable and
+exportable. Existing runs continue with their original infrastructure controls.
+
+Before upgrading, enforce and verify isolation on worker or Job pods, for example
+using a Kubernetes NetworkPolicy and a CNI that enforces it. Only then remove the
+legacy policy in Agent Studio under **Autonomy and limits → Run limits**, save and
+check affected schedules and continuous runtimes. Keep agents paused if isolation
+cannot be guaranteed.
 
 ## Triggers
 
@@ -130,7 +147,7 @@ shows one section at a time; the section rail on the left shows what is missing:
    skills already need.
 5. **Triggers**: schedules, events and webhooks (see [Triggers](#triggers)).
 6. **Autonomy and limits**: autonomy level, "Approval mode", and under "Run limits" the
-   timeout, concurrent runs, runs per hour and output tokens.
+   timeout, concurrent runs and runs per hour.
 7. **Access control**: owner team and visibility ([access teams](access-teams.md)).
 
 If you have unsaved changes and try to leave, close the tab or follow a link, Studio asks
