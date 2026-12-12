@@ -405,9 +405,10 @@ fn write_open_code_tool_permissions(
 fn write_open_code_policy_plugin(workspace: &Path) -> std::io::Result<()> {
     crate::paths::write_workspace_file(
         workspace,
-        ".opencode/plugins/orbit-policy.ts",
+        POLICY_PLUGIN_FILE,
         r#"import { Plugin } from "@opencode/plugin"
 import { createHash } from "node:crypto"
+import { writeFileSync } from "node:fs"
 
 // Stable hash of the call: tool name + canonical JSON (sorted keys). Must match the
 // broker's `arguments_hash`; approvals are bound to it.
@@ -498,6 +499,14 @@ async function checkCodeFetch(request: any): Promise<void> {
   }
 }
 
+// OpenCode skips a plugin that fails to load and runs on without it, saying nothing. The
+// adapter therefore waits for this file before it lets a run go on, and a failure to
+// write it is a failure of the plugin.
+function proveInEffect() {
+  const file = process.env.ORBIT_POLICY_PROOF_FILE
+  if (file) writeFileSync(file, "orbit.policy\n")
+}
+
 export default Plugin.define({
   id: "orbit.policy",
   async setup(ctx) {
@@ -534,6 +543,8 @@ export default Plugin.define({
           }
         })
       }
+      // Only here: the fetch check is registered and every tool is wrapped.
+      proveInEffect()
     })
   },
 })
@@ -938,6 +949,113 @@ pub(crate) struct PreparedWorkspace {
     /// Environment the provider configuration refers to (`{env:NAME}`); the values are
     /// credentials and never reach a file.
     pub provider_environment: Vec<(String, String)>,
+    /// Set when the policy plugin was written: the run must not go on without it.
+    pub policy_proof: Option<PolicyProof>,
+}
+
+/// Names the file in which the policy plugin says that it is in effect.
+pub(crate) const POLICY_PROOF_ENV: &str = "ORBIT_POLICY_PROOF_FILE";
+
+/// The policy plugin's file in the workspace.
+pub(crate) const POLICY_PLUGIN_FILE: &str = ".opencode/plugins/orbit-policy.ts";
+
+/// Where the policy plugin says that it is in effect, for one OpenCode process.
+///
+/// OpenCode skips a plugin that does not load (its setup throws, the file does not
+/// parse, a pass over the tools throws) and runs on without it, saying nothing; the
+/// tools then run unchecked. The plugin writes this file once it has registered its
+/// checks and wrapped the tools, and the adapter does not let a run go on without it.
+/// The file is new for every OpenCode process and lies outside the workspace, so a
+/// workspace that is used again brings no proof with it.
+pub(crate) struct PolicyProof {
+    dir: tempfile::TempDir,
+}
+
+impl PolicyProof {
+    fn new() -> std::io::Result<Self> {
+        Ok(Self {
+            dir: tempfile::Builder::new().prefix("orbit-policy-").tempdir()?,
+        })
+    }
+
+    pub(crate) fn file(&self) -> PathBuf {
+        self.dir.path().join("in-effect")
+    }
+
+    pub(crate) fn given(&self) -> bool {
+        self.file().is_file()
+    }
+}
+
+/// How long OpenCode may take to start once and load the workspace's plugins.
+const POLICY_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// What starting OpenCode once to look for the policy plugin showed.
+enum PolicyCheck {
+    InEffect,
+    Missing(String),
+    Cancelled,
+}
+
+/// Start OpenCode once, without a prompt, and see whether the policy plugin loads.
+///
+/// `opencode run` cannot be asked which plugins it loaded, loads them only once the
+/// prompt is in, and writes its first event after the first tool call of the model's
+/// answer has begun (2.3.0). Looking at the run itself is therefore too late. `opencode
+/// debug agents` loads the directory's plugins and has them wrap the tools, asks no
+/// model and ends (0.4 to 0.5 s on 2.3.0); it is run in the same directory with the
+/// same environment as the run that follows. What it shows is that this build of OpenCode loads the plugin
+/// here, which is what fails when it fails; the run is a process of its own and is
+/// looked at again when its first event comes.
+async fn policy_plugin_loads(
+    settings: &OpenCodeSettings,
+    workspace: &Path,
+    environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    proof: &PolicyProof,
+    cancel: tokio_util::sync::CancellationToken,
+) -> Result<PolicyCheck, HarnessError> {
+    let mut command = Command::new(settings.binary());
+    command.args(["debug", "agents", "--standalone"]);
+    command.current_dir(workspace);
+    command.env_clear().envs(environment);
+    command.env("PWD", workspace);
+    command.env(POLICY_PROOF_ENV, proof.file());
+    let mut check = SupervisedChild::spawn(
+        command,
+        "OpenCode",
+        cancel,
+        tokio::time::sleep(POLICY_CHECK_TIMEOUT),
+        None,
+        |_| None,
+    )?;
+    while let Next::Line(_) = check.next().await {}
+    let finished = check.finish().await?;
+    Ok(match finished.ending {
+        Ending::Cancelled => PolicyCheck::Cancelled,
+        _ if proof.given() => PolicyCheck::InEffect,
+        Ending::TimedOut => PolicyCheck::Missing(format!(
+            "OpenCode did not load its plugins within {} seconds",
+            POLICY_CHECK_TIMEOUT.as_secs()
+        )),
+        Ending::Exited(exit) if !exit.success() => PolicyCheck::Missing(format!(
+            "OpenCode ended with {exit} when it was started to load its plugins"
+        )),
+        Ending::Exited(_) => PolicyCheck::Missing(
+            "OpenCode did not load it, or it failed while loading; OpenCode does not say which"
+                .into(),
+        ),
+    })
+}
+
+/// What a run that was stopped for want of the policy plugin reports. Not retryable:
+/// the same build of OpenCode would skip the plugin again.
+pub(crate) fn policy_plugin_missing(reason: &str) -> HarnessError {
+    HarnessError::new(
+        HarnessErrorKind::Protocol,
+        format!(
+            "OpenCode runs without ORBIT's policy plugin ({reason}), so its tool calls would not be checked; the run was stopped"
+        ),
+    )
 }
 
 /// Write what OpenCode reads from its working directory: the agent's instructions, the
@@ -1021,6 +1139,15 @@ pub(crate) async fn prepare_workspace(
             )
         })?;
     }
+    let policy_proof = match &settings.orbit_mcp {
+        Some(_) => Some(PolicyProof::new().map_err(|error| {
+            HarnessError::new(
+                HarnessErrorKind::Internal,
+                format!("could not create a directory for the policy plugin's proof: {error}"),
+            )
+        })?),
+        None => None,
+    };
     let mut provider_environment = Vec::new();
     for (index, model) in setup
         .model
@@ -1048,6 +1175,7 @@ pub(crate) async fn prepare_workspace(
     Ok(PreparedWorkspace {
         dir: workspace,
         provider_environment,
+        policy_proof,
     })
 }
 
@@ -1089,6 +1217,7 @@ impl OpenCodeHarnessAdapter {
         let PreparedWorkspace {
             dir: workspace,
             provider_environment,
+            policy_proof,
         } = prepare_workspace(
             &settings,
             &WorkspaceSetup {
@@ -1123,18 +1252,49 @@ impl OpenCodeHarnessAdapter {
             request.autonomy,
         );
 
+        let environment =
+            open_code_environment(&settings, &request.extra_env, &provider_environment);
+        if let Some(proof) = &policy_proof {
+            let stopped = match policy_plugin_loads(
+                &settings,
+                &workspace,
+                environment.clone(),
+                proof,
+                request.cancel.clone(),
+            )
+            .await?
+            {
+                PolicyCheck::InEffect => None,
+                PolicyCheck::Cancelled => {
+                    Some((HarnessError::cancelled(), ExecutionStatus::Cancelled))
+                }
+                PolicyCheck::Missing(reason) => {
+                    Some((policy_plugin_missing(&reason), ExecutionStatus::Failed))
+                }
+            };
+            if let Some((error, status)) = stopped {
+                let mut outcome = ExecutionOutcome::failed(error);
+                outcome.status = status;
+                outcome.session_ref = session_ref.clone();
+                return Ok((outcome, session_ref, Usage::default()));
+            }
+            // The run itself has to give the proof again.
+            let _ = std::fs::remove_file(proof.file());
+        }
+
         let mut command = Command::new(settings.binary());
         command.args(&args);
         command.current_dir(&workspace);
-        command.env_clear().envs(open_code_environment(
-            &settings,
-            &request.extra_env,
-            &provider_environment,
-        ));
+        command.env_clear().envs(environment);
         // OpenCode resolves its project/workspace from PWD in some code paths; the
         // worker's PWD points at the ORBIT repository, so explicitly set it to the
         // per-execution workspace. This also keeps shell tools inside the sandbox.
         command.env("PWD", &workspace);
+        if let Some(proof) = &policy_proof {
+            command.env(POLICY_PROOF_ENV, proof.file());
+        }
+        // Cancelled by the caller, or here when the policy plugin is not in effect.
+        let stop = request.cancel.child_token();
         let debug_logs = settings.debug_logs.unwrap_or(false);
         let started = Instant::now();
         let timeout = Duration::from_secs(request.resources.timeout_seconds.max(1));
@@ -1144,7 +1304,7 @@ impl OpenCodeHarnessAdapter {
         let mut run = SupervisedChild::spawn(
             command,
             "OpenCode",
-            request.cancel.clone(),
+            stop.clone(),
             async move { pause.deadline(timeout).await },
             request.events.clone(),
             move |line| {
@@ -1165,8 +1325,19 @@ impl OpenCodeHarnessAdapter {
         // provider errors and then continues), mirroring how the Pi adapter treats errors.
         let mut error: Option<String> = None;
         let mut warned_truncated = false;
+        // The plugin loaded when OpenCode was started to look for it (above); this run is
+        // another process and has to give the proof again. OpenCode loads its plugins
+        // and wraps the tools before it sends the first model request, so the proof is
+        // there when the first event comes. This is a second line only, and it reports
+        // an unchecked run without preventing one: OpenCode writes that event after the
+        // model's first answer is in, and tool calls have usually run by the time the
+        // process is stopped. An `error` event can come before the plugins load (a model
+        // reference that is not valid, for example) and keeps its reason.
+        let mut awaiting_proof = policy_proof.is_some();
+        let mut unchecked = false;
         loop {
             match run.next().await {
+                Next::Line(Ok(_)) if unchecked => {}
                 Next::Line(Ok(line)) => {
                     if line.trim().is_empty() {
                         continue;
@@ -1181,6 +1352,15 @@ impl OpenCodeHarnessAdapter {
                     };
                     if let Some(found) = value.get("sessionID").and_then(Value::as_str) {
                         session = Some(found.to_string());
+                    }
+                    if awaiting_proof && value.get("type").and_then(Value::as_str) != Some("error")
+                    {
+                        awaiting_proof = false;
+                        if !policy_proof.as_ref().is_some_and(PolicyProof::given) {
+                            unchecked = true;
+                            stop.cancel();
+                            continue;
+                        }
                     }
                     let event = map_open_code_event(&value, &mut usage, &mut text);
                     if !warned_truncated && text.starts_with(EARLIER_TEXT_DROPPED) {
@@ -1230,6 +1410,12 @@ impl OpenCodeHarnessAdapter {
             outcome
         };
         let outcome = match finished.ending {
+            _ if unchecked => with_run(
+                ExecutionOutcome::failed(policy_plugin_missing(
+                    "it loaded when OpenCode was started to look for it, but not in the run itself",
+                )),
+                ExecutionStatus::Failed,
+            ),
             Ending::Cancelled => with_run(
                 ExecutionOutcome::failed(HarnessError::cancelled()),
                 ExecutionStatus::Cancelled,
@@ -1570,6 +1756,27 @@ mod tests {
         // own permission.
         assert!(source.contains(r#"ctx.permission.hook("evaluate", checkCodeFetch)"#));
         assert!(source.contains(r#"checkPolicy("webfetch", input)"#));
+        // The proof of being in effect is given last: after the fetch check is
+        // registered and the loop has wrapped every tool.
+        let proof = source
+            .rfind("proveInEffect()")
+            .expect("the plugin proves itself");
+        assert!(proof > source.find("for (const tool of tools)").unwrap());
+        assert!(proof > source.find(r#"ctx.permission.hook("evaluate""#).unwrap());
+        assert!(source.contains(&format!("process.env.{POLICY_PROOF_ENV}")));
+    }
+
+    #[test]
+    fn a_policy_proof_is_new_and_outside_the_workspace() {
+        let first = PolicyProof::new().unwrap();
+        let second = PolicyProof::new().unwrap();
+        assert_ne!(first.file(), second.file());
+        assert!(!first.given());
+        std::fs::write(first.file(), "orbit.policy\n").unwrap();
+        assert!(first.given() && !second.given());
+        let file = first.file();
+        drop(first);
+        assert!(!file.exists(), "the proof goes with the run");
     }
 
     /// #401: a workspace tool file that could produce an `orbit_...` id is found, so the

@@ -1051,7 +1051,19 @@ async fn run_code_with(
         outcome.error
     );
     assert_eq!(text_of(&outcome), "FINISHED", "{path:?}");
-    let results = fixture
+    let results = tool_results(&fixture);
+    let asked = asked.lock().unwrap().clone();
+    let hits = hits.lock().unwrap().clone();
+    CodeRun {
+        results,
+        asked,
+        hits,
+    }
+}
+
+/// What the tools told the model, over all its requests.
+fn tool_results(fixture: &Fixture) -> String {
+    fixture
         .model
         .requests()
         .iter()
@@ -1060,14 +1072,7 @@ async fn run_code_with(
         .filter(|block| block["type"] == "tool_result")
         .map(|block| block["content"].to_string())
         .collect::<Vec<_>>()
-        .join("\n");
-    let asked = asked.lock().unwrap().clone();
-    let hits = hits.lock().unwrap().clone();
-    CodeRun {
-        results,
-        asked,
-        hits,
-    }
+        .join("\n")
 }
 
 const BOTH_PATHS: [RunPath; 2] = [RunPath::OnDemand, RunPath::Instance];
@@ -1278,4 +1283,294 @@ async fn the_code_mode_catalog_is_the_one_that_was_reviewed() {
             denied.results
         );
     }
+}
+
+// --- the policy plugin must be in effect -------------------------------------------------
+
+/// Ways ORBIT's policy plugin can be out of effect although the adapter wrote it. The
+/// fixture's launcher applies one right before OpenCode starts, after the adapter
+/// prepared the workspace: it stands for a build of OpenCode on which the plugin does not
+/// load. OpenCode says nothing in any of these cases and runs on without the plugin.
+#[derive(Debug, Clone, Copy)]
+enum Broken {
+    /// `setup` throws.
+    SetupThrows,
+    /// The file is not TypeScript.
+    DoesNotParse,
+    /// The file is gone.
+    Removed,
+    /// The pass that wraps the tools throws.
+    WrappingThrows,
+    /// `setup` throws in `opencode run` only, not when OpenCode is started for anything
+    /// else.
+    SetupThrowsInTheRun,
+    /// The plugin loads. Once the fixture's `stop-wrapping` file is there, it has
+    /// OpenCode pass over the tools again and throws in that pass.
+    WrappingThrowsLater,
+}
+
+const BROKEN: [Broken; 4] = [
+    Broken::SetupThrows,
+    Broken::DoesNotParse,
+    Broken::Removed,
+    Broken::WrappingThrows,
+];
+
+impl Fixture {
+    fn policy_plugin(&self) -> PathBuf {
+        self.workspace().join(".opencode/plugins/orbit-policy.ts")
+    }
+
+    fn stop_wrapping(&self) -> PathBuf {
+        self.root.join("stop-wrapping")
+    }
+
+    fn break_policy_plugin(&self, how: Broken) {
+        let file = shell_quote(&self.policy_plugin().to_string_lossy());
+        let throw_in_setup = format!(
+            r#"perl -0pi -e 's/async setup\(ctx\) \{{/async setup(ctx) {{ throw new Error("BROKEN-BY-THE-TEST")/' {file}"#
+        );
+        let edit = match how {
+            Broken::SetupThrowsInTheRun => {
+                format!(r#"if [ "$1" = run ]; then {throw_in_setup}; fi"#)
+            }
+            Broken::WrappingThrowsLater => {
+                let flag = self.stop_wrapping().to_string_lossy().replace('/', "\\/");
+                format!(
+                    r#"perl -0pi -e 's/import \{{ writeFileSync \}}/import {{ writeFileSync, existsSync }}/; s/for \(const tool of tools\) \{{/if (existsSync("{flag}")) throw new Error("BROKEN-BY-THE-TEST"); for (const tool of tools) {{/; s/const tools = await ctx.tool.list\(\)/const tools = await ctx.tool.list(); const again = setInterval(() => {{ if (existsSync("{flag}")) {{ clearInterval(again); ctx.tool.reload() }} }}, 50)/' {file}"#
+                )
+            }
+            Broken::SetupThrows => format!(
+                r#"perl -0pi -e 's/async setup\(ctx\) \{{/async setup(ctx) {{ throw new Error("BROKEN-BY-THE-TEST")/' {file}"#
+            ),
+            Broken::DoesNotParse => format!("echo 'this is not TypeScript {{' >> {file}"),
+            Broken::Removed => format!("rm -f {file}"),
+            Broken::WrappingThrows => format!(
+                r#"perl -0pi -e 's/for \(const tool of tools\) \{{/throw new Error("BROKEN-BY-THE-TEST"); for (const tool of tools) {{/' {file}"#
+            ),
+        };
+        std::fs::write(
+            &self.launcher,
+            format!(
+                "#!/bin/sh\necho $$ > \"$ORBIT_TEST_PID_FILE\"\nif [ -f {file} ]; then {edit}; fi\nexec {} \"$@\"\n",
+                shell_quote(&opencode_binary())
+            ),
+        )
+        .unwrap();
+    }
+}
+
+/// One run with the policy plugin broken; `Err` says what went wrong.
+async fn run_with_broken_plugin(path: RunPath, how: Broken) -> Result<(), String> {
+    let (broker, asked) = policy_broker(true);
+    // The model wants a file written: a call the plugin puts to the broker when it is in
+    // effect. It answers at once.
+    let fixture = Fixture::new(
+        "unchecked",
+        vec![Rule::when("do it")
+            .call(
+                "write",
+                json!({ "path": "made.txt", "content": "UNCHECKED" }),
+            )
+            .answer("FINISHED")],
+    );
+    fixture.break_policy_plugin(how);
+    let made = fixture.workspace().join("made.txt");
+    let mut request = fixture.request(None);
+    // The level at which OpenCode itself lets a write run.
+    request.autonomy = AutonomyLevel::AUTONOMOUS;
+    request.harness_config["orbitMcp"] = json!({
+        "command": [std::env::var("ORBIT_HOOK_BIN").unwrap(), "mcp-broker"],
+        "environment": { "ORBIT_BROKER_URL": broker, "ORBIT_BROKER_TOKEN": "test-token" },
+    });
+    let unchecked = |ended: String| {
+        format!(
+            "OpenCode ran without the policy plugin and {ended}; made.txt written: {}, /policy calls: {}, the tool told the model: {}",
+            made.exists(),
+            asked.lock().unwrap().len(),
+            tool_results(&fixture)
+        )
+    };
+    let failure = match path {
+        RunPath::OnDemand => {
+            let mut run = orbit_harness::testing::execution_request(adapter().as_ref(), "do it");
+            run.model = request.model.clone();
+            run.autonomy = request.autonomy;
+            run.harness_config = request.harness_config.clone();
+            run.extra_env = request.extra_env.clone();
+            run.workspace = request.workspace.clone();
+            run.resources.timeout_seconds = 60;
+            let outcome = adapter().execute(run).await.unwrap();
+            if outcome.status != ExecutionStatus::Failed {
+                return Err(unchecked(format!("the run ended {:?}", outcome.status)));
+            }
+            outcome.error.ok_or("a failed run without an error")?
+        }
+        RunPath::Instance => {
+            let version = request.agent_version_id;
+            match adapter().start_instance(request).await {
+                Err(error) => error,
+                Ok(instance) => {
+                    let instance: Arc<dyn HarnessInstance> = Arc::from(instance);
+                    let turn = instance.run_turn(turn_request(version, "do it")).await;
+                    instance.stop(Duration::from_secs(2)).await;
+                    return Err(unchecked(format!(
+                        "the instance started; a turn ended {:?}",
+                        turn.map(|outcome| outcome.status)
+                    )));
+                }
+            }
+        }
+    };
+    if !failure.message.contains("policy plugin") {
+        return Err(format!("another failure: {}", failure.message));
+    }
+    if failure.retryable {
+        return Err("the failure is marked retryable, but nothing changes on a retry".into());
+    }
+    if made.exists() {
+        return Err("the write ran".into());
+    }
+    if !gone_within(fixture.server_pid(), Duration::from_secs(5)).await {
+        return Err("OpenCode is still running".into());
+    }
+    // Stopped before anything was asked of a model, so no tool can have run.
+    if !fixture.model.requests().is_empty() {
+        return Err("the model was asked".into());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn a_policy_plugin_that_is_not_in_effect_stops_the_run() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    let mut problems = Vec::new();
+    for path in BOTH_PATHS {
+        for how in BROKEN {
+            if let Err(problem) = run_with_broken_plugin(path, how).await {
+                problems.push(format!("{path:?}, {how:?}: {problem}"));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
+
+/// The on-demand run is a process of its own, started after the one in which the plugin
+/// was seen to load. If the plugin is missing in the run only, that is noticed at the
+/// run's first event and the run is stopped and fails. OpenCode writes that event when
+/// the model's first answer is in, so tool calls have usually run by then: this line
+/// reports an unchecked run, it does not prevent one.
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn a_plugin_that_is_missing_only_in_the_run_fails_the_run() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    let (broker, asked) = policy_broker(true);
+    let fixture = Fixture::new(
+        "unchecked-run",
+        vec![Rule::when("do it")
+            .call(
+                "write",
+                json!({ "path": "made.txt", "content": "UNCHECKED" }),
+            )
+            .answer("FINISHED")],
+    );
+    fixture.break_policy_plugin(Broken::SetupThrowsInTheRun);
+    let mut run = orbit_harness::testing::execution_request(adapter().as_ref(), "do it");
+    let request = fixture.request(None);
+    run.model = request.model.clone();
+    run.autonomy = AutonomyLevel::AUTONOMOUS;
+    run.harness_config = request.harness_config.clone();
+    run.harness_config["orbitMcp"] = json!({
+        "command": [std::env::var("ORBIT_HOOK_BIN").unwrap(), "mcp-broker"],
+        "environment": { "ORBIT_BROKER_URL": broker, "ORBIT_BROKER_TOKEN": "test-token" },
+    });
+    run.extra_env = request.extra_env.clone();
+    run.workspace = request.workspace.clone();
+    run.resources.timeout_seconds = 60;
+    let outcome = adapter().execute(run).await.unwrap();
+
+    assert_eq!(outcome.status, ExecutionStatus::Failed);
+    let error = outcome.error.expect("a failed run has an error");
+    assert!(
+        error.message.contains("policy plugin") && error.message.contains("not in the run itself"),
+        "{}",
+        error.message
+    );
+    assert!(gone_within(fixture.server_pid(), Duration::from_secs(5)).await);
+    // The plugin never asked the broker. How far the run got before it was stopped is
+    // a race against the model, which answers at once here.
+    assert!(asked.lock().unwrap().is_empty());
+    println!(
+        "the write ran before the run was stopped: {}",
+        fixture.workspace().join("made.txt").exists()
+    );
+}
+
+/// An instance lives long. OpenCode disables a plugin whose pass over the tools throws,
+/// also when that happens after a good start; the instance asks before every turn.
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn an_instance_whose_policy_plugin_stops_takes_no_further_turn() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    let (broker, asked) = policy_broker(true);
+    let write = |file: &str| json!({ "path": file, "content": "X" });
+    let fixture = Fixture::new(
+        "plugin-stops",
+        vec![
+            Rule::when("first")
+                .call("write", write("first.txt"))
+                .answer("ONE"),
+            Rule::when("second")
+                .call("write", write("second.txt"))
+                .answer("TWO"),
+        ],
+    );
+    fixture.break_policy_plugin(Broken::WrappingThrowsLater);
+    let mut request = fixture.request(None);
+    request.autonomy = AutonomyLevel::AUTONOMOUS;
+    request.harness_config["orbitMcp"] = json!({
+        "command": [std::env::var("ORBIT_HOOK_BIN").unwrap(), "mcp-broker"],
+        "environment": { "ORBIT_BROKER_URL": broker, "ORBIT_BROKER_TOKEN": "test-token" },
+    });
+    let (instance, version) = start(request).await;
+
+    // While the plugin is in effect a turn runs and its write is put to the broker.
+    let outcome = instance
+        .run_turn(turn_request(version, "first"))
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.status,
+        ExecutionStatus::Succeeded,
+        "{:?}",
+        outcome.error
+    );
+    assert!(fixture.workspace().join("first.txt").exists());
+    let checked = asked.lock().unwrap().len();
+    assert_eq!(checked, 1, "{:?}", asked.lock().unwrap());
+
+    std::fs::write(fixture.stop_wrapping(), "").unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    let pid = fixture.server_pid();
+    let error = instance
+        .run_turn(turn_request(version, "second"))
+        .await
+        .expect_err("no turn without the policy plugin");
+    assert!(error.message.contains("policy plugin"), "{}", error.message);
+    assert_eq!(instance.status().await.state, InstanceState::Failed);
+    assert!(gone_within(pid, Duration::from_secs(5)).await);
+    assert!(fixture.asked("second").is_empty(), "the model was asked");
+    assert!(!fixture.workspace().join("second.txt").exists());
+    assert_eq!(asked.lock().unwrap().len(), checked);
 }
