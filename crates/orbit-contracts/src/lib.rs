@@ -7,6 +7,7 @@ pub mod checks;
 pub mod completion;
 pub mod connector;
 pub mod delivery;
+pub mod issue_sync;
 pub mod events;
 pub mod harness;
 pub mod output;
