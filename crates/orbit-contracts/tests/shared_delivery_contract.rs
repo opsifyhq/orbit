@@ -555,26 +555,53 @@ fn github_version_1_work_needs_a_worker_that_declares_its_receipts() {
     // A worker from before the declaration existed: the work waits for another one.
     let waiting = negotiate(CodeHostKind::Github, &needs, &provided, None).unwrap_err();
     assert!(waiting.another_worker_may_do());
-    let declared = serde_json::from_value(json!({
+    // A worker that declares its receipts and not that its harness is kept from the
+    // code host (#703): the work still waits.
+    let receipts_only = serde_json::from_value(json!({
         "version": 1,
         "codeHosts": { "github": ["check_receipts", "exact_review", "write_receipts"] }
+    }))
+    .unwrap();
+    let waiting = negotiate(
+        CodeHostKind::Github,
+        &needs,
+        &provided,
+        Some(&receipts_only),
+    )
+    .unwrap_err();
+    assert!(waiting.another_worker_may_do());
+    assert_eq!(waiting.missing.len(), 1);
+    let declared = serde_json::from_value(json!({
+        "version": 1,
+        "codeHosts": { "github": [
+            "check_receipts", "exact_review", "write_receipts", "broker_only_writes"
+        ] }
     }))
     .unwrap();
     assert_eq!(
         negotiate(CodeHostKind::Github, &needs, &provided, Some(&declared)),
         Ok(())
     );
-    // The read-only fixture needs nothing from a worker.
+    // The read-only fixture needs one thing from a worker (#703): that its harness
+    // cannot write to the code host past the broker.
     let read_only = GithubCompletionSnapshot::from_run_input(&fixture("run-input-read-only.json"))
         .unwrap()
         .unwrap();
+    let needs = required(ContractVersion::V1, GoalKind::of_v1(&read_only.policy));
+    let waiting = negotiate(CodeHostKind::Github, &needs, &provided, None).unwrap_err();
+    assert!(waiting.another_worker_may_do());
     assert_eq!(
         negotiate(
             CodeHostKind::Github,
-            &required(ContractVersion::V1, GoalKind::of_v1(&read_only.policy)),
+            &needs,
             &provided,
-            None
-        ),
+            Some(&receipts_only)
+        )
+        .unwrap_err(),
+        waiting
+    );
+    assert_eq!(
+        negotiate(CodeHostKind::Github, &needs, &provided, Some(&declared)),
         Ok(())
     );
 }

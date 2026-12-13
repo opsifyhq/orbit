@@ -52,6 +52,12 @@ pub fn command(id: &str) -> Option<&'static [&'static str]> {
     }
 }
 
+/// The tool a check needs on the worker, by the slug workers report (#703): the
+/// program its command starts.
+pub fn runtime(id: &str) -> Option<&'static str> {
+    command(id).and_then(|argv| argv.first().copied())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {

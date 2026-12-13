@@ -18,6 +18,7 @@ pub mod import;
 pub mod import_portable;
 pub mod license;
 pub mod outputs;
+pub mod readiness;
 pub mod roles;
 pub mod runtime;
 pub mod settings;

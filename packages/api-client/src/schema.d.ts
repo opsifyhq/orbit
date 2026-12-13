@@ -356,6 +356,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent-teams/{team_id}/readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_readiness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent-teams/{team_id}/runs": {
         parameters: {
             query?: never;
@@ -3136,6 +3152,10 @@ export interface components {
         };
         /** @enum {string} */
         CapabilityEffect: "read" | "write" | "external_side_effect";
+        CapabilityView: {
+            capability: string;
+            decision: components["schemas"]["PolicyDecision"];
+        };
         ChangeDiff: {
             /** Format: int32 */
             additions: number;
@@ -3230,6 +3250,14 @@ export interface components {
             updatedAt?: string | null;
             /** Format: uuid */
             updatedBy?: string | null;
+        };
+        CheckView: {
+            id: string;
+            /**
+             * @description The tool the check starts, by the slug workers report. Absent for a check
+             *     this ORBIT version does not know.
+             */
+            runtime?: string | null;
         };
         /** @enum {string} */
         ClaimAction: "recheck" | "confirm";
@@ -3844,6 +3872,12 @@ export interface components {
             /** Format: uuid */
             requestedBy?: string | null;
             /**
+             * @description What a worker must have declared to claim this run, as `host:guarantee`
+             *     entries: the worker-owed part of the run's completion policy (ADR 0020, #703).
+             *     Empty for work without a policy.
+             */
+            requiredGuarantees?: string[];
+            /**
              * @description Tools a worker must have reported to claim this run: the agent version's and its
              *     skills' requirements when the run was created (ADR 0018).
              */
@@ -3871,6 +3905,11 @@ export interface components {
             workerBootId?: string | null;
             /** Format: date-time */
             workerBootStartedAt?: string | null;
+            /**
+             * @description The declaration of the worker that took the run, as the control plane credited
+             *     it at that moment. Absent until a worker takes it, and for older runs.
+             */
+            workerGuarantees?: Record<string, never> | null;
             workerId?: string | null;
             workerVersion?: string | null;
         };
@@ -4071,6 +4110,18 @@ export interface components {
             /** @description Trusted system instructions. Always transported separately from untrusted input. */
             system: string;
         };
+        /**
+         * @description One place where the worker found a code-host credential that its harness could
+         *     use without the broker. It names the place, never a value.
+         */
+        IsolationFinding: {
+            /** @description The code hosts it reaches (`github`, `gitlab`). */
+            codeHosts: string[];
+            /** @description One of [`ISOLATION_FINDING_KINDS`]. */
+            kind: string;
+            /** @description A variable name, or a path below the worker's home directory written with `~`. */
+            location: string;
+        };
         /** @description One operation's progress, as the API returns it. */
         IssueSync: {
             /** Format: int32 */
@@ -4242,6 +4293,11 @@ export interface components {
              */
             license: components["schemas"]["PublicLicense"];
             version: string;
+        };
+        MissingView: {
+            guarantee: string;
+            /** @description `adapter` (this ORBIT version) or `worker`. */
+            owedBy: string;
         };
         ModelIdentity: {
             model?: string | null;
@@ -5267,8 +5323,17 @@ export interface components {
             items: {
                 /** @description Broker connector kinds the worker advertised. */
                 connectors: string[];
+                /**
+                 * @description What the worker declared it guarantees per code host (ADR 0020, #703):
+                 *     `{"version": 1, "codeHosts": {"github": ["check_receipts", …]}}`. Absent for a
+                 *     worker that declared nothing; such a worker takes no work under a completion
+                 *     policy. A team's readiness shows what is credited of it.
+                 */
+                guarantees?: Record<string, never> | null;
                 harnesses: string[];
                 hostname?: string | null;
+                /** @description Where the worker found a code-host credential within its harness's reach. */
+                isolation: components["schemas"]["IsolationFinding"][];
                 /** Format: date-time */
                 lastHeartbeatAt: string;
                 live: boolean;
@@ -5304,6 +5369,13 @@ export interface components {
              */
             total: number;
         };
+        PermissionView: {
+            /** @description What the code host reports for the credential, in its own words. */
+            access?: string | null;
+            detail: string;
+            /** @description `sufficient`, `insufficient`, `refused`, `unreadable`, `unknown` or `not_checked`. */
+            status: string;
+        };
         /**
          * @description Where an agent is allowed to execute. This is a routing constraint, not a guarantee
          *     of process isolation; isolation depends on the worker's execution driver.
@@ -5331,6 +5403,12 @@ export interface components {
             config: unknown;
             credential?: string | null;
             kind: string;
+        };
+        Problem: {
+            /** @description A blocking problem keeps verified work from starting or completing. */
+            blocking: boolean;
+            code: string;
+            message: string;
         };
         ProposeAgentChangeRequest: {
             /**
@@ -5433,6 +5511,46 @@ export interface components {
             latencyMs: number;
             models: string[];
             ok: boolean;
+        };
+        ProviderReadiness: {
+            /** @description What the broker would decide for the first step's agent. */
+            capabilities: components["schemas"]["CapabilityView"][];
+            /** @description The required checks and the tool each needs on the worker. */
+            checks: components["schemas"]["CheckView"][];
+            /**
+             * @description `github` or `gitlab`. Absent when the team has no enabled work source on a
+             *     code host; then nothing else is filled in.
+             */
+            codeHost?: string | null;
+            /** @description The origin of the instance the connection points at. */
+            host?: string | null;
+            /**
+             * @description False when the connection sets no `baseUrl` and the provider's public
+             *     default would be used.
+             */
+            hostConfigured: boolean;
+            /** @description What is missing for that, with who owes it. */
+            missingGuarantees: components["schemas"]["MissingView"][];
+            permission: components["schemas"]["PermissionView"];
+            /** @description What stands in the way, each with what to do about it. */
+            problems: components["schemas"]["Problem"][];
+            /**
+             * @description `issue_read` or `supervised_change`, from the completion policy. Absent
+             *     without one: such runs are not verified and run as before.
+             */
+            profile?: string | null;
+            /** @description No problem is blocking and a live worker may take the work. */
+            ready: boolean;
+            /**
+             * @description The connection's allow-list (`allowedRepositories`, `allowedProjects`, and for
+             *     GitLab the group and `allowedGroups`). Empty means the connection sets none.
+             */
+            scope: string[];
+            /** @description The repository, project or group the source reads. */
+            target?: string | null;
+            /** @description Whether a run started now can end as verified in this ORBIT version. */
+            verifiable: boolean;
+            workers: components["schemas"]["WorkerReadiness"][];
         };
         /** @description What still uses a provider. */
         ProviderUsage: {
@@ -6516,6 +6634,22 @@ export interface components {
             updatedAt: string;
             visibility: string;
         };
+        WorkerReadiness: {
+            /** @description Live, and nothing below is missing. */
+            eligible: boolean;
+            /** @description Where the worker found a code-host credential within its harness's reach. */
+            isolation: components["schemas"]["IsolationFinding"][];
+            live: boolean;
+            /** @description Guarantees the work needs that the worker is not credited with. */
+            missingGuarantees: string[];
+            /** @description Check runtimes the worker did not report. */
+            missingTools: string[];
+            profile?: string | null;
+            /** @description The worker's profile hands the harness a token for this code host. */
+            profileHandsOutToken: boolean;
+            version?: string | null;
+            workerId: string;
+        };
         WorkerTokenView: {
             /** Format: date-time */
             createdAt: string;
@@ -6564,8 +6698,17 @@ export interface components {
         WorkerView: {
             /** @description Broker connector kinds the worker advertised. */
             connectors: string[];
+            /**
+             * @description What the worker declared it guarantees per code host (ADR 0020, #703):
+             *     `{"version": 1, "codeHosts": {"github": ["check_receipts", …]}}`. Absent for a
+             *     worker that declared nothing; such a worker takes no work under a completion
+             *     policy. A team's readiness shows what is credited of it.
+             */
+            guarantees?: Record<string, never> | null;
             harnesses: string[];
             hostname?: string | null;
+            /** @description Where the worker found a code-host credential within its harness's reach. */
+            isolation: components["schemas"]["IsolationFinding"][];
             /** Format: date-time */
             lastHeartbeatAt: string;
             live: boolean;
@@ -7379,6 +7522,34 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TeamRunDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_readiness: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderReadiness"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

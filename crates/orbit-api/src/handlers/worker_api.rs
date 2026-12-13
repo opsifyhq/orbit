@@ -244,7 +244,7 @@ async fn profile_env_mappings(
 }
 
 /// What the control plane credits of a declaration made under this profile.
-async fn credited_declaration(
+pub(crate) async fn credited_declaration(
     state: &AppState,
     profile: Option<&WorkerProfile>,
     declared: Option<&orbit_domain::guarantees::WorkerGuarantees>,

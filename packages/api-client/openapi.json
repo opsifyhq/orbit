@@ -1342,6 +1342,57 @@
         }
       }
     },
+    "/api/v1/agent-teams/{team_id}/readiness": {
+      "get": {
+        "tags": [
+          "agent-teams"
+        ],
+        "operationId": "get_readiness",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderReadiness"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/agent-teams/{team_id}/runs": {
       "get": {
         "tags": [
@@ -12560,6 +12611,21 @@
           "external_side_effect"
         ]
       },
+      "CapabilityView": {
+        "type": "object",
+        "required": [
+          "capability",
+          "decision"
+        ],
+        "properties": {
+          "capability": {
+            "type": "string"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/PolicyDecision"
+          }
+        }
+      },
       "ChangeDiff": {
         "type": "object",
         "required": [
@@ -12835,6 +12901,24 @@
               "null"
             ],
             "format": "uuid"
+          }
+        }
+      },
+      "CheckView": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "runtime": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tool the check starts, by the slug workers report. Absent for a check\nthis ORBIT version does not know."
           }
         }
       },
@@ -14622,6 +14706,13 @@
             ],
             "format": "uuid"
           },
+          "requiredGuarantees": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What a worker must have declared to claim this run, as `host:guarantee`\nentries: the worker-owed part of the run's completion policy (ADR 0020, #703).\nEmpty for work without a policy."
+          },
           "requiredTools": {
             "type": "array",
             "items": {
@@ -14704,6 +14795,13 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "workerGuarantees": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The declaration of the worker that took the run, as the control plane credited\nit at that moment. Absent until a worker takes it, and for older runs."
           },
           "workerId": {
             "type": [
@@ -15357,6 +15455,32 @@
         },
         "additionalProperties": false
       },
+      "IsolationFinding": {
+        "type": "object",
+        "description": "One place where the worker found a code-host credential that its harness could\nuse without the broker. It names the place, never a value.",
+        "required": [
+          "kind",
+          "codeHosts",
+          "location"
+        ],
+        "properties": {
+          "codeHosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The code hosts it reaches (`github`, `gitlab`)."
+          },
+          "kind": {
+            "type": "string",
+            "description": "One of [`ISOLATION_FINDING_KINDS`]."
+          },
+          "location": {
+            "type": "string",
+            "description": "A variable name, or a path below the worker's home directory written with `~`."
+          }
+        }
+      },
       "IssueSync": {
         "type": "object",
         "description": "One operation's progress, as the API returns it.",
@@ -15839,6 +15963,22 @@
           },
           "version": {
             "type": "string"
+          }
+        }
+      },
+      "MissingView": {
+        "type": "object",
+        "required": [
+          "guarantee",
+          "owedBy"
+        ],
+        "properties": {
+          "guarantee": {
+            "type": "string"
+          },
+          "owedBy": {
+            "type": "string",
+            "description": "`adapter` (this ORBIT version) or `worker`."
           }
         }
       },
@@ -18623,6 +18763,7 @@
                 "harnesses",
                 "connectors",
                 "tools",
+                "isolation",
                 "target",
                 "startedAt",
                 "lastHeartbeatAt",
@@ -18636,6 +18777,13 @@
                   },
                   "description": "Broker connector kinds the worker advertised."
                 },
+                "guarantees": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "description": "What the worker declared it guarantees per code host (ADR 0020, #703):\n`{\"version\": 1, \"codeHosts\": {\"github\": [\"check_receipts\", …]}}`. Absent for a\nworker that declared nothing; such a worker takes no work under a completion\npolicy. A team's readiness shows what is credited of it."
+                },
                 "harnesses": {
                   "type": "array",
                   "items": {
@@ -18647,6 +18795,13 @@
                     "string",
                     "null"
                   ]
+                },
+                "isolation": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/IsolationFinding"
+                  },
+                  "description": "Where the worker found a code-host credential within its harness's reach."
                 },
                 "lastHeartbeatAt": {
                   "type": "string",
@@ -18729,6 +18884,29 @@
             "type": "integer",
             "format": "int64",
             "description": "Number of items available to this request after filtering."
+          }
+        }
+      },
+      "PermissionView": {
+        "type": "object",
+        "required": [
+          "status",
+          "detail"
+        ],
+        "properties": {
+          "access": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the code host reports for the credential, in its own words."
+          },
+          "detail": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "`sufficient`, `insufficient`, `refused`, `unreadable`, `unknown` or `not_checked`."
           }
         }
       },
@@ -18822,6 +19000,26 @@
             ]
           },
           "kind": {
+            "type": "string"
+          }
+        }
+      },
+      "Problem": {
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "blocking"
+        ],
+        "properties": {
+          "blocking": {
+            "type": "boolean",
+            "description": "A blocking problem keeps verified work from starting or completing."
+          },
+          "code": {
+            "type": "string"
+          },
+          "message": {
             "type": "string"
           }
         }
@@ -19111,6 +19309,107 @@
           },
           "ok": {
             "type": "boolean"
+          }
+        }
+      },
+      "ProviderReadiness": {
+        "type": "object",
+        "required": [
+          "hostConfigured",
+          "scope",
+          "verifiable",
+          "missingGuarantees",
+          "permission",
+          "capabilities",
+          "checks",
+          "workers",
+          "problems",
+          "ready"
+        ],
+        "properties": {
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CapabilityView"
+            },
+            "description": "What the broker would decide for the first step's agent."
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckView"
+            },
+            "description": "The required checks and the tool each needs on the worker."
+          },
+          "codeHost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`github` or `gitlab`. Absent when the team has no enabled work source on a\ncode host; then nothing else is filled in."
+          },
+          "host": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The origin of the instance the connection points at."
+          },
+          "hostConfigured": {
+            "type": "boolean",
+            "description": "False when the connection sets no `baseUrl` and the provider's public\ndefault would be used."
+          },
+          "missingGuarantees": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MissingView"
+            },
+            "description": "What is missing for that, with who owes it."
+          },
+          "permission": {
+            "$ref": "#/components/schemas/PermissionView"
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Problem"
+            },
+            "description": "What stands in the way, each with what to do about it."
+          },
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`issue_read` or `supervised_change`, from the completion policy. Absent\nwithout one: such runs are not verified and run as before."
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "No problem is blocking and a live worker may take the work."
+          },
+          "scope": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The connection's allow-list (`allowedRepositories`, `allowedProjects`, and for\nGitLab the group and `allowedGroups`). Empty means the connection sets none."
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The repository, project or group the source reads."
+          },
+          "verifiable": {
+            "type": "boolean",
+            "description": "Whether a run started now can end as verified in this ORBIT version."
+          },
+          "workers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkerReadiness"
+            }
           }
         }
       },
@@ -22263,6 +22562,67 @@
           }
         }
       },
+      "WorkerReadiness": {
+        "type": "object",
+        "required": [
+          "workerId",
+          "live",
+          "eligible",
+          "missingGuarantees",
+          "missingTools",
+          "isolation",
+          "profileHandsOutToken"
+        ],
+        "properties": {
+          "eligible": {
+            "type": "boolean",
+            "description": "Live, and nothing below is missing."
+          },
+          "isolation": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IsolationFinding"
+            },
+            "description": "Where the worker found a code-host credential within its harness's reach."
+          },
+          "live": {
+            "type": "boolean"
+          },
+          "missingGuarantees": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Guarantees the work needs that the worker is not credited with."
+          },
+          "missingTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Check runtimes the worker did not report."
+          },
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "profileHandsOutToken": {
+            "type": "boolean",
+            "description": "The worker's profile hands the harness a token for this code host."
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workerId": {
+            "type": "string"
+          }
+        }
+      },
       "WorkerTokenView": {
         "type": "object",
         "required": [
@@ -22421,6 +22781,7 @@
           "harnesses",
           "connectors",
           "tools",
+          "isolation",
           "target",
           "startedAt",
           "lastHeartbeatAt",
@@ -22434,6 +22795,13 @@
             },
             "description": "Broker connector kinds the worker advertised."
           },
+          "guarantees": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "What the worker declared it guarantees per code host (ADR 0020, #703):\n`{\"version\": 1, \"codeHosts\": {\"github\": [\"check_receipts\", …]}}`. Absent for a\nworker that declared nothing; such a worker takes no work under a completion\npolicy. A team's readiness shows what is credited of it."
+          },
           "harnesses": {
             "type": "array",
             "items": {
@@ -22445,6 +22813,13 @@
               "string",
               "null"
             ]
+          },
+          "isolation": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IsolationFinding"
+            },
+            "description": "Where the worker found a code-host credential within its harness's reach."
           },
           "lastHeartbeatAt": {
             "type": "string",

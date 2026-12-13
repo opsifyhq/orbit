@@ -1023,6 +1023,14 @@ pub struct WorkerView {
     /// Command-line tools the worker found on its PATH at startup. Empty for workers that
     /// predate tool reporting.
     pub tools: Vec<orbit_contracts::WorkerToolReport>,
+    /// What the worker declared it guarantees per code host (ADR 0020, #703):
+    /// `{"version": 1, "codeHosts": {"github": ["check_receipts", …]}}`. Absent for a
+    /// worker that declared nothing; such a worker takes no work under a completion
+    /// policy. A team's readiness shows what is credited of it.
+    #[schema(value_type = Option<Object>)]
+    pub guarantees: Option<serde_json::Value>,
+    /// Where the worker found a code-host credential within its harness's reach.
+    pub isolation: Vec<orbit_contracts::IsolationFinding>,
     pub target: String,
     pub hostname: Option<String>,
     pub started_at: chrono::DateTime<chrono::Utc>,
@@ -1369,6 +1377,11 @@ pub async fn list_workers(
             version: worker.version,
             connectors: worker.connectors,
             tools: worker.tools.0,
+            guarantees: worker.guarantees,
+            isolation: worker
+                .isolation
+                .and_then(|value| serde_json::from_value(value).ok())
+                .unwrap_or_default(),
             target: worker.target,
             hostname: worker.hostname,
             started_at: worker.started_at,

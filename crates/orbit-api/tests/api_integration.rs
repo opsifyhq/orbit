@@ -2621,11 +2621,27 @@ async fn expired_approval_cannot_be_decided_via_api() {
     );
 }
 
+/// What a current worker with nothing within its harness's reach declares (#703).
+fn current_guarantees() -> Value {
+    json!(orbit_domain::guarantees::WorkerGuarantees::of_this_build(
+        orbit_domain::work::CodeHostKind::ALL
+    ))
+}
+
+/// A request as a current worker sends it: fetching an execution's context carries
+/// its guarantees, as a worker started for that one execution does (#703). A test
+/// about a worker that declares less builds its request itself.
 fn worker_request(method: &str, path: &str, token: &str, body: Option<Value>) -> Request<Body> {
-    let builder = Request::builder()
+    let mut builder = Request::builder()
         .method(method)
         .uri(path)
         .header("authorization", format!("Bearer {token}"));
+    if method == "GET" && path.ends_with("/context") {
+        builder = builder.header(
+            orbit_contracts::WORKER_GUARANTEES_HEADER,
+            current_guarantees().to_string(),
+        );
+    }
     match body {
         Some(body) => builder
             .header("content-type", "application/json")
@@ -7789,12 +7805,17 @@ async fn gitlab_check_receipts_are_bound_to_the_attempt_and_never_promote() {
             ("final", LATER, "passed")
         ]
     );
+    // The worker that took the run declared its receipts (#703), so nothing is owed
+    // by a worker. What caps the result is what the GitLab adapter does not
+    // guarantee yet.
+    let missing = delivery["evidence"]["missingGuarantees"]
+        .as_array()
+        .unwrap();
     assert!(
-        delivery["evidence"]["missingGuarantees"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|m| m["guarantee"] == "check_receipts"),
+        missing.iter().all(|m| m["owedBy"] == "adapter")
+            && missing
+                .iter()
+                .any(|m| m["guarantee"] == "remote_verification"),
         "{delivery}"
     );
     // Provider CI was never asked: these are checks the worker ran.
@@ -10139,7 +10160,10 @@ async fn claim_as(app: &TestApp, token: &str, worker_id: &str) -> Option<Uuid> {
             "POST",
             "/api/v1/worker/claim",
             token,
-            Some(json!({ "workerId": worker_id, "harnesses": ["mock"], "target": "local" })),
+            Some(json!({
+                "workerId": worker_id, "harnesses": ["mock"], "target": "local",
+                "guarantees": current_guarantees(),
+            })),
         ),
     )
     .await;

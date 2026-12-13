@@ -84,6 +84,13 @@ pub const KNOWN_WORKER_TOOLS: &[KnownWorkerTool] = &[
         binary: "node",
         version_args: &["--version"],
     },
+    // The runtime of the `cargo-test-v1` check (#703): a worker reports it so that
+    // readiness can say, before start, whether a required check can run there.
+    KnownWorkerTool {
+        slug: "cargo",
+        binary: "cargo",
+        version_args: &["--version"],
+    },
 ];
 
 /// The most tools one heartbeat may report. The API drops the rest.
