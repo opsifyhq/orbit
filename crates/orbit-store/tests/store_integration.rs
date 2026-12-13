@@ -3267,7 +3267,9 @@ async fn terminal_executions_expire_their_pending_approvals() {
 
 /// Pruning takes a database-wide advisory lock and gives up when another caller holds
 /// it (that is how replicas avoid working on the same rows). Tests that prune must
-/// therefore not overlap, or one of them deletes nothing.
+/// therefore not overlap, or one of them deletes nothing. Pruning also has no
+/// organization, so a test that reads back-dated audit entries of its own holds this
+/// lock too while it writes and reads them.
 static AUDIT_PRUNE_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tokio::test]
@@ -10074,11 +10076,13 @@ async fn bound_write_receipts_follow_the_binding_and_are_written_once() {
         assert_eq!(saved.unreadable_attempts as usize, attempt);
         assert_eq!(saved.next_check_at.is_some(), attempt <= backoff.len());
     }
-    assert!(store
-        .claim_due_bound_delivery_verifications(10)
+    // Out of reads, this run is not due. Other runs in a shared or reused database
+    // may be: their next read came due while this test ran or since an earlier run.
+    let claimed = store
+        .claim_due_bound_delivery_verifications(1000)
         .await
-        .unwrap()
-        .is_empty());
+        .unwrap();
+    assert!(!claimed.contains(&(org, run_id)), "{claimed:?}");
     let verified = save(Verified).await;
     assert_eq!(
         (
@@ -10471,7 +10475,10 @@ async fn task_facts_follow_identity_visibility_and_the_window() {
     assert_eq!(states, ["open", "merged"]);
 
     // A person retries the first item at minute 35; the platform's own entry and an
-    // entry about another item are not interventions.
+    // entry about another item are not interventions. The entries are ten days old,
+    // and pruning has no organization: a prune test running now would delete them, so
+    // they are written and read while none runs.
+    let _unpruned = AUDIT_PRUNE_TESTS.lock().await;
     for (actor, item_id, minute) in [
         ("user", first, 35),
         ("system", first, 36),

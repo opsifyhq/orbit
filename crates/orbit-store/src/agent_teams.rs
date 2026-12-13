@@ -88,10 +88,15 @@ impl Store {
     }
 
     /// Teams with an enabled work source, for the background dispatcher.
-    pub async fn list_agent_teams_with_enabled_work_source(&self) -> StoreResult<Vec<AgentTeam>> {
+    pub async fn list_agent_teams_with_enabled_work_source(
+        &self,
+        org_id: Option<Uuid>,
+    ) -> StoreResult<Vec<AgentTeam>> {
         Ok(sqlx::query_as::<_, AgentTeam>(
-            "SELECT * FROM agent_teams WHERE definition -> 'workSource' ->> 'enabled' = 'true'",
+            "SELECT * FROM agent_teams WHERE definition -> 'workSource' ->> 'enabled' = 'true'
+               AND ($1::uuid IS NULL OR org_id = $1)",
         )
+        .bind(org_id)
         .fetch_all(&self.pool)
         .await?)
     }

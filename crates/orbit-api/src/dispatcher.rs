@@ -34,10 +34,17 @@ const THROTTLE_DEFAULT_SECONDS: u64 = 60;
 const THROTTLE_MAX_SECONDS: u64 = 3600;
 
 pub async fn dispatch_tick(state: &AppState) -> anyhow::Result<()> {
+    dispatch_tick_in(state, None).await
+}
+
+/// One tick over the teams of one organization, or of all. Tests that share a
+/// database tick over their own organization: a tick over all would poll the work
+/// sources of other tests' teams, with their connections and against their stand-ins.
+pub async fn dispatch_tick_in(state: &AppState, org_id: Option<Uuid>) -> anyhow::Result<()> {
     use futures::StreamExt;
     let teams = state
         .store
-        .list_agent_teams_with_enabled_work_source()
+        .list_agent_teams_with_enabled_work_source(org_id)
         .await?;
     futures::stream::iter(teams)
         .for_each_concurrent(CONCURRENT_TEAM_POLLS, |team| async move {
