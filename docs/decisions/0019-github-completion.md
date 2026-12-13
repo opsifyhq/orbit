@@ -40,7 +40,9 @@ rerun copies it, rechecks access and needs fresh evidence for its own run.
 Never substitute a live team definition. An invalid version or corrupt snapshot
 blocks verification. Absent snapshots mean unknown intent. Preserve legacy
 behavior without claiming verified delivery. Generic, GitLab, disabled sources
-and direct non-queue starts have no snapshot.
+and direct non-queue starts have no snapshot. A GitLab source with a policy
+gets a version 2 binding instead; see
+[GitLab policy runs](#gitlab-policy-runs-695).
 
 ## Decision table
 
@@ -622,4 +624,119 @@ The cases #702 has to repeat for GitLab, each a test here:
 cargo test --locked -p orbit-domain recovery
 cargo test --locked -p orbit-store --test store_integration held_queue_items
 cargo test --locked -p orbit-api --test api_integration delivery_result
+```
+
+## GitLab policy runs (#695)
+
+A GitLab work source accepts the same `completionPolicy`, validated by the same
+rules. Its queue runs carry a version 2 `deliveryBinding`
+([ADR 0020](0020-shared-delivery-contracts.md)) and are decided by the same
+evaluator. No GitLab run is a verified completion yet.
+
+These decisions were taken on the maintainer's behalf while implementing #695:
+
+- GitHub keeps version 1 snapshots. Only GitLab runs get a binding. Stored
+  GitHub rows, their results and their status are read as before.
+- One evaluator. `GithubCompletionPolicy::evaluate` delegates to
+  `completion::evaluate_goal(host, goal, …)`, which the binding's goal uses
+  too. The rules are the same; only the words differ (GitLab, merge request).
+- A result is capped by what is guaranteed. `completion::cap` takes the
+  guarantees `negotiate` reports missing for the code host. While any is
+  missing, a result that would be `completed`, and a finished run that would
+  be `incomplete` only for want of evidence, is `unverified`.
+  `adapter_guarantees(Gitlab)` is empty, so today that is every finished
+  GitLab policy run.
+- `unverified` is a new delivery result. It is not produced for a version 1
+  run. It is never retried automatically and its next action is
+  `inspect_remote`.
+
+### Frozen at start
+
+At queue start the API resolves the item's project with the source's own
+connection (`GET /projects/{path}`) and stores, under `deliveryBinding`: the
+tenant, the instance origin, the project id and path as GitLab returned them,
+the issue IID from the claimed key, the goal, the policy version and hash, the
+run id as the attempt, and the connection id. The run id is chosen before the
+input is written.
+
+The start is refused, the item is released as failed with the reason, and no
+run is created when:
+
+- the source has no connection, or the key names no project and issue;
+- the project is outside the source's project or group, or outside the
+  connection's allowlist;
+- GitLab refuses the lookup (not found, no access), or returns the project
+  under another path than the key names;
+- the item or its payload names another project;
+- the connection's base URL gives no instance origin.
+
+When GitLab does not answer, or fails on its own (a timeout, 429, 5xx), nothing
+is known about the project. The start fails with 502 `upstream_unavailable`,
+and the item goes back to `pending` with the reason and one attempt used; the
+dispatcher or a person starts it again. The last attempt closes it as failed.
+
+An item whose intent cannot be frozen never runs as work without a policy.
+What the payload says about `deliveryBinding`, `completionSnapshot` or
+`completionPolicy` is not read.
+
+Reading the binding back (`DeliveryBinding::from_run_input`) freezes it again
+from the run's own definition snapshot and compares. A binding that was
+edited, belongs to another attempt, or sits beside a version 1 snapshot is
+invalid: the run is decided as `incomplete` with that reason, never by the
+rules for runs without a policy, and its rerun is refused. A rerun copies the
+binding with the new run as its attempt: same work and goal, another
+`attempt_digest`.
+
+### Result
+
+`delivery_result::decide` classifies every run once
+(`RunContract`: none, version 1, version 2, invalid). For a version 2 run the
+facts are what PostgreSQL holds: how the run ended, its output, and the
+decisions on its approvals.
+
+| Recorded | Result | Next action |
+|---|---|---|
+| Run succeeded | `unverified` | `inspect_remote` |
+| Run failed or was cancelled | `incomplete` or `cancelled`, with the run's error | `inspect_remote` |
+| An approved write (`repo.commit`, `repo.push`, `merge_requests.create`) with no record of its outcome | `uncertain` | `reconcile_writes` |
+| A standing refusal of such a write, on a tested change | `rejected` | `review_rejection` |
+| Binding invalid | `incomplete`, "delivery binding of this run is invalid" | `inspect_remote` |
+
+Every result has a `guarantees` requirement that lists what is not guaranteed
+for the code host, and its evidence names the contract version, the code
+host, the instance, the project id and path, the issue, the goal, the attempt
+digest and each missing guarantee with the party that owes it. `retry` is
+always false: nothing proves that the attempt wrote nothing.
+
+The result is stored once and returned from then on, by finalization, the
+reconciler and every read. The source is updated through the existing rule
+for a decided result: only `completed` gets the done label and comment, so a
+GitLab policy run gets the failed label and its item is `failed` with the
+reason. The web app shows the process status and the delivery result apart,
+in GitLab's words.
+
+### Limits
+
+- No verified completion on GitLab. Check receipts are #696, review of the
+  exact change #697, write receipts and reading the merge request back #698,
+  issue sync #701, holds and recovery #702, refusal before dispatch #703.
+- A GitLab write that needed no approval leaves no record the evaluator
+  reads. The result is `unverified`, not `uncertain`, although something may
+  have been written.
+- A GitLab policy run that wrote and did not complete is not held. Retry and
+  rerun are not refused for it as they are for GitHub.
+- A project that was renamed or moved after its issue was claimed does not
+  start: the key names the old path.
+- The team form has no fields for a completion policy on either provider.
+  It is set over the API.
+- Checked through PostgreSQL and HTTP against a GitLab stand-in, and with the
+  real API, a worker with the mock harness and the web app in
+  `scripts/review/gitlab-intent.cjs`. No live GitLab, connected or
+  self-managed.
+
+```sh
+cargo test --locked -p orbit-domain completion
+cargo test --locked -p orbit-contracts --test shared_delivery_contract
+cargo test --locked -p orbit-api --test api_integration gitlab_policy
+cargo test --locked -p orbit-api --test api_integration stored_github_and_legacy
 ```

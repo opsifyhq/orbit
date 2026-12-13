@@ -576,6 +576,7 @@ mod tests {
             Delivery::Rejected,
             Delivery::Cancelled,
             Delivery::Uncertain,
+            Delivery::Unverified,
         ] {
             assert_eq!(v1.status(Some(delivery), false), NotVerified);
             // Reconciled by an operator after a verified comparison (#663): accepted,

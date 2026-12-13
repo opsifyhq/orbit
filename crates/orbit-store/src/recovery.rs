@@ -62,7 +62,8 @@ impl Store {
     /// Hold the item of a policy run from its first GitHub write on (#663), before
     /// the write is made. The result is decided later and may take minutes; a restart
     /// in between would not see what the run left. No effect for runs without a
-    /// completion snapshot, which cannot be verified.
+    /// completion snapshot, which cannot be verified. A version 2 run (ADR 0020) has
+    /// no snapshot and records no GitHub write receipts; holds for it are #702.
     pub async fn hold_team_queue_item_for_write(&self, team_run_id: Uuid) -> StoreResult<()> {
         sqlx::query(
             "UPDATE team_queue_items q

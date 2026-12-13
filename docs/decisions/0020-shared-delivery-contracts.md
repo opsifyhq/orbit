@@ -209,8 +209,9 @@ delivery is judged.
 
 ## Rolling upgrade and rollback
 
-Nothing in this change alters behaviour, so there is nothing to roll out yet.
-The rules below bind the changes that wire it in.
+Nothing in #694 alters behaviour. #695 is the first build that captures a
+binding, for GitLab sources with a completion policy; the rules below bind it
+and the changes after it.
 
 - **Order.** Upgrade the API first, then the workers. The claim request does
   not refuse unknown fields, so an older API ignores a declaration and a newer
@@ -233,6 +234,14 @@ The rules below bind the changes that wire it in.
   (#695); that build is the rollback limit for version 2 work. Version 1 runs
   are unaffected by a rollback. A worker rolled back stops declaring and gets
   no policy work.
+- **Mixed API replicas (#695).** The same holds while old and new API replicas
+  run side by side. An older replica's reconciler takes a version 2 run for one
+  without a policy and may close it as succeeded with the done label, and it
+  cannot read a stored `unverified` result, so it ignores it. The first
+  decision stored wins and is not rewritten, but labels and the item's status
+  may already be wrong. Do not set a completion policy on a GitLab work source
+  until every API replica runs a build with #695. No GitLab source can have one
+  before that build, so an upgrade by itself creates no version 2 run.
 - **Migrations** are append-only (rule 7). Version 2 records get new columns
   or tables. `github_write_receipts`, `github_delivery_verifications` and the
   version 1 columns are kept and are not rewritten or backfilled: there is no
@@ -252,8 +261,11 @@ The rules below bind the changes that wire it in.
 
 ## What follows
 
-- #695 captures a `deliveryBinding` for GitLab and GitHub queue items and runs
-  the one evaluator for both.
+- #695 captures a `deliveryBinding` for GitLab queue items and runs the one
+  evaluator for both providers. GitHub runs stay on version 1 snapshots (a
+  decision taken on the maintainer's behalf, recorded in
+  [ADR 0019](0019-github-completion.md#gitlab-policy-runs-695)). Done, with a
+  result that is capped at `unverified` while GitLab guarantees nothing.
 - #696 to #698 and #701, #702 add each guarantee for GitLab with its version 2
   evidence, and add `stable_identity` for both providers.
 - #700 uses `ownership_key`.
@@ -264,14 +276,15 @@ The rules below bind the changes that wire it in.
 
 ## Limits
 
-- No adapter resolves a stable repository id yet, so no version 2 binding can
-  be captured in a running system. The types refuse one without it.
+- GitLab queue starts resolve the project id and capture a binding (#695).
+  GitHub does not resolve a stable repository id yet and captures none. The
+  types refuse a binding without the id.
 - `from_api_base` normalizes text. It does not follow redirects or resolve
   aliases: two host names for one instance are two instances.
 - A base URL with credentials, a query, or path characters other than
   letters, digits, `-`, `_` and `.` gives no instance, so no binding can be
   captured for a connection configured that way. Connection validation
-  accepts more than this today; #695 has to refuse or report such a
-  connection when a policy is set.
+  accepts more than this today. Since #695 a queue start on such a connection
+  is refused with the reason when a policy is set; saving the team is not.
 - A version 1 record whose connection was deleted has no known instance.
 - Nothing here was run against a live GitHub or GitLab.

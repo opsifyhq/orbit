@@ -2,15 +2,18 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  codeHostWords,
+  deliveryLabel,
   deliveryView,
   nextStep,
   ranButNotDelivered,
   requirementLabel,
   requirementState,
+  resultCodeHost,
 } from "./delivery-result.ts";
 
 test("every delivery result has words and only completion reads as success", () => {
-  const all = ["pending", "incomplete", "partial", "validation_failed", "rejected", "cancelled", "uncertain", "completed"];
+  const all = ["pending", "incomplete", "partial", "validation_failed", "rejected", "cancelled", "uncertain", "completed", "unverified"];
   for (const result of all) {
     const view = deliveryView(result);
     assert.ok(view?.label, result);
@@ -26,6 +29,29 @@ test("the next step tells the operator not to repeat an unconfirmed write", () =
   assert.match(nextStep("inspect_remote"), /before starting this again/);
   assert.match(nextStep("none", true), /another attempt/);
   assert.equal(nextStep("unknown"), "");
+});
+
+test("a result on GitLab is worded for GitLab, and an unverified one says so", () => {
+  // Version 1 results name no code host: the words stay GitHub's.
+  assert.deepEqual(codeHostWords(undefined), { name: "GitHub", change: "pull request" });
+  assert.match(nextStep("inspect_remote"), /Something reached GitHub.*pull requests/);
+  assert.equal(requirementLabel("pull_request"), "Pull request verified");
+  assert.equal(deliveryLabel("pending"), "Checking GitHub");
+  // GitLab.
+  assert.match(nextStep("inspect_remote", false, "gitlab"), /Something reached GitLab.*merge requests/);
+  assert.match(nextStep("reconcile_writes", false, "gitlab"), /write to GitLab/);
+  assert.equal(requirementLabel("pull_request", "gitlab"), "Merge request verified");
+  assert.equal(requirementLabel("no_task_writes", "gitlab"), "No writes to GitLab");
+  assert.equal(requirementLabel("guarantees", "gitlab"), "Verification available on GitLab");
+  assert.equal(deliveryLabel("pending", "gitlab"), "Checking GitLab");
+  // Not verified is neither a success nor "nothing delivered".
+  assert.deepEqual(deliveryView("unverified"), { label: "Not verified", tone: "warning" });
+  assert.equal(deliveryLabel("unverified", "gitlab"), "Not verified");
+  assert.match(nextStep("inspect_remote", false, "gitlab", "unverified"), /cannot verify this on GitLab yet/);
+  assert.equal(ranButNotDelivered("succeeded", "unverified"), true);
+  assert.equal(resultCodeHost({ evidence: { codeHost: "gitlab" } }), "gitlab");
+  assert.equal(resultCodeHost({ evidence: { pull: { number: 1 } } }), undefined);
+  assert.equal(resultCodeHost(null), undefined);
 });
 
 test("requirements and their states are named", () => {

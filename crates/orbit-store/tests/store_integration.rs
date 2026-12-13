@@ -6455,6 +6455,37 @@ async fn team_run_idempotency_keys_are_unique_per_org() {
             .unwrap();
         assert!(run.idempotency_key.is_none());
     }
+
+    // #695: the caller may choose the id, so the input can name its own run. The id
+    // is stored as given, the key rules are the same, and an id is used once.
+    let chosen = uuid::Uuid::now_v7();
+    let input = serde_json::json!({"deliveryBinding": {"attempt": chosen}});
+    let named = store
+        .create_team_run_as(org, team.id, chosen, &input, Some(user), Some("k-2"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (named.id, &named.input, named.status.as_str()),
+        (chosen, &input, "running")
+    );
+    assert_eq!(store.get_team_run(org, chosen).await.unwrap().input, input);
+    let same_key = store
+        .create_team_run_as(
+            org,
+            team.id,
+            uuid::Uuid::now_v7(),
+            &input,
+            Some(user),
+            Some("k-2"),
+        )
+        .await
+        .unwrap_err();
+    assert!(same_key.is_unique_violation(), "{same_key}");
+    let same_id = store
+        .create_team_run_as(org, team.id, chosen, &input, Some(user), None)
+        .await
+        .unwrap_err();
+    assert!(same_id.is_unique_violation(), "{same_id}");
 }
 
 #[tokio::test]
@@ -7562,6 +7593,89 @@ async fn source_claims_gate_starts_and_have_one_owner() {
 }
 
 /// #658: a final delivery result is written once; only a pending one is replaced.
+/// #695: a claimed item whose start could not be prepared goes back to the queue with
+/// the reason and one attempt used, and is closed on its last attempt. An item with a
+/// run, and an item that is not claimed, are left alone.
+#[tokio::test]
+async fn an_unstarted_claim_is_requeued_within_its_attempts() {
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(org, "requeue", "", &json!({}), Some(user))
+        .await
+        .unwrap();
+    let item = store
+        .try_enqueue_team_item(org, team.id, "k#1", None, &json!({}), 2)
+        .await
+        .unwrap()
+        .unwrap();
+    // Not claimed: nothing to requeue.
+    assert!(!store
+        .requeue_unstarted_team_queue_item(org, item.id, "early")
+        .await
+        .unwrap());
+    for (status, attempts) in [("pending", 1), ("failed", 2)] {
+        assert!(store
+            .claim_team_queue_item(org, item.id)
+            .await
+            .unwrap()
+            .is_some());
+        // Another organization cannot touch it.
+        assert!(!store
+            .requeue_unstarted_team_queue_item(uuid::Uuid::now_v7(), item.id, "no answer")
+            .await
+            .unwrap());
+        assert!(store
+            .requeue_unstarted_team_queue_item(org, item.id, "no answer")
+            .await
+            .unwrap());
+        let stored = store.get_team_queue_item(org, item.id).await.unwrap();
+        assert_eq!(
+            (
+                stored.status.as_str(),
+                stored.attempts,
+                stored.error.as_deref(),
+                stored.team_run_id
+            ),
+            (status, attempts, Some("no answer"), None)
+        );
+    }
+    // An item whose run exists is the run's to close.
+    let started = store
+        .try_enqueue_team_item(org, team.id, "k#2", None, &json!({}), 2)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .claim_team_queue_item(org, started.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let run = store
+        .create_team_run(org, team.id, &json!({}), Some(user))
+        .await
+        .unwrap();
+    assert!(store
+        .attach_team_run_to_queue_item(org, started.id, run.id)
+        .await
+        .unwrap());
+    assert!(!store
+        .requeue_unstarted_team_queue_item(org, started.id, "no answer")
+        .await
+        .unwrap());
+    assert_eq!(
+        store
+            .get_team_queue_item(org, started.id)
+            .await
+            .unwrap()
+            .status,
+        "running"
+    );
+}
+
 #[tokio::test]
 async fn delivery_result_is_stored_once_and_mirrored_to_the_queue_item() {
     use orbit_contracts::delivery::DeliveryResult;
