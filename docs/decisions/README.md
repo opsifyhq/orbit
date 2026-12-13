@@ -24,3 +24,4 @@ new decision; do not edit an accepted one, supersede it.
 - [0019 — Freeze the expected result of GitHub queue work](0019-github-completion.md)
 - [0020 — One delivery contract for GitHub pull requests and GitLab merge requests](0020-shared-delivery-contracts.md)
 - [0021 — Measure a delegated task by its outcome, not by its executions](0021-task-measures.md)
+- [0023 — A work contract that does not need a repository](0023-work-contracts.md)

@@ -220,3 +220,5 @@ sections:
         title: 0020 Shared delivery contracts
       - path: decisions/0021-task-measures.md
         title: 0021 Task measures
+      - path: decisions/0023-work-contracts.md
+        title: 0023 Work contracts
