@@ -611,6 +611,10 @@ pub fn build_router(state: AppState) -> Router {
             post(handlers::worker_api::check_receipt),
         )
         .route(
+            "/api/v1/worker/executions/{execution_id}/bound-checks",
+            post(handlers::worker_api::bound_check_receipt),
+        )
+        .route(
             "/api/v1/worker/executions/{execution_id}/review-evidence",
             post(handlers::worker_api::review_evidence),
         )

@@ -1,29 +1,41 @@
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
+  deliveryLabel,
   deliveryView,
   nextStep,
   ranButNotDelivered,
   requirementLabel,
   requirementState,
+  resultCodeHost,
   type DeliveryResult,
 } from "@/lib/delivery-result";
 import { cn } from "@/lib/utils";
 
 /** The delivery result as a badge. Renders nothing for runs without a completion policy. */
-export function DeliveryBadge({ result, className }: { result?: string | null; className?: string }) {
+export function DeliveryBadge({
+  result,
+  codeHost,
+  className,
+}: {
+  result?: string | null;
+  /** `github` or `gitlab`. Without it the words are GitHub's, as version 1 results are. */
+  codeHost?: string | null;
+  className?: string;
+}) {
   const view = deliveryView(result);
   if (!view) return null;
   return (
     <Badge variant={view.tone} className={className}>
-      {view.label}
+      {deliveryLabel(result, codeHost)}
     </Badge>
   );
 }
 
 /** Result, reason, next step and each requirement with the evidence that decided it. */
 export function DeliveryPanel({ delivery }: { delivery: DeliveryResult }) {
-  const next = nextStep(delivery.nextAction, delivery.retry);
+  const codeHost = resultCodeHost(delivery);
+  const next = nextStep(delivery.nextAction, delivery.retry, codeHost, delivery.result);
   // The page already states the reason in a callout for this case.
   const notDelivered = ranButNotDelivered(delivery.executionStatus, delivery.result);
   return (
@@ -31,7 +43,7 @@ export function DeliveryPanel({ delivery }: { delivery: DeliveryResult }) {
       <CardHeader className="gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <CardTitle as="h2">Delivery</CardTitle>
-          <DeliveryBadge result={delivery.result} />
+          <DeliveryBadge result={delivery.result} codeHost={codeHost} />
         </div>
         {notDelivered ? null : (
           <p className="break-words text-sm text-muted-foreground">{delivery.reason}</p>
@@ -49,7 +61,7 @@ export function DeliveryPanel({ delivery }: { delivery: DeliveryResult }) {
                   className="flex flex-col gap-1 px-4 py-2.5 sm:flex-row sm:items-baseline sm:gap-3 sm:px-5"
                 >
                   <span className="text-sm font-medium sm:w-48 sm:shrink-0">
-                    {requirementLabel(requirement.id)}
+                    {requirementLabel(requirement.id, codeHost)}
                   </span>
                   <span
                     className={cn(

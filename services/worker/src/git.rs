@@ -440,21 +440,34 @@ fn repo_name(connection: &WorkerConnection, input: &Value) -> Option<String> {
     })
 }
 
+/// Whether `repo` is a repository name this worker puts in a clone or push URL.
+///
+/// GitHub names are `owner/repo`. A GitLab project is named by its full path, and a
+/// project in a subgroup has more than two segments (`group/subgroup/project`), which
+/// is the usual layout on a self-managed instance (#696). Each segment is a plain
+/// name: nothing that could leave the instance's path or read as an option.
+fn valid_repository_name(connector: &str, repo: &str) -> bool {
+    let segments: Vec<&str> = repo.split('/').collect();
+    let plain = |segment: &&str| {
+        !segment.is_empty()
+            && !matches!(*segment, "." | "..")
+            && segment
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    let depth_ok = if connector == "gitlab" {
+        segments.len() >= 2
+    } else {
+        segments.len() == 2
+    };
+    depth_ok && segments.iter().all(plain) && !repo.starts_with('-')
+}
+
 fn validate_repo(connection: &WorkerConnection, repo: &str) -> anyhow::Result<()> {
-    let ok = repo
-        .split_once('/')
-        .map(|(owner, name)| {
-            !owner.is_empty()
-                && !name.is_empty()
-                && owner
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-                && name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        })
-        .unwrap_or(false);
-    if !ok {
+    if !valid_repository_name(&connection.connector.slug, repo) {
+        if connection.connector.slug == "gitlab" {
+            anyhow::bail!("repository must be a project path such as group/project");
+        }
         anyhow::bail!("repository must be owner/repo");
     }
     if let Some(allowed) = connection
@@ -795,6 +808,35 @@ pub async fn head_sha(workspace: &Path, cancel: &CancellationToken) -> anyhow::R
 mod tests {
     use super::*;
     use std::process::Command as StdCommand;
+
+    /// #696: a GitLab project in a subgroup is a repository; GitHub stays owner/repo.
+    #[test]
+    fn repository_names_follow_the_code_host() {
+        for (connector, repo, ok) in [
+            ("github", "acme/app", true),
+            ("github", "acme/platform/app", false),
+            ("github", "acme", false),
+            ("gitlab", "acme/app", true),
+            ("gitlab", "acme/platform/app", true),
+            ("gitlab", "acme/platform/team/app.v2", true),
+            ("gitlab", "acme", false),
+            ("gitlab", "acme//app", false),
+            ("gitlab", "acme/../app", false),
+            ("gitlab", "acme/./app", false),
+            ("gitlab", "/acme/app", false),
+            ("gitlab", "acme/app/", false),
+            ("gitlab", "-acme/app", false),
+            ("gitlab", "acme/app?x=1", false),
+            ("gitlab", "acme/app name", false),
+            ("gitlab", "https://evil.example/acme/app", false),
+        ] {
+            assert_eq!(
+                valid_repository_name(connector, repo),
+                ok,
+                "{connector} {repo}"
+            );
+        }
+    }
 
     pub(super) fn git(workspace: &Path, args: &[&str]) -> std::process::Output {
         let output = StdCommand::new("git")

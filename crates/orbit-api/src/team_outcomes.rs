@@ -16,7 +16,7 @@ use crate::work_sources::{self, WorkSourceDefinition};
 pub(crate) struct WorkSourceConnector {
     source: WorkSourceDefinition,
     /// The connection's config, for its `allowedRepositories` / `allowedProjects` (#384).
-    connection_config: Value,
+    pub(crate) connection_config: Value,
     pub(crate) base_url: String,
     pub(crate) token: Option<String>,
     pub(crate) client: reqwest::Client,
@@ -86,8 +86,9 @@ pub(crate) async fn github_outcome(
     let Some(source) = source.filter(|s| s.provider == "github") else {
         return Ok(GithubOutcome::default());
     };
-    // A run with a completion snapshot is decided by the one evaluator (#658).
-    if run.input.get("completionSnapshot").is_some() {
+    // A run with a delivery contract, version 1 or 2, is decided by the one evaluator
+    // (#658, #695). Valid or not, it never takes the path below.
+    if orbit_contracts::binding::RunContract::declared(&run.input) {
         return Ok(GithubOutcome::default());
     }
     let evidence = state.store.github_queue_evidence(run.id).await?;
@@ -512,8 +513,21 @@ pub(crate) async fn connector_for_work_source(
         return Ok(None);
     };
     let team = state.store.get_agent_team(run.org_id, run.team_id).await?;
+    connector_for_team(state, &team, source, connection_id)
+        .await
+        .map(Some)
+}
+
+/// The connector of a work source, for a team: its base URL, credential and a client
+/// bound to the API's outbound policy.
+pub(crate) async fn connector_for_team(
+    state: &AppState,
+    team: &orbit_store::AgentTeam,
+    source: &WorkSourceDefinition,
+    connection_id: uuid::Uuid,
+) -> anyhow::Result<WorkSourceConnector> {
     let connection =
-        crate::work_sources::work_source_connection(state, &team, connection_id).await?;
+        crate::work_sources::work_source_connection(state, team, connection_id).await?;
     let token = match &connection.credential_ref {
         Some(reference) => state
             .store
@@ -542,7 +556,7 @@ pub(crate) async fn connector_for_work_source(
     orbit_security::check_outbound_url(&base_url, &state.outbound)
         .await
         .map_err(|error| anyhow::anyhow!("work source baseUrl refused: {error}"))?;
-    Ok(Some(WorkSourceConnector {
+    Ok(WorkSourceConnector {
         source: source.clone(),
         connection_config: connection.config.clone(),
         base_url,
@@ -551,7 +565,7 @@ pub(crate) async fn connector_for_work_source(
             std::time::Duration::from_secs(20),
             state.outbound.clone(),
         ),
-    }))
+    })
 }
 
 async fn apply_outcome(

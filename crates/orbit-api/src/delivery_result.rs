@@ -6,6 +6,7 @@
 //! any label or comment is written; replay reads the stored result. Nothing here
 //! reads agent output, and nothing here writes to GitHub.
 use chrono::Utc;
+use orbit_contracts::binding::{DeliveryBinding, RunContract};
 use orbit_contracts::checks::{CheckPlan, Phase, ResultKind};
 use orbit_contracts::completion::GithubCompletionSnapshot;
 use orbit_contracts::delivery::{DeliveryResult, DeliveryVerification};
@@ -72,14 +73,24 @@ async fn decide_with(
     retry_allowed: bool,
     fresh: bool,
 ) -> anyhow::Result<Option<Decided>> {
-    let snapshot = GithubCompletionSnapshot::from_run_input(&run.input);
-    if matches!(snapshot, Ok(None)) {
+    // One classifier for every reader of a run's contract (#695): a version 2 run is
+    // never taken for a run without a policy.
+    let contract = RunContract::of_run(run.id, &run.input);
+    if matches!(contract, Ok(RunContract::Legacy)) {
         return Ok(None);
     }
     if let Some(result) = stored(run).filter(|r| !r.pending() && !fresh) {
         let pull = result.evidence["pull"]["number"].as_u64();
         return Ok(Some(Decided { result, pull }));
     }
+    let snapshot = match contract {
+        Ok(RunContract::V2(binding)) => {
+            return decide_bound(state, run, &binding, !fresh).await;
+        }
+        Ok(RunContract::V1(snapshot)) => Ok(Some(snapshot)),
+        Ok(RunContract::Legacy) => Ok(None),
+        Err(reason) => Err(reason),
+    };
     let store = &state.store;
     let receipts = store.github_write_receipts(run.id).await?;
     // Events of a worker that predates receipts. A current worker writes both, and
@@ -208,9 +219,12 @@ async fn decide_with(
             };
             let assessment = Assessment {
                 delivery,
-                reason:
+                reason: if run.input.get("deliveryBinding").is_some() {
+                    "The delivery binding of this run is invalid, so nothing can be verified."
+                } else {
                     "The completion snapshot of this run is invalid, so nothing can be verified."
-                        .into(),
+                }
+                .into(),
                 requirements: vec![],
             };
             return save(
@@ -384,6 +398,160 @@ async fn decide_with(
     let pull = pull_json.as_ref().and_then(|p| p["number"].as_u64());
     save(state, run, assessment, evidence, retry, next, pull, !fresh).await
 }
+
+/// The result of a run held to a version 2 binding (#695, ADR 0020): the same
+/// evaluator, with the evidence the control plane has for that code host, lowered to
+/// what the code host's adapter and the worker guarantee.
+///
+/// For GitLab that evidence is small today. Write receipts, check receipts bound to
+/// the attempt and the read of the merge request arrive with #696 to #698, so no
+/// GitLab result is a verified completion yet, and the result says which guarantees
+/// are missing. What is known is used: how the run ended, whether an answer was
+/// stored, a reviewer's refusal, and an approved write that has no recorded result.
+async fn decide_bound(
+    state: &AppState,
+    run: &TeamRun,
+    binding: &DeliveryBinding,
+    persist: bool,
+) -> anyhow::Result<Option<Decided>> {
+    use orbit_domain::guarantees::{adapter_guarantees, negotiate, required, ContractVersion};
+    let store = &state.store;
+    let repository = &binding.work.repository;
+    let host = repository.instance.kind;
+    let lost = store
+        .team_run_execution_failed_with(run.id, &crate::team_runs::ended_without_retry_codes())
+        .await?
+        .is_some();
+    let decisions = store.team_run_decisions(run.id).await?;
+    let task_write = |at: usize| {
+        decisions[at].1 == host.as_str() && BOUND_WRITES.contains(&decisions[at].2.as_str())
+    };
+    // A refusal stands unless the same action was approved afterwards.
+    let stands = |at: usize| {
+        let (status, connector, capability) = &decisions[at];
+        status == "rejected"
+            && !decisions[at + 1..]
+                .iter()
+                .any(|(s, c, k)| s == "approved" && c == connector && k == capability)
+    };
+    let standing: Vec<&str> = (0..decisions.len())
+        .filter(|at| stands(*at))
+        .map(|at| decisions[at].2.as_str())
+        .collect();
+    let refused_write = (0..decisions.len()).any(|at| stands(at) && task_write(at));
+    // An approved write was handed to the worker. Nothing records what became of it.
+    let approved_writes = (0..decisions.len())
+        .filter(|at| decisions[*at].0 == "approved" && task_write(*at))
+        .count();
+    let executions = store.team_run_execution_statuses(run.id).await?;
+    let status = if executions.iter().any(|s| s == "rejected") && run.status != "cancelled" {
+        ExecutionStatus::Rejected
+    } else {
+        run_status(&run.status)
+    };
+    let tested = matches!(
+        binding.goal,
+        orbit_contracts::binding::Goal::TestedChange { .. }
+    );
+    let facts = DeliveryEvidence {
+        result_recorded: run.output.as_ref().is_some_and(|o| !o.is_null()),
+        uncertain_write: approved_writes > 0,
+        required_rejected: tested && refused_write,
+        optional_refused: standing.len() > usize::from(tested && refused_write),
+        ..Default::default()
+    };
+    let missing = negotiate(
+        host,
+        &required(ContractVersion::V2, binding.goal.kind()),
+        &adapter_guarantees(host),
+        // Workers declare their guarantees from #703 on. Until then none is declared.
+        None,
+    )
+    .err()
+    .map(|refusal| refusal.missing)
+    .unwrap_or_default();
+    let mut assessment = orbit_domain::completion::cap(
+        orbit_domain::completion::evaluate_goal(
+            host,
+            binding.goal.as_ref(),
+            &repository.path,
+            binding.work.issue,
+            status,
+            &facts,
+        ),
+        &missing,
+    );
+    if let (ExecutionStatus::Failed, Some(error)) = (status, run.error.as_deref()) {
+        if assessment.delivery == Delivery::Incomplete {
+            assessment.reason = format!("The run failed: {error}");
+        }
+    }
+    // Check receipts of this attempt, as reported (#696). They are listed, not
+    // counted: a receipt proves a commit, and which commit the run delivered is not
+    // known from anything a worker says. Until the delivered revision is read from the
+    // code host (#698) no check is satisfied, whatever passed. It is never taken from
+    // the newest receipt or from the run's output.
+    let plan = orbit_contracts::checks::BoundCheckPlan::of(binding, false)
+        .map_err(|e| anyhow::anyhow!("check plan: {e}"))?;
+    let receipts: Vec<_> = match &plan {
+        Some(plan) => store
+            .team_run_bound_checks(run.id)
+            .await?
+            .into_iter()
+            .filter(|receipt| receipt.attempt_digest == plan.attempt_digest)
+            .collect(),
+        None => Vec::new(),
+    };
+    // Not under `checks`: version 1 evidence has a list of counted results there.
+    let evidence = json!({
+        "checkReceipts": {
+            "required": plan.as_ref().map(|p| p.required.clone()).unwrap_or_default(),
+            "kind": "local_worker_checks",
+            "deliveredRevision": Value::Null,
+            "receipts": receipts.iter().map(|r| json!({
+                "check": r.report.check,
+                "phase": r.report.phase,
+                "commit": r.report.commit,
+                "tree": r.report.tree,
+                "result": r.report.result,
+                "exitCode": r.report.exit_code,
+                "finishedAt": r.report.finished_at,
+            })).collect::<Vec<_>>(),
+        },
+        "contract": orbit_contracts::binding::BINDING_VERSION,
+        "codeHost": host.as_str(),
+        "instance": repository.instance.origin,
+        "repository": repository.path,
+        "repositoryId": repository.id,
+        "issue": binding.work.issue,
+        "goal": if tested { "tested_change" } else { "read_only" },
+        "attemptDigest": binding.attempt_digest(),
+        "writes": { "approvedWithoutRecord": approved_writes },
+        "refused": standing,
+        "workerLost": lost,
+        "missingGuarantees": missing
+            .iter()
+            .map(|m| json!({"guarantee": m.guarantee.as_str(), "owedBy": match m.party {
+                orbit_domain::guarantees::Party::Adapter => "adapter",
+                orbit_domain::guarantees::Party::Worker => "worker",
+            }}))
+            .collect::<Vec<_>>(),
+    });
+    // Never started again on its own: nothing proves that no write reached the code
+    // host. With every guarantee present the ordinary rule would apply; it cannot
+    // today, and the change that completes the list (#698) wires it.
+    let next = if missing.is_empty() {
+        assessment.delivery.next_action(facts.write_observed)
+    } else {
+        assessment.delivery.next_action_unproven()
+    };
+    save(state, run, assessment, evidence, false, next, None, persist).await
+}
+
+/// Writes that are the task itself, on a code host whose runs carry a version 2
+/// binding. The GitLab connector's names for committing, pushing and opening the
+/// merge request.
+const BOUND_WRITES: [&str; 3] = ["repo.commit", "repo.push", "merge_requests.create"];
 
 /// The stored verification, read again when a fresh mismatch may only be GitHub
 /// catching up. At most one extra read per `SETTLE_REREAD_SECS`, for `SETTLE_SECS`.
