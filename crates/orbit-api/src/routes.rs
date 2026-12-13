@@ -241,6 +241,18 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/agent-teams/{team_id}/queue/{item_id}/cancel",
             post(handlers::team_queue::cancel),
         )
+        .route(
+            "/api/v1/agent-teams/{team_id}/queue/{item_id}/verdict",
+            post(handlers::measures::record_verdict),
+        )
+        .route(
+            "/api/v1/task-measures",
+            get(handlers::measures::task_measures),
+        )
+        .route(
+            "/api/v1/model-prices",
+            get(handlers::measures::list_prices).post(handlers::measures::add_prices),
+        )
         .route("/api/v1/team-runs", get(handlers::teams::list_runs))
         .route("/api/v1/team-runs/{run_id}", get(handlers::teams::get_run))
         .route(

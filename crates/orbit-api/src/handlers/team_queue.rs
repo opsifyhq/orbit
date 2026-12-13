@@ -175,7 +175,14 @@ pub async fn run_item(
         return Err(ApiError::conflict("queue item is already running"));
     }
     reject_held(&state, &item).await?;
-    let detail = start_queue_item(&state, &auth, &team, &item).await?;
+    let detail = start_queue_item(
+        &state,
+        &auth,
+        &team,
+        &item,
+        crate::team_runs::StartedBy::Person,
+    )
+    .await?;
     audit_item(
         &state,
         &auth,

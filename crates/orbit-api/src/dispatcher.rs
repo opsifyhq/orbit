@@ -1011,7 +1011,14 @@ async fn start_queue_item(
     team: &AgentTeam,
     item: &TeamQueueItem,
 ) -> Result<crate::team_runs::TeamRunDetail, crate::error::ApiError> {
-    crate::team_runs::start_queue_item(state, auth, team, item).await
+    crate::team_runs::start_queue_item(
+        state,
+        auth,
+        team,
+        item,
+        crate::team_runs::StartedBy::Automatic,
+    )
+    .await
 }
 
 struct WorkSourceConnection {

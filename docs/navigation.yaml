@@ -150,6 +150,8 @@ sections:
         title: Provider and connector contracts
       - path: architecture/agent-teams.md
         title: Agent teams internals
+      - path: architecture/task-measures.md
+        title: Task measures
       - path: development/rbac.md
         title: Permission model
 
@@ -210,3 +212,5 @@ sections:
         title: 0019 GitHub queue completion
       - path: decisions/0020-shared-delivery-contracts.md
         title: 0020 Shared delivery contracts
+      - path: decisions/0021-task-measures.md
+        title: 0021 Task measures

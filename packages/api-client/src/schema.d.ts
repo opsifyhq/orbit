@@ -356,6 +356,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent-teams/{team_id}/queue/{item_id}/verdict": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record a reviewer's verdict on the task of a queue item: accepted, declined or
+         *     abandoned. The latest verdict counts. It changes nothing on the code host and
+         *     starts nothing.
+         */
+        post: operations["record_verdict"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent-teams/{team_id}/readiness": {
         parameters: {
             query?: never;
@@ -1351,6 +1372,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/model-prices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The organization's price lists, latest first. */
+        get: operations["list_prices"];
+        put?: never;
+        /**
+         * Add a price list. Prices are the operator's own statement: ORBIT looks none up and
+         *     ships none. A stored line is never changed; state a new price as a new version.
+         */
+        post: operations["add_prices"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/current": {
         parameters: {
             query?: never;
@@ -1805,6 +1847,23 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["restore_skill_version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/task-measures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Measures of the tasks that started in a window. */
+        get: operations["task_measures"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2616,6 +2675,18 @@ export interface components {
             /** @description What the action does when allowed, or why it does not apply. */
             detail: string;
         };
+        AddModelPricesRequest: {
+            /** @description ISO 4217 code, three capital letters. */
+            currency: string;
+            /**
+             * Format: date-time
+             * @description Executions created from this moment on use these prices.
+             */
+            effectiveFrom: string;
+            prices: components["schemas"]["NewPriceLine"][];
+            /** @description Your name for this price list, for example `2026-12`. */
+            version: string;
+        };
         Agent: {
             a2aEnabled: boolean;
             /** Format: date-time */
@@ -2913,6 +2984,72 @@ export interface components {
             spec: unknown;
             /** Format: int32 */
             version: number;
+        };
+        Aggregate: {
+            /**
+             * Format: int32
+             * @description Distinct changes of tasks a reviewer accepted. Two tasks that share one
+             *     change request count once.
+             */
+            acceptedChanges: number;
+            /** Format: int32 */
+            attempts: number;
+            /** @description Tasks per disposition. Every disposition is present, with zero where none. */
+            byDisposition: {
+                [key: string]: number;
+            };
+            cost: components["schemas"]["Cost"];
+            costPerAcceptedChange: components["schemas"]["CostPerAcceptedChange"];
+            /** Format: int32 */
+            decisionsMade: number;
+            /** Format: int32 */
+            decisionsRejected: number;
+            /** Format: int32 */
+            decisionsRequested: number;
+            /** Format: int32 */
+            executions: number;
+            /** Format: int32 */
+            executionsWithUsage: number;
+            /** Format: int32 */
+            failedExecutions: number;
+            /** Format: int64 */
+            inputTokens: number;
+            /** Format: int32 */
+            interventions: number;
+            /**
+             * Format: double
+             * @description The median of decisions a person made per accepted task. `None` without one.
+             */
+            medianDecisionsPerAcceptedTask?: number | null;
+            /**
+             * Format: int32
+             * @description Distinct changes the code host reports as merged, accepted or not.
+             */
+            mergedChanges: number;
+            /** Format: int64 */
+            outputTokens: number;
+            /**
+             * Format: int32
+             * @description Tasks with attempts the caller may not see. Their measures cover the visible
+             *     part only.
+             */
+            partialTasks: number;
+            /** Format: int32 */
+            reopened: number;
+            /** Format: int32 */
+            retries: number;
+            /** Format: int32 */
+            rework: number;
+            /** Format: int32 */
+            tasks: number;
+            /**
+             * Format: int32
+             * @description Tasks without a stable key: the same issue reached another way would count
+             *     as another task.
+             */
+            unstableKeys: number;
+            /** Format: int64 */
+            waitSeconds: number;
         };
         ApiTokenView: {
             /** Format: date-time */
@@ -3388,6 +3525,50 @@ export interface components {
             version: string;
             webhooks: boolean;
         };
+        /** @description What the model usage of a task cost, as far as it is known. */
+        Cost: {
+            /** @description Per currency. Empty when nothing could be priced: that is unknown, not free. */
+            byCurrency: {
+                [key: string]: components["schemas"]["Money"];
+            };
+            /**
+             * Format: int32
+             * @description Executions with a metered or estimated price and a token count.
+             */
+            pricedExecutions: number;
+            /** @description The price lists that were applied. */
+            pricingVersions: string[];
+            /**
+             * Format: int32
+             * @description Executions under a subscription price: paid for, without a charge per token.
+             */
+            subscriptionExecutions: number;
+            /**
+             * Format: int32
+             * @description Executions with no price, no known model or no token count.
+             */
+            unknownExecutions: number;
+        };
+        /**
+         * @description How a price is to be read.
+         * @enum {string}
+         */
+        CostBasis: "metered" | "estimated" | "subscription";
+        CostPerAcceptedChange: {
+            /**
+             * @description Per currency: the cost of every task in the window, failed and declined ones
+             *     included, divided by the accepted changes.
+             */
+            byCurrency: {
+                [key: string]: number;
+            };
+            /**
+             * @description Some executions have no metered or estimated price: the amounts are at least
+             *     this much.
+             */
+            lowerBound: boolean;
+            noValue?: components["schemas"]["NoValue"] | null;
+        };
         CreateApiTokenRequest: {
             /**
              * Format: int64
@@ -3736,6 +3917,11 @@ export interface components {
             workerProfileId?: string | null;
             workerVersion?: string | null;
         };
+        /**
+         * @description Where a task stands. Exactly one per task, derived by [`disposition`].
+         * @enum {string}
+         */
+        Disposition: "accepted_by_human" | "merged" | "declined" | "abandoned" | "unresolved" | "unknown";
         DocCategory: {
             id: string;
             pages: components["schemas"]["DocSummary"][];
@@ -4312,6 +4498,28 @@ export interface components {
         };
         /** @enum {string} */
         ModelManagement: "harness" | "platform";
+        /**
+         * @description One line of a price list. Amounts are millionths of the currency unit per million
+         *     tokens: 3000000 is 3.00 per million tokens.
+         */
+        ModelPrice: {
+            basis: components["schemas"]["CostBasis"];
+            /** Format: date-time */
+            createdAt: string;
+            currency: string;
+            /** Format: date-time */
+            effectiveFrom: string;
+            /** Format: int64 */
+            inputMicrosPerMillion: number;
+            /** @description `provider/model`, as an agent names them. */
+            model: string;
+            /** Format: int64 */
+            outputMicrosPerMillion: number;
+            version: string;
+        };
+        ModelPricesResponse: {
+            prices: components["schemas"]["ModelPrice"][];
+        };
         ModelSpec: {
             management?: components["schemas"]["ModelManagement"];
             model?: string | null;
@@ -4320,6 +4528,13 @@ export interface components {
                 [key: string]: unknown;
             };
             provider?: string | null;
+        };
+        /** @description A sum of money in millionths of a currency unit. */
+        Money: {
+            /** Format: int64 */
+            estimatedMicros: number;
+            /** Format: int64 */
+            meteredMicros: number;
         };
         /**
          * @description Desired network egress policy for an agent.
@@ -4331,11 +4546,24 @@ export interface components {
             allowedHosts?: string[];
             mode?: components["schemas"]["EgressMode"] | null;
         };
+        NewPriceLine: {
+            basis: components["schemas"]["CostBasis"];
+            /** Format: int64 */
+            inputMicrosPerMillion?: number;
+            model: string;
+            /** Format: int64 */
+            outputMicrosPerMillion?: number;
+        };
         /**
          * @description A safe next step for a person, named so every surface words it the same way.
          * @enum {string}
          */
         NextAction: "none" | "wait" | "requeue" | "inspect_remote" | "review_checks" | "review_rejection" | "reconcile_writes";
+        /**
+         * @description Why a ratio has no value.
+         * @enum {string}
+         */
+        NoValue: "no_accepted_change" | "no_known_cost";
         OidcSettings: {
             audience?: string;
             /** @description Create missing access teams for mapped groups. */
@@ -5888,6 +6116,14 @@ export interface components {
          * @enum {string}
          */
         RuntimePhase: "starting" | "running" | "degraded" | "stopping" | "stopped";
+        /** @description The aggregate of one code host instance. */
+        Segment: {
+            aggregate: components["schemas"]["Aggregate"];
+            /** @description `github`, `gitlab`, or `None` for tasks that name no code host. */
+            codeHost?: string | null;
+            /** @description The instance's origin. `None` when the task's records do not name one. */
+            instance?: string | null;
+        };
         ShareRequest: {
             /** Format: uuid */
             ownerTeamId?: string | null;
@@ -5994,6 +6230,129 @@ export interface components {
         SyncOperation: "comment" | "labels";
         /** @enum {string} */
         SyncState: "pending" | "synchronized" | "failed" | "needs_review";
+        TaskMeasure: {
+            /**
+             * Format: int64
+             * @description Time a person spent on the task. Not observed by the platform, so always
+             *     `None`; it is never derived from waiting.
+             */
+            activeHumanSeconds?: number | null;
+            /** Format: int32 */
+            attempts: number;
+            change?: string | null;
+            codeHost?: string | null;
+            /**
+             * Format: int32
+             * @description Commits a person added to the change. Not read from the code host: `None`.
+             */
+            correctiveEdits?: number | null;
+            cost: components["schemas"]["Cost"];
+            /**
+             * Format: int32
+             * @description Decided by a person.
+             */
+            decisionsMade: number;
+            /**
+             * Format: int32
+             * @description Still waiting at the end of the window.
+             */
+            decisionsPending: number;
+            /** Format: int32 */
+            decisionsRejected: number;
+            /** Format: int32 */
+            decisionsRequested: number;
+            /**
+             * Format: int64
+             * @description From the first start to the end of the first attempt whose goal was reached.
+             */
+            deliverySeconds?: number | null;
+            disposition: components["schemas"]["Disposition"];
+            /** Format: int32 */
+            executions: number;
+            /**
+             * Format: int32
+             * @description Executions that reported a token count. The token sums cover only these.
+             */
+            executionsWithUsage: number;
+            /** Format: int32 */
+            failedExecutions: number;
+            /**
+             * Format: int64
+             * @description From the first start to the end of the first attempt that left a change
+             *     request. `None`: no attempt has.
+             */
+            firstResultSeconds?: number | null;
+            /** Format: int64 */
+            inputTokens: number;
+            instance?: string | null;
+            /**
+             * Format: int32
+             * @description Restarts by a person, cancellations and recovery resolutions.
+             */
+            interventions: number;
+            key: string;
+            /** @description The code host's last word was `merged`, whatever a reviewer recorded. */
+            merged: boolean;
+            /** Format: int64 */
+            outputTokens: number;
+            partial: boolean;
+            /**
+             * Format: int32
+             * @description The code host reported the change request open again after merged or closed.
+             */
+            reopened: number;
+            /**
+             * Format: int64
+             * @description From the first start to the verdict or code-host state that settled the task.
+             */
+            resolutionSeconds?: number | null;
+            /**
+             * Format: int32
+             * @description Attempts after the first.
+             */
+            retries: number;
+            /**
+             * Format: int32
+             * @description Attempts started after a rejection or a declined verdict, plus reopenings.
+             */
+            rework: number;
+            stableKey: boolean;
+            /** Format: date-time */
+            startedAt: string;
+            /**
+             * Format: int64
+             * @description Time during which at least one approval was waiting for a decision. Waiting,
+             *     not work: nobody is known to have been busy.
+             */
+            waitSeconds: number;
+        };
+        TaskMeasuresResponse: {
+            /**
+             * Format: date-time
+             * @description Tasks whose first attempt started at or after this moment.
+             */
+            from: string;
+            /** @description The same sums per code host and instance. */
+            segments: components["schemas"]["Segment"][];
+            /** @description The tasks, latest first. At most 500; `tasksOmitted` says how many are left out. */
+            tasks: components["schemas"]["TaskMeasure"][];
+            /** Format: int32 */
+            tasksOmitted: number;
+            total: components["schemas"]["Aggregate"];
+            /**
+             * Format: date-time
+             * @description Nothing at or after this moment is counted.
+             */
+            until: string;
+        };
+        TaskVerdictRequest: {
+            verdict: components["schemas"]["Verdict"];
+        };
+        TaskVerdictResponse: {
+            /** Format: date-time */
+            recordedAt: string;
+            verdict: components["schemas"]["Verdict"];
+        };
         TeamAccessSummary: {
             /** @description Whether the caller may change this team's membership. */
             canManageTeam: boolean;
@@ -6526,6 +6885,11 @@ export interface components {
             message: string;
             path: string;
         };
+        /**
+         * @description What a reviewer recorded about a task.
+         * @enum {string}
+         */
+        Verdict: "accepted" | "declined" | "abandoned";
         /**
          * @description Why a file has no patch.
          * @enum {string}
@@ -7534,6 +7898,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TeamRunDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    record_verdict: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskVerdictRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskVerdictResponse"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -9783,6 +10180,62 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    list_prices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelPricesResponse"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    add_prices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddModelPricesRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelPricesResponse"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     current_organization: {
         parameters: {
             query?: never;
@@ -11055,6 +11508,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Skill"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    task_measures: {
+        parameters: {
+            query?: {
+                /** @description Start of the window, inclusive. Default: 30 days before `until`. */
+                from?: string | null;
+                /** @description End of the window, exclusive. Default and upper limit: now. */
+                until?: string | null;
+                /** @description Only attempts of this agent team. */
+                teamId?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskMeasuresResponse"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

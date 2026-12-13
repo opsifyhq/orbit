@@ -1299,6 +1299,8 @@ async fn rerun_checked(
     }
     if let Some(object) = input.as_object_mut() {
         object.insert("rerunOf".into(), serde_json::json!(original.id));
+        // Only a person runs a run again, whoever started the original.
+        object.insert("startedBy".into(), serde_json::json!("person"));
     }
     // A rerun is another attempt on the same frozen work (ADR 0020): the binding of a
     // version 2 run is carried over for the new run's id, so evidence of the first

@@ -23,3 +23,4 @@ new decision; do not edit an accepted one, supersede it.
 - [0018 — Worker tool palette: a pinned catalog delivered at launch](0018-worker-tool-palette.md)
 - [0019 — Freeze the expected result of GitHub queue work](0019-github-completion.md)
 - [0020 — One delivery contract for GitHub pull requests and GitLab merge requests](0020-shared-delivery-contracts.md)
+- [0021 — Measure a delegated task by its outcome, not by its executions](0021-task-measures.md)

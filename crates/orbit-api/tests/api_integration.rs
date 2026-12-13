@@ -34571,3 +34571,284 @@ async fn github_readiness_reports_repository_access_and_scope() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+/// #670: a price list is the operator's own and is never rewritten, a verdict is a
+/// reviewer's decision, and the measures of a window come back with what is unknown
+/// left unknown.
+#[tokio::test]
+async fn task_measures_prices_and_verdicts_over_the_api() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let pool = raw_pool().await;
+
+    // A price list is checked as a whole.
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/model-prices",
+            json!({
+                "version": " ", "currency": "eur", "effectiveFrom": "2026-11-01T00:00:00Z",
+                "prices": [
+                    {"model": "sonnet", "basis": "metered", "inputMicrosPerMillion": 1},
+                    {"model": "acme/flat", "basis": "subscription", "inputMicrosPerMillion": 5},
+                    {"model": "acme/flat", "basis": "estimated", "outputMicrosPerMillion": -1}
+                ]
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let paths: Vec<&str> = body["error"]["details"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "version",
+            "currency",
+            "prices[0].model",
+            "prices[1].basis",
+            "prices[2].model",
+            "prices[2].inputMicrosPerMillion"
+        ]
+    );
+    let list = json!({
+        "version": "2026-11", "currency": "EUR", "effectiveFrom": "2026-11-01T00:00:00Z",
+        "prices": [
+            {"model": "anthropic/sonnet", "basis": "metered",
+             "inputMicrosPerMillion": 3_000_000, "outputMicrosPerMillion": 15_000_000},
+            {"model": "acme/flat", "basis": "subscription"}
+        ]
+    });
+    let (status, body) = send(&app.router, post("/api/v1/model-prices", list.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["prices"].as_array().unwrap().len(), 2);
+    // The same version again: refused, and nothing is replaced.
+    let (status, body) = send(&app.router, post("/api/v1/model-prices", list)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, body) = send(&app.router, get("/api/v1/model-prices")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["prices"].as_array().unwrap().len(), 2);
+    assert_eq!(body["prices"][0]["basis"], "subscription", "{body}");
+
+    // One task: an item with one attempt, an execution with tokens and a known model.
+    let owner = app
+        .store
+        .ensure_user(
+            app.org_id,
+            "measures-owner@test.local",
+            "Owner",
+            UserRole::Owner,
+        )
+        .await
+        .unwrap();
+    let definition: orbit_domain::AgentDefinition = serde_json::from_value(definition()).unwrap();
+    let (agent, version) = app
+        .store
+        .create_agent(app.org_id, Some(owner.id), &definition)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE agent_versions SET spec = jsonb_set(spec, '{model}', $2) WHERE id = $1")
+        .bind(version.id)
+        .bind(json!({"management": "platform", "provider": "anthropic", "model": "sonnet"}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let team = make_team(&app, vec![agent.id], json!({})).await;
+    let item = app
+        .store
+        .try_enqueue_team_item(
+            app.org_id,
+            team,
+            "acme/app#7",
+            Some("acme/app"),
+            &json!({}),
+            1,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let run = app
+        .store
+        .create_team_run(
+            app.org_id,
+            team,
+            &json!({"queueItemId": item.id, "startedBy": "automatic"}),
+            None,
+        )
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE team_runs SET created_at = now() - interval '2 hours',
+                finished_at = now() - interval '1 hour', status = 'succeeded',
+                delivery = '{\"result\":\"completed\"}' WHERE id = $1",
+    )
+    .bind(run.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let execution = app
+        .store
+        .create_execution(orbit_store::executions::NewExecution {
+            org_id: app.org_id,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: orbit_domain::HarnessKind::Mock,
+            trigger_source: orbit_domain::TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: json!({ "task": "x" }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 30,
+            requested_by: Some(owner.id),
+            idempotency_key: None,
+            team_run_id: Some(run.id),
+            team_step_index: Some(0),
+        })
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE executions SET created_at = now() - interval '2 hours', status = 'succeeded',
+                usage = '{\"inputTokens\":100000,\"outputTokens\":10000}' WHERE id = $1",
+    )
+    .bind(execution.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Before a verdict: delivered, and nobody has said it is accepted.
+    let (status, body) = send(&app.router, get("/api/v1/task-measures")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"]["tasks"], 1, "{body}");
+    assert_eq!(body["total"]["byDisposition"]["unresolved"], 1);
+    assert_eq!(body["total"]["acceptedChanges"], 0);
+    assert_eq!(
+        body["total"]["costPerAcceptedChange"]["noValue"],
+        "no_accepted_change"
+    );
+    assert_eq!(body["tasks"][0]["disposition"], "unresolved");
+
+    // A verdict is one of three words, on an item of that team.
+    let verdict = format!("/api/v1/agent-teams/{team}/queue/{}/verdict", item.id);
+    let (status, _) = send(&app.router, post(&verdict, json!({"verdict": "merged"}))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let other_team = make_team(&app, vec![agent.id], json!({})).await;
+    let (status, _) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{other_team}/queue/{}/verdict", item.id),
+            json!({"verdict": "accepted"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // Someone who may read and not decide can see the measures and not set a verdict
+    // or a price.
+    let viewer = app
+        .store
+        .ensure_user(
+            app.org_id,
+            "measures-viewer@test.local",
+            "Viewer",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, viewer.id, "measures-viewer").await;
+    let (status, _) = send(
+        &app.router,
+        auth_post(&verdict, &token, json!({"verdict": "accepted"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/model-prices",
+            &token,
+            json!({
+                "version": "2027-01", "currency": "EUR", "effectiveFrom": "2027-01-01T00:00:00Z",
+                "prices": [{"model": "acme/other", "basis": "subscription"}]
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = send(&app.router, auth_get("/api/v1/task-measures", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"]["tasks"], 1);
+
+    let (status, body) = send(&app.router, post(&verdict, json!({"verdict": "accepted"}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["verdict"], "accepted");
+
+    let (status, body) = send(&app.router, get("/api/v1/task-measures")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let total = &body["total"];
+    assert_eq!(total["byDisposition"]["accepted_by_human"], 1, "{body}");
+    assert_eq!(total["byDisposition"]["unresolved"], 0);
+    assert_eq!(
+        (&total["acceptedChanges"], &total["mergedChanges"]),
+        (&json!(1), &json!(0))
+    );
+    // 0.30 + 0.15, metered, for one accepted change.
+    assert_eq!(total["cost"]["byCurrency"]["EUR"]["meteredMicros"], 450_000);
+    assert_eq!(total["costPerAcceptedChange"]["byCurrency"]["EUR"], 450_000);
+    assert_eq!(total["costPerAcceptedChange"]["lowerBound"], false);
+    assert_eq!(total["costPerAcceptedChange"]["noValue"], Value::Null);
+    let task = &body["tasks"][0];
+    assert_eq!(task["key"], format!("item:{}", item.id));
+    assert_eq!(task["stableKey"], false);
+    assert_eq!(task["deliverySeconds"], 3600);
+    // Not observed is not zero.
+    assert_eq!(task["activeHumanSeconds"], Value::Null);
+    assert_eq!(task["correctiveEdits"], Value::Null);
+    assert_eq!(task["firstResultSeconds"], Value::Null);
+    assert_eq!(body["tasksOmitted"], 0);
+    assert_eq!(body["segments"].as_array().unwrap().len(), 1);
+
+    // The window: a filter on another team, an end before the task, and limits.
+    let (_, body) = send(
+        &app.router,
+        get(&format!("/api/v1/task-measures?teamId={other_team}")),
+    )
+    .await;
+    assert_eq!(body["total"]["tasks"], 0, "{body}");
+    assert_eq!(
+        body["total"]["costPerAcceptedChange"]["noValue"],
+        "no_accepted_change"
+    );
+    let (status, body) = send(
+        &app.router,
+        get("/api/v1/task-measures?from=2020-01-01T00:00:00Z&until=2020-06-01T00:00:00Z"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"]["tasks"], 0);
+    for query in [
+        "from=2020-06-01T00:00:00Z&until=2020-01-01T00:00:00Z",
+        "from=2020-01-01T00:00:00Z&until=2021-06-01T00:00:00Z",
+        "from=2999-01-01T00:00:00Z",
+    ] {
+        let (status, body) =
+            send(&app.router, get(&format!("/api/v1/task-measures?{query}"))).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{query}: {body}");
+        assert_eq!(body["error"]["code"], "validation_error");
+    }
+    // An end in the future is the present: the window is closed when it is read.
+    let (status, body) = send(
+        &app.router,
+        get("/api/v1/task-measures?until=2999-01-01T00:00:00Z"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let until: chrono::DateTime<chrono::Utc> = body["until"].as_str().unwrap().parse().unwrap();
+    assert!(until <= chrono::Utc::now());
+    assert_eq!(body["total"]["tasks"], 1);
+}

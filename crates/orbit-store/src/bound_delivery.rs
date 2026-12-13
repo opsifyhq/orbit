@@ -250,6 +250,7 @@ impl Store {
         observed: &serde_json::Value,
     ) -> StoreResult<GithubDeliveryVerification> {
         let unreadable = status == DeliveryVerification::Unreadable;
+        self.note_remote_state(org_id, run, observed).await?;
         sqlx::query_as(
             "INSERT INTO bound_delivery_verifications AS v
                  (team_run_id, org_id, attempt_digest, status, reason, observed,
