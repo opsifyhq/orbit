@@ -51,6 +51,11 @@ impl GithubCompletionSnapshot {
 
     /// Missing on legacy runs. A corrupt or unsupported snapshot is never a legacy run.
     pub fn from_run_input(input: &serde_json::Value) -> Result<Option<Self>, &'static str> {
+        // A work contract (ADR 0023) is a record this build does not run. A run that
+        // carries one is refused by every reader, so none reads it as legacy.
+        if input.get(crate::work_contract::RUN_INPUT_KEY).is_some() {
+            return Err(crate::work_contract::NOT_RUN);
+        }
         let Some(value) = input.get("completionSnapshot") else {
             return Ok(None);
         };

@@ -436,6 +436,92 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
 mod tests {
     use super::*;
 
+    /// ADR 0023: a work contract names actions as `connector.capability` with the
+    /// effect of the connector's manifest. The examples and the contracts read from
+    /// code-host records must name capabilities that exist, with that effect.
+    #[test]
+    fn work_contract_actions_are_capabilities_of_the_builtin_connectors() {
+        use orbit_contracts::work_contract::{Actor, SourceRef, WorkContract};
+        use orbit_domain::work::{CodeHost, CodeHostKind, RepositoryRef, WorkItemRef};
+        let manifests = builtin_manifests();
+        let effect_of = |name: &str| {
+            let (connector, capability) = name.split_once('.').expect(name);
+            manifests
+                .iter()
+                .find(|manifest| manifest.slug == connector)
+                .and_then(|manifest| manifest.capability(capability))
+                .map(|found| found.effect)
+        };
+        let mut checked = 0;
+        let mut check = |contract: &WorkContract, from: &str| {
+            for action in &contract.actions {
+                assert_eq!(
+                    effect_of(&action.capability),
+                    Some(action.effect),
+                    "{from}: {}",
+                    action.capability
+                );
+                checked += 1;
+            }
+        };
+        let fixtures = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../orbit-contracts/tests/fixtures/work-v1"
+        );
+        for name in [
+            "scheduled-report",
+            "health-investigation",
+            "approved-recovery",
+            "code-read-only",
+            "code-tested-change",
+        ] {
+            let text = std::fs::read_to_string(format!("{fixtures}/{name}.json")).unwrap();
+            check(&serde_json::from_str(&text).unwrap(), name);
+        }
+        // What `of_binding` and `of_v1` write for a tested change on each code host.
+        let tenant = uuid::Uuid::from_u128(1);
+        for (kind, base, path) in [
+            (CodeHostKind::Github, "https://api.github.com", "acme/app"),
+            (
+                CodeHostKind::Gitlab,
+                "https://gitlab.example.test/api/v4",
+                "acme/platform/api",
+            ),
+        ] {
+            let host = CodeHost::from_api_base(kind, base).unwrap();
+            let item =
+                WorkItemRef::new(tenant, RepositoryRef::new(host, Some(7), path).unwrap(), 12)
+                    .unwrap();
+            let v1 = orbit_contracts::binding::V1Binding {
+                work: item,
+                goal: orbit_contracts::binding::Goal::TestedChange {
+                    base_branch: "main".into(),
+                    head_prefix: "orbit/".into(),
+                    required_checks: vec![],
+                },
+                connection_id: uuid::Uuid::from_u128(2),
+            };
+            let contract = WorkContract::of_v1(
+                &v1,
+                uuid::Uuid::from_u128(3),
+                SourceRef::Manual {
+                    requested_by: uuid::Uuid::from_u128(4),
+                },
+                uuid::Uuid::from_u128(4),
+                Actor::Agent {
+                    id: uuid::Uuid::from_u128(5),
+                },
+            )
+            .unwrap();
+            assert_eq!(contract.actions.len(), 2);
+            check(&contract, kind.as_str());
+        }
+        assert_eq!(
+            checked, 11,
+            "three reads, two of a recovery, and two writes three times"
+        );
+    }
+
     #[test]
     fn x_advertises_search_and_user_context_posting() {
         let x = builtin_manifests()

@@ -237,7 +237,13 @@ async fn decide_with(
             };
             let assessment = Assessment {
                 delivery,
-                reason: if run.input.get("deliveryBinding").is_some() {
+                reason: if run
+                    .input
+                    .get(orbit_contracts::work_contract::RUN_INPUT_KEY)
+                    .is_some()
+                {
+                    "This run carries a work contract, which this release does not run, so nothing can be verified."
+                } else if run.input.get("deliveryBinding").is_some() {
                     "The delivery binding of this run is invalid, so nothing can be verified."
                 } else {
                     "The completion snapshot of this run is invalid, so nothing can be verified."

@@ -558,6 +558,16 @@ pub(crate) async fn start_step_with(
     definition: &TeamDefinition,
     start: StepStart<'_>,
 ) -> Result<TeamStep, ApiError> {
+    // ADR 0023: this build runs no work contract. A run that carries one (written by a
+    // later release, before a rollback) starts no step here: its steps would run as
+    // work without a policy.
+    if run
+        .input
+        .get(orbit_contracts::work_contract::RUN_INPUT_KEY)
+        .is_some()
+    {
+        return Err(ApiError::conflict(orbit_contracts::work_contract::NOT_RUN));
+    }
     // Every team step creates an execution through `create_execution_with_limit`, so
     // manual runs, scheduled/queue starts and dispatcher auto-run share the same guard.
     let StepStart {

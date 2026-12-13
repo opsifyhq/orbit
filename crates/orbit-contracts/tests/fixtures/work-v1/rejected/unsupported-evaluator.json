@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "tenant": "0196f6a0-0000-7000-8000-00000000007e",
+  "source": {
+    "kind": "schedule",
+    "trigger": "0196f6a0-0000-7000-8000-000000000051",
+    "occurrence": "2026-12-14T06:00:00Z"
+  },
+  "subject": {
+    "kind": "none"
+  },
+  "goal": {
+    "kind": "report",
+    "title": "Weekly delivery summary",
+    "sections": [
+      "Completed work",
+      "Work waiting for a person",
+      "Failed runs"
+    ],
+    "windowHours": 168
+  },
+  "evidence": [
+    {
+      "id": "report",
+      "evaluator": "artifact_stored.v1"
+    },
+    {
+      "id": "delivery",
+      "evaluator": "output_delivered.v1"
+    },
+    {
+      "id": "quality",
+      "evaluator": "llm_judge.v1"
+    }
+  ],
+  "actions": [],
+  "authority": {
+    "tenant": "0196f6a0-0000-7000-8000-00000000007e",
+    "owner": "0196f6a0-0000-7000-8000-000000000001",
+    "actor": {
+      "kind": "agent",
+      "id": "0196f6a0-0000-7000-8000-0000000000a1"
+    },
+    "responsibility": {
+      "id": "0196f6a0-0000-7000-8000-0000000000d1",
+      "version": 3
+    },
+    "connections": []
+  },
+  "attempt": "0196f6a0-0000-7000-8000-0000000000e1"
+}

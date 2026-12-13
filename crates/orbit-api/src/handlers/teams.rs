@@ -1307,6 +1307,8 @@ async fn rerun_checked(
     // attempt is not evidence of the second. A contract that does not read back is
     // refused; it is never rerun as work without a policy.
     let run_id = orbit_domain::new_id();
+    // A contract this build does not run (ADR 0023) is not run again either.
+    orbit_contracts::binding::contract_version(&original.input).map_err(ApiError::conflict)?;
     if original.input.get("deliveryBinding").is_some() {
         let binding =
             orbit_contracts::binding::DeliveryBinding::from_run_input(original.id, &original.input)

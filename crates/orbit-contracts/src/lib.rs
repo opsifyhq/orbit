@@ -19,6 +19,7 @@ pub mod review;
 pub mod source_claim;
 pub mod step_result;
 pub mod tools;
+pub mod work_contract;
 pub mod worker;
 
 pub use connector::*;
