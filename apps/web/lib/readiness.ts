@@ -70,6 +70,22 @@ export function readinessState(view: ProviderReadiness): { label: string; tone: 
   };
 }
 
+/**
+ * A problem in the words of the page. The API names guarantees by their identifiers;
+ * here the rows of the same card carry that detail.
+ */
+export function problemText(problem: { code: string; message: string }, view: ProviderReadiness): string {
+  const host = codeHostName(view.codeHost);
+  if (problem.code === "no_worker" && view.workers.some((worker) => worker.live)) {
+    return "No online worker may take this work. It waits until one can. Each worker below says what to change.";
+  }
+  if (problem.code === "adapter_guarantees") {
+    const owed = view.missingGuarantees.filter((missing) => missing.owedBy === "adapter").length;
+    return `This ORBIT version does not yet provide ${owed === 1 ? "one thing" : `${owed} things`} a verified ${host} result needs. Runs start, are policed and recorded, and their result stays below verified.`;
+  }
+  return problem.message;
+}
+
 export function profileLabel(profile: string | null | undefined): { label: string; detail: string } | null {
   if (profile === "issue_read")
     return { label: "Issue read", detail: "The agent is offered reads only. No push, comment or change request." };

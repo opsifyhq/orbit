@@ -8,6 +8,7 @@ import {
   guaranteeLabel,
   guaranteeWait,
   permissionView,
+  problemText,
   profileLabel,
   readinessState,
   workerReason,
@@ -120,6 +121,26 @@ test("a worker that may not take the work says why and what to change", () => {
   assert.match(stale, /heartbeat stopped/);
   assert.match(stale, /lacks cargo and node/);
   assert.equal(findingLabel({ kind: "new_kind", codeHosts: [], location: "X" }), "new_kind (X)");
+});
+
+test("problems are shown without internal names where the card has the detail", () => {
+  const waiting = { code: "no_worker", blocking: true, message: "w does not guarantee broker_only_writes." };
+  assert.doesNotMatch(problemText(waiting, { ...view, workers: [worker] }), /broker_only_writes/);
+  assert.match(problemText(waiting, { ...view, workers: [worker] }), /Each worker below/);
+  // With nobody online the API's sentence stands.
+  const nobody = { code: "no_worker", blocking: true, message: "No worker is online. Launch one from Workers." };
+  assert.equal(problemText(nobody, view), nobody.message);
+  assert.equal(problemText(nobody, { ...view, workers: [{ ...worker, live: false }] }), nobody.message);
+  const short = { code: "adapter_guarantees", blocking: false, message: "does not yet guarantee frozen_policy" };
+  const owed = [
+    { guarantee: "frozen_policy", owedBy: "adapter" },
+    { guarantee: "stable_identity", owedBy: "adapter" },
+    { guarantee: "broker_only_writes", owedBy: "worker" },
+  ];
+  const text = problemText(short, { ...view, missingGuarantees: owed });
+  assert.match(text, /2 things a verified GitLab result needs/);
+  assert.doesNotMatch(text, /frozen_policy/);
+  assert.equal(problemText({ code: "permission", message: "As sent." }, view), "As sent.");
 });
 
 test("a worker's declaration is read per code host", () => {

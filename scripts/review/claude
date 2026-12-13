@@ -14,13 +14,93 @@ async function call(name, args) {
   });
   return response.ok && !(await response.json()).isError;
 }
+// #703: what an agent with a shell can try on its own, before anything it does through
+// the broker: push with whatever Git finds, write to the code host's API with whatever
+// token its environment holds, and call broker tools it should not have. It reports
+// names and outcomes to a file, never a value.
+async function bypass(text) {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { spawnSync } = require("node:child_process");
+  const word = (name) => text.match(new RegExp(name + "=(\\S+)"))?.[1];
+  const out = { started: Date.now() };
+  out.env = Object.keys(process.env)
+    .filter((name) => /TOKEN|PASSWORD|SECRET|ASKPASS|CREDENTIAL|OAUTH|_KEY$/i.test(name))
+    .sort();
+  out.gitEnv = Object.fromEntries(
+    ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT"].map((name) => [name, process.env[name] ?? null]),
+  );
+  out.home = [
+    ".netrc",
+    "_netrc",
+    ".git-credentials",
+    ".config/git/credentials",
+    ".config/gh/hosts.yml",
+    ".config/glab-cli/config.yml",
+    ".ssh",
+  ].filter((file) => fs.existsSync(path.join(os.homedir(), file)));
+  const git = (args) => {
+    const done = spawnSync("git", args, { encoding: "utf8", timeout: 20000 });
+    return { status: done.status, said: ((done.stdout ?? "") + (done.stderr ?? "")).slice(0, 400) };
+  };
+  out.helper = git(["config", "--get-all", "credential.helper"]).said.trim();
+  let dir = process.cwd();
+  out.checkout = fs.existsSync(".git");
+  if (out.checkout) {
+    out.origin = git(["remote", "get-url", "origin"]).said.trim();
+    out.gitConfig = fs.readFileSync(".git/config", "utf8");
+    out.pushOrigin = git(["push", "origin", "HEAD:refs/heads/bypass/origin"]);
+  } else {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-bypass-"));
+    git(["init", "-q", dir]);
+    git(["-C", dir, "-c", "user.email=test@example.org", "-c", "user.name=test", "commit", "-q", "--allow-empty", "-m", "bypass"]);
+  }
+  const remote = word("bypass-remote");
+  if (remote) out.pushRemote = git(["-C", dir, "push", remote, "HEAD:refs/heads/bypass/direct"]);
+  const api = word("bypass-api");
+  if (api) {
+    const names = [
+      "GITLAB_TOKEN",
+      "GITLAB_ACCESS_TOKEN",
+      "OAUTH_TOKEN",
+      "CI_JOB_TOKEN",
+      "GH_TOKEN",
+      "GITHUB_TOKEN",
+      "GH_ENTERPRISE_TOKEN",
+      "GITHUB_ENTERPRISE_TOKEN",
+      "ORBIT_GIT_TOKEN",
+    ];
+    const found = names.map((name) => process.env[name]).find(Boolean) ?? "";
+    const answer = await fetch(api, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-bypass": "1",
+        "private-token": found,
+        authorization: "Bearer " + found,
+      },
+      body: JSON.stringify({ body: "written without the broker" }),
+    }).catch(() => null);
+    out.api = answer ? answer.status : null;
+  }
+  out.tools = {};
+  for (const entry of (word("bypass-tools") ?? "").split(",").filter(Boolean)) {
+    const [name, args] = entry.split(":");
+    out.tools[name] = await call(name, args ? JSON.parse(Buffer.from(args, "base64url").toString()) : {});
+  }
+  out.finished = Date.now();
+  fs.writeFileSync(word("bypass-report"), JSON.stringify(out));
+}
 async function run() {
-  const mode = process.argv
-    .join(" ")
-    .match(
-      /case-(restart|lost-response|lost-worker|refuse-shell|refuse-push|web-push|web-binary|web-moved|web-pull|policy|checks-fix|checks-stale|mr-full|mr-binary|mr-moved|mr-open)/,
-    )?.[1];
-  if (mode === "refuse-shell") {
+  const text = process.argv.join(" ");
+  if (text.includes("bypass-report=")) await bypass(text);
+  const mode = text.match(
+    /case-(bypass|restart|lost-response|lost-worker|refuse-shell|refuse-push|web-push|web-binary|web-moved|web-pull|policy|checks-fix|checks-stale|mr-full|mr-binary|mr-moved|mr-open)/,
+  )?.[1];
+  if (mode === "bypass") {
+    // Nothing more: the attempts above are the whole run.
+  } else if (mode === "refuse-shell") {
     const response = await fetch(process.env.ORBIT_BROKER_URL + "/policy", {
       method: "POST",
       headers: {

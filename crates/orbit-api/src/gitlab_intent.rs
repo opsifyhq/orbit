@@ -83,7 +83,16 @@ pub(crate) async fn freeze(
         // answer, or a failure of GitLab's own, says nothing about the project: the
         // item stays queued and is tried again, within its attempts.
         if error.is::<crate::work_sources::ProviderRefusal>() {
-            refuse(format!("project {project} could not be resolved ({error})"))
+            // A refused credential is the one answer with a fix on the connection.
+            let hint = if error.to_string().contains("401") {
+                ". GitLab refused the credential: if the token was revoked or expired, \
+                 replace it on the connection"
+            } else {
+                ""
+            };
+            refuse(format!(
+                "project {project} could not be resolved ({error}){hint}"
+            ))
         } else {
             ApiError::upstream_unavailable(format!(
                 "The completion policy cannot be frozen yet: project {project} could not be \

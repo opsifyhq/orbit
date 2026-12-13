@@ -15,6 +15,7 @@ import {
   codeHostName,
   decisionView,
   permissionView,
+  problemText,
   profileLabel,
   readinessState,
   workerReason,
@@ -97,8 +98,15 @@ export function ProviderReadinessCard({
             <CardTitle as="h2">Readiness</CardTitle>
             <Badge variant={state.tone}>{state.label}</Badge>
           </div>
-          <Button size="sm" variant="outline" loading={checking} onClick={onCheck}>
-            <RotateCw /> Check again
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label="Check readiness again"
+            title="Check again"
+            loading={checking}
+            onClick={onCheck}
+          >
+            <RotateCw />
           </Button>
         </div>
         <p className="break-words text-sm text-muted-foreground">{state.summary}</p>
@@ -111,7 +119,7 @@ export function ProviderReadinessCard({
                 key={problem.code + problem.message}
                 className="break-words rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[13px]"
               >
-                {problem.message}
+                {problemText(problem, view)}
               </li>
             ))}
           </ul>
@@ -211,7 +219,7 @@ export function ProviderReadinessCard({
           <ul className="space-y-1.5 border-t pt-3 text-[13px] text-muted-foreground" aria-label="Notes">
             {notes.map((problem) => (
               <li key={problem.code + problem.message} className="break-words">
-                {problem.message}
+                {problemText(problem, view)}
               </li>
             ))}
           </ul>
