@@ -34907,6 +34907,24 @@ async fn task_measures_prices_and_verdicts_over_the_api() {
     assert_eq!(task["firstResultSeconds"], Value::Null);
     assert_eq!(body["tasksOmitted"], 0);
     assert_eq!(body["segments"].as_array().unwrap().len(), 1);
+    assert_eq!(task["interventions"], 0);
+
+    // A person cancels the item and retries it: two interventions, read from what the
+    // queue's own handlers record.
+    for action in ["cancel", "retry"] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                &format!("/api/v1/agent-teams/{team}/queue/{}/{action}", item.id),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{action}: {body}");
+    }
+    let (_, body) = send(&app.router, get("/api/v1/task-measures")).await;
+    assert_eq!(body["tasks"][0]["interventions"], 2, "{body}");
+    assert_eq!(body["total"]["interventions"], 2);
 
     // The window: a filter on another team, an end before the task, and limits.
     let (_, body) = send(

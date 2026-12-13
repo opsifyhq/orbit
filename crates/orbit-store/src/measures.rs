@@ -318,10 +318,15 @@ impl Store {
 
         let executions: Vec<ExecutionRow> = sqlx::query_as(
             "SELECT e.team_run_id, e.created_at,
-                    CASE WHEN e.finished_at < $2 THEN e.status ELSE 'running' END,
-                    CASE WHEN e.finished_at < $2 THEN e.usage ELSE '{}'::jsonb END,
+                    CASE WHEN ended.at < $2 THEN e.status ELSE 'running' END,
+                    CASE WHEN ended.at < $2 THEN e.usage ELSE '{}'::jsonb END,
                     v.spec->'model'
              FROM executions e JOIN agent_versions v ON v.id = e.agent_version_id
+             -- An execution cancelled before it started has no end time; its last change
+             -- is when it ended.
+             CROSS JOIN LATERAL (SELECT COALESCE(e.finished_at, CASE WHEN e.status IN
+                 ('succeeded', 'failed', 'timed_out', 'cancelled', 'rejected')
+                 THEN e.updated_at END) AS at) ended
              WHERE e.team_run_id = ANY($1) AND e.created_at < $2
              ORDER BY e.created_at, e.id",
         )

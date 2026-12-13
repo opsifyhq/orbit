@@ -26,7 +26,9 @@ The decision behind it is [ADR 0021](../decisions/0021-task-measures.md).
   present. Every record with a time is read only if that time is before `until`:
   attempt starts and ends, execution starts and ends, decisions, verdicts,
   code-host states and a person's actions. An execution that had not ended by
-  `until` counts as an execution with no outcome and no tokens yet. Two values are
+  `until` counts as an execution with no outcome and no tokens yet. An execution
+  that ended without an end time (cancelled before it started) ended when it last
+  changed. Two values are
   read as they stand now, because ORBIT keeps no history of them: the delivery
   result of an attempt that ended before `until`, which a reassessment may change
   later, and the agent version's model. Nothing is stored per window, so
