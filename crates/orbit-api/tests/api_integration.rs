@@ -23623,6 +23623,72 @@ async fn unconfirmed_source_claims_are_bounded_and_left_to_the_operator() {
     Box::pin(unconfirmed_source_claims("github")).await;
 }
 
+/// A poll asked for now waits while another poll holds the team's lock, then polls. It
+/// used to return without polling, so a scheduled pass from another test could make a
+/// test's poll do nothing.
+#[tokio::test]
+async fn a_poll_asked_for_now_waits_for_the_team_lock() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let fixture = ClaimFixture::start("github").await;
+    let connection = fixture.connection(&app).await;
+    let team_id = fixture.team(&app, connection, false).await;
+    let team = app.store.get_agent_team(app.org_id, team_id).await.unwrap();
+    let pool = raw_pool().await;
+    let mut holder = pool.begin().await.unwrap();
+    let (high, low) = team_id.as_u64_pair();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind((high ^ low) as i64)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let reads = fixture.reads();
+    let state = app.state.clone();
+    let poll =
+        tokio::spawn(async move { orbit_api::dispatcher::dispatch_team_now(&state, team).await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!poll.is_finished(), "the poll did not wait for the lock");
+    assert_eq!(fixture.reads(), reads);
+    holder.commit().await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(30), poll)
+        .await
+        .expect("the poll finished once the lock was free")
+        .unwrap()
+        .unwrap();
+    assert!(fixture.reads() > reads, "the poll read the source");
+}
+
+/// A poll decides from the stored team, not the copy it was given, which may have been
+/// read before another poll finished: a wait set after that copy was read is honoured.
+#[tokio::test]
+async fn a_poll_decides_from_the_stored_team() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let fixture = ClaimFixture::start("github").await;
+    let connection = fixture.connection(&app).await;
+    let team_id = fixture.team(&app, connection, false).await;
+    let pool = raw_pool().await;
+    let stale = app.store.get_agent_team(app.org_id, team_id).await.unwrap();
+    sqlx::query(
+        "UPDATE agent_teams SET work_source_not_before = now() + interval '1 hour' WHERE id = $1",
+    )
+    .bind(team_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let reads = fixture.reads();
+    orbit_api::dispatcher::dispatch_team_now(&app.state, stale)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.reads(),
+        reads,
+        "a stale copy of the team was polled"
+    );
+}
+
 /// The same scenario against the GitLab issue API (#699).
 #[tokio::test]
 async fn gitlab_unconfirmed_source_claims_are_bounded_and_left_to_the_operator() {

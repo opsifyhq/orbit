@@ -75,8 +75,22 @@ async fn try_team_lock(
     Ok(locked.then_some(tx))
 }
 
+/// Take the per-team dispatch lock, waiting while another poll holds it.
+async fn team_lock(
+    pool: &sqlx::PgPool,
+    team_id: Uuid,
+) -> anyhow::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(advisory_lock_id(team_id))
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
 /// Poll one team's work source now, whether or not its interval has passed. For
-/// tests and operator tooling: it takes the same lock and follows the same rules.
+/// tests and operator tooling: it takes the same lock, waiting while another poll holds
+/// it, and follows the same rules.
 /// Poll one team now with another scan time budget than the default. The budget is the
 /// only thing that differs from [`dispatch_team_now`]; tests use it to reach the cutoff
 /// without waiting for it.
@@ -123,11 +137,40 @@ async fn poll_team(
 
     // Transaction-scoped advisory lock: released on commit, rollback or when the
     // transaction is dropped (including a panic or cancelled task), so a failure can never
-    // return a pooled connection that still holds the lock.
-    let Some(lock) = try_team_lock(state.store.pool(), team.id).await? else {
+    // return a pooled connection that still holds the lock. A scheduled pass skips a team
+    // another replica is polling; a poll asked for now waits for it instead of doing
+    // nothing.
+    let lock = if now {
+        Some(team_lock(state.store.pool(), team.id).await?)
+    } else {
+        try_team_lock(state.store.pool(), team.id).await?
+    };
+    let Some(lock) = lock else {
         tracing::debug!(team_id = %team.id, "work source dispatch skipped: lock held by another replica");
         return Ok(());
     };
+    // The team was read before the lock was taken, and another poll may have finished
+    // since. Decide again from the stored row, and scan from its page.
+    let team = match state.store.get_agent_team(team.org_id, team.id).await {
+        Ok(team) => team,
+        Err(orbit_store::StoreError::NotFound(_)) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let definition = parse_definition(&team).map_err(|error| anyhow::anyhow!(error.message))?;
+    let Some(source) = definition
+        .work_source
+        .clone()
+        .filter(|source| source.enabled)
+    else {
+        return Ok(());
+    };
+    if (!now && !poll_due(&team, &source))
+        || team
+            .work_source_not_before
+            .is_some_and(|not_before| not_before > Utc::now())
+    {
+        return Ok(());
+    }
 
     let result = dispatch_team_locked(state, &team, &source, scan_budget).await;
     if let Err(error) = &result {
