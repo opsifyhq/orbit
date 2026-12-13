@@ -364,6 +364,31 @@ The start is refused in the database, for the Run button, the API and auto-run a
   is cancelled. No claim label is removed then: since the run started, the issue's
   labels are the run's.
 
+  **One GitLab instance behind two addresses.** The owner key names the instance by
+  the address of the connection, so a GitLab that one connection reaches by its
+  service name and another by its public name would have two keys for one issue.
+  GitLab documents no instance identifier that a project token can read. It does
+  build the links in its answers from the one address it is configured with, so
+  each GitLab item also carries a *declared key*: the host of the issue's `web_url`,
+  the project's id and the issue. One unfinished or held item may have a declared
+  key, whatever address reached it. The poll that finds the issue held that way
+  claims nothing and reports "the GitLab instance reports the same address of its
+  own as one that another connection of this organization reaches".
+
+  - An issue without a usable `web_url` is not claimed: the instance is not
+    identified, and the poll says so.
+  - Two instances that report the same address (both left at a default, or a copy
+    restored from the other) count as one. The second is refused, not merged
+    silently; give each its own external address.
+  - The key keeps the host and not the path: two instances under different paths of
+    one host count as one.
+  - A Geo secondary with its own external address reports another address than its
+    primary and counts as another instance.
+  - This rests on GitLab's behaviour as its documentation implies it. It is shown
+    against stand-ins only; a real instance behind two addresses is part of #762.
+  - Items queued before this rule have no declared key and are not covered until
+    they end. GitHub is unchanged.
+
   ORBIT knows of a write only for runs under a completion policy. A cancelled item
   whose earlier run had no policy is not held and gives the issue up as before.
   Ownership of such an item is looked up when another team's poll finds the issue;

@@ -95,6 +95,20 @@ pub enum SourceEnqueue {
     AlreadyQueued,
     /// Another team holds an unfinished item for the same connection and key.
     OwnedElsewhere,
+    /// An item reached through another address holds the issue of the instance that
+    /// reports the same address of its own (#700). Nothing was stored.
+    OwnedThroughAnotherAddress,
+}
+
+/// Where the item that holds a piece of work was reached (see
+/// [`Store::source_work_holder`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceHolder {
+    /// Under the same owner key: the same address of the instance.
+    SameAddress,
+    /// Under another owner key with the same declared key: another address of the
+    /// instance that reports the same address of its own.
+    OtherAddress,
 }
 
 /// How long an outcome lease lasts when its holder never releases it.
@@ -307,19 +321,51 @@ impl Store {
         payload: &Value,
         max_attempts: i32,
     ) -> StoreResult<SourceEnqueue> {
+        self.enqueue_source_item_declared(
+            org_id,
+            team_id,
+            connection_id,
+            external_key,
+            owner_key,
+            None,
+            repository,
+            payload,
+            max_attempts,
+        )
+        .await
+    }
+
+    /// [`Self::enqueue_source_item`] with the key that names the instance by the
+    /// address it reports itself (#700). An item that holds the same declared key
+    /// under another owner key is the same issue reached through another address of
+    /// one instance: nothing is stored.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn enqueue_source_item_declared(
+        &self,
+        org_id: Uuid,
+        team_id: Uuid,
+        connection_id: Uuid,
+        external_key: &str,
+        owner_key: &str,
+        declared_key: Option<&str>,
+        repository: Option<&str>,
+        payload: &Value,
+        max_attempts: i32,
+    ) -> StoreResult<SourceEnqueue> {
         // No conflict target: the per-team key and both owner indexes count.
         let stored = sqlx::query_as::<_, TeamQueueItem>(
             r#"
             INSERT INTO team_queue_items
                 (id, org_id, team_id, external_key, repository, payload, max_attempts,
-                 claim_state, source_connection_id, owner_key)
-            SELECT $1, $2, $3, $4, $5, $6, $7, 'claiming', $8, $9
+                 claim_state, source_connection_id, owner_key, declared_key)
+            SELECT $1, $2, $3, $4, $5, $6, $7, 'claiming', $8, $9, $10
             -- An item that is no longer unfinished still owns the issue while its last
             -- attempt's write is not resolved (#700). The owner index does not cover
             -- it, so it is looked for here.
             WHERE NOT EXISTS (
                 SELECT 1 FROM team_queue_items held
-                WHERE held.owner_key = $9 AND held.claim_state IS NOT NULL
+                WHERE (held.owner_key = $9 OR held.declared_key = $10)
+                  AND held.claim_state IS NOT NULL
                   AND held.recovery_hold IS NOT NULL)
             ON CONFLICT DO NOTHING
             RETURNING *
@@ -334,6 +380,7 @@ impl Store {
         .bind(max_attempts)
         .bind(connection_id)
         .bind(owner_key)
+        .bind(declared_key)
         .fetch_optional(&self.pool)
         .await?;
         if let Some(item) = stored {
@@ -346,11 +393,45 @@ impl Store {
         .bind(external_key)
         .fetch_one(&self.pool)
         .await?;
-        Ok(if own {
-            SourceEnqueue::AlreadyQueued
-        } else {
-            SourceEnqueue::OwnedElsewhere
-        })
+        if own {
+            return Ok(SourceEnqueue::AlreadyQueued);
+        }
+        // The holder ended in between: nothing to report, the next poll stores it.
+        Ok(
+            match self.source_work_holder(owner_key, declared_key).await? {
+                Some(SourceHolder::OtherAddress) => SourceEnqueue::OwnedThroughAnotherAddress,
+                Some(SourceHolder::SameAddress) | None => SourceEnqueue::OwnedElsewhere,
+            },
+        )
+    }
+
+    /// Which item of this organization holds the work, if any: one under this owner
+    /// key (the same address), or one under another owner key with this declared key
+    /// (the same instance through another address, #700). The same address wins when
+    /// both exist.
+    pub async fn source_work_holder(
+        &self,
+        owner_key: &str,
+        declared_key: Option<&str>,
+    ) -> StoreResult<Option<SourceHolder>> {
+        let same: Option<bool> = sqlx::query_scalar(
+            "SELECT owner_key IS NOT DISTINCT FROM $1 FROM team_queue_items
+             WHERE (owner_key = $1 OR declared_key = $2)
+               AND claim_state IS NOT NULL
+               AND (status IN ('pending', 'running', 'failed') OR recovery_hold IS NOT NULL)
+             ORDER BY 1 DESC LIMIT 1",
+        )
+        .bind(owner_key)
+        .bind(declared_key)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(same.map(|same| {
+            if same {
+                SourceHolder::SameAddress
+            } else {
+                SourceHolder::OtherAddress
+            }
+        }))
     }
 
     /// Whether a source item of this organization holds the work: an unfinished one,

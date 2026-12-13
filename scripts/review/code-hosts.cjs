@@ -363,7 +363,9 @@ exports.github = () => {
   };
 };
 
-exports.gitlab = () => {
+// `site` is the address this instance reports for itself in its links, as a real one
+// does from its configured external address. A second instance has another (#700).
+exports.gitlab = (site = "gitlab.example") => {
   const TOKEN = "conformance-gitlab-credential";
   const PATH = "sample/platform/docs";
   const ID = 4242;
@@ -428,7 +430,7 @@ exports.gitlab = () => {
       target_branch: "main",
       sha: state.repo.head(request.branch),
       diff_refs: null,
-      web_url: "https://gitlab.example/" + PATH + "/-/merge_requests/" + request.number,
+      web_url: "https://" + site + "/" + PATH + "/-/merge_requests/" + request.number,
     });
     const all = byId + "/merge_requests";
     if (req.method === "POST" && pathname === all) {
@@ -470,7 +472,7 @@ exports.gitlab = () => {
       state: "opened",
       labels: [...issue(number).labels],
       references: { short: "#" + number, relative: "#" + number, full: PATH + "#" + number },
-      web_url: "https://gitlab.example/" + PATH + "/-/issues/" + number,
+      web_url: "https://" + site + "/" + PATH + "/-/issues/" + number,
     });
     const issues = byId + "/issues";
     if (req.method === "GET" && pathname === issues) {
