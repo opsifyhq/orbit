@@ -135,6 +135,7 @@ const FINDINGS: Record<string, string> = {
   ssh_key: "an SSH key",
   gh_login: "a GitHub CLI login",
   glab_login: "a GitLab CLI login",
+  os_keychain: "an operating system keychain",
 };
 
 /** A worker that keeps harness instances reports that as a finding of its own kind. */

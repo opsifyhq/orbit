@@ -7,8 +7,11 @@
 //! Git from reading the machine's and the user's configuration, where a credential
 //! helper would sit.
 //!
-//! This is an inventory, not a sandbox. It does not see a login an operating
-//! system's keychain holds for `gh` or `glab`, it does not police the network, and a
+//! It also tests whether the operating system's keychain can be reached from the
+//! environment a harness gets, where `gh`, `glab` and Git's helpers keep logins. A
+//! keychain that is reachable, or that could not be ruled out, counts as a finding.
+//!
+//! This is an inventory, not a sandbox. It does not police the network, and a
 //! harness that goes looking outside the default places is not stopped by it. Run
 //! workers in a container, or under an account of their own.
 use orbit_contracts::{BrokerOnly, IsolationFinding};
@@ -46,6 +49,13 @@ pub fn inspect_and_remember(hosts_instances: bool) -> &'static Isolation {
             home.as_deref(),
             config.as_deref(),
         );
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+        findings.extend(keychain_finding(
+            Platform::current(),
+            home.as_deref(),
+            runtime.as_deref().filter(|dir| dir.join("bus").exists()),
+            &run_probe,
+        ));
         findings.extend(instances_finding(hosts_instances));
         let declaration = declare(&findings);
         for finding in &findings {
@@ -82,6 +92,153 @@ pub fn instances_finding(hosts_instances: bool) -> Option<IsolationFinding> {
         code_hosts: both(),
         location: "ORBIT_WORKER_INSTANCES".into(),
     })
+}
+
+/// The operating systems whose keychains differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    Macos,
+    Windows,
+    /// Linux and other systems with a freedesktop Secret Service.
+    Other,
+}
+
+impl Platform {
+    pub fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::Macos
+        } else if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// What a probe answered: whether it ran to a successful end, and what it printed.
+/// `None` when it could not be run at all.
+pub type Probe<'a> = &'a dyn Fn(&str, &[&str], Option<&Path>) -> Option<(bool, String)>;
+
+/// Time a probe gets. A probe that does not answer rules nothing out.
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Run a probe as a harness would run a tool: with a cleared environment and the
+/// worker's home. It reads names, never a secret. A probe that cannot be started or
+/// does not end in time gives no answer.
+fn run_probe(program: &str, args: &[&str], home: Option<&Path>) -> Option<(bool, String)> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut command = std::process::Command::new(program);
+    command
+        .args(args)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    for name in ["PATH", "XDG_RUNTIME_DIR"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    if let Some(home) = home {
+        command.env("HOME", home);
+    }
+    let mut child = command.spawn().ok()?;
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < PROBE_TIMEOUT => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    // The answers are a line or a short list of names; anything longer is cut.
+    let mut said = String::new();
+    if let Some(stdout) = child.stdout.take() {
+        let _ = stdout.take(64 * 1024).read_to_string(&mut said);
+    }
+    Some((status.success(), said))
+}
+
+const SECRET_SERVICE: &str = "org.freedesktop.secrets";
+
+/// Whether the harness could read an operating system keychain (#703). `gh`, `glab`
+/// and Git's `osxkeychain`, `manager` and `libsecret` helpers keep logins there, and
+/// no file in the home shows it. The answer comes from a test in the environment a
+/// harness gets, and a keychain that cannot be ruled out counts as reachable.
+///
+/// - macOS resolves the login keychain from the home directory: a home without one
+///   has none.
+/// - Windows has the Credential Manager of the account, always.
+/// - Elsewhere a Secret Service is reached over the session bus in the runtime
+///   directory. No bus, no keychain. With a bus, the bus is asked whether the service
+///   is running or can be started.
+///
+/// `session_bus` is the runtime directory when it holds a bus socket.
+pub fn keychain_finding(
+    platform: Platform,
+    home: Option<&Path>,
+    session_bus: Option<&Path>,
+    probe: Probe,
+) -> Option<IsolationFinding> {
+    let found = |location: &str| {
+        Some(IsolationFinding {
+            kind: "os_keychain".into(),
+            code_hosts: both(),
+            location: location.into(),
+        })
+    };
+    match platform {
+        Platform::Macos => {
+            match probe(
+                "/usr/bin/security",
+                &["default-keychain", "-d", "user"],
+                home,
+            ) {
+                Some((false, _)) => None,
+                Some((true, _)) => found("the macOS login keychain of the worker's home"),
+                None => found("the macOS keychain, which could not be checked"),
+            }
+        }
+        Platform::Windows => found("the Windows Credential Manager of the worker's account"),
+        Platform::Other => {
+            session_bus?;
+            let ask = |method: &str, argument: Option<&str>| {
+                let mut args = vec![
+                    "--session",
+                    "--reply-timeout=2000",
+                    "--print-reply",
+                    "--dest=org.freedesktop.DBus",
+                    "/org/freedesktop/DBus",
+                    method,
+                ];
+                args.extend(argument);
+                probe("dbus-send", &args, home)
+            };
+            let owned = ask(
+                "org.freedesktop.DBus.NameHasOwner",
+                Some("string:org.freedesktop.secrets"),
+            );
+            let startable = ask("org.freedesktop.DBus.ListActivatableNames", None);
+            match (owned, startable) {
+                (Some((true, owned)), Some((true, startable)))
+                    if owned.contains("boolean false") && !startable.contains(SECRET_SERVICE) =>
+                {
+                    None
+                }
+                (Some((true, _)), Some((true, _))) => {
+                    found("a Secret Service keyring on the session bus")
+                }
+                _ => found("a session bus that could not be asked for a keyring"),
+            }
+        }
+    }
 }
 
 fn both() -> Vec<String> {
@@ -335,6 +492,172 @@ mod tests {
         assert_eq!(
             declaration,
             WorkerGuarantees::of_this_build(CodeHostKind::ALL)
+        );
+    }
+
+    /// #703: the keychain is tested, not assumed, and what cannot be ruled out counts.
+    #[test]
+    fn a_keychain_within_reach_or_not_ruled_out_costs_the_guarantee() {
+        use std::cell::RefCell;
+        let home = Path::new("/home/worker");
+        let asked = RefCell::new(Vec::<String>::new());
+        let answers = |answers: &'static [Option<(bool, &'static str)>]| {
+            let asked = &asked;
+            let next = RefCell::new(0usize);
+            move |program: &str, args: &[&str], at: Option<&Path>| {
+                assert_eq!(at, Some(home), "the probe runs with the worker's home");
+                asked
+                    .borrow_mut()
+                    .push(format!("{program} {}", args.join(" ")));
+                let index = next.replace_with(|n| *n + 1);
+                answers[index].map(|(ok, said)| (ok, said.to_owned()))
+            }
+        };
+        let location =
+            |finding: Option<IsolationFinding>| finding.map(|f| (f.kind, f.code_hosts, f.location));
+        let found = |where_: &str| {
+            Some((
+                "os_keychain".to_owned(),
+                vec!["github".to_owned(), "gitlab".to_owned()],
+                where_.to_owned(),
+            ))
+        };
+
+        // macOS: a home without a login keychain has none. One with it has, and a
+        // check that cannot run rules nothing out.
+        for (answer, expected) in [
+            (&[Some((false, ""))][..], None),
+            (
+                &[Some((
+                    true,
+                    "\"/home/worker/Library/Keychains/login.keychain-db\"",
+                ))][..],
+                found("the macOS login keychain of the worker's home"),
+            ),
+            (
+                &[None][..],
+                found("the macOS keychain, which could not be checked"),
+            ),
+        ] {
+            let answer: &'static [Option<(bool, &'static str)>] =
+                Box::leak(answer.to_vec().into_boxed_slice());
+            assert_eq!(
+                location(keychain_finding(
+                    Platform::Macos,
+                    Some(home),
+                    None,
+                    &answers(answer)
+                )),
+                expected
+            );
+        }
+        assert_eq!(
+            asked.borrow().first().map(String::as_str),
+            Some("/usr/bin/security default-keychain -d user"),
+            "the probe reads a name, never a secret"
+        );
+
+        // Windows: the account's Credential Manager is always there.
+        assert_eq!(
+            location(keychain_finding(
+                Platform::Windows,
+                Some(home),
+                None,
+                &answers(&[])
+            )),
+            found("the Windows Credential Manager of the worker's account")
+        );
+
+        // Elsewhere: no session bus, no keyring, and nothing is asked.
+        asked.borrow_mut().clear();
+        assert_eq!(
+            location(keychain_finding(
+                Platform::Other,
+                Some(home),
+                None,
+                &answers(&[])
+            )),
+            None
+        );
+        assert!(asked.borrow().is_empty());
+        let bus = Path::new("/run/user/1000");
+        const NO: Option<(bool, &str)> = Some((true, "   boolean false"));
+        const YES: Option<(bool, &str)> = Some((true, "   boolean true"));
+        const NAMES: Option<(bool, &str)> =
+            Some((true, "array [ string \"org.freedesktop.DBus\" ]"));
+        const WITH_KEYRING: Option<(bool, &str)> =
+            Some((true, "array [ string \"org.freedesktop.secrets\" ]"));
+        for (answer, expected) in [
+            // A bus without a keyring that runs or can be started: ruled out.
+            (&[NO, NAMES][..], None),
+            (
+                &[YES, NAMES][..],
+                found("a Secret Service keyring on the session bus"),
+            ),
+            (
+                &[NO, WITH_KEYRING][..],
+                found("a Secret Service keyring on the session bus"),
+            ),
+            // The bus could not be asked: not ruled out.
+            (
+                &[None, None][..],
+                found("a session bus that could not be asked for a keyring"),
+            ),
+            (
+                &[Some((false, "")), NAMES][..],
+                found("a session bus that could not be asked for a keyring"),
+            ),
+            (
+                &[NO, Some((false, ""))][..],
+                found("a session bus that could not be asked for a keyring"),
+            ),
+        ] {
+            let answer: &'static [Option<(bool, &'static str)>] =
+                Box::leak(answer.to_vec().into_boxed_slice());
+            assert_eq!(
+                location(keychain_finding(
+                    Platform::Other,
+                    Some(home),
+                    Some(bus),
+                    &answers(answer)
+                )),
+                expected,
+                "{answer:?}"
+            );
+        }
+
+        // Such a finding takes broker-only access away for both code hosts, and
+        // the API keeps it.
+        let finding = keychain_finding(Platform::Windows, Some(home), None, &answers(&[])).unwrap();
+        let declaration = declare(std::slice::from_ref(&finding));
+        for host in CodeHostKind::ALL {
+            assert!(
+                !covers(&declaration, host, GoalKind::TestedChange),
+                "{host:?}"
+            );
+        }
+        assert_eq!(
+            orbit_contracts::sanitize_isolation(std::slice::from_ref(&finding)),
+            vec![finding]
+        );
+    }
+
+    /// A probe that does not end is stopped and gives no answer, and one that
+    /// cannot be started gives none either.
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_is_bounded_and_runs_with_the_given_home() {
+        let started = std::time::Instant::now();
+        assert_eq!(run_probe("/bin/sh", &["-c", "sleep 30"], None), None);
+        assert!(started.elapsed() < PROBE_TIMEOUT + std::time::Duration::from_secs(2));
+        assert_eq!(run_probe("/nonexistent/orbit-probe", &[], None), None);
+        assert_eq!(
+            run_probe(
+                "/bin/sh",
+                &["-c", "printf %s \"$HOME\"; exit 3"],
+                Some(Path::new("/tmp/probe-home"))
+            ),
+            Some((false, "/tmp/probe-home".to_owned()))
         );
     }
 

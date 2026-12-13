@@ -28,6 +28,9 @@ pub const ISOLATION_FINDING_KINDS: &[&str] = &[
     "gh_login",
     "glab_login",
     "harness_instances",
+    // An operating system keychain the harness could read, or one the worker could
+    // not rule out (#703).
+    "os_keychain",
 ];
 
 pub const MAX_ISOLATION_FINDINGS: usize = 32;
