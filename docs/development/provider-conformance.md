@@ -36,8 +36,10 @@ The rules that need no process run with the workspace tests:
 cargo test -p orbit-domain --test provider_conformance
 ```
 
-No credential and no network beyond loopback is used. The Review journey workflow
-(`.github/workflows/review.yml`) runs `test.sh` on pull requests to `main`.
+No credential and no network beyond loopback is used once the dependencies are
+installed. The Review journey workflow (`.github/workflows/review.yml`) runs
+`test.sh` on pull requests to `main`. The suite takes about six minutes on a
+laptop.
 
 ## What runs
 
@@ -45,7 +47,7 @@ No credential and no network beyond loopback is used. The Review journey workflo
 with its dispatcher and background loops, one worker with the scripted Claude Code
 stand-in (`scripts/review/claude`, case `conform`), the web app, and four stand-ins
 from `scripts/review/code-hosts.cjs`: a GitHub and a GitLab one, and a second
-instance of each that serves a repository of the same path.
+instance of each that serves a repository of the same path and the same id.
 
 Each stand-in serves a real bare Git repository over smart HTTP and the API calls
 ORBIT makes for a policy run. It refuses every request without the connection's
@@ -81,7 +83,9 @@ delivery result of the row.
 | `note-lost` | sync, write boundary | The completion note is stored and its answer is lost: one note exists, and a repair adds no second | Pass (`completed`) | Skipped: No completion note is written while a GitLab result is capped at unverified. Recognising ORBIT's own note on GitLab is in the API tests of #701. |
 | `sync-fault` | sync, write boundary | The code host refuses the outcome label once: it is not applied, and one repair applies it once | Pass (`rejected`) | Pass (`rejected`) |
 | `claim` | claims | A poll claims an offered issue once, a later poll claims nothing again, and cancelling gives the claim up | Pass | Pass |
-| `twin` | identity | The same repository path and issue number on a second instance is other work: it starts, and writes only there | Pass (`completed`) | Pass (`unverified`) |
+| `run-again` | recovery | A person runs a completed run again: the new attempt asks for its own review, and rejected it writes nothing and leaves the completed work as it was | Pass (`rejected`) | Skipped: No GitLab run completes while its result is capped. |
+| `twin-claim` | identity, claims | An issue one team owns is not claimed through a second connection to the same instance, and is claimed on a second instance under the same path, id and number | Pass | Pass |
+| `twin` | identity | Work on a second instance under the same repository path and issue number writes only there | Pass (`completed`) | Pass (`unverified`) |
 | `web` | web | The run page of the delivered change at 1280 and 360 px speaks of its own code host only and does not scroll sideways | Pass | Pass |
 
 Where the two columns differ, the reason is one of two:
@@ -136,18 +140,30 @@ of a change, the recovery view, the claim states, the issue repair and readiness
 
 ## Skipped cases and limits
 
-| Case | State |
-| --- | --- |
-| A GitLab result that is `completed` | Not produced. GitLab's adapter declares nothing until a run against a live instance shows what the stand-ins assume (#679) |
-| The completion note on GitLab (`note-lost`) | Skipped in the suite: no completion note is written while the result is capped. Recognising ORBIT's own note is in `gitlab_issue_sync_is_reconciled_per_operation` |
-| A renamed or transferred repository, end to end | Not in the suite. GitHub runs carry no stable repository id (version 1 records), so a rename is not recognised there; for GitLab the rule is in the domain table and the binding holds the project id. Neither was run against a code host that renames |
-| A fork as the source of a change request | Not modelled: both stand-ins serve one repository |
-| Races beyond two starts of one item | In the API tests (competing pollers, interrupted claims). Contention across API replicas, workers and teams is #674 |
-| The count of push requests in `push-lost` | Not asserted. The worker runs one push; Git's HTTP transport sent the request a second time when the connection dropped (seen on macOS), and the code host refused that one because the branch existed. The row asserts what the code host holds and that nothing completes |
-| Malformed answers of the code host | A lost answer, a lost request and a 403 at the writes are in the suite; a scan that runs out of time is in the API tests. Other malformed bodies are not covered |
-| Rate limits, secondary limits and pagination of large lists | Not covered by the suite. Source pagination has its own tests (#660) |
-| Starting a completed item again | Not judged. Every way to start again is tried only on an item that is held, and all are refused there. On GitHub the `lost-answer` row completes and is not held, so a person may run it again as any finished run; that is a new attempt, not a repeat of the old one |
-| Web flows per row | The suite opens the run page of the delivered change at both widths. The other web flows are in the journeys named above |
+Each case names where it is tracked, or says that it is not.
+
+| Case | State | Tracked |
+| --- | --- | --- |
+| A GitLab result that is `completed` | Not produced. GitLab's adapter declares nothing until a run against a live instance shows what the stand-ins assume | #679 |
+| The completion note on GitLab (`note-lost`) | Skipped in the suite: no completion note is written while the result is capped. That ORBIT's own note is recognised and not posted twice is in `gitlab_issue_sync_is_reconciled_per_operation` | #679 |
+| Running a completed run again on GitLab (`run-again`) | Skipped: no GitLab run completes while its result is capped | #679 |
+| A renamed or transferred repository, end to end | Not in the suite: neither stand-in renames a repository. The rule is in the domain table, and `one_owner_across_connections` shows that the ownership key of a claim names the repository's id and no path on both code hosts. A GitHub delivery binding is version 1 and names its repository by path | #679 |
+| A fork as the source of a change request | Not modelled: both stand-ins serve one repository | Not tracked |
+| Races beyond two starts of one item | In the API tests (competing pollers, interrupted claims) | #674 |
+| The count of push requests in `push-lost` | Not asserted. ORBIT recorded one push, which the row asserts. The stand-in received the request twice on macOS: Git's HTTP transport sends again when the connection drops. What Git does with the second one is not asserted; the row asserts that the branch is on the code host, that no change request is made and that nothing completes | Not tracked |
+| Malformed answers of the code host | A lost answer, a lost request and a 403 at the writes are in the suite; a scan that runs out of time is in the API tests. Other malformed bodies are not covered | Not tracked |
+| Rate limits, secondary limits and pagination of large lists | Not covered by the suite. Source pagination has its own tests (#660) | #674 for limits under load |
+| Rows stored by earlier releases | Not in the suite, which starts from an empty database. In `stored_github_and_legacy_gitlab_runs_are_read_as_before` and the store tests named above. An upgrade of a real installation is not shown | #679 |
+| Web flows per row | The suite opens the run page of the delivered change at both widths. The other web flows are in the journeys named above | |
+
+One thing the suite found and did not change: a completed run is not held, so
+`POST /api/v1/team-runs/{id}/rerun` starts a new attempt for its queue item, while
+the queue's own run, retry and requeue refuse a finished item. With a team whose
+writes a person reviews, the new attempt asks for its own review and writes
+nothing before it (`run-again`). With a team that approves its own writes, an
+earlier observation of this suite saw the new attempt push again. Whether a
+finished item should be startable this way is a product decision; it is the same
+on both code hosts as far as the code goes, and shown here on GitHub only.
 
 Version limits:
 
@@ -157,7 +173,9 @@ Version limits:
 - The GitHub stand-in serves the REST calls and the one GraphQL query ORBIT uses.
   GitHub Enterprise Server is not modelled apart from the base address.
 - The worker runs the scripted stand-in of the Claude Code adapter. No model runs.
-- The suite ran on macOS; in CI it runs on `ubuntu-24.04` through `test.sh`.
+- The matrix above is from a run on macOS. `test.sh` is what the Review journey
+  workflow runs on `ubuntu-24.04`; a run of the suite there is not shown on this
+  page.
 
 What remains, and where it is tracked:
 

@@ -32,6 +32,8 @@ const hosts = require("./code-hosts.cjs");
 const api = "http://127.0.0.1:18304";
 const web = "http://127.0.0.1:13304";
 const CHECK = "node-test-v1";
+// ONLY=row,row runs those rows (for looking at one; the full table is the suite).
+const ONLY = process.env.ONLY ? ["delivered", ...process.env.ONLY.split(",")] : null;
 const OBSERVE = !!process.env.OBSERVE;
 const children = [];
 // Every process gets an empty home. A worker whose home holds a code-host login
@@ -79,7 +81,8 @@ const encoded = (value) => Buffer.from(JSON.stringify(value)).toString("base64ur
 
 // One code host as ORBIT sees it: a connection, an agent whose writes a person
 // reviews, one whose policy allows them, and a team for each.
-async function provider(f, label) {
+// A connection to a stand-in, and teams that work through it.
+async function connect(f, label) {
   const connection = await created("connections", { ...f.connection(), name: label });
   const team = async (name, autonomy, source = {}) => {
     const agent = await created("agents", {
@@ -114,14 +117,16 @@ async function provider(f, label) {
     });
     return { id: made.id, queue: "agent-teams/" + made.id + "/queue" };
   };
-  return {
-    f,
-    connection,
-    team,
-    reviewed: await team(label + " reviewed", { level: 3 }),
-    automatic: await team(label + " automatic", { level: 4, approvalMode: "auto" }),
-    issue: 0,
-  };
+  return { f, connection, team, issue: 0 };
+}
+
+// A code host under test: one team whose writes a person reviews, one that approves
+// them itself.
+async function provider(f, label) {
+  const p = await connect(f, label);
+  p.reviewed = await p.team(label + " reviewed", { level: 3 });
+  p.automatic = await p.team(label + " automatic", { level: 4, approvalMode: "auto" });
+  return p;
 }
 
 // What reached the stand-in so far, per kind of write.
@@ -378,11 +383,15 @@ const table = [
     async run(p) {
       p.f.lose("push", "after");
       const t = await begin(p, p.automatic);
-      const seen = await observed(t, await ended(t));
+      const delivery = await ended(t);
+      const seen = await observed(t, delivery);
       // The worker runs one push. Git's HTTP transport may send the request again
       // when the connection drops; the second is refused, as the branch exists. So
-      // the count of requests is Git's, and the row judges what the code host holds.
+      // the count of requests is Git's, and the row judges what the code host holds
+      // and how many writes ORBIT recorded.
       seen.pushes = seen.pushes >= 1 ? "arrived" : "none";
+      const writes = delivery.evidence?.writes ?? {};
+      seen.writesRecorded = [writes.recorded, writes.unconfirmed];
       seen.restart = await restarts(t);
       return seen;
     },
@@ -481,9 +490,83 @@ const table = [
     },
   },
   {
+    id: "run-again",
+    area: "recovery",
+    title: "A person runs a completed run again: the new attempt asks for its own review, and rejected it writes nothing and leaves the completed work as it was",
+    skip: { gitlab: "No GitLab run completes while its result is capped." },
+    async run(p) {
+      const t = p.delivered;
+      const before = written(p.f);
+      const again = await request("team-runs/" + t.run + "/rerun", {});
+      const seen = { status: again.status };
+      if (again.status >= 300) return seen;
+      const next = { ...t, run: again.body.run?.id ?? again.body.id, before };
+      // The new attempt asks for its own review before it writes.
+      seen.writesBeforeReview = JSON.stringify(await decide(next, "repo.push", "reject").then(() => written(p.f))) === JSON.stringify(before) ? "none" : "some";
+      const delivery = await ended(next);
+      await settled(next);
+      const now = written(p.f);
+      seen.result = delivery.result;
+      seen.pushes = now.push - before.push;
+      seen.changeRequestsSent = now.change - before.change;
+      seen.changeRequests = p.f.changes(t.branch).length;
+      seen.labelWrites = now.label - before.label;
+      seen.noteWrites = now.note - before.note;
+      seen.labels = p.f.labels(t.issue).filter((label) => label.startsWith("agent-"));
+      seen.item = (await row(t)).status;
+      seen.runsOfItem = Number(sql("select count(*) from team_runs where input->>'queueItemId'='" + t.item + "'"));
+      return seen;
+    },
+  },
+  {
+    id: "twin-claim",
+    area: "identity, claims",
+    title: "An issue one team owns is not claimed through a second connection to the same instance, and is claimed on a second instance under the same path, id and number",
+    async run(p) {
+      const twin = twins.find((f) => f.kind === p.f.kind);
+      p.issue += 1;
+      const issue = p.issue;
+      const polled = { labels: ["ready"], pollSeconds: 5, maxItems: 5 };
+      const claims = async (team) =>
+        ((await request(team.queue + "?limit=200")).body.items ?? []).filter((item) => item.externalKey === p.f.key(issue)).map((item) => item.claimState);
+      const listings = (f) => f.log.filter((entry) => entry.method === "GET" && /\/issues$/.test(entry.path)).length;
+      const stop = (team) => sql("update agent_teams set definition = jsonb_set(definition, '{workSource,enabled}', 'false') where id='" + team.id + "'");
+
+      p.f.offer(issue);
+      const owner = await p.team(p.f.name + " owner", { level: 1 }, polled);
+      await until(async () => (await claims(owner))[0] === "claimed", "the owner's claim");
+      stop(owner);
+      await sleep(6000);
+      // Somebody labels the issue ready again while it is owned. A second connection
+      // to the same instance lists it, and leaves it alone.
+      p.f.offer(issue);
+      const before = { labels: written(p.f).label, listings: listings(p.f) };
+      const second = await connect(p.f, p.f.name + " second connection");
+      const rival = await second.team(p.f.name + " rival", { level: 1 }, polled);
+      await until(() => listings(p.f) >= before.listings + 2, "two polls of the rival");
+      const seen = {
+        rival: await claims(rival),
+        rivalLabelWrites: written(p.f).label - before.labels,
+        stillOffered: p.f.labels(issue),
+      };
+      stop(rival);
+      // The same path, repository id and issue number on the second instance.
+      twin.offer(issue);
+      const other = await connect(twin, p.f.name + " second instance, polled");
+      const far = await other.team(p.f.name + " far", { level: 1 }, polled);
+      await until(async () => (await claims(far))[0] === "claimed", "the claim on the second instance");
+      seen.sameKey = twin.key(issue) === p.f.key(issue);
+      seen.secondInstance = await claims(far);
+      seen.secondInstanceLabels = twin.labels(issue);
+      seen.owners = sql("select count(distinct owner_key) from team_queue_items where external_key='" + p.f.key(issue) + "' and claim_state='claimed'");
+      stop(far);
+      return seen;
+    },
+  },
+  {
     id: "twin",
     area: "identity",
-    title: "The same repository path and issue number on a second instance is other work: it starts, and writes only there",
+    title: "Work on a second instance under the same repository path and issue number writes only there",
     async run(p) {
       const twin = twins.find((f) => f.kind === p.f.kind);
       const q = await provider(twin, p.f.name + " second instance");
@@ -598,7 +681,33 @@ const EXPECT = {
   }),
   refused: () => ({ pushes: 1, changeRequestsSent: 1, changeRequests: [], branch: "on the code host", ...unconfirmed }),
   "push-refused": () => ({ pushes: 1, changeRequestsSent: 0, changeRequests: [], branch: "absent", ...unconfirmed }),
-  "push-lost": () => ({ pushes: "arrived", changeRequestsSent: 0, changeRequests: [], branch: "on the code host", ...unconfirmed }),
+  // ORBIT recorded one push, and it is the one without a confirmed result.
+  "push-lost": () => ({ pushes: "arrived", changeRequestsSent: 0, changeRequests: [], branch: "on the code host", ...unconfirmed, writesRecorded: [1, 1] }),
+  // A completed run is not held, so a person may run it again. The new attempt is
+  // reviewed on its own; rejected, it writes nothing and the completed work stays.
+  "run-again": () => ({
+    status: 201,
+    writesBeforeReview: "none",
+    result: "rejected",
+    pushes: 0,
+    changeRequestsSent: 0,
+    changeRequests: 1,
+    labelWrites: 0,
+    noteWrites: 0,
+    labels: ["agent-done"],
+    item: "succeeded",
+    runsOfItem: 2,
+  }),
+  "twin-claim": () => ({
+    rival: [],
+    rivalLabelWrites: 0,
+    stillOffered: ["ready"],
+    sameKey: true,
+    secondInstance: ["claimed"],
+    secondInstanceLabels: ["agent-in-progress"],
+    // Two owners of one key text: the instance is part of who owns an issue.
+    owners: "2",
+  }),
   "note-lost": () => ({ result: "completed", notes: 1, operation: ["pending"], repair: 200, notesAfterRepair: 1, noteWritesSent: 1 }),
   "sync-fault": (kind) => ({
     result: "rejected",
@@ -665,6 +774,7 @@ async function main() {
   const results = [];
   for (const scenario of table) {
     const cells = {};
+    if (ONLY && !ONLY.includes(scenario.id)) continue;
     for (const p of providers) {
       if (scenario.skip?.[p.f.kind]) continue;
       const seen = await scenario.run(p);
