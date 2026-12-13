@@ -281,7 +281,7 @@ async function restarts(t) {
 
 // The table. `run` returns what happened; `expect` is that, per code host. `differs`
 // says why the two columns are not the same, where they are not.
-const UNVERIFIED = "GitLab's adapter guarantees nothing yet, so a result that would be completed is unverified (#679 flips it on a live instance).";
+const UNVERIFIED = "GitLab's adapter guarantees nothing yet, so a result that would be completed is unverified (#762 qualifies it on a live instance).";
 const table = [
   {
     id: "delivered",
@@ -296,6 +296,27 @@ const table = [
       // The commit on the code host is the one the reviewer read.
       seen.pushedIsReviewed = p.f.head(t.branch) === reviewed;
       p.delivered = t;
+      return seen;
+    },
+  },
+  {
+    id: "renamed",
+    area: "renamed target, completion",
+    title: "The repository is renamed after the work started: nothing is written twice, and nothing is completed under a name the attempt was not bound to",
+    differs: "GitHub's binding names the repository by its path, so a pull request the code host reports under another name is not this attempt's. GitLab's names the project by its id, which a rename keeps.",
+    unequal: true,
+    async run(p) {
+      const t = await begin(p, p.reviewed);
+      // The owner renames it while the push waits for its review.
+      await decide(t, "repo.push", "approve", () => p.f.rename("renamed/elsewhere"));
+      // The change request is asked for only if the push went through.
+      await until(() => finished(t.run) || pending(t.run, p.f.capabilities[2]), "the push to be decided");
+      const proposed = !finished(t.run);
+      if (proposed) await decide(t, p.f.capabilities[2], "approve");
+      const seen = await observed(t, await ended(t));
+      seen.afterTheApprovedPush = proposed ? "the change request is asked for" : "the push is not made and the run ends";
+      seen.restart = await restarts(t);
+      p.f.rename();
       return seen;
     },
   },
@@ -487,6 +508,29 @@ const table = [
     },
   },
   {
+    id: "push-unsent",
+    area: "write boundary, recovery",
+    title: "The push request is dropped before the code host stores it: the result says what the code host holds, whichever way Git's transport went",
+    async run(p) {
+      p.f.lose("push", "before");
+      const t = await begin(p, p.automatic);
+      const seen = await observed(t, await ended(t));
+      seen.restart = await restarts(t);
+      // Git's HTTP transport may send a dropped request again (it did on macOS
+      // when this row was written). Then the push arrives once and the row
+      // is `delivered`. If it does not, nothing arrived and the attempt is held as
+      // in `push-refused`. Either is right; a mix of the two is not.
+      const arrived = seen.branch === "on the code host";
+      const expected = arrived
+        ? { changeRequests: ["closes the issue"], requirements: FULL, ...verdict(p.f.kind, "write_attempted") }
+        : { changeRequests: [], ...unconfirmed };
+      if (!arrived) delete expected.restart;
+      const picked = Object.fromEntries(Object.keys(expected).map((key) => [key, seen[key]]));
+      assert.deepEqual(picked, expected, "push-unsent on " + p.f.name + ": " + JSON.stringify(seen));
+      return { branch: arrived ? "arrived once" : "never arrived", consistent: true, changeRequestsSent: seen.changeRequestsSent <= 1 ? "at most one" : seen.changeRequestsSent };
+    },
+  },
+  {
     id: "note-lost",
     area: "sync, write boundary",
     title: "The completion note is stored and its answer is lost: one note exists, and a repair adds no second",
@@ -551,6 +595,68 @@ const table = [
       seen.secondRepair = (await request("team-runs/" + t.run + "/issue-sync/retry", {})).status;
       await sleep(1500);
       seen.labelWritesOfSecondRepair = sent() - repaired;
+      return seen;
+    },
+  },
+  {
+    id: "label-lost",
+    area: "sync, write boundary",
+    title: "The outcome label is applied and its answer is lost: the update stays open, and one repair settles it without a second label",
+    async run(p) {
+      const t = await begin(p, p.reviewed);
+      p.f.lose("label", "after");
+      await decide(t, "repo.push", "reject");
+      const delivery = await ended(t);
+      await settled(t);
+      const operations = async () => (await request("team-runs/" + t.run + "/issue-sync")).body ?? [];
+      const outcome = () => p.f.labels(t.issue).filter((label) => label.startsWith("agent-"));
+      const sent = () => written(p.f).label - t.before.label;
+      const seen = {
+        result: delivery.result,
+        // The code host has the label; ORBIT has no answer and does not count it done.
+        labelsAfterLoss: outcome().sort(),
+        operation: (await operations()).filter((entry) => entry.operation === "labels").map((entry) => entry.state),
+      };
+      const before = sent();
+      // ORBIT would try again by itself a minute later; a person's repair is the same pass now.
+      seen.repair = (await request("team-runs/" + t.run + "/issue-sync/retry", {})).status;
+      await until(async () => (await operations()).every((entry) => entry.state === "synchronized"), "the repaired issue").catch(async (error) => {
+        console.error(JSON.stringify(await operations()));
+        throw error;
+      });
+      await settled(t);
+      seen.labelWritesOfRepair = sent() - before;
+      seen.labels = outcome().sort();
+      // The same label is never on the issue twice.
+      seen.duplicates = outcome().length - new Set(outcome()).size;
+      seen.secondRepair = (await request("team-runs/" + t.run + "/issue-sync/retry", {})).status;
+      return seen;
+    },
+  },
+  {
+    id: "claim-refused",
+    area: "claims, write boundary",
+    title: "The code host refuses the claim label: nothing is claimed or started, and the next poll claims once",
+    async run(p) {
+      p.issue += 1;
+      const issue = p.issue;
+      p.f.offer(issue);
+      p.f.lose("label", "refuse");
+      const before = written(p.f);
+      const team = await p.team(p.f.name + " refused claims", { level: 1 }, { labels: ["ready"], pollSeconds: 5, maxItems: 5 });
+      const items = async () => ((await request(team.queue + "?limit=200")).body.items ?? []).filter((item) => item.externalKey === p.f.key(issue));
+      const labels = () => p.f.labels(issue).sort();
+      const runs = () => Number(sql("select count(*) from team_runs where team_id='" + team.id + "'"));
+      // The first poll's write is refused.
+      await until(() => written(p.f).label > before.label, "the refused claim");
+      await sleep(1000);
+      const seen = { afterRefusal: { labels: labels(), claimed: (await items()).filter((item) => item.claimState === "claimed").length, runs: runs() } };
+      await until(async () => (await items())[0]?.claimState === "claimed", "the claim");
+      await sleep(6000);
+      seen.afterLaterPolls = { labels: labels(), items: (await items()).length, runs: runs() };
+      const cancelled = await request(team.queue + "/" + (await items())[0].id + "/cancel", {});
+      seen.release = [cancelled.body.status, cancelled.body.releaseState];
+      sql("update agent_teams set definition = jsonb_set(definition, '{workSource,enabled}', 'false') where id='" + team.id + "'");
       return seen;
     },
   },
@@ -706,7 +812,9 @@ const table = [
 ];
 
 // What each row leaves behind, per code host. Where the columns differ the reason is
-// one of two: GitLab's result is capped, or the two APIs change labels differently.
+// one of four: GitLab's result is capped, the two APIs change labels differently,
+// a revoked credential is noticed at another step (`credential-revoked`), or the
+// two bindings name their repository differently (`renamed`).
 const FULL = Object.fromEntries(
   ["execution", "approved_revision", "check:" + CHECK, "write_accounting", "push", "pull_request", "issue_link"].map((id) => [id, "satisfied"]),
 );
@@ -814,6 +922,55 @@ const EXPECT = {
     runs: 1,
   }),
   refused: () => ({ pushes: 1, changeRequestsSent: 1, changeRequests: [], branch: "on the code host", ...unconfirmed }),
+  // Which of the two happened is Git's; the row itself checks that the result fits.
+  "push-unsent": () => ({ branch: "arrived once", consistent: true, changeRequestsSent: "at most one" }),
+  // The push is made and the pull request is created; GitHub then reports the pull
+  // request under the new name, which is not the repository the attempt was bound
+  // to, so the write is not confirmed and the item is held for a person. On GitLab
+  // the approved push is not made: the project the approval names has changed.
+  renamed: (kind) =>
+    kind === "github"
+      ? {
+          pushes: 1,
+          changeRequestsSent: 1,
+          changeRequests: ["closes the issue"],
+          branch: "on the code host",
+          ...unconfirmed,
+          afterTheApprovedPush: "the change request is asked for",
+        }
+      : {
+          pushes: 0,
+          changeRequestsSent: 0,
+          changeRequests: [],
+          branch: "absent",
+          result: "incomplete",
+          next: "inspect_remote",
+          requirements: { execution: "failed" },
+          item: "failed",
+          hold: null,
+          labels: ["agent-failed"],
+          notes: 0,
+          afterTheApprovedPush: "the push is not made and the run ends",
+          restart: "not held",
+        },
+  // GitHub changes labels one at a time: the outcome label is added, and with its
+  // answer lost the in-progress label is still there for the repair to remove.
+  // GitLab changes both in the one update that was stored, so its repair only reads.
+  "label-lost": (kind) => ({
+    result: "rejected",
+    labelsAfterLoss: kind === "github" ? ["agent-failed", "agent-in-progress"] : ["agent-failed"],
+    operation: ["pending"],
+    repair: 200,
+    labelWritesOfRepair: kind === "github" ? 1 : 0,
+    labels: ["agent-failed"],
+    duplicates: 0,
+    secondRepair: 409,
+  }),
+  "claim-refused": () => ({
+    afterRefusal: { labels: ["ready"], claimed: 0, runs: 0 },
+    afterLaterPolls: { labels: ["agent-in-progress"], items: 1, runs: 0 },
+    release: ["cancelled", "released"],
+  }),
   "push-refused": () => ({ pushes: 1, changeRequestsSent: 0, changeRequests: [], branch: "absent", ...unconfirmed }),
   // Nothing reaches either code host. On GitHub the attempt is recorded and held; on
   // GitLab the approval is never spent, so there is nothing to hold.
