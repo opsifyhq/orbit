@@ -495,6 +495,14 @@ executions still `dispatched` to that worker, marked `retryable: true`, audits
   `<workspace-parent>/.pi-sessions/<agent-id>`, outside the per-execution workspace, so the
   run cleanup does not delete a session a continuous runtime needs. A configured
   `sessionDir` remains workspace-confined for agent-authored paths.
+- Pi platform models: the adapter sets `PI_OFFLINE=1`, `PI_SKIP_VERSION_CHECK=1` and
+  `PI_TELEMETRY=0` after the operator's environment. It defines one provider
+  (`orbit-platform`) with one model, including the provider's context and output limits.
+  That model wins over one named in the agent's Pi settings. The endpoint and credential
+  are passed through the environment. In Pi 1.5.2, run against a scripted endpoint on a
+  network with no route out, only the endpoint and ORBIT's broker were asked for (#708,
+  `docs/development/disconnected-kubernetes.md#harness-and-inference`). This is not a
+  real-model run.
 - `task` size: the API rejects a task over 96 KiB before creating the execution. The
   OpenCode and Pi adapters pass the prompt through argv, with a hard prompt limit of
   100 KiB. The input payload (a previous workflow step's answer, memory, connector

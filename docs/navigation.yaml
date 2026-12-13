@@ -114,6 +114,8 @@ sections:
         title: Dependency updates
       - path: development/deployment.md
         title: Deployment
+      - path: development/disconnected-kubernetes.md
+        title: Disconnected Kubernetes profile
       - path: development/licensing.md
         title: Installing a license
       - path: development/observability.md

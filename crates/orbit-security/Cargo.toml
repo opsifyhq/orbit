@@ -26,3 +26,7 @@ tokio.workspace = true
 tracing.workspace = true
 ed25519-dalek.workspace = true
 utoipa.workspace = true
+
+[dev-dependencies]
+# Already in Cargo.lock through reqwest; used only by tests/custom_ca.rs to serve TLS.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

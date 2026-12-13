@@ -83,6 +83,13 @@ impl PiSettings {
         &self,
         request: Option<&orbit_contracts::ResolvedModel>,
     ) -> Option<String> {
+        // A platform provider fixes the model: the agent's harness settings must not name
+        // another one, which Pi could resolve to one of its built-in public providers (#708).
+        if let Some(orbit_contracts::ModelSelection::Platform { model, .. }) =
+            request.map(|resolved| &resolved.selection)
+        {
+            return Some(model.clone());
+        }
         if let Some(model) = &self.model {
             if !model.trim().is_empty() {
                 return Some(match (&self.provider, model.contains('/')) {
@@ -179,7 +186,7 @@ fn write_platform_models(
                     orbit_contracts::ModelProtocol::OpenAiCompatible => "openai-completions",
                 },
                 "apiKey": "$OPENAI_API_KEY",
-                "models": [{ "id": endpoint.model, "name": endpoint.model }]
+                "models": [platform_model_entry(endpoint)]
             }
         }
     });
@@ -188,6 +195,19 @@ fn write_platform_models(
         serde_json::to_string_pretty(&config)?,
     )?;
     Ok(dir)
+}
+
+/// The one model Pi may use, with the provider's limits when ORBIT has them, so Pi needs no
+/// model catalog to know them (#708). Field names follow Pi's models.schema.json.
+fn platform_model_entry(endpoint: &orbit_contracts::ModelEndpoint) -> Value {
+    let mut entry = serde_json::json!({ "id": endpoint.model, "name": endpoint.model });
+    if let Some(window) = endpoint.context_window {
+        entry["contextWindow"] = window.into();
+    }
+    if let Some(max) = endpoint.max_output_tokens {
+        entry["maxTokens"] = max.into();
+    }
+    entry
 }
 
 /// Write a Pi extension that asks the ORBIT broker before every native tool call.
@@ -361,6 +381,15 @@ fn missing_credentials_message(message: &str) -> Option<String> {
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
         .collect();
+    if provider == "orbit-platform" {
+        // An ORBIT provider saved without an API key: Pi refuses to call any endpoint
+        // without one, including an internal endpoint that does not check it (#708).
+        return Some(
+            "Pi needs an API key for the ORBIT model provider, and this provider has none. \
+             Set the provider's API key; any value works for an endpoint that does not check it."
+                .to_string(),
+        );
+    }
     let provider = if provider.is_empty() {
         "the selected provider".to_string()
     } else {
@@ -597,6 +626,15 @@ async fn emit_batched(
     }
 }
 
+/// Environment ORBIT sets on every Pi run so that Pi makes no request of its own: no
+/// version check, install telemetry, model-catalog refresh or other startup network
+/// operation (checked against Pi 1.5.2 in #708). Model requests still go to the endpoint.
+pub const PI_OFFLINE_ENV: [(&str, &str); 3] = [
+    ("PI_OFFLINE", "1"),
+    ("PI_SKIP_VERSION_CHECK", "1"),
+    ("PI_TELEMETRY", "0"),
+];
+
 impl PiHarnessAdapter {
     async fn run_pi(
         &self,
@@ -731,20 +769,27 @@ impl PiHarnessAdapter {
         command.env("PWD", &workspace);
         // Pi must not perform model-catalog/version network calls in headless or
         // airgapped execution. Provider requests still go to the configured endpoint.
-        command.env("PI_OFFLINE", "1");
+        // PI_OFFLINE covers the version check, install telemetry and catalog refresh in
+        // Pi 1.5.2; the two narrower switches are set as well so the guarantee does not
+        // rest on one flag's meaning in a later Pi (#708).
+        for (name, value) in PI_OFFLINE_ENV {
+            command.env(name, value);
+        }
         if let Some(dir) = &platform_agent_dir {
             command.env("PI_CODING_AGENT_DIR", dir.path());
         }
         // Platform-managed providers: inject endpoint + credential via env vars.
         // Pi's built-in OpenAI provider reads OPENAI_API_KEY and OPENAI_BASE_URL.
+        // Set after the operator's environment and the same with or without a credential, so
+        // nothing a profile or agent sets can point the run at another endpoint or key (#708).
         if let Some(model) = &request.model {
-            if let (
-                orbit_contracts::ModelSelection::Platform { .. },
-                Some(endpoint),
-                Some(credential),
-            ) = (&model.selection, &model.endpoint, &model.credential)
+            if let (orbit_contracts::ModelSelection::Platform { .. }, Some(endpoint)) =
+                (&model.selection, &model.endpoint)
             {
-                command.env("OPENAI_API_KEY", credential.expose());
+                match &model.credential {
+                    Some(credential) => command.env("OPENAI_API_KEY", credential.expose()),
+                    None => command.env_remove("OPENAI_API_KEY"),
+                };
                 command.env("OPENAI_BASE_URL", &endpoint.base_url);
                 for (key, value) in &endpoint.headers {
                     command.env(
