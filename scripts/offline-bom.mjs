@@ -342,10 +342,10 @@ function renderCheck(bom) {
   if (stray.join() !== 'nats,postgres') {
     problems.push(`with only imageRegistry set, the images left outside the registry are [${stray.join(', ')}], expected [nats, postgres]: update rows I2 and I3 and the profile`);
   }
-  // Negative case 2: the NATS pod has no pull secret (row I3).
+  // Case 2: the NATS pod takes the pull secret like every other pod (row I3, #706).
   const nats = renderedDocument(profile, 'Deployment', 'orbit-nats');
   if (!nats) problems.push('no NATS Deployment is rendered');
-  else if (/imagePullSecrets:/.test(nats)) problems.push('the NATS pod now has imagePullSecrets: row I3 is out of date');
+  else if (!/imagePullSecrets:/.test(nats)) problems.push('the NATS pod has no imagePullSecrets: row I3 is out of date');
   // Negative case 3: the chart default lets workers reach every public address (row N12).
   const defaults = helmTemplate(['-f', `${CHART}/values.yaml`, '--set', 'auth.acknowledgeInsecureDev=true', '--set', 'networkPolicy.enabled=true', '--set', 'monitoring.port=9090']);
   if (!renderProblems(defaults, bom, appVersion).includes('a NetworkPolicy allows every address')) {

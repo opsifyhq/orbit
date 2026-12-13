@@ -1870,6 +1870,47 @@ mod credential_tests {
         let _ = std::fs::remove_dir_all(kubectl.parent().unwrap());
     }
 
+    /// #706: images pinned by digest reach the Job as given, worker and tools alike, and
+    /// no other image is added.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kubernetes_launch_keeps_images_pinned_by_digest() {
+        let digest = format!("sha256:{}", "d".repeat(64));
+        let (kubectl, log) = stub_kubectl();
+        let mut state = state_with(orbit_domain::AuthSecretPolicy::default_policy());
+        state.kubectl = kubectl.display().to_string();
+        state.tool_policy = orbit_contracts::WorkerToolPolicy::parse("all");
+        let tools = format!("registry.site.example/orbit/orbit-worker-tools:0.41.1@{digest}");
+        state.tools_image = Some(tools.clone());
+        let mut req = request(json!({}), Some(Uuid::now_v7()));
+        req.image = "registry.site.example/orbit/orbit-worker-pi".into();
+        req.image_tag = format!("0.41.1@{digest}");
+        req.tools = vec!["yq".into()];
+        launch_kubernetes(&state, &req).await.unwrap();
+        let job: Value = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|m| m["kind"] == "Job")
+            .expect("a Job");
+        let spec = &job["spec"]["template"]["spec"];
+        let images: Vec<&str> = spec["initContainers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(spec["containers"].as_array().unwrap())
+            .map(|c| c["image"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            images,
+            [
+                tools.as_str(),
+                &format!("registry.site.example/orbit/orbit-worker-pi:0.41.1@{digest}")
+            ]
+        );
+        let _ = std::fs::remove_dir_all(kubectl.parent().unwrap());
+    }
+
     #[tokio::test]
     async fn kubernetes_launch_refuses_a_secret_outside_the_allowlist() {
         let state = state_with(orbit_domain::AuthSecretPolicy::default_policy());

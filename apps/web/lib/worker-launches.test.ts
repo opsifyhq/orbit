@@ -81,4 +81,7 @@ test("only a tag that reads as an older version is behind the platform", () => {
   assert.equal(pinnedTagState("latest", "0.37.0"), "other");
   assert.equal(pinnedTagState("main-abc123", "0.37.0"), "other");
   assert.equal(pinnedTagState("0.36.0", undefined), "other");
+  // #706: a tag pinned by digest is compared by its version.
+  assert.equal(pinnedTagState(`0.37.0@sha256:${"a".repeat(64)}`, "0.37.0"), "current");
+  assert.equal(pinnedTagState(`0.36.0@sha256:${"a".repeat(64)}`, "0.37.0"), "older");
 });

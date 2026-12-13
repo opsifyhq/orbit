@@ -30117,3 +30117,47 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
         .unwrap();
     assert_eq!(runs, 7);
 }
+
+/// #706: a worker profile pinned by digest keeps it. The tag field takes
+/// `<tag>@sha256:<digest>` through the API, the profile is not one that follows the
+/// platform tag, and what is started for it names the image by both.
+#[tokio::test]
+async fn a_worker_profile_image_can_be_pinned_by_digest() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let digest = format!("sha256:{}", "b".repeat(64));
+    let (status, created) = send(
+        &app.router,
+        post(
+            "/api/v1/worker-profiles",
+            json!({
+                "name": format!("pinned-{}", Uuid::now_v7()),
+                "harnessKind": "mock",
+                "target": "kubernetes",
+                "image": "registry.site.example/orbit/orbit-worker-pi",
+                "imageTag": format!("0.41.1@{digest}"),
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["imageTag"], format!("0.41.1@{digest}"));
+    let profile: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+    let follows = app.store.list_platform_follow_profiles().await.unwrap();
+    assert!(follows.iter().all(|p| p.id != profile));
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/worker-profiles/{profile}/bootstrap"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let pinned = format!("registry.site.example/orbit/orbit-worker-pi:0.41.1@{digest}");
+    for output in ["docker", "compose", "kubernetes"] {
+        let text = body[output].as_str().unwrap_or_else(|| panic!("{body}"));
+        assert!(text.contains(&pinned), "{output}: {text}");
+    }
+}

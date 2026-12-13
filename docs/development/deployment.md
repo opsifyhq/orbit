@@ -433,7 +433,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_DEFAULT_ORG_SLUG`, `ORBIT_DEFAULT_ORG_NAME` | `orbit`, `ORBIT` | Default organization |
 | `ORBIT_WORKER_API_URL` | `http://orbit-api:8080` | API URL that launched workers use |
 | `ORBIT_LAUNCHER_URL`, `ORBIT_LAUNCHER_TOKEN` | unset | Launcher address and shared bearer token. Without a URL, launching is unavailable |
-| `ORBIT_IMAGE_PREFIX`, `ORBIT_IMAGE_TAG` | `ghcr.io/opsifyhq/orbit`, `latest` | Default image for worker profiles that name none |
+| `ORBIT_IMAGE_PREFIX`, `ORBIT_IMAGE_TAG` | `ghcr.io/opsifyhq/orbit`, the API's own version | Default image for worker profiles that name none. Before #706 the tag defaulted to `latest`; the chart and Compose always set it |
 | `ORBIT_CA_SECRET_NAME`, `ORBIT_CA_SECRET_KEY` | unset, `ca-bundle.crt` | Custom CA Secret mounted into launched workers |
 | `ORBIT_WORKER_AUTH_SECRETS` | `orbit-opencode-auth*,orbit-pi-auth*` | Allowlist for a profile's `authSecretName` (also read by the launcher) |
 | `ORBIT_WORKER_TOOLS` | `utility` | Catalog tools a profile may add (also read by the launcher) |

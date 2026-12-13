@@ -75,7 +75,10 @@ app.kubernetes.io/component: {{ .component }}
 {{/*
 Image reference. The tag defaults to the chart appVersion so a released chart always
 pulls the images built for that release. Override per component with `<component>.tag`.
-Call with: dict "root" $ "image" .Values.api.image "registry" .Values.imageRegistry "tag" .Values.api.tag
+A digest (`<component>.digest`, `sha256:` and 64 hex digits) pins the image to its
+content: the reference becomes `<registry>/<image>:<tag>@<digest>` (#706). With
+`images.requireDigest` an image without one refuses to render.
+Call with: dict "root" $ "image" .Values.api.image "registry" .Values.imageRegistry "tag" .Values.api.tag "digest" .Values.api.digest
 */}}
 {{- define "orbit.image" -}}
 {{- $registry := trimSuffix "/" .registry -}}
@@ -83,11 +86,31 @@ Call with: dict "root" $ "image" .Values.api.image "registry" .Values.imageRegis
 {{- if not $tag -}}
 {{- $tag = .root.Chart.AppVersion -}}
 {{- end -}}
-{{- if $registry -}}
-{{- printf "%s/%s:%s" $registry .image $tag -}}
-{{- else -}}
-{{- printf "%s:%s" .image $tag -}}
+{{- $digest := .digest | default "" | trim -}}
+{{- if and $digest (not (regexMatch "^sha256:[a-f0-9]{64}$" $digest)) -}}
+{{- fail (printf "the digest of %s is %q: expected sha256: and 64 lowercase hex digits" .image $digest) -}}
 {{- end -}}
+{{- if and (not $digest) .root.Values.images.requireDigest -}}
+{{- fail (printf "images.requireDigest is set and %s has no digest: set its digest from the bundle" .image) -}}
+{{- end -}}
+{{- $reference := ternary (printf "%s/%s:%s" $registry .image $tag) (printf "%s:%s" .image $tag) (ne $registry "") -}}
+{{- if $digest -}}
+{{- printf "%s@%s" $reference $digest -}}
+{{- else -}}
+{{- $reference -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+A third-party image given as one full reference (PostgreSQL, NATS). With
+`images.requireDigest` it must carry its digest.
+Call with: dict "root" $ "name" "postgresql.image" "image" .Values.postgresql.image
+*/}}
+{{- define "orbit.fullImage" -}}
+{{- if and .root.Values.images.requireDigest (not (regexMatch "@sha256:[a-f0-9]{64}$" .image)) -}}
+{{- fail (printf "images.requireDigest is set and %s (%s) has no @sha256: digest" .name .image) -}}
+{{- end -}}
+{{- .image -}}
 {{- end -}}
 
 {{- define "orbit.apiHost" -}}
@@ -152,6 +175,15 @@ differs per render. Set `launcher.token` explicitly (or put `launcher-token` in
 Production guardrails. Included from templates/validate.yaml so it runs on every render.
 */}}
 {{- define "orbit.validate" -}}
+{{- if and .Values.images.requireDigest .Values.platform.seedWorkerProfile -}}
+{{- fail "images.requireDigest is set and platform.seedWorkerProfile=true: a seeded worker profile names its image by tag only. Set platform.seedWorkerProfile=false and create the profile on site with the image tag and digest from the bundle (imageTag <version>@sha256:...)." -}}
+{{- end -}}
+{{- if and .Values.images.requireDigest .Values.launcher.enabled (or (not .Values.launcher.admissionPolicy.enabled) (not (or (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") (semverCompare ">=1.30-0" .Capabilities.KubeVersion.Version)))) -}}
+{{- fail "images.requireDigest is set but the launcher admission policy is not rendered (launcher.admissionPolicy.enabled=false, or Kubernetes before 1.30), so nothing would refuse a worker image from elsewhere or without a digest. Enable the policy, or enforce the same rule with your own admission controller and leave images.requireDigest off." -}}
+{{- end -}}
+{{- if and .Values.images.requireDigest .Values.launcher.enabled (not .Values.images.allowedPrefixes) -}}
+{{- fail "images.requireDigest is set without images.allowedPrefixes: launched workers could still use an image from any registry. Set images.allowedPrefixes to the site registry path." -}}
+{{- end -}}
 {{- if and .Values.monitoring.annotations .Values.monitoring.token.existingSecret -}}
 {{- fail "monitoring.annotations=true cannot be combined with monitoring.token.existingSecret: annotation-based discovery cannot send a bearer token. Use monitoring.serviceMonitor.enabled=true, or drop the token and restrict the metrics port with monitoring.port and a NetworkPolicy." -}}
 {{- end -}}
