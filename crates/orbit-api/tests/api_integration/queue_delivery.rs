@@ -4663,7 +4663,7 @@ async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
             .execute(&raw_pool().await)
             .await
             .unwrap();
-            orbit_api::github_delivery::retry_unreadable(&app.state)
+            orbit_api::github_delivery::retry_unreadable_in(&app.state, Some(app.org_id))
                 .await
                 .unwrap();
         }
@@ -4673,7 +4673,7 @@ async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
         assert_eq!(reads(), 1);
     }
     // Not due yet: the retry loop leaves it alone.
-    orbit_api::github_delivery::retry_unreadable(&app.state)
+    orbit_api::github_delivery::retry_unreadable_in(&app.state, Some(app.org_id))
         .await
         .unwrap();
     assert_eq!(reads(), 0);
@@ -7960,7 +7960,7 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
     assert_eq!(verify(run).await["status"], "unreadable");
     gitlab.state.lock().unwrap().fail = None;
     let reads = gitlab.state.lock().unwrap().reads.len();
-    orbit_api::gitlab_delivery::retry_unreadable(&app.state)
+    orbit_api::gitlab_delivery::retry_unreadable_in(&app.state, Some(app.org_id))
         .await
         .unwrap();
     assert_eq!(
@@ -7974,11 +7974,11 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
         .await
         .unwrap();
     // The version 1 loop does not pick up a version 2 result.
-    orbit_api::github_delivery::retry_unreadable(&app.state)
+    orbit_api::github_delivery::retry_unreadable_in(&app.state, Some(app.org_id))
         .await
         .unwrap();
     assert_eq!(gitlab.state.lock().unwrap().reads.len(), reads);
-    orbit_api::gitlab_delivery::retry_unreadable(&app.state)
+    orbit_api::gitlab_delivery::retry_unreadable_in(&app.state, Some(app.org_id))
         .await
         .unwrap();
     let (_, again) = stored(run).await;
@@ -8190,7 +8190,7 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
             .execute(pool)
             .await
             .unwrap();
-            orbit_api::gitlab_delivery::retry_unreadable(&app.state)
+            orbit_api::gitlab_delivery::retry_unreadable_in(&app.state, Some(app.org_id))
                 .await
                 .unwrap();
             reconcile_all_outcomes(&app.state).await.unwrap();
@@ -10389,6 +10389,30 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
     let view = readiness().await;
     assert_eq!(view["permission"]["status"], "sufficient");
     assert_eq!(view["permission"]["access"], "Developer (30)");
+    // Access a token's user has through the project's group counts as GitLab reports
+    // it: the higher of the two levels, and a group role that is short stays short.
+    let through_group = |group: u64| {
+        gitlab.state.lock().unwrap().project_extra = Some(json!({"permissions": {
+            "project_access": null, "group_access": {"access_level": group}}}));
+    };
+    through_group(30);
+    let view = readiness().await;
+    assert_eq!(view["permission"]["status"], "sufficient", "{view}");
+    assert_eq!(view["permission"]["access"], "Developer (30)");
+    through_group(20);
+    let view = readiness().await;
+    assert_eq!(view["permission"]["status"], "insufficient", "{view}");
+    assert_eq!(view["permission"]["access"], "Reporter (20)");
+    assert!(
+        problem_codes(&view).contains(&("permission".into(), true)),
+        "{view}"
+    );
+    gitlab.state.lock().unwrap().project_extra = Some(json!({"permissions": {
+        "project_access": {"access_level": 20}, "group_access": {"access_level": 40}}}));
+    let view = readiness().await;
+    assert_eq!(view["permission"]["access"], "Maintainer (40)", "{view}");
+    assert_eq!(view["permission"]["status"], "sufficient");
+    level(30);
     // The same binding keeps its writes for a supervised change.
     let (_, execution) = start_policy_item(&app, team, &format!("{project}#8")).await;
     heartbeat_declaring(
@@ -10447,6 +10471,31 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
         "{view}"
     );
     gitlab.state.lock().unwrap().lookup_status = None;
+
+    // A group source names no single project, so readiness reads no project and
+    // says so instead of calling the access sufficient: each project is checked when
+    // its item starts.
+    let lookups = gitlab.state.lock().unwrap().lookups;
+    let mut grouped = definition.clone();
+    grouped["workSource"]
+        .as_object_mut()
+        .unwrap()
+        .remove("project");
+    grouped["workSource"]["groupId"] = json!("acme/platform");
+    save(grouped).await;
+    let view = readiness().await;
+    assert_eq!(view["target"], "acme/platform", "{view}");
+    assert_eq!(view["permission"]["status"], "not_checked", "{view}");
+    assert_eq!(view["permission"]["access"], Value::Null);
+    assert!(
+        view["permission"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("each project is checked when its item starts"),
+        "{view}"
+    );
+    assert_eq!(gitlab.state.lock().unwrap().lookups, lookups);
+    save(definition.clone()).await;
 
     // A connection that names no host: nothing is resolved or sent anywhere, the
     // readiness says what to set, and an item is not started.
@@ -10591,6 +10640,118 @@ async fn github_readiness_reports_repository_access_and_scope() {
         view["checks"],
         json!([{"id": "node-test-v1", "runtime": "node"}])
     );
+    // What the broker would allow the first agent on GitHub is shown by name, as
+    // for GitLab, and a supervised change is not shown the issue-only denial.
+    let decisions: Vec<(&str, &str)> = view["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["capability"].as_str().unwrap(),
+                c["decision"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        decisions.iter().map(|d| d.0).collect::<Vec<_>>(),
+        ["issues.get", "repo.push", "pulls.create"],
+        "{view}"
+    );
+    // Without a binding the agent has no GitHub tool at all.
+    assert!(decisions.iter().all(|d| d.1 == "deny"), "{view}");
+    // With the connection handed to the team's agents, the decisions are what the
+    // broker would give this agent: the read is allowed, and at autonomy level 2 the
+    // writes are denied by its autonomy, whatever the connection offers.
+    let pool = raw_pool().await;
+    sqlx::query("UPDATE connections SET scopes = $1 WHERE id = $2")
+        .bind(vec![
+            "issues.get",
+            "repo.checkout",
+            "repo.push",
+            "pulls.create",
+        ])
+        .bind(connection)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE agent_teams SET definition = jsonb_set(definition, '{connectionIds}', $1) WHERE id = $2",
+    )
+    .bind(json!([connection]))
+    .bind(team)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let bound = readiness().await;
+    assert_eq!(
+        bound["capabilities"],
+        json!([
+            {"capability": "issues.get", "decision": "allow"},
+            {"capability": "repo.push", "decision": "deny"},
+            {"capability": "pulls.create", "decision": "deny"},
+        ]),
+        "{bound}"
+    );
+    // The team's agent runs on the mock harness. That is said, never passed off as
+    // a run that changes something.
+    assert!(
+        problem_codes(&view).contains(&("mock_harness".into(), false)),
+        "{view}"
+    );
+    assert!(
+        !problem_codes(&view)
+            .iter()
+            .any(|(code, _)| code == "host_default"),
+        "{view}"
+    );
+
+    // A connection without a baseUrl goes to the public GitHub, and readiness says
+    // so. Nothing is sent there: the connection has no credential.
+    let public = store
+        .create_connection(
+            org,
+            github.id,
+            &format!("readiness-public-{}", Uuid::now_v7()),
+            &json!({"allowedRepositories": ["acme/app"]}),
+            &[],
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .id;
+    let public_team = make_team(
+        &app,
+        vec![app.agent_id],
+        json!({ "workSource": {
+            "provider": "github", "enabled": true, "connectionId": public,
+            "repository": "acme/app", "pollSeconds": 3600,
+            "completionPolicy": serde_json::from_str::<Value>(GITHUB_CHANGE).unwrap()
+        } }),
+    )
+    .await;
+    let (status, defaulted) = send(
+        &app.router,
+        get(&format!("/api/v1/agent-teams/{public_team}/readiness")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{defaulted}");
+    assert_eq!(defaulted["hostConfigured"], false, "{defaulted}");
+    assert_eq!(defaulted["host"], "https://github.com", "{defaulted}");
+    assert_eq!(defaulted["permission"]["status"], "not_checked");
+    let notice = defaulted["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|problem| problem["code"] == "host_default")
+        .unwrap_or_else(|| panic!("{defaulted}"));
+    assert_eq!(notice["blocking"], false);
+    assert!(
+        notice["message"].as_str().unwrap().contains("the public"),
+        "{notice}"
+    );
+    assert!(seen.lock().unwrap().is_empty());
 
     give_credential(&app, connection, SECRET).await;
     let view = readiness().await;
