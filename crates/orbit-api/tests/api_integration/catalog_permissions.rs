@@ -6918,3 +6918,308 @@ async fn archived_connection_cleanup_preserves_history_and_protects_live_work() 
         .unwrap()
         .contains("choose another connection"));
 }
+
+fn put_json(path: &str, token: &str, body: &Value) -> Request<Body> {
+    Request::builder()
+        .method("PUT")
+        .uri(path)
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+fn recent_ids(body: &Value) -> Vec<String> {
+    body["summary"]["recentExecutions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+async fn seed_team_agent_with_execution(
+    app: &TestApp,
+    owner_id: Uuid,
+    team_id: Uuid,
+    task: &str,
+) -> (Uuid, Uuid) {
+    let definition: orbit_domain::AgentDefinition = serde_json::from_value(definition()).unwrap();
+    let (agent, version) = app
+        .store
+        .create_agent(app.org_id, Some(owner_id), &definition)
+        .await
+        .unwrap();
+    app.store
+        .set_agent_status(app.org_id, agent.id, orbit_domain::AgentStatus::Active)
+        .await
+        .unwrap();
+    app.store
+        .set_resource_visibility(app.org_id, "agents", agent.id, "team", Some(team_id))
+        .await
+        .unwrap();
+    let execution = app
+        .store
+        .create_execution(orbit_store::executions::NewExecution {
+            org_id: app.org_id,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: orbit_domain::HarnessKind::Mock,
+            trigger_source: orbit_domain::TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: json!({ "task": task }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 30,
+            requested_by: Some(owner_id),
+            idempotency_key: None,
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    app.store
+        .create_approval(app.org_id, execution.id, json!({}), None)
+        .await
+        .unwrap();
+    (agent.id, execution.id)
+}
+
+fn usage_total(body: &Value) -> i64 {
+    body["usage"]["days"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["executions"].as_i64().unwrap())
+        .sum()
+}
+
+fn anon_put(path: &str, body: Value) -> Request<Body> {
+    Request::builder()
+        .method("PUT")
+        .uri(path)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+// ---------------------------------------------------------------------------
+// #249: bulk archive/delete for agents and bulk delete for skills
+// ---------------------------------------------------------------------------
+
+async fn bulk_team_agent(app: &TestApp, team_id: Uuid, owner_id: Uuid) -> Uuid {
+    let agent = create_demo_agent(&app.store, app.org_id, owner_id).await;
+    app.store
+        .set_resource_visibility(app.org_id, "agents", agent, "team", Some(team_id))
+        .await
+        .unwrap();
+    agent
+}
+
+async fn bulk_team_skill(app: &TestApp, slug: &str, team_id: Uuid) -> Uuid {
+    let skill = app
+        .store
+        .create_skill(app.org_id, slug, slug, "", "content", &json!({}))
+        .await
+        .unwrap();
+    app.store
+        .set_resource_visibility(app.org_id, "skills", skill.id, "team", Some(team_id))
+        .await
+        .unwrap();
+    skill.id
+}
+
+fn bulk_failed_ids(body: &Value) -> Vec<Uuid> {
+    body["failed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap().parse().unwrap())
+        .collect()
+}
+
+/// An agent created through the API with the given autonomy, visible to the whole org.
+async fn agent_with_autonomy(app: &TestApp, name: &str, autonomy: Value) -> Uuid {
+    let mut body = definition();
+    body["metadata"]["name"] = json!(name);
+    body["spec"]["autonomy"] = autonomy;
+    let (status, agent) = send(&app.router, post("/api/v1/agents", body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{agent}");
+    let id: Uuid = agent["id"].as_str().unwrap().parse().unwrap();
+    app.store
+        .set_resource_visibility(app.org_id, "agents", id, "org", None)
+        .await
+        .unwrap();
+    id
+}
+
+/// A user with a custom role that can create teams (settings:write) and read agents, but
+/// manages no agent.
+async fn team_author_without_manage(app: &TestApp) -> String {
+    let role = format!("TeamAuthor-{}", Uuid::now_v7());
+    app.store
+        .create_custom_role(
+            app.org_id,
+            &role,
+            &["agents:read".into(), "settings:write".into()],
+        )
+        .await
+        .unwrap();
+    let user = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("team-author-{}@test.local", Uuid::now_v7()),
+            "Team Author",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, user.id, &role)
+        .await
+        .unwrap();
+    token_for(&app.store, app.org_id, user.id, "team-author").await
+}
+
+async fn first_step_input(app: &TestApp, team_id: &str) -> Value {
+    let (status, detail) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team_id}/runs"),
+            json!({ "task": "autonomy run" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{detail}");
+    let execution_id = detail["steps"][0]["executionId"].as_str().unwrap();
+    let (status, execution) = send(
+        &app.router,
+        get(&format!("/api/v1/executions/{execution_id}")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{execution}");
+    execution
+}
+
+fn definition_at_level(name: &str, level: u8) -> Value {
+    let mut body = definition();
+    body["metadata"]["name"] = json!(name);
+    body["spec"]["autonomy"] = json!({ "level": level });
+    body
+}
+
+/// Claim a fresh execution of `agent` requested by `requested_by` and fetch its worker
+/// context with a worker token.
+async fn worker_context_for(
+    app: &TestApp,
+    agent: &orbit_store::Agent,
+    version: &orbit_store::AgentVersion,
+    requested_by: Uuid,
+    input: Value,
+) -> (StatusCode, Value) {
+    let issued = orbit_security::issue_worker_token();
+    let worker = format!("ctx-worker-{}", Uuid::now_v7());
+    let token = app
+        .store
+        .create_worker_token(
+            app.org_id,
+            None,
+            &worker,
+            &issued.prefix,
+            &issued.hash,
+            &["mock".to_string()],
+        )
+        .await
+        .unwrap();
+    let execution = app
+        .store
+        .create_execution(orbit_store::executions::NewExecution {
+            org_id: app.org_id,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: orbit_domain::HarnessKind::Mock,
+            trigger_source: orbit_domain::TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input,
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 30,
+            requested_by: Some(requested_by),
+            idempotency_key: None,
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    app.store
+        .claim_execution(execution.id, &worker)
+        .await
+        .unwrap()
+        .expect("queued");
+    app.store
+        .bind_execution_worker_token(execution.id, token.id)
+        .await
+        .unwrap();
+    send(
+        &app.router,
+        worker_request(
+            "GET",
+            &format!("/api/v1/worker/executions/{}/context", execution.id),
+            &issued.token,
+            None,
+        ),
+    )
+    .await
+}
+
+async fn seed_overview_agent(
+    app: &TestApp,
+    owner_id: Uuid,
+    name: &str,
+    team_id: Option<Uuid>,
+    visibility: &str,
+    updated_seconds_ahead: i32,
+) -> Uuid {
+    let mut def: orbit_domain::AgentDefinition =
+        serde_json::from_value(definition()).expect("definition");
+    def.metadata.name = name.into();
+    let (agent, _) = app
+        .store
+        .create_agent(app.org_id, Some(owner_id), &def)
+        .await
+        .unwrap();
+    app.store
+        .set_resource_visibility(app.org_id, "agents", agent.id, visibility, team_id)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE agents SET updated_at = now() + ($2 * interval '1 second') WHERE id = $1")
+        .bind(agent.id)
+        .bind(updated_seconds_ahead)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    agent.id
+}
+
+fn delete_req(path: &str) -> Request<Body> {
+    Request::builder()
+        .method("DELETE")
+        .uri(path)
+        .body(Body::empty())
+        .unwrap()
+}
+
+fn used_by(body: &Value) -> Vec<String> {
+    body["error"]["details"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|detail| detail["path"] == "usedBy")
+        .filter_map(|detail| detail["message"].as_str().map(str::to_owned))
+        .collect()
+}

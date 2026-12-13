@@ -1,0 +1,1499 @@
+//! Agent teams: validation, runs and their steps, schedules, A2A team tasks and
+//! workflows (branches, joins, loops).
+use super::*;
+
+/// #438: team validation names only the fields that are wrong, with the step's index.
+#[tokio::test]
+async fn team_validation_points_at_the_right_field() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": "No steps", "mode": "pipeline" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let paths: Vec<&str> = body["error"]["details"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|detail| detail["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["steps"]);
+
+    let unknown = Uuid::now_v7();
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": "Bad agent", "mode": "pipeline",
+                    "steps": [{ "agentId": app.agent_id }, { "agentId": unknown }] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "steps[1].agentId");
+}
+
+#[tokio::test]
+async fn a2a_publishes_and_runs_team_tasks() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team_id}/a2a"),
+            json!({ "enabled": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, sent) = send(
+        &app.router,
+        post(
+            &format!("/a2a/teams/{team_id}/invoke"),
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "message/send",
+                "params": { "message": {
+                    "kind": "message", "messageId": Uuid::now_v7().to_string(), "role": "user",
+                    "parts": [{ "kind": "text", "text": "do the work" }]
+                }}
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    assert!(sent["result"]["id"].as_str().unwrap().starts_with("team:"));
+}
+
+#[tokio::test]
+async fn team_schedule_trigger_is_created_and_listed_by_team() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/triggers",
+            "test-token",
+            json!({
+                "teamId": team_id,
+                "kind": "schedule",
+                "config": { "cron": "0 9 * * 1-5", "task": "Daily review" }
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert!(body["agentId"].is_null(), "{body}");
+    assert_eq!(body["agentTeamId"], team_id.to_string());
+    assert_eq!(body["config"]["task"], "Daily review");
+    let trigger_id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+
+    let (status, listed) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/triggers?teamId={team_id}"), "test-token"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["items"][0]["agentTeamId"], team_id.to_string());
+
+    // The scheduler starts a normal team run from a due team trigger.
+    sqlx::query("UPDATE triggers SET next_run_at = now() - interval '1 minute' WHERE id = $1")
+        .bind(trigger_id)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    let trigger = app.store.get_trigger(app.org_id, trigger_id).await.unwrap();
+    orbit_api::background::fire_trigger(&app.state, trigger)
+        .await
+        .unwrap();
+    let (runs, _, _) = app
+        .store
+        .list_team_runs(app.org_id, None, Some(team_id), None, None, 10, None)
+        .await
+        .unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(
+        runs[0].input["payload"]["triggerId"],
+        trigger_id.to_string()
+    );
+
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/triggers",
+            "test-token",
+            json!({ "teamId": team_id, "kind": "webhook" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+}
+
+#[tokio::test]
+async fn team_definition_saves_and_syncs_schedule_triggers() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/agent-teams",
+            "test-token",
+            json!({
+                "name": "Scheduled team",
+                "mode": "pipeline",
+                "instructions": "do the work",
+                "steps": [{ "agentId": app.agent_id }],
+                "triggers": [{ "type": "schedule", "cron": "0 9 * * 1-5", "task": "Daily review" }]
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let team_id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    let (status, listed) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/triggers?teamId={team_id}"), "test-token"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["items"][0]["config"]["task"], "Daily review");
+
+    // Saving without the trigger removes the managed schedule.
+    let (status, body) = send(
+        &app.router,
+        auth_json(
+            "PATCH",
+            &format!("/api/v1/agent-teams/{team_id}"),
+            "test-token",
+            json!({ "triggers": [] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, listed) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/triggers?teamId={team_id}"), "test-token"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert!(listed["items"].as_array().unwrap().is_empty(), "{listed}");
+}
+
+/// #429: a native team stores its subagents as references; their system prompts never
+/// appear in the run, step or execution read by team viewers.
+#[tokio::test]
+async fn native_team_runs_do_not_store_subagent_prompts() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let mut primary = definition();
+    primary["metadata"]["name"] = json!("Native primary");
+    primary["spec"]["harness"]["type"] = json!("opencode");
+    let mut secret = definition();
+    secret["metadata"]["name"] = json!("Private specialist");
+    secret["spec"]["instructions"] =
+        json!({ "system": "SECRET-SUBAGENT-PROMPT", "constraints": ["SECRET-CONSTRAINT"] });
+    let mut ids = Vec::new();
+    for body in [primary, secret] {
+        let definition: orbit_domain::AgentDefinition = serde_json::from_value(body).unwrap();
+        let (agent, _) = app
+            .store
+            .create_agent(app.org_id, None, &definition)
+            .await
+            .unwrap();
+        app.store
+            .set_agent_status(app.org_id, agent.id, orbit_domain::AgentStatus::Active)
+            .await
+            .unwrap();
+        ids.push(agent.id);
+    }
+    let (status, team) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": "Native", "mode": "native",
+                    "steps": [{ "agentId": ids[0] }, { "agentId": ids[1] }] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap();
+    let (status, detail) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team_id}/runs"),
+            json!({ "task": "native run" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{detail}");
+    let run_id = detail["run"]["id"].as_str().unwrap();
+    let execution_id = detail["steps"][0]["executionId"].as_str().unwrap();
+    let (_, run) = send(&app.router, get(&format!("/api/v1/team-runs/{run_id}"))).await;
+    let (_, execution) = send(
+        &app.router,
+        get(&format!("/api/v1/executions/{execution_id}")),
+    )
+    .await;
+    assert_eq!(
+        execution["input"]["team"]["subagents"][0]["agentId"],
+        ids[1].to_string()
+    );
+    for body in [&detail, &run, &execution] {
+        let text = body.to_string();
+        assert!(!text.contains("SECRET-SUBAGENT-PROMPT"), "{text}");
+        assert!(!text.contains("SECRET-CONSTRAINT"), "{text}");
+    }
+}
+
+/// #305: a step's model override reaches the worker context, so the step runs the model
+/// (and provider credential) the team configured, not only the agent's own.
+#[tokio::test]
+async fn team_step_model_override_reaches_the_worker() {
+    let Some(f) = provider_fixture().await else {
+        return;
+    };
+    let issued = orbit_security::issue_worker_token();
+    let token = f
+        .app
+        .store
+        .create_worker_token(
+            f.app.org_id,
+            None,
+            "override-test",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    // The step agent has no provider of its own; the team step names one.
+    let team = make_team(&f.app, vec![f.app.agent_id], json!({})).await;
+    let mut definition = f
+        .app
+        .store
+        .get_agent_team(f.app.org_id, team)
+        .await
+        .unwrap()
+        .definition;
+    definition["steps"][0]["model"] =
+        json!({ "management": "harness", "provider": f.provider_name });
+    sqlx::query("UPDATE agent_teams SET definition = $2 WHERE id = $1")
+        .bind(team)
+        .bind(&definition)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    let run_id = start_run(&f.app, team).await;
+    let execution: Uuid = sqlx::query_scalar("SELECT id FROM executions WHERE team_run_id = $1")
+        .bind(run_id)
+        .fetch_one(&raw_pool().await)
+        .await
+        .unwrap();
+    f.app
+        .store
+        .claim_execution(execution, "override-worker")
+        .await
+        .unwrap();
+    f.app
+        .store
+        .bind_execution_worker_token(execution, token.id)
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &f.app.router,
+        worker_request(
+            "GET",
+            &format!("/api/v1/worker/executions/{execution}/context"),
+            &issued.token,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["model"]["credential"]["value"], "sk-victim-secret",
+        "the step override's provider is used: {}",
+        body["model"]
+    );
+}
+
+#[tokio::test]
+async fn team_run_task_is_not_mixed_with_configured_goal() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let task = "AURORA-259-TEAM-API-UNIQUE-RUN-INSTRUCTION";
+    let goal = "AURORA-259-TEAM-API-CONFIGURED-GOAL";
+    let team_id = make_team(&app, vec![app.agent_id], json!({ "instructions": goal })).await;
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team_id}/runs"),
+            json!({ "task": task }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let run_id: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let step = app.store.current_team_step(run_id).await.unwrap().unwrap();
+    let execution = app
+        .store
+        .get_execution(app.org_id, step.execution_id.unwrap())
+        .await
+        .unwrap();
+    let input = execution.input;
+    assert_eq!(input["task"], task);
+    assert_eq!(input["task"].as_str().unwrap().matches(task).count(), 1);
+    assert!(!input["task"].as_str().unwrap().contains(goal));
+    // The configured goal is carried as system context, not as another task.
+    assert_eq!(input["team"]["goal"], goal);
+}
+
+#[tokio::test]
+async fn terminal_team_run_can_be_rerun_with_its_original_input() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+    let original_id = start_run(&app, team_id).await;
+    app.store
+        .update_team_run(original_id, "failed", None, Some("boom"))
+        .await
+        .unwrap();
+
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{original_id}/rerun"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let rerun_id: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    assert_ne!(rerun_id, original_id);
+    assert_eq!(body["run"]["input"]["rerunOf"], original_id.to_string());
+    assert_eq!(body["run"]["input"]["task"], "go");
+    assert_eq!(body["run"]["teamId"], team_id.to_string());
+
+    // The new run is active, so it cannot itself be rerun yet.
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{rerun_id}/rerun"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}
+
+async fn advance_concurrently(
+    state: &AppState,
+    run: &orbit_store::TeamRun,
+    n: usize,
+) -> Vec<anyhow::Result<()>> {
+    let mut tasks = Vec::new();
+    for _ in 0..n {
+        let state = state.clone();
+        let run = run.clone();
+        tasks.push(tokio::spawn(async move {
+            orbit_api::team_runs::advance(&state, run).await
+        }));
+    }
+    let mut out = Vec::new();
+    for task in tasks {
+        out.push(task.await.unwrap());
+    }
+    out
+}
+
+#[tokio::test]
+async fn concurrent_advance_creates_one_execution_per_step() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team = make_team(&app, vec![app.agent_id, app.agent_id], json!({})).await;
+    let run_id = start_run(&app, team).await;
+    succeed_current_step(&app, run_id).await;
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    let results = advance_concurrently(&app.state, &run, 4).await;
+    assert!(results.iter().all(|result| result.is_ok()), "{results:?}");
+    let steps = app.store.list_team_steps(run_id).await.unwrap();
+    assert_eq!(steps.len(), 2);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM executions WHERE team_run_id = $1 AND team_step_index = 1",
+    )
+    .bind(run_id)
+    .fetch_one(&raw_pool().await)
+    .await
+    .unwrap();
+    assert_eq!(count, 1, "exactly one execution for step 1");
+
+    // Finishing the last step succeeds the run exactly once, even when raced.
+    succeed_current_step(&app, run_id).await;
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    advance_concurrently(&app.state, &run, 4).await;
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    assert_eq!(run.status, "succeeded");
+}
+
+#[tokio::test]
+async fn advance_resumes_after_step_finished_without_next_step() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team = make_team(&app, vec![app.agent_id, app.agent_id], json!({})).await;
+    let run_id = start_run(&app, team).await;
+    // Simulate a tick that died right after finishing step 0.
+    let step = app.store.current_team_step(run_id).await.unwrap().unwrap();
+    app.store
+        .finish_team_step(step.id, "succeeded", Some(&json!({ "x": 1 })), None)
+        .await
+        .unwrap()
+        .unwrap();
+    // A second finish is a no-op instead of overwriting.
+    assert!(app
+        .store
+        .finish_team_step(step.id, "failed", None, Some("late"))
+        .await
+        .unwrap()
+        .is_none());
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    orbit_api::team_runs::advance(&app.state, run)
+        .await
+        .unwrap();
+    assert_eq!(app.store.list_team_steps(run_id).await.unwrap().len(), 2);
+}
+
+/// #305: a step held back by its agent's hourly quota waits for the quota instead of
+/// failing the run, and fails only when the longer limit window has passed.
+#[tokio::test]
+async fn a_temporary_limit_at_a_later_step_does_not_fail_the_run() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = app.store.list_users(app.org_id).await.unwrap()[0].id;
+    let limited = bound_agent(&app, owner, None, Some(1)).await;
+    // Use up the second agent's hourly quota.
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agents/{limited}/executions"),
+            json!({ "task": "earlier" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+
+    let team = make_team(&app, vec![app.agent_id, limited], json!({})).await;
+    let run_id = start_run(&app, team).await;
+    succeed_current_step(&app, run_id).await;
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    orbit_api::team_runs::advance(&app.state, run.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        app.store
+            .get_team_run(app.org_id, run_id)
+            .await
+            .unwrap()
+            .status,
+        "running",
+        "a quota clears by itself"
+    );
+    assert_eq!(app.store.list_team_steps(run_id).await.unwrap().len(), 1);
+
+    // Past the limit window the run fails visibly.
+    let step = app.store.current_team_step(run_id).await.unwrap().unwrap();
+    sqlx::query("UPDATE team_steps SET finished_at = now() - interval '2 hours' WHERE id = $1")
+        .bind(step.id)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    orbit_api::team_runs::advance(&app.state, run)
+        .await
+        .unwrap();
+    assert_eq!(
+        app.store
+            .get_team_run(app.org_id, run_id)
+            .await
+            .unwrap()
+            .status,
+        "failed"
+    );
+}
+
+/// #305: while the current step's execution is still working, a tick does not write the
+/// advance lease.
+#[tokio::test]
+async fn advancing_a_busy_run_takes_no_lease() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let run_id = start_run(&app, team).await;
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    orbit_api::team_runs::advance(&app.state, run)
+        .await
+        .unwrap();
+    let claimed: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT advance_claimed_at FROM team_runs WHERE id = $1")
+            .bind(run_id)
+            .fetch_one(&raw_pool().await)
+            .await
+            .unwrap();
+    assert!(claimed.is_none(), "a queued step needs no lease");
+}
+
+#[tokio::test]
+async fn failed_next_step_start_is_retried_then_fails_the_run() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    // The second step cannot be started (a non-client, i.e. retryable, error). Team-run
+    // creation now rejects unknown step agents up front, and a deleted agent is a 404 that
+    // fails the run immediately (see #191 notes), so corrupt the second agent's stored
+    // spec: start_step then fails with an internal error.
+    let owner = app.store.list_users(app.org_id).await.unwrap()[0].id;
+    let broken = create_demo_agent(&app.store, app.org_id, owner).await;
+    let team = make_team(&app, vec![app.agent_id, broken], json!({})).await;
+    let run_id = start_run(&app, team).await;
+    sqlx::query("UPDATE agent_versions SET spec = '{}'::jsonb WHERE agent_id = $1")
+        .bind(broken)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    succeed_current_step(&app, run_id).await;
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+
+    // Within the retry window: error, run stays running, step stays succeeded (retryable).
+    assert!(orbit_api::team_runs::advance(&app.state, run.clone())
+        .await
+        .is_err());
+    let run_now = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    assert_eq!(run_now.status, "running");
+    let step = app.store.current_team_step(run_id).await.unwrap().unwrap();
+    assert_eq!(step.status, "succeeded");
+    // The lease was released, so the next tick retries.
+    assert!(orbit_api::team_runs::advance(&app.state, run.clone())
+        .await
+        .is_err());
+
+    // Past the window: the run fails with a clear error instead of retrying forever.
+    sqlx::query("UPDATE team_steps SET finished_at = now() - interval '1 hour' WHERE id = $1")
+        .bind(step.id)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    orbit_api::team_runs::advance(&app.state, run)
+        .await
+        .unwrap();
+    let run_now = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    assert_eq!(run_now.status, "failed");
+    assert!(run_now.error.unwrap().contains("could not start step 2"));
+}
+
+/// #432: PATCH keeps what it does not name, `null` clears, and a stale
+/// `expectedUpdatedAt` is refused instead of overwriting another change.
+#[tokio::test]
+async fn team_patch_merges_and_refuses_stale_writes() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, team) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({
+                "name": "Merge", "mode": "pipeline", "instructions": "goal",
+                "steps": [{ "agentId": app.agent_id }],
+                "timeoutSeconds": 120, "repository": "acme/api",
+                "autonomy": { "mode": "fixed", "level": 1 }
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let id = team["id"].as_str().unwrap();
+    let path = format!("/api/v1/agent-teams/{id}");
+
+    let (status, renamed) = send(
+        &app.router,
+        auth_patch(&path, "orbit-dev-token", json!({ "name": "Renamed" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+    assert_eq!(renamed["name"], "Renamed");
+    let definition = &renamed["definition"];
+    assert_eq!(definition["timeoutSeconds"], 120);
+    assert_eq!(definition["repository"], "acme/api");
+    assert_eq!(definition["autonomy"]["level"], 1);
+    assert_eq!(definition["instructions"], "goal");
+
+    let (status, cleared) = send(
+        &app.router,
+        auth_patch(&path, "orbit-dev-token", json!({ "repository": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert!(cleared["definition"]["repository"].is_null());
+    assert_eq!(cleared["definition"]["timeoutSeconds"], 120);
+
+    // A write based on an older read is refused; one based on the current read passes.
+    let (status, body) = send(
+        &app.router,
+        auth_patch(
+            &path,
+            "orbit-dev-token",
+            json!({ "name": "Stale", "expectedUpdatedAt": renamed["updatedAt"] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, body) = send(
+        &app.router,
+        auth_patch(
+            &path,
+            "orbit-dev-token",
+            json!({ "name": "Fresh", "expectedUpdatedAt": cleared["updatedAt"] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "Fresh");
+
+    // Team changes and runs are audited.
+    start_run(&app, id.parse().unwrap()).await;
+    let (status, _) = send(&app.router, auth_delete(&path, "orbit-dev-token")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let team_id: Uuid = id.parse().unwrap();
+    for action in ["team.created", "team.updated", "team.deleted"] {
+        let (rows, _) = app
+            .store
+            .list_audit_logs(app.org_id, 10, None, Some(action))
+            .await
+            .unwrap();
+        assert!(
+            rows.iter().any(|row| row.target_id == Some(team_id)),
+            "{action} not audited"
+        );
+    }
+    let (rows, _) = app
+        .store
+        .list_audit_logs(app.org_id, 10, None, Some("team_run.started"))
+        .await
+        .unwrap();
+    assert!(rows
+        .iter()
+        .any(|row| row.metadata["teamId"] == json!(team_id)));
+}
+
+#[tokio::test]
+async fn team_runs_can_be_cancelled_directly() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let (item, run) = start_queue_run(&app, team, "gh#299c").await;
+    let (execution, _, _) = run_execution(run).await;
+    app.store
+        .claim_execution(execution, "worker-299")
+        .await
+        .unwrap();
+
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{run}/cancel"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["run"]["status"], "cancelled");
+    let (_, _, cancel_requested) = run_execution(run).await;
+    assert!(cancel_requested);
+    assert_eq!(
+        app.store
+            .get_team_queue_item(app.org_id, item)
+            .await
+            .unwrap()
+            .status,
+        "cancelled",
+        "the queue item of a cancelled run is cancelled too"
+    );
+
+    let (status, _) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{run}/cancel"), json!({})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a finished run cannot be cancelled again"
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_team_stops_its_executions() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let (_, run) = start_queue_run(&app, team, "gh#299d").await;
+    let (execution, _, _) = run_execution(run).await;
+    app.store
+        .claim_execution(execution, "worker-299")
+        .await
+        .unwrap();
+
+    let request = Request::builder()
+        .method("DELETE")
+        .uri(format!("/api/v1/agent-teams/{team}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(&app.router, request).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let cancel_requested: bool =
+        sqlx::query_scalar("SELECT cancel_requested FROM executions WHERE id = $1")
+            .bind(execution)
+            .fetch_one(&raw_pool().await)
+            .await
+            .unwrap();
+    assert!(
+        cancel_requested,
+        "a detached execution must still be stopped"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// #216 memory retention and #215 launch archive guard
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn team_step_executions_cannot_be_rerun_alone() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let pool = raw_pool().await;
+    let agent = app.store.get_agent(app.org_id, app.agent_id).await.unwrap();
+    let version = app
+        .store
+        .get_current_version(app.org_id, &agent)
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for (input, key) in [
+        (
+            json!({ "task": "t", "team": { "connectionIds": [Uuid::now_v7()], "envMappingIds": [] } }),
+            "team-step",
+        ),
+        (json!({ "task": "t" }), "plain"),
+    ] {
+        let key = format!("{key}-{}", Uuid::now_v7());
+        let execution = app
+            .store
+            .create_execution(orbit_store::executions::NewExecution {
+                org_id: app.org_id,
+                agent_id: agent.id,
+                agent_version_id: version.id,
+                agent_name: &agent.name,
+                harness_kind: orbit_domain::HarnessKind::Mock,
+                trigger_source: orbit_domain::TriggerSource::Manual,
+                placement: "auto",
+                trigger_id: None,
+                input,
+                session_ref: None,
+                skills: &[],
+                timeout_seconds: 30,
+                requested_by: None,
+                idempotency_key: Some(&key),
+                team_run_id: None,
+                team_step_index: None,
+            })
+            .await
+            .unwrap();
+        fail_execution(&pool, execution.id).await;
+        ids.push(execution.id);
+    }
+
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/executions/{}/rerun", ids[0]), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("re-run the team"));
+
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/executions/{}/rerun", ids[1]), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+}
+
+// ---------------------------------------------------------------- team workflows (#9)
+
+fn workflow_node(id: &str, agent: Uuid, outcomes: &[&str]) -> Value {
+    json!({ "id": id, "name": format!("Step {id}"), "agentId": agent, "outcomes": outcomes })
+}
+
+fn workflow_edge(from: &str, to: &str, when: &str, outcome: Option<&str>) -> Value {
+    json!({
+        "id": format!("{from}-{to}-{when}-{}", outcome.unwrap_or("")),
+        "from": from,
+        "to": to,
+        "when": when,
+        "outcome": outcome,
+    })
+}
+
+async fn make_workflow_team(app: &TestApp, workflow: Value) -> (StatusCode, Value) {
+    send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({
+                "name": format!("Workflow {}", Uuid::now_v7()),
+                "mode": "workflow",
+                "instructions": "ship it",
+                "workflow": workflow,
+            }),
+        ),
+    )
+    .await
+}
+
+/// End the running step of workflow step `node` with `status` and answer `text`, then
+/// advance the run once.
+async fn finish_workflow_step(
+    app: &TestApp,
+    run_id: Uuid,
+    node: &str,
+    status: orbit_domain::ExecutionStatus,
+    text: &str,
+) {
+    let steps = app.store.list_team_steps(run_id).await.unwrap();
+    let step = steps
+        .iter()
+        .find(|step| step.node_id.as_deref() == Some(node) && step.status == "running")
+        .unwrap_or_else(|| panic!("no running step for '{node}'"));
+    let execution_id = step.execution_id.unwrap();
+    app.store
+        .claim_execution(execution_id, "test-worker")
+        .await
+        .unwrap();
+    app.store
+        .mark_execution_running(execution_id, None)
+        .await
+        .unwrap();
+    let failed = status != orbit_domain::ExecutionStatus::Succeeded;
+    app.store
+        .finish_execution(
+            execution_id,
+            status,
+            Some(&json!({ "text": text })),
+            failed.then(|| json!({ "message": text })).as_ref(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    orbit_api::team_runs::advance(&app.state, run)
+        .await
+        .unwrap();
+}
+
+async fn workflow_trace(app: &TestApp, run_id: Uuid) -> Vec<String> {
+    app.store
+        .list_team_steps(run_id)
+        .await
+        .unwrap()
+        .iter()
+        .map(|step| {
+            format!(
+                "{}#{}",
+                step.node_id.clone().unwrap_or_default(),
+                step.attempt
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_workflow_branches_on_an_outcome_and_loops_until_it_changes() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let agent = app.agent_id;
+    let (status, team) = make_workflow_team(
+        &app,
+        json!({
+            "nodes": [
+                workflow_node("build", agent, &[]),
+                workflow_node("test", agent, &["pass", "fail"]),
+                workflow_node("fix", agent, &[]),
+                workflow_node("deploy", agent, &[]),
+            ],
+            "edges": [
+                workflow_edge("start", "build", "always", None),
+                workflow_edge("build", "test", "success", None),
+                workflow_edge("test", "deploy", "outcome", Some("pass")),
+                workflow_edge("test", "fix", "outcome", Some("fail")),
+                workflow_edge("fix", "test", "success", None),
+            ],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    // The agent is used by four steps and listed once.
+    assert_eq!(team["definition"]["steps"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        team["definition"]["workflow"]["nodes"][1]["outcomes"],
+        json!(["pass", "fail"])
+    );
+    let team_id: Uuid = team["id"].as_str().unwrap().parse().unwrap();
+    let run_id = start_run(&app, team_id).await;
+    assert_eq!(workflow_trace(&app, run_id).await, ["build#1"]);
+
+    use orbit_domain::ExecutionStatus::Succeeded;
+    finish_workflow_step(&app, run_id, "build", Succeeded, "built").await;
+    // The test step is told how to report its outcome, as system context.
+    let steps = app.store.list_team_steps(run_id).await.unwrap();
+    let execution = app
+        .store
+        .get_execution_by_id(steps[1].execution_id.unwrap())
+        .await
+        .unwrap();
+    let goal = execution.input["team"]["goal"].as_str().unwrap();
+    assert!(goal.starts_with("ship it"), "{goal}");
+    assert!(goal.contains("OUTCOME: <pass | fail>"), "{goal}");
+    assert_eq!(execution.input["task"], "go");
+    assert_eq!(execution.input["payload"]["previous"]["text"], "built");
+
+    finish_workflow_step(&app, run_id, "test", Succeeded, "2 failures\nOUTCOME: fail").await;
+    // The fix step gets the test report without the line that was meant for the platform;
+    // the step itself keeps its full answer.
+    let steps = app.store.list_team_steps(run_id).await.unwrap();
+    assert_eq!(
+        steps[1].output.as_ref().unwrap()["text"],
+        "2 failures\nOUTCOME: fail"
+    );
+    let fix = app
+        .store
+        .get_execution_by_id(steps[2].execution_id.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(fix.input["payload"]["previous"]["text"], "2 failures");
+    finish_workflow_step(&app, run_id, "fix", Succeeded, "patched").await;
+    finish_workflow_step(
+        &app,
+        run_id,
+        "test",
+        Succeeded,
+        "green\n\n**OUTCOME: pass**",
+    )
+    .await;
+    assert_eq!(
+        workflow_trace(&app, run_id).await,
+        ["build#1", "test#1", "fix#1", "test#2", "deploy#1"]
+    );
+    let steps = app.store.list_team_steps(run_id).await.unwrap();
+    assert_eq!(steps[1].outcome.as_deref(), Some("fail"));
+    assert_eq!(steps[3].outcome.as_deref(), Some("pass"));
+    finish_workflow_step(&app, run_id, "deploy", Succeeded, "live").await;
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    assert_eq!(run.status, "succeeded");
+    assert_eq!(run.output.unwrap()["text"], "live");
+
+    // The run page reads the graph from the run and the new fields from its steps.
+    let (status, detail) = send(&app.router, get(&format!("/api/v1/team-runs/{run_id}"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["steps"][3]["nodeId"], "test");
+    assert_eq!(detail["steps"][3]["attempt"], 2);
+    assert_eq!(detail["steps"][3]["outcome"], "pass");
+    assert_eq!(
+        detail["run"]["input"]["definition"]["workflow"]["edges"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+}
+
+#[tokio::test]
+async fn a_workflow_runs_branches_in_parallel_and_joins_them() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let agent = app.agent_id;
+    let (status, team) = make_workflow_team(
+        &app,
+        json!({
+            "nodes": [
+                workflow_node("plan", agent, &[]),
+                workflow_node("web", agent, &[]),
+                workflow_node("api", agent, &[]),
+                workflow_node("review", agent, &[]),
+            ],
+            "edges": [
+                workflow_edge("start", "plan", "always", None),
+                workflow_edge("plan", "web", "success", None),
+                workflow_edge("plan", "api", "success", None),
+                workflow_edge("web", "review", "success", None),
+                workflow_edge("api", "review", "success", None),
+            ],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let run_id = start_run(&app, team["id"].as_str().unwrap().parse().unwrap()).await;
+    use orbit_domain::ExecutionStatus::Succeeded;
+    finish_workflow_step(&app, run_id, "plan", Succeeded, "the plan").await;
+    assert_eq!(
+        workflow_trace(&app, run_id).await,
+        ["plan#1", "api#1", "web#1"]
+    );
+
+    // Advancing from several replicas at once starts each step once.
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    advance_concurrently(&app.state, &run, 4).await;
+    assert_eq!(app.store.list_team_steps(run_id).await.unwrap().len(), 3);
+
+    finish_workflow_step(&app, run_id, "web", Succeeded, "web done").await;
+    // api is still working, so the join waits.
+    assert_eq!(app.store.list_team_steps(run_id).await.unwrap().len(), 3);
+    finish_workflow_step(&app, run_id, "api", Succeeded, "api done").await;
+    let steps = app.store.list_team_steps(run_id).await.unwrap();
+    assert_eq!(steps.len(), 4);
+    let review = app
+        .store
+        .get_execution_by_id(steps[3].execution_id.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        review.input["payload"]["previous"]["Step web"]["text"],
+        "web done"
+    );
+    assert_eq!(
+        review.input["payload"]["previous"]["Step api"]["text"],
+        "api done"
+    );
+    finish_workflow_step(&app, run_id, "review", Succeeded, "approved").await;
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    assert_eq!(run.status, "succeeded");
+}
+
+#[tokio::test]
+async fn a_failed_workflow_step_fails_the_run_unless_a_line_handles_it() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let agent = app.agent_id;
+    let graph = |handled: bool| {
+        let mut edges = vec![
+            workflow_edge("start", "a", "always", None),
+            workflow_edge("start", "b", "always", None),
+            workflow_edge("a", "c", "success", None),
+        ];
+        if handled {
+            edges.push(workflow_edge("a", "c", "failure", None));
+        }
+        json!({
+            "nodes": [
+                workflow_node("a", agent, &["yes", "no"]),
+                workflow_node("b", agent, &[]),
+                workflow_node("c", agent, &[]),
+            ],
+            "edges": edges,
+        })
+    };
+    use orbit_domain::ExecutionStatus::{Failed, Succeeded};
+
+    // Not handled: the run fails and the other branch is stopped.
+    let (_, team) = make_workflow_team(&app, graph(false)).await;
+    let run_id = start_run(&app, team["id"].as_str().unwrap().parse().unwrap()).await;
+    assert_eq!(workflow_trace(&app, run_id).await, ["a#1", "b#1"]);
+    finish_workflow_step(&app, run_id, "a", Failed, "boom").await;
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    assert_eq!(run.status, "failed");
+    assert_eq!(
+        run.error.as_deref(),
+        Some("step 'Step a' finished with boom")
+    );
+    let steps = app.store.list_team_steps(run_id).await.unwrap();
+    let sibling = app
+        .store
+        .get_execution_by_id(steps[1].execution_id.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(sibling.status, "cancelled");
+
+    // Handled: a step that does not report its outcome counts as failed, and the
+    // "failed" line carries on.
+    let (_, team) = make_workflow_team(&app, graph(true)).await;
+    let run_id = start_run(&app, team["id"].as_str().unwrap().parse().unwrap()).await;
+    finish_workflow_step(&app, run_id, "a", Succeeded, "no marker here").await;
+    let steps = app.store.list_team_steps(run_id).await.unwrap();
+    assert_eq!(steps[0].status, "failed");
+    assert!(steps[0]
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("without reporting an outcome"));
+    // b is still working and cannot reach c, so c starts.
+    assert_eq!(workflow_trace(&app, run_id).await, ["a#1", "b#1", "c#1"]);
+    finish_workflow_step(&app, run_id, "b", Succeeded, "b").await;
+    finish_workflow_step(&app, run_id, "c", Succeeded, "c").await;
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    assert_eq!(run.status, "succeeded");
+    // Two steps ended the run, so the result names both.
+    let output = run.output.unwrap();
+    assert_eq!(output["Step b"]["text"], "b");
+    assert_eq!(output["Step c"]["text"], "c");
+}
+
+#[tokio::test]
+async fn a_workflow_is_checked_when_the_team_is_saved() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let agent = app.agent_id;
+    let (status, body) = make_workflow_team(
+        &app,
+        json!({
+            "nodes": [workflow_node("a", agent, &[]), workflow_node("b", agent, &[])],
+            "edges": [workflow_edge("start", "a", "always", None)],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.to_string().contains("can never run"), "{body}");
+
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": "No graph", "mode": "workflow" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    // An agent the caller cannot see is refused like in a pipeline.
+    let (status, body) = make_workflow_team(
+        &app,
+        json!({
+            "nodes": [workflow_node("a", Uuid::now_v7(), &[])],
+            "edges": [workflow_edge("start", "a", "always", None)],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.to_string().contains("unknown agent"), "{body}");
+}
+
+/// A workflow run without steps is work for the background loop, so the loop and the
+/// request that created the run can both try to start it. Whoever is second must find
+/// the first one's steps instead of creating them again.
+#[tokio::test]
+async fn a_workflow_run_is_started_once_by_whoever_gets_there_first() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let agent = app.agent_id;
+    let (_, team) = make_workflow_team(
+        &app,
+        json!({
+            "nodes": [workflow_node("a", agent, &[]), workflow_node("b", agent, &[])],
+            "edges": [
+                workflow_edge("start", "a", "always", None),
+                workflow_edge("start", "b", "always", None),
+            ],
+        }),
+    )
+    .await;
+    let team_id: Uuid = team["id"].as_str().unwrap().parse().unwrap();
+    // A run row as `create_run` leaves it just before it starts the first steps.
+    let stored = app.store.get_agent_team(app.org_id, team_id).await.unwrap();
+    let run = app
+        .store
+        .create_team_run(
+            app.org_id,
+            team_id,
+            &json!({ "task": "go", "instructions": "", "payload": {}, "definition": stored.definition }),
+            None,
+        )
+        .await
+        .unwrap();
+    let results = advance_concurrently(&app.state, &run, 4).await;
+    assert!(results.iter().all(|result| result.is_ok()), "{results:?}");
+    assert_eq!(workflow_trace(&app, run.id).await, ["a#1", "b#1"]);
+    // Planning again changes nothing while both steps work.
+    orbit_api::team_runs::advance(&app.state, run.clone())
+        .await
+        .unwrap();
+    assert_eq!(app.store.list_team_steps(run.id).await.unwrap().len(), 2);
+    let executions: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM executions WHERE team_run_id = $1")
+            .bind(run.id)
+            .fetch_one(&raw_pool().await)
+            .await
+            .unwrap();
+    assert_eq!(executions, 2);
+}
+
+/// #425: a team-run start with an idempotency key is safe to retry. The repeat returns
+/// the first run (200), a key used for another team is a 409, and the body field works
+/// like the header.
+#[tokio::test]
+async fn team_run_start_is_idempotent() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+    let other_team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let path = format!("/api/v1/agent-teams/{team_id}/runs");
+
+    let (status, first) = send(
+        &app.router,
+        post_with_headers(
+            &path,
+            json!({ "task": "once" }),
+            &[("idempotency-key", "mcp-k1")],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    assert_eq!(first["run"]["idempotencyKey"], "mcp-k1");
+
+    let (status, again) = send(
+        &app.router,
+        post_with_headers(
+            &path,
+            json!({ "task": "once" }),
+            &[("idempotency-key", "mcp-k1")],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["run"]["id"], first["run"]["id"]);
+    assert!(!again["steps"].as_array().unwrap().is_empty());
+
+    let (rows, _, _) = app
+        .store
+        .list_team_runs(app.org_id, None, Some(team_id), None, None, 50, None)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1, "the retry must not start a second run");
+
+    let (status, body) = send(
+        &app.router,
+        post_with_headers(
+            &format!("/api/v1/agent-teams/{other_team}/runs"),
+            json!({ "task": "once" }),
+            &[("idempotency-key", "mcp-k1")],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    let (status, by_body) = send(
+        &app.router,
+        post(&path, json!({ "task": "two", "idempotencyKey": "mcp-k2" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{by_body}");
+    let (status, replay) = send(
+        &app.router,
+        post(&path, json!({ "task": "two", "idempotencyKey": "mcp-k2" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(replay["run"]["id"], by_body["run"]["id"]);
+
+    // Without a key every start is a new run, as before.
+    let (status, plain) = send(&app.router, post(&path, json!({ "task": "three" }))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(plain["run"].get("idempotencyKey").is_none());
+}
+
+/// E14: the team request refuses unknown fields. Posting the GET shape (fields nested
+/// under `spec`) names the stray field instead of "at least one step is required"; a
+/// PATCH with an unknown field is refused too.
+#[tokio::test]
+async fn team_requests_refuse_unknown_fields() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": "GET shape", "spec": { "mode": "pipeline",
+                    "steps": [{ "agentId": app.agent_id }] } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let message = body["error"]["details"][0]["message"].as_str().unwrap();
+    assert!(message.contains("unknown field `spec`"), "{body}");
+
+    let (status, team) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": "Known fields", "mode": "pipeline",
+                    "steps": [{ "agentId": app.agent_id }] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap();
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/agent-teams/{team_id}"),
+            json!({ "stepz": [] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/agent-teams/{team_id}"),
+            json!({ "description": "still patchable" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["description"], "still patchable");
+}
+
+/// E16 + S-D29: a team's runs are listed under the team, steps carry the agent name, and
+/// a run accepts `harness` like an agent execution (`harnessOverride` stays an alias).
+#[tokio::test]
+async fn team_runs_are_listed_per_team_and_accept_harness() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (_, agent) = send(
+        &app.router,
+        get(&format!("/api/v1/agents/{}", app.agent_id)),
+    )
+    .await;
+    let agent_name = agent["name"].as_str().unwrap().to_string();
+    let (status, team) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": "Listed runs", "mode": "pipeline",
+                    "steps": [{ "agentId": app.agent_id }] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap();
+
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team_id}/runs"),
+            json!({ "task": "bad harness", "harness": "nope" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "harness");
+
+    let (status, detail) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team_id}/runs"),
+            json!({ "task": "listed", "harness": "mock" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{detail}");
+    assert_eq!(detail["steps"][0]["agentName"], agent_name.as_str());
+    let run_id = detail["run"]["id"].as_str().unwrap();
+
+    let (status, page) = send(
+        &app.router,
+        get(&format!("/api/v1/agent-teams/{team_id}/runs")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let ids: Vec<&str> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|run| run["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&run_id), "{page}");
+    assert!(page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|run| run["teamId"] == team_id));
+    let (_, same) = send(
+        &app.router,
+        get(&format!("/api/v1/team-runs?teamId={team_id}")),
+    )
+    .await;
+    assert_eq!(same["total"], page["total"]);
+
+    let (status, _) = send(
+        &app.router,
+        get(&format!("/api/v1/agent-teams/{}/runs", Uuid::now_v7())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, run) = send(&app.router, get(&format!("/api/v1/team-runs/{run_id}"))).await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["steps"][0]["agentName"], agent_name.as_str());
+}
+
+/// Agents no longer carry a harness, so a native team is judged by its own harness.
+#[tokio::test]
+async fn native_teams_are_judged_by_the_team_harness() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": "Native on Pi", "mode": "native", "harness": "pi",
+                    "steps": [{ "agentId": app.agent_id }] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "harness", "{body}");
+
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": "Native on OpenCode", "mode": "native", "harness": "opencode",
+                    "steps": [{ "agentId": app.agent_id }] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}

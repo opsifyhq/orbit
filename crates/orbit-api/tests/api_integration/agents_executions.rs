@@ -1,0 +1,1690 @@
+//! Agents and executions: CRUD and versions, starting and rerunning executions,
+//! idempotency, concurrency, placement, harness selection and schedule occurrences.
+use super::*;
+
+#[tokio::test]
+async fn agent_crud_validation_and_export() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+
+    let (status, body) = send(&app.router, get("/api/v1/agents?limit=10")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["items"][0]["harness"], "mock");
+
+    let (status, body) = send(&app.router, post("/api/v1/agents", definition())).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["id"].as_str().unwrap().to_string();
+    assert_eq!(body["telegram_test"], Value::Null);
+    assert_eq!(body["spec"]["autonomy"]["level"], 2);
+
+    // Unknown harness → validation error envelope.
+    let mut invalid = definition();
+    invalid["spec"]["harness"]["type"] = json!("not-a-harness");
+    let (status, body) = send(&app.router, post("/api/v1/agents", invalid)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"]["code"], "validation_error");
+
+    // Semantic validation (bad cron) → 422 with field details.
+    let mut invalid = definition();
+    invalid["spec"]["triggers"] = json!([{ "type": "schedule", "cron": "nope" }]);
+    invalid["metadata"]["name"] = json!("Invalid Agent");
+    let (status, body) = send(&app.router, post("/api/v1/agents", invalid)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"]["code"], "validation_error");
+    assert!(body["error"]["details"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|issue| issue["path"].as_str().unwrap_or("").contains("triggers")));
+
+    // Export
+    let (status, _) = send(&app.router, get(&format!("/api/v1/agents/{id}/export"))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 404 envelope
+    let (status, body) = send(
+        &app.router,
+        get(&format!("/api/v1/agents/{}", Uuid::now_v7())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["code"], "not_found");
+}
+
+#[tokio::test]
+async fn unsupported_output_cap_blocks_save_and_legacy_runs_but_preserves_reads() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let mut capped = definition();
+    capped["spec"]["resources"]["maxOutputTokens"] = json!(42);
+    let (status, body) = send(&app.router, post("/api/v1/agents", capped)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["error"]["details"][0]["path"],
+        "spec.resources.maxOutputTokens"
+    );
+
+    // Simulate an existing version from before validation was tightened.
+    sqlx::query("UPDATE agent_versions SET spec = jsonb_set(spec, '{resources,maxOutputTokens}', '42') WHERE agent_id = $1")
+        .bind(app.agent_id).execute(app.store.pool()).await.unwrap();
+    let url = format!("/api/v1/agents/{}", app.agent_id);
+    let (status, agent) = send(&app.router, get(&url)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(agent["spec"]["resources"]["maxOutputTokens"], 42);
+    assert_eq!(
+        send(&app.router, get(&format!("{url}/export"))).await.0,
+        StatusCode::OK
+    );
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("{url}/executions"),
+            json!({"task":"test","harness":"mock"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["error"]["details"][0]["path"],
+        "spec.resources.maxOutputTokens"
+    );
+    assert_eq!(execution_count(app.store.pool(), app.agent_id).await, 0);
+}
+
+#[tokio::test]
+async fn oversized_tasks_are_rejected_before_the_harness() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agents/{}/executions", app.agent_id),
+            json!({ "task": "x".repeat(150 * 1024) }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body["error"]["details"]
+        .as_array()
+        .is_some_and(|items| items.iter().any(|item| item["path"] == "task")));
+}
+
+#[tokio::test]
+async fn run_task_is_stored_as_the_single_run_instruction() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let task = "AURORA-259-API-UNIQUE-RUN-INSTRUCTION";
+    let configured = "AURORA-259-API-CONFIGURED-SYSTEM-INSTRUCTIONS";
+    let path = format!("/api/v1/agents/{}/executions", app.agent_id);
+    let (status, body) = send(
+        &app.router,
+        Request::builder()
+            .method("POST")
+            .uri(&path)
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "task": task }).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let execution_id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    let execution = app
+        .store
+        .get_execution(app.org_id, execution_id)
+        .await
+        .unwrap();
+    let input = execution.input;
+    assert_eq!(input["task"], task);
+    assert_eq!(input["task"].as_str().unwrap().matches(task).count(), 1);
+    // Configured system instructions live in the agent spec, never in run input.
+    assert!(input.get("instructions").is_none());
+    assert!(!input.to_string().contains(configured));
+}
+
+#[tokio::test]
+async fn execution_creation_is_idempotent_and_streams_events() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let path = format!("/api/v1/agents/{}/executions", app.agent_id);
+    let request = |key: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(&path)
+            .header("content-type", "application/json")
+            .header("idempotency-key", key)
+            .body(Body::from(json!({ "task": "test task" }).to_string()))
+            .unwrap()
+    };
+    let (status, body) = send(&app.router, request("api-test-idem")).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let execution_id = body["id"].as_str().unwrap().to_string();
+    assert_eq!(body["status"], "queued");
+
+    let (status, body2) = send(&app.router, request("api-test-idem")).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body2["id"], body["id"]);
+
+    // Simulate the worker's durable writes so we can verify read endpoints.
+    let execution_id = Uuid::parse_str(&execution_id).unwrap();
+    app.store
+        .claim_execution(execution_id, "test-worker")
+        .await
+        .unwrap();
+    app.store
+        .mark_execution_running(execution_id, Some("session-test"))
+        .await
+        .unwrap();
+    app.store
+        .append_execution_event(
+            app.org_id,
+            execution_id,
+            "log",
+            orbit_domain::LogLevel::Info,
+            "hello from test",
+            &json!({}),
+        )
+        .await
+        .unwrap();
+    app.store
+        .finish_execution(
+            execution_id,
+            orbit_domain::ExecutionStatus::Succeeded,
+            Some(&json!({ "ok": true })),
+            None,
+            None,
+            Some("session-test"),
+        )
+        .await
+        .unwrap();
+
+    let (status, body) = send(
+        &app.router,
+        get(&format!("/api/v1/executions/{execution_id}")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "succeeded");
+    assert_eq!(body["output"]["ok"], true);
+
+    let (status, body) = send(
+        &app.router,
+        get(&format!("/api/v1/executions/{execution_id}/events")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|event| event["message"] == "hello from test"));
+
+    // SSE replay includes snapshot, the stored event and a done marker.
+    let response = app
+        .router
+        .clone()
+        .oneshot(get(&format!(
+            "/api/v1/executions/{execution_id}/events/stream"
+        )))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    // The envelope middleware must leave streams alone.
+    assert_eq!(
+        response.headers().get("content-type").unwrap(),
+        "text/event-stream"
+    );
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8_lossy(&body);
+    assert!(text.contains("event: snapshot"), "{text}");
+    assert!(text.contains("event: execution.event"), "{text}");
+    assert!(text.contains("event: done"), "{text}");
+}
+
+/// #438: NUL characters, unknown worker-token harnesses and triggers on archived agents
+/// are refused with 4xx instead of a 500 or a resource that can never work.
+#[tokio::test]
+async fn invalid_text_harnesses_and_archived_triggers_are_refused() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let mut nul = definition();
+    nul["metadata"]["name"] = json!("bad\u{0000}name");
+    let (status, body) = send(&app.router, post("/api/v1/agents", nul)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "body");
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/skills",
+            json!({ "name": "x", "slug": "x", "content": "a\u{0000}" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/worker-tokens",
+            json!({ "name": "t", "harnesses": ["zzz"] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body["error"]["details"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("zzz"));
+
+    app.store
+        .set_agent_status(
+            app.org_id,
+            app.agent_id,
+            orbit_domain::AgentStatus::Archived,
+        )
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/triggers",
+            json!({ "agentId": app.agent_id, "kind": "manual", "config": {} }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}
+
+/// #433: the concurrency limit and the hourly quota are counted and inserted under one
+/// per-agent lock, so a burst of parallel requests cannot all pass the count.
+#[tokio::test]
+async fn parallel_requests_respect_agent_concurrency_and_quota() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = app
+        .store
+        .list_users(app.org_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|user| user.role == "owner")
+        .unwrap();
+
+    async fn burst(app: &TestApp, agent: Uuid, n: usize) -> Vec<StatusCode> {
+        let requests = (0..n).map(|index| {
+            let router = app.router.clone();
+            async move {
+                send(
+                    &router,
+                    auth_post(
+                        &format!("/api/v1/agents/{agent}/executions"),
+                        "test-token",
+                        json!({ "task": format!("slow parallel {index}") }),
+                    ),
+                )
+                .await
+                .0
+            }
+        });
+        futures::future::join_all(requests).await
+    }
+
+    // maxConcurrentExecutions: 1 (the default definition).
+    let single = bound_agent(&app, owner.id, None, None).await;
+    let statuses = burst(&app, single, 20).await;
+    let accepted = statuses
+        .iter()
+        .filter(|status| **status == StatusCode::ACCEPTED)
+        .count();
+    assert_eq!(accepted, 1, "{statuses:?}");
+    assert!(
+        statuses
+            .iter()
+            .all(|status| *status == StatusCode::ACCEPTED
+                || *status == StatusCode::TOO_MANY_REQUESTS),
+        "{statuses:?}"
+    );
+    assert_eq!(
+        app.store
+            .count_active_executions_for_agent(app.org_id, single)
+            .await
+            .unwrap(),
+        1
+    );
+
+    // Hourly quota of 3 with room for 20 concurrent runs: exactly 3 are created.
+    let mut value = definition();
+    value["spec"]["resources"]["maxConcurrentExecutions"] = json!(20);
+    value["spec"]["autonomy"]["maxExecutionsPerHour"] = json!(3);
+    let definition: orbit_domain::AgentDefinition = serde_json::from_value(value).unwrap();
+    let (quota, _) = app
+        .store
+        .create_agent(app.org_id, Some(owner.id), &definition)
+        .await
+        .unwrap();
+    app.store
+        .set_agent_status(app.org_id, quota.id, orbit_domain::AgentStatus::Active)
+        .await
+        .unwrap();
+    let statuses = burst(&app, quota.id, 20).await;
+    let accepted = statuses
+        .iter()
+        .filter(|status| **status == StatusCode::ACCEPTED)
+        .count();
+    assert_eq!(accepted, 3, "{statuses:?}");
+    let since = chrono::Utc::now() - chrono::Duration::hours(1);
+    assert_eq!(
+        app.store
+            .count_executions_since(app.org_id, quota.id, since)
+            .await
+            .unwrap(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn same_agent_queues_on_different_harnesses() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let mut value = definition();
+    value["spec"].as_object_mut().unwrap().remove("harness");
+    value["spec"]["resources"]["maxConcurrentExecutions"] = json!(2);
+    let definition: orbit_domain::AgentDefinition = serde_json::from_value(value).unwrap();
+    let owner = app
+        .store
+        .list_users(app.org_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|user| user.role == "owner")
+        .unwrap();
+    let (agent, _) = app
+        .store
+        .create_agent(app.org_id, Some(owner.id), &definition)
+        .await
+        .unwrap();
+    app.store
+        .set_agent_status(app.org_id, agent.id, orbit_domain::AgentStatus::Active)
+        .await
+        .unwrap();
+    app.store
+        .set_platform_setting(
+            "harness_default",
+            &json!({ "default": "mock" }),
+            Some(owner.id),
+        )
+        .await
+        .unwrap();
+
+    let (status, first) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/agents/{}/executions", agent.id),
+            "test-token",
+            json!({ "task": "default harness" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(first["harnessKind"], "mock");
+
+    let (status, second) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/agents/{}/executions", agent.id),
+            "test-token",
+            json!({ "task": "pi override", "harness": "pi" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(second["harnessKind"], "pi");
+}
+
+#[tokio::test]
+async fn a2a_publishes_cards_and_maps_tasks_to_executions() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let agent_id = app.agent_id;
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agents/{agent_id}/a2a"),
+            json!({ "enabled": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], true);
+    assert!(body["cardUrl"]
+        .as_str()
+        .unwrap()
+        .ends_with("/.well-known/agent-card.json"));
+
+    let (status, card) = send(
+        &app.router,
+        get(&format!(
+            "/a2a/agents/{agent_id}/.well-known/agent-card.json"
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    assert_eq!(card["protocolVersion"], "0.3.0");
+    assert!(card["url"]
+        .as_str()
+        .unwrap()
+        .ends_with(&format!("/a2a/agents/{agent_id}/invoke")));
+
+    // A2A version negotiation is explicit in the response and card.
+    let versioned_request = Request::builder()
+        .uri(format!(
+            "/a2a/agents/{agent_id}/.well-known/agent-card.json"
+        ))
+        .header("a2a-version", "1.0.0")
+        .body(Body::empty())
+        .unwrap();
+    let versioned_response = app.router.clone().oneshot(versioned_request).await.unwrap();
+    assert_eq!(versioned_response.status(), StatusCode::OK);
+    assert_eq!(versioned_response.headers()["a2a-version"], "1.0.0");
+    let versioned_card: Value = serde_json::from_slice(
+        &versioned_response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(versioned_card["protocolVersion"], "1.0.0");
+
+    let message_id = Uuid::now_v7().to_string();
+    let send_body = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "message/send",
+        "params": { "message": {
+            "kind": "message", "messageId": message_id, "role": "user",
+            "contextId": "ctx-1", "parts": [{ "kind": "text", "text": "hello there" }]
+        }}
+    });
+    let (status, sent) = send(
+        &app.router,
+        post(&format!("/a2a/agents/{agent_id}"), send_body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    let task_id = sent["result"]["id"].as_str().unwrap().to_string();
+    assert!(task_id.starts_with("agent:"), "{sent}");
+    assert_eq!(sent["result"]["contextId"], "ctx-1");
+    assert_eq!(sent["result"]["status"]["state"], "submitted");
+
+    // The same A2A message id returns the same task (idempotent retry).
+    let (status, retried) = send(
+        &app.router,
+        post(&format!("/a2a/agents/{agent_id}"), send_body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{retried}");
+    assert_eq!(retried["result"]["id"], sent["result"]["id"]);
+
+    let (status, polled) = send(
+        &app.router,
+        post(
+            &format!("/a2a/agents/{agent_id}"),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tasks/get", "params": { "id": task_id } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{polled}");
+    assert_eq!(polled["result"]["id"], sent["result"]["id"]);
+
+    let (status, cancelled) = send(
+        &app.router,
+        post(
+            &format!("/a2a/agents/{agent_id}"),
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "tasks/cancel", "params": { "id": task_id } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cancelled}");
+    assert_eq!(cancelled["result"]["status"]["state"], "canceled");
+
+    // A later message in the same agent/context resumes the recorded session.
+    let execution_id = task_id.rsplit(':').next().unwrap().parse::<Uuid>().unwrap();
+    sqlx::query(
+        "UPDATE executions SET session_ref = 'a2a-session-1', status = 'succeeded', finished_at = now() WHERE id = $1",
+    )
+        .bind(execution_id)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    let (status, next) = send(
+        &app.router,
+        post(
+            &format!("/a2a/agents/{agent_id}"),
+            json!({
+                "jsonrpc": "2.0", "id": 9, "method": "message/send",
+                "params": { "message": {
+                    "kind": "message", "messageId": Uuid::now_v7().to_string(), "role": "user",
+                    "contextId": "ctx-1", "parts": [{ "kind": "text", "text": "follow up" }]
+                }}
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{next}");
+    let next_execution = next["result"]["id"]
+        .as_str()
+        .unwrap()
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .parse::<Uuid>()
+        .unwrap();
+    let resumed = app
+        .store
+        .get_execution(app.org_id, next_execution)
+        .await
+        .unwrap();
+    assert_eq!(resumed.session_ref.as_deref(), Some("a2a-session-1"));
+
+    // Unpublishing makes the card disappear.
+    let (status, _) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agents/{agent_id}/a2a"),
+            json!({ "enabled": false }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(
+        &app.router,
+        get(&format!(
+            "/a2a/agents/{agent_id}/.well-known/agent-card.json"
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_claude_code_agent_can_start_an_execution() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let mut definition = definition();
+    definition["spec"]["harness"] = json!({
+        "type": "claude_code",
+        "executionMode": "on_demand",
+        "placement": "auto",
+        "config": {}
+    });
+    definition["metadata"]["name"] = json!("Claude Code start test");
+    let (status, agent) = send(&app.router, post("/api/v1/agents", definition)).await;
+    assert_eq!(status, StatusCode::CREATED, "{agent}");
+    let agent_id = agent["id"].as_str().unwrap();
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agents/{agent_id}/executions"),
+            json!({ "task": "say hello" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["harnessKind"], "claude_code");
+}
+
+#[tokio::test]
+async fn rerun_applies_the_execute_preflight() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let alice = operator(&app, "pf-rerun-alice@test.local").await;
+    let bob = operator(&app, "pf-rerun-bob@test.local").await;
+    let bob_token = token_for(&app.store, app.org_id, bob.id, "bob").await;
+    // Alice owns the connection and shares it org-wide; bob's agent binds it.
+    let connection = webhook_connection(&app, "Shared hook", alice.id).await;
+    share_org(&app, "connections", connection).await;
+    let agent = bound_agent(&app, bob.id, Some(connection), None).await;
+
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/agents/{agent}/executions"),
+            &bob_token,
+            json!({ "task": "first" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let execution_id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    app.store
+        .request_execution_cancel(app.org_id, execution_id)
+        .await
+        .unwrap();
+
+    // Baseline: rerun works while bob can use the connection.
+    let rerun = format!("/api/v1/executions/{execution_id}/rerun");
+    let (status, body) = send(&app.router, auth_post(&rerun, &bob_token, json!({}))).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let second: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    app.store
+        .request_execution_cancel(app.org_id, second)
+        .await
+        .unwrap();
+
+    // Connection access revoked (alice makes it private again): the rerun is refused.
+    make_private(&app.store, app.org_id, "connections", connection, alice.id).await;
+    let (status, body) = send(&app.router, auth_post(&rerun, &bob_token, json!({}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(
+        body["error"]["details"][0]["path"],
+        "spec.connectors[0].connectionId"
+    );
+
+    // Quota: maxExecutionsPerHour is enforced with 429.
+    let limited = bound_agent(&app, bob.id, None, Some(1)).await;
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/agents/{limited}/executions"),
+            &bob_token,
+            json!({ "task": "once" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let first: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    app.store
+        .request_execution_cancel(app.org_id, first)
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/executions/{first}/rerun"),
+            &bob_token,
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+
+    // A harness that cannot run executions blocks the rerun.
+    let planned = HarnessRegistry::builtin()
+        .descriptors()
+        .into_iter()
+        .find(|descriptor| descriptor.kind == orbit_domain::HarnessKind::Generic)
+        .expect("generic descriptor");
+    assert_ne!(planned.implementation_status.as_str(), "available");
+    app.store.upsert_harness_descriptor(&planned).await.unwrap();
+    let plain = bound_agent(&app, bob.id, None, None).await;
+    let agent_row = app.store.get_agent(app.org_id, plain).await.unwrap();
+    let version = app
+        .store
+        .get_current_version(app.org_id, &agent_row)
+        .await
+        .unwrap();
+    let blocked = app
+        .store
+        .create_execution(orbit_store::executions::NewExecution {
+            org_id: app.org_id,
+            agent_id: plain,
+            agent_version_id: version.id,
+            agent_name: &agent_row.name,
+            harness_kind: orbit_domain::HarnessKind::Generic,
+            trigger_source: orbit_domain::TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: json!({ "task": "x" }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 30,
+            requested_by: Some(bob.id),
+            idempotency_key: None,
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    app.store
+        .request_execution_cancel(app.org_id, blocked.id)
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/executions/{}/rerun", blocked.id),
+            &bob_token,
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "harness");
+}
+
+#[tokio::test]
+async fn restrictive_network_blocks_manual_and_scheduled_starts() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let url = format!("/api/v1/agents/{}", app.agent_id);
+    let trigger = app
+        .store
+        .create_trigger(
+            app.org_id,
+            app.agent_id,
+            "schedule",
+            None,
+            json!({"cron":"* * * * *"}),
+            true,
+        )
+        .await
+        .unwrap();
+    for network in [
+        json!({"mode":"denied"}),
+        json!({"mode":"allowlist","allowedHosts":["example.org"]}),
+    ] {
+        let mut def = definition();
+        def["spec"]["resources"]["network"] = network.clone();
+        let (status, body) = send(&app.router, post("/api/v1/agents", def)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(
+            body["error"]["details"][0]["path"],
+            "spec.resources.network.mode"
+        );
+        sqlx::query("UPDATE agent_versions SET spec=jsonb_set(spec,'{resources,network}',$2) WHERE agent_id=$1").bind(app.agent_id).bind(network.clone()).execute(app.store.pool()).await.unwrap();
+        assert_eq!(
+            send(&app.router, get(&url)).await.1["spec"]["resources"]["network"]["mode"],
+            network["mode"]
+        );
+        assert_eq!(
+            send(&app.router, get(&format!("{url}/export"))).await.0,
+            StatusCode::OK
+        );
+        let (status, body) = send(
+            &app.router,
+            post(
+                &format!("{url}/executions"),
+                json!({"task":"test","harness":"mock"}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let (status, body) = send(
+            &app.router,
+            post(&format!("{url}/runtime/restart"), json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(
+            orbit_api::background::fire_trigger(&app.state, trigger.clone())
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(execution_count(app.store.pool(), app.agent_id).await, 0);
+}
+
+#[tokio::test]
+async fn github_preview_distinguishes_broker_and_cli_for_agent_and_team() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let user = owner_user(&app).await;
+    let (status, result) = send(
+        &app.router,
+        post("/api/v1/github-preview", json!({"agentId":app.agent_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result[0]["bound"], false);
+    assert_eq!(result[0]["push"], "deny");
+    let github = app
+        .store
+        .get_connector_by_slug(app.org_id, "github")
+        .await
+        .unwrap()
+        .unwrap();
+    let reference = orbit_security::new_secret_ref("connection");
+    app.store
+        .put_secret(
+            Some(app.org_id),
+            &reference,
+            &orbit_security::SecretValue::new("sentinel-token"),
+            "test",
+        )
+        .await
+        .unwrap();
+    let caps = vec!["issues.get".to_string(), "repo.push".to_string()];
+    let conn = app
+        .store
+        .create_connection(
+            app.org_id,
+            github.id,
+            "GH",
+            &json!({"allowedRepositories":["example/test"]}),
+            &caps,
+            Some(&reference),
+            Some(user.id),
+        )
+        .await
+        .unwrap();
+    let mut def = definition();
+    def["metadata"]["name"] = json!("Preview");
+    def["spec"]["autonomy"]["level"] = json!(3);
+    def["spec"]["connectors"] =
+        json!([{"connector":"github","connectionId":conn.id,"capabilities":caps}]);
+    let (agent, _) = app
+        .store
+        .create_agent(
+            app.org_id,
+            Some(user.id),
+            &serde_json::from_value(def).unwrap(),
+        )
+        .await
+        .unwrap();
+    let team = app
+        .store
+        .create_agent_team(
+            app.org_id,
+            "Preview",
+            "",
+            &json!({"steps":[{"agentId":app.agent_id}],"connectionIds":[conn.id]}),
+            Some(user.id),
+        )
+        .await
+        .unwrap();
+    for enabled in [false, true] {
+        let profile = app
+            .store
+            .create_worker_profile(
+                app.org_id,
+                &format!("preview-{enabled}"),
+                "mock",
+                "local",
+                "process",
+                "orbit-worker",
+                "dev",
+                "all",
+                &[],
+                &[],
+                None,
+                None,
+                None,
+                &json!({}),
+                &json!([]),
+                &json!({}),
+                false,
+                false,
+                false,
+                enabled,
+                &json!({}),
+            )
+            .await
+            .unwrap();
+        for mut body in [json!({"agentId":agent.id}), json!({"teamId":team.id})] {
+            let (_, unknown) =
+                send(&app.router, post("/api/v1/github-preview", body.clone())).await;
+            assert!(unknown[0]["directCli"].is_null());
+            body["profileId"] = json!(profile.id);
+            let (status, result) =
+                send(&app.router, post("/api/v1/github-preview", body.clone())).await;
+            assert_eq!(status, StatusCode::OK, "{result}");
+            assert!(!result.to_string().contains("sentinel-token"));
+            let row = &result[0];
+            assert_eq!(row["directCli"], enabled, "{result}");
+            assert_eq!(row["repositories"], json!(["example/test"]));
+            assert_eq!(row["readIssue"], "allow");
+            assert_eq!(
+                row["push"],
+                if body.get("teamId").is_some() {
+                    "deny"
+                } else {
+                    "require_approval"
+                }
+            );
+            assert_eq!(row["createPr"], "deny");
+        }
+    }
+}
+
+#[tokio::test]
+async fn agent_update_can_return_to_an_earlier_configuration() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let mut original = definition();
+    original["metadata"]["name"] = json!("Revert API Agent");
+    let (status, body) = send(&app.router, post("/api/v1/agents", original.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["id"].as_str().unwrap().to_string();
+    let patch = |definition: Value| {
+        Request::builder()
+            .method("PATCH")
+            .uri(format!("/api/v1/agents/{id}"))
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "definition": definition }).to_string()))
+            .unwrap()
+    };
+
+    let mut changed = original.clone();
+    changed["spec"]["autonomy"]["level"] = json!(3);
+    let (status, body) = send(&app.router, patch(changed)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["currentVersion"], 2);
+
+    // Undoing the change is saved as version 3 instead of being refused.
+    let (status, body) = send(&app.router, patch(original.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["currentVersion"], 3);
+    assert_eq!(body["spec"]["autonomy"]["level"], 2);
+
+    // Saving the current configuration again stays a metadata-only update.
+    let (status, body) = send(&app.router, patch(original)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["currentVersion"], 3);
+}
+
+#[tokio::test]
+async fn execution_event_list_accepts_kind_tool_and_q_filters() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, execution) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agents/{}/executions", app.agent_id),
+            json!({ "task": "event filters" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{execution}");
+    let execution_id = execution["id"].as_str().unwrap();
+    for (kind, message, data) in [
+        (
+            "tool_call",
+            "github.issues_list executed",
+            json!({ "tool": "github_issues_list", "connector": "github" }),
+        ),
+        ("output", "the answer", json!({})),
+        (
+            "error",
+            "issues.comment failed",
+            json!({ "capability": "issues.comment" }),
+        ),
+    ] {
+        app.store
+            .append_execution_event(
+                app.org_id,
+                Uuid::parse_str(execution_id).unwrap(),
+                kind,
+                orbit_domain::LogLevel::Info,
+                message,
+                &data,
+            )
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(execution_events(&app, execution_id, "").await.len(), 4); // includes the queued status event
+    assert_eq!(
+        execution_events(&app, execution_id, "&kind=tool_call,error")
+            .await
+            .len(),
+        2
+    );
+    assert_eq!(
+        execution_events(&app, execution_id, "&tool=GITHUB")
+            .await
+            .len(),
+        1
+    );
+    assert_eq!(
+        execution_events(&app, execution_id, "&q=answer")
+            .await
+            .len(),
+        1
+    );
+    assert_eq!(
+        execution_events(&app, execution_id, "&kind=error&tool=issues.comment")
+            .await
+            .len(),
+        1
+    );
+    assert_eq!(
+        execution_events(&app, execution_id, "&afterSeq=3")
+            .await
+            .len(),
+        1
+    );
+
+    let (status, body) = send(
+        &app.router,
+        get(&format!(
+            "/api/v1/executions/{execution_id}/events?kind=bogus"
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "bad_request");
+}
+
+/// Start work asks where a run should execute; the answer used to be dropped.
+#[tokio::test]
+async fn execution_placement_can_be_chosen_per_run() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let run = |body: Value| {
+        let router = app.router.clone();
+        let agent = app.agent_id;
+        async move {
+            send(
+                &router,
+                post(&format!("/api/v1/agents/{agent}/executions"), body),
+            )
+            .await
+        }
+    };
+
+    let (status, body) = run(json!({ "task": "on kubernetes", "placement": "kubernetes" })).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["placement"], "kubernetes");
+    let id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+
+    // A local worker must not pick it up; a kubernetes worker does.
+    let claimed = app
+        .store
+        .claim_next_queued(
+            app.org_id,
+            "w-local",
+            &["mock".into()],
+            "local",
+            &[],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(claimed.is_none(), "a local worker claimed a kubernetes run");
+    let claimed = app
+        .store
+        .claim_next_queued(
+            app.org_id,
+            "w-k8s",
+            &["mock".into()],
+            "kubernetes",
+            &[],
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("a kubernetes worker claims it");
+    assert_eq!(claimed.id, id);
+    sqlx::query("UPDATE executions SET status = 'succeeded', finished_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+
+    // Without a choice the agent's own placement applies (auto for the demo agent).
+    let (status, body) = run(json!({ "task": "anywhere" })).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["placement"], "auto");
+
+    let (status, body) = run(json!({ "task": "nowhere", "placement": "the moon" })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "placement");
+}
+
+/// Two people edit the same agent: the second save must not silently overwrite the first.
+#[tokio::test]
+async fn agent_update_refuses_an_edit_based_on_an_older_version() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, created) = send(&app.router, post("/api/v1/agents", definition())).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap().to_string();
+    assert_eq!(created["currentVersion"], 1);
+    let path = format!("/api/v1/agents/{id}");
+    let edit = |system: &str, expected: Option<i64>| {
+        let mut body = definition();
+        body["spec"]["instructions"]["system"] = json!(system);
+        let mut request = json!({ "definition": body });
+        if let Some(version) = expected {
+            request["expectedVersion"] = json!(version);
+        }
+        auth_patch(&path, "test-token", request)
+    };
+
+    // Alice saves from version 1: version 2.
+    let (status, body) = send(&app.router, edit("Alice's instructions", Some(1))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["currentVersion"], 2);
+
+    // Bob also started from version 1: refused, and nothing is written.
+    let (status, body) = send(&app.router, edit("Bob's instructions", Some(1))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "conflict");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("version 1") && message.contains("version 2"),
+        "{message}"
+    );
+    let (_, current) = send(&app.router, get(&path)).await;
+    assert_eq!(current["currentVersion"], 2);
+    assert_eq!(
+        current["spec"]["instructions"]["system"],
+        "Alice's instructions"
+    );
+
+    // After reloading, Bob's edit from version 2 goes through.
+    let (status, body) = send(&app.router, edit("Bob's instructions", Some(2))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["currentVersion"], 3);
+
+    // Clients that do not send a version keep the old last-write-wins behaviour.
+    let (status, body) = send(&app.router, edit("No version sent", None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["currentVersion"], 4);
+}
+
+/// #322: replay only returns an execution of the agent the caller targets, and keys the
+/// platform generates cannot be supplied by callers.
+#[tokio::test]
+async fn idempotent_replay_is_scoped_to_the_target_agent() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let path = format!("/api/v1/agents/{}/executions", app.agent_id);
+    let request = |key: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(&path)
+            .header("content-type", "application/json")
+            .header("idempotency-key", key)
+            .body(Body::from(json!({ "task": "replay" }).to_string()))
+            .unwrap()
+    };
+    let key = format!("client-{}", Uuid::now_v7());
+    let (status, first) = send(&app.router, request(&key)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{first}");
+    let (status, again) = send(&app.router, request(&key)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{again}");
+    assert_eq!(again["id"], first["id"], "same agent, same key: replay");
+
+    let other = create_demo_agent(&app.store, app.org_id, owner_user(&app).await.id).await;
+    let (status, body) = send(
+        &app.router,
+        Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/agents/{other}/executions"))
+            .header("content-type", "application/json")
+            .header("idempotency-key", &key)
+            .body(Body::from(json!({ "task": "replay" }).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(!body.to_string().contains(first["id"].as_str().unwrap()));
+
+    for reserved in ["team:x:0", "trigger:x:1", "runtime:x:first", "Rerun:x:y"] {
+        let (status, body) = send(&app.router, request(reserved)).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{reserved}: {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn schedule_outcomes_preserve_failures_and_report_team_contention() {
+    use orbit_api::background::{fire_trigger, FireOutcome};
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let store = &app.store;
+    let t = store
+        .create_trigger(
+            app.org_id,
+            app.agent_id,
+            "schedule",
+            None,
+            json!({"cron":"* * * * *"}),
+            true,
+        )
+        .await
+        .unwrap();
+    let mut broken = t.clone();
+    broken.agent_id = None;
+    assert!(fire_trigger(&app.state, broken).await.is_err());
+    store
+        .set_agent_status(app.org_id, app.agent_id, orbit_domain::AgentStatus::Paused)
+        .await
+        .unwrap();
+    assert_eq!(
+        fire_trigger(&app.state, t.clone()).await.unwrap(),
+        FireOutcome::Skipped("inactive")
+    );
+    let streak = || {
+        sqlx::query_scalar::<_, i32>("SELECT consecutive_failures FROM triggers WHERE id=$1")
+            .bind(t.id)
+            .fetch_one(store.pool())
+    };
+    assert_eq!(streak().await.unwrap(), 1);
+    assert_eq!(execution_count(store.pool(), app.agent_id).await, 0);
+    store
+        .set_agent_status(app.org_id, app.agent_id, orbit_domain::AgentStatus::Active)
+        .await
+        .unwrap();
+    assert!(matches!(
+        fire_trigger(&app.state, t.clone()).await.unwrap(),
+        FireOutcome::Started(_)
+    ));
+    assert_eq!(streak().await.unwrap(), 0);
+    let user = owner_user(&app).await;
+    let team = store
+        .create_agent_team(
+            app.org_id,
+            "Busy",
+            "",
+            &json!({"steps":[{"agentId":app.agent_id}]}),
+            Some(user.id),
+        )
+        .await
+        .unwrap();
+    let tt = store
+        .create_team_trigger(
+            app.org_id,
+            team.id,
+            "schedule",
+            json!({"cron":"* * * * *"}),
+            true,
+        )
+        .await
+        .unwrap();
+    store
+        .create_team_run(app.org_id, team.id, &json!({}), Some(user.id))
+        .await
+        .unwrap();
+    assert_eq!(
+        fire_trigger(&app.state, tt).await.unwrap(),
+        FireOutcome::Skipped("team_busy")
+    );
+    assert_eq!(execution_count(store.pool(), app.agent_id).await, 1);
+    let metrics = app.state.metrics.render(&[]);
+    for line in [
+        "orbit_scheduler_triggers_fired_total 1",
+        "orbit_scheduler_triggers_failed_total 1",
+        r#"orbit_scheduler_triggers_skipped_total{reason="inactive"} 1"#,
+        r#"orbit_scheduler_triggers_skipped_total{reason="team_busy"} 1"#,
+    ] {
+        assert!(metrics.lines().any(|l| l == line), "{line} missing");
+    }
+    assert_eq!(
+        store
+            .list_audit_logs(app.org_id, 10, None, Some("trigger.skipped"))
+            .await
+            .unwrap()
+            .0
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn occurrence_recovery_reuses_runs_and_drains_a_crashed_batch() {
+    use orbit_api::background::{dispatch_pending, fire_trigger, FireOutcome};
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let user = owner_user(&app).await;
+    let team = store
+        .create_agent_team(
+            org,
+            "Recover",
+            "",
+            &json!({"steps":[{"agentId":app.agent_id}]}),
+            Some(user.id),
+        )
+        .await
+        .unwrap();
+    let first = store
+        .create_trigger(
+            org,
+            app.agent_id,
+            "schedule",
+            None,
+            json!({"cron":"* * * * *"}),
+            true,
+        )
+        .await
+        .unwrap();
+    let second = store
+        .create_team_trigger(org, team.id, "schedule", json!({"cron":"* * * * *"}), true)
+        .await
+        .unwrap();
+    let third = store
+        .create_trigger(
+            org,
+            app.agent_id,
+            "schedule",
+            None,
+            json!({"cron":"0 * * * *"}),
+            true,
+        )
+        .await
+        .unwrap();
+    for (i, t) in [&first, &second, &third].iter().enumerate() {
+        sqlx::query("UPDATE triggers SET next_run_at=now()-interval '10 minutes'+$2*interval '1 second' WHERE id=$1").bind(t.id).bind(i as i32).execute(store.pool()).await.unwrap();
+    }
+    store.claim_due_triggers(1000).await.unwrap();
+    // Simulate exit after creation but before the scheduler acknowledges either run.
+    for t in [&first, &second] {
+        let current = store.get_trigger(org, t.id).await.unwrap();
+        assert!(matches!(
+            fire_trigger(&app.state, current).await.unwrap(),
+            FireOutcome::Started(_)
+        ));
+    }
+    let a = store.next_pending_fire(Some(org)).await.unwrap().unwrap();
+    let b = store.next_pending_fire(Some(org)).await.unwrap().unwrap();
+    assert_ne!(a.trigger_id, b.trigger_id);
+    let (a, b) = tokio::join!(
+        dispatch_pending(&app.state, a),
+        dispatch_pending(&app.state, b)
+    );
+    assert!(matches!(a.unwrap(), FireOutcome::Started(_)));
+    assert!(matches!(b.unwrap(), FireOutcome::Started(_)));
+    let c = store.next_pending_fire(Some(org)).await.unwrap().unwrap();
+    assert_eq!(
+        dispatch_pending(&app.state, c).await.unwrap(),
+        FireOutcome::Skipped("concurrency")
+    );
+    assert!(store.next_pending_fire(Some(org)).await.unwrap().is_none());
+    assert_eq!(execution_count(store.pool(), app.agent_id).await, 2);
+    assert_eq!(
+        store
+            .list_team_runs(org, None, Some(team.id), None, None, 10, None)
+            .await
+            .unwrap()
+            .0
+            .len(),
+        1
+    );
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT outcome FROM schedule_occurrences WHERE org_id=$1 ORDER BY scheduled_at",
+    )
+    .bind(org)
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(rows, ["started", "started", "skipped"]);
+}
+
+/// The Agents list filters on the server (search terms, team, visibility, attention),
+/// counts per status under the other filters, and reports what each agent is doing.
+#[tokio::test]
+async fn agent_list_filters_counts_and_activity() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = app
+        .store
+        .list_users(app.org_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|user| user.role == "owner")
+        .unwrap();
+    let failing = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    let waiting = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    let quiet = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    for (id, name, description) in [
+        (failing, "Failing nightly", "Ships 100% of builds"),
+        (waiting, "Waiting deployer", "Needs a person"),
+        (quiet, "Quiet reporter", "Writes the weekly report"),
+    ] {
+        app.store
+            .update_agent_metadata(app.org_id, id, Some(name), Some(description), None)
+            .await
+            .unwrap();
+    }
+    let set_status = |id: Uuid, status: &'static str| {
+        let pool = app.store.pool().clone();
+        async move {
+            sqlx::query(
+                "UPDATE executions SET status = $2, finished_at = CASE WHEN $2 IN ('failed', 'succeeded') THEN now() END WHERE id = $1",
+            )
+            .bind(id)
+            .bind(status)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    let run = new_execution(&app, failing).await;
+    set_status(run, "failed").await;
+    let run = new_execution(&app, waiting).await;
+    set_status(run, "awaiting_approval").await;
+    // The quiet agent's latest run failed, but it was archived: the run before it counts.
+    let run = new_execution(&app, quiet).await;
+    set_status(run, "succeeded").await;
+    let run = new_execution(&app, quiet).await;
+    set_status(run, "failed").await;
+    sqlx::query("UPDATE executions SET archived_at = now() WHERE id = $1")
+        .bind(run)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+
+    let ids = |body: &Value| -> Vec<Uuid> {
+        let mut ids: Vec<Uuid> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().parse().unwrap())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let sorted = |mut ids: Vec<Uuid>| {
+        ids.sort();
+        ids
+    };
+
+    let (status, body) = send(&app.router, get("/api/v1/agents?attention=true")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(ids(&body), sorted(vec![failing, waiting]));
+
+    let (status, body) = send(&app.router, get("/api/v1/agents?limit=100")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let item = |id: Uuid| {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == json!(id.to_string()))
+            .unwrap()
+            .clone()
+    };
+    let failing_item = item(failing);
+    assert_eq!(failing_item["activity"]["lastRun"]["status"], "failed");
+    assert_eq!(failing_item["activity"]["needsAttention"], true);
+    // Active with an enabled schedule.
+    assert!(failing_item["activity"]["nextTriggerAt"].is_string());
+    let waiting_item = item(waiting);
+    assert_eq!(waiting_item["activity"]["awaitingApproval"], 1);
+    assert_eq!(waiting_item["activity"]["needsAttention"], true);
+    let quiet_item = item(quiet);
+    assert_eq!(quiet_item["activity"]["lastRun"]["status"], "succeeded");
+    assert_eq!(quiet_item["activity"]["needsAttention"], false);
+
+    let (status, counts) = send(&app.router, get("/api/v1/agents/counts")).await;
+    assert_eq!(status, StatusCode::OK, "{counts}");
+    assert_eq!(counts["attention"], 2);
+    assert!(counts["active"].as_i64().unwrap() >= 3);
+    let (_, narrowed) = send(&app.router, get("/api/v1/agents/counts?q=nightly")).await;
+    assert_eq!(narrowed["active"], 1);
+    assert_eq!(narrowed["attention"], 1);
+
+    // Every word must match the name, description, slug or harness; `%` is literal.
+    let (_, body) = send(&app.router, get("/api/v1/agents?q=nightly%20mock")).await;
+    assert_eq!(ids(&body), vec![failing]);
+    let (_, body) = send(&app.router, get("/api/v1/agents?q=%25")).await;
+    assert_eq!(ids(&body), vec![failing]);
+    // New agents get the organization's default team; clear it on one.
+    let team: Uuid = sqlx::query_scalar("SELECT owner_team_id FROM agents WHERE id = $1")
+        .bind(failing)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE agents SET owner_team_id = NULL WHERE id = $1")
+        .bind(quiet)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let (status, body) = send(&app.router, get("/api/v1/agents?team=none")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(ids(&body), vec![quiet]);
+    let (_, body) = send(
+        &app.router,
+        get(&format!("/api/v1/agents?team={team}&q=nightly")),
+    )
+    .await;
+    assert_eq!(ids(&body), vec![failing]);
+    let (_, body) = send(
+        &app.router,
+        get("/api/v1/agents?visibility=private&q=nightly"),
+    )
+    .await;
+    assert!(ids(&body).is_empty());
+
+    // A paused agent's schedules are skipped, so it has no next trigger.
+    app.store
+        .set_agent_status(app.org_id, quiet, orbit_domain::AgentStatus::Paused)
+        .await
+        .unwrap();
+    let (_, body) = send(&app.router, get("/api/v1/agents?status=paused")).await;
+    assert_eq!(ids(&body), vec![quiet]);
+    assert!(body["items"][0]["activity"]["nextTriggerAt"].is_null());
+
+    for path in [
+        "/api/v1/agents?team=someone",
+        "/api/v1/agents?visibility=public",
+        "/api/v1/agents/counts?team=someone",
+    ] {
+        let (status, body) = send(&app.router, get(path)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+        assert_eq!(body["error"]["code"], "bad_request", "{body}");
+    }
+}
+
+/// S-D31: the default harness and trigger harnesses must be available and enabled (the
+/// rule the execution preflight applies).
+#[tokio::test]
+async fn default_and_trigger_harnesses_must_be_runnable() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    app.store
+        .upsert_harness_descriptor(
+            &HarnessRegistry::builtin()
+                .descriptors()
+                .into_iter()
+                .find(|d| d.kind == orbit_domain::HarnessKind::Generic)
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        put(
+            "/api/v1/settings/harness",
+            json!({ "defaultHarness": "generic" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "defaultHarness");
+    let (status, body) = send(
+        &app.router,
+        put(
+            "/api/v1/settings/harness",
+            json!({ "defaultHarness": "nope" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body["error"]["details"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("unknown harness 'nope'"));
+
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/triggers",
+            json!({ "agentId": app.agent_id, "kind": "manual", "harness": "generic",
+                    "config": {} }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "harness");
+}
+
+/// U48: harness health comes from live worker heartbeats.
+#[tokio::test]
+async fn harness_health_follows_live_workers() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let health = |body: &Value, kind: &str| {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|harness| harness["kind"] == kind)
+            .map(|harness| harness["health"].clone())
+            .expect("harness listed")
+    };
+    let (status, body) = send(&app.router, get("/api/v1/harnesses")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(health(&body, "mock")["status"], "no_workers", "{body}");
+    assert!(!body.to_string().contains("Phase 1"));
+
+    let token = worker_token(&app.store, app.org_id, "health").await;
+    let (status, _) = send(
+        &app.router,
+        worker_request(
+            "POST",
+            "/api/v1/worker/heartbeat",
+            &token,
+            Some(json!({ "workerId": format!("health-{}", Uuid::now_v7()),
+                         "harnesses": ["mock"], "target": "docker" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = send(&app.router, get("/api/v1/harnesses")).await;
+    let mock = health(&body, "mock");
+    assert_eq!(mock["status"], "healthy", "{body}");
+    assert!(mock["reportedAt"].is_string());
+}

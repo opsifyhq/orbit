@@ -14,7 +14,7 @@ The decision behind it is [ADR 0021](../decisions/0021-task-measures.md).
   `task_facts_follow_identity_visibility_and_the_window` in
   `crates/orbit-store/tests/store_integration.rs` and
   `task_measures_prices_and_verdicts_over_the_api` in
-  `crates/orbit-api/tests/api_integration.rs`.
+  `crates/orbit-api/tests/api_integration/queue_delivery.rs`.
 
 ## Three rules
 

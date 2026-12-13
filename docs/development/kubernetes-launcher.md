@@ -227,7 +227,7 @@ Lifecycle:
 
 The mapping rules are unit-tested against `kubectl`/`docker inspect` fixtures in
 `services/launcher/src/mapping.rs`, and the API side (execution error, event, team
-finalization, audit) against a mock launcher in `crates/orbit-api/tests/api_integration.rs`.
+finalization, audit) against a mock launcher in `crates/orbit-api/tests/api_integration/`.
 For a real runtime, run the cluster smoke check against kind, microk8s or the mkd.local
 deployment:
 
