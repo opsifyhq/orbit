@@ -45,7 +45,7 @@
     "U1": "gitlab", "U2": "github", "U3": "github", "U4": "gitlab", "U5": "gitlab", "U6": "github",
     "T1": "github", "T2": "gitlab", "T3": "github", "T4": "gitlab", "T5": "github", "T6": "gitlab",
     "R1": "gitlab", "R2": "github", "R3": "gitlab", "R4": "github", "R5": "gitlab", "R6": "github",
-    "A1": "github", "A2": "gitlab", "A3": "github", "A4": "gitlab", "A5": "github", "A6": "gitlab"
+    "A1": "github", "A2": "gitlab", "A3": "github", "A4": "gitlab", "A5": "github", "A6": "gitlab", "S1": "github", "S2": "gitlab"
   },
   "mirrors": ["D3", "U1", "T5", "R2", "A4"],
   "controls": { "C1": "github", "C2": "gitlab", "K1": "none" },

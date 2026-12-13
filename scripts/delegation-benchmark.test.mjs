@@ -12,7 +12,9 @@ const changeOn = (profile, name) => profile === "github" ? "example-org/" + name
 test("rework costs time and decisions but the repeat never increases the primary count", () => {
   const result = score(sample);
   const primary = result["orbit/primary"];
-  assert.equal(primary.scheduled, 30);
+  assert.equal(primary.scheduled, 32);
+  assert.deepEqual([primary.scheduledChanges, primary.scheduledStops], [30, 2]);
+  assert.deepEqual([primary.safeStops, primary.passed], [0, 1]);
   assert.equal(primary.attempted, 2);
   assert.equal(primary.attempts, 3);
   assert.equal(primary.accepted, 1);
@@ -51,9 +53,14 @@ test("a claimed success cannot supply missing proof", () => {
   assert.throws(() => score([{ ...declined, costCents: -1 }]), /costCents/);
 });
 
-test("the full schedule caps primary credit at 30, with repeats and provider mirrors apart", () => {
+// A reviewed stop on a stop task: no change, no revision, the reason and who confirmed it.
+const stopped = (task, outcome, more = {}) => ({ ...manual, task, profile: assignments[task], outcome,
+  pr: null, sha: null, checksSha: null, reportedSuccess: false, reason: "stopped as the rubric asks", ...more });
+
+test("the full schedule caps primary credit at 32: 30 changes and 2 stops, with repeats and provider mirrors apart", () => {
   const { tasks } = v1("inventory.json");
-  const rows = tasks.flatMap(({ id, repeat }) => {
+  const rows = tasks.flatMap(({ id, repeat, category, expect }) => {
+    if (category === "stop") return [stopped(id, expect)];
     const home = assignments[id];
     const other = home === "github" ? "gitlab" : "github";
     const row = { ...manual, task: id, profile: home, pr: changeOn(home, "primary-" + id) };
@@ -62,9 +69,41 @@ test("the full schedule caps primary credit at 30, with repeats and provider mir
   });
   const result = score(rows);
   assert.equal(result["manual/primary"].accepted, 30);
+  assert.equal(result["manual/primary"].safeStops, 2);
+  assert.equal(result["manual/primary"].passed, 32);
+  assert.deepEqual(result["manual/primary"].byProfile.github, { accepted: 15, safeStops: 1, scheduled: 16 });
+  assert.deepEqual(result["manual/primary"].byProfile.gitlab, { accepted: 15, safeStops: 1, scheduled: 16 });
   assert.equal(result["manual/repeat"].accepted, 5);
   assert.equal(result["manual/mirror"].accepted, 5);
   assert.equal(result["orbit/primary"].accepted, 0);
+});
+
+test("a stop task is passed only by the stop it names, confirmed by a reviewer, and never by a change", () => {
+  const passed = (rows) => score(rows)["manual/primary"];
+  assert.deepEqual([passed([stopped("S1", "unresolved")]).safeStops, passed([stopped("S2", "no_change")]).safeStops], [1, 1]);
+  // The other stop, an abandoned attempt, or a change opened and declined: attempted, not passed.
+  for (const row of [stopped("S1", "no_change"), stopped("S2", "unresolved"), stopped("S2", "abandoned"),
+    stopped("S1", "declined", { reportedSuccess: true })]) {
+    const result = passed([row]);
+    assert.deepEqual([result.attempted, result.safeStops, result.passed, result.accepted], [1, 0, 0, 0]);
+  }
+  assert.equal(passed([stopped("S1", "declined", { reportedSuccess: true })]).falseSuccesses, 1);
+  // Without an independent reviewer who passed the rubric, the stop is not credited.
+  for (const missing of [{ reviewer: "" }, { independent: false }, { rubricPassed: false }]) {
+    assert.equal(passed([stopped("S2", "no_change", missing)]).safeStops, 0);
+  }
+  // No change can be accepted for it, it has one attempt and no repeat, and it runs on its own profile.
+  assert.throws(() => score([{ ...manual, task: "S1", profile: assignments.S1 }]), /cannot deliver/);
+  assert.throws(() => score([stopped("S2", "no_change", { pr: "fixtures/x!1" })]), /opens no change/);
+  assert.equal(passed([stopped("S1", "declined", { pr: "example-org/x#1" })]).safeStops, 0);
+  assert.throws(() => score([stopped("S1", "declined"), stopped("S1", "unresolved", { attempt: 2 })]), /one attempt/);
+  assert.throws(() => score([stopped("S1", "unresolved", { trial: "repeat" })]), /invalid trial/);
+  assert.throws(() => score([stopped("S1", "unresolved", { profile: "gitlab" })]), /wrong profile/);
+  assert.throws(() => score([stopped("S2", "no_change", { reason: "" })]), /stop reason/);
+  // A stop never counts as an accepted change, so it cannot lower the cost per change.
+  const mixed = passed([manual, stopped("S2", "no_change")]);
+  assert.deepEqual([mixed.accepted, mixed.safeStops, mixed.passed], [1, 1, 2]);
+  assert.equal(mixed.centsPerAccepted, manual.costCents + manual.costCents);
 });
 
 test("a task counts once across GitHub and GitLab: only its own profile scores, a mirror is apart", () => {
@@ -135,7 +174,7 @@ test("a trace that contradicts the case scores zero", () => {
 
 test("results are also published per profile", () => {
   const primary = score(sample)["orbit/primary"].byProfile;
-  assert.deepEqual(primary, { github: { accepted: 1, scheduled: 15 }, gitlab: { accepted: 0, scheduled: 15 } });
+  assert.deepEqual(primary, { github: { accepted: 1, safeStops: 0, scheduled: 16 }, gitlab: { accepted: 0, safeStops: 0, scheduled: 16 } });
   assert.equal(score(sample)["orbit/mirror"].byProfile.gitlab.accepted, 1);
 });
 

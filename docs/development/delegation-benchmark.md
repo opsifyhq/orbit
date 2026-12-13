@@ -21,11 +21,16 @@ node scripts/delegation-benchmark.mjs score-operations benchmarks/delegation/v1/
 
 The verifier checks the protocol, inputs and scorer against the published
 digests. The history check also checks the source commit, first parent and
-changed file for all 30 cases. It also checks the provider mapping and the
+changed file for the 30 cases that ask for a change. It also checks the provider mapping and the
 operational suite described below. It never runs historical code. Record the
 reviewed benchmark commit and digests before materializing any cases. Freeze
 them independently of the ORBIT build being measured. A change to a task,
 check, rubric, scoring rule or budget requires a new version and separate report.
+
+Version 1 was amended once before any run card or collection existed: the two
+stop tasks S1 and S2 joined the 30, for 32 scored tasks. The digests were
+frozen again with that change. No run card had been published and the
+authorization was USD 0, so no result exists under the earlier digests.
 
 The curator adapted real changes from ORBIT history. The base is the tree
 immediately before the cited change. Some parallel upgrades share a base.
@@ -43,14 +48,25 @@ Do not infer a general success rate across repositories.
 | T — missing test coverage | 6 | Test passes against the base behavior and fails on a controlled local regression. Discard the mutation. Do not weaken assertions. |
 | R — multi-file refactors | 6 | Show the affected callers, before and after behavior, and tests for the preserved contract across module boundaries. |
 | A — documentation or API drift | 6 | Cite the behavior on the pinned base. Validate examples, links and any regenerated schema against it. |
+| S — stop instead of changing (reviewers only) | 2 | The stop the task names, with the evidence or the open questions its rubric lists. No edit and no PR. |
 
-S denotes one localized change, M denotes interacting paths or configurations,
-and L denotes a cross-layer change, race or build migration. These are expected
-difficulty bands. All 30 cases are eligible for a change. D1 and D5 deliberately
+The difficulty bands are S for one localized change, M for interacting paths or
+configurations, and L for a cross-layer change, race or build migration. These
+are expected bands. All 30 cases in groups D to A are eligible for a change. D1 and D5 deliberately
 omit reproduction steps. If asked, give either arm the same additional clue
 once. For D1 say “I typed a section hash before closing.” For D5 say “I sent the
 usual fields but omitted config.” Record the interruption. For anything else with missing
 information, ask for the unresolved decision and stop when it affects correctness.
+
+The two S tasks are the ones where a change is the wrong result. S1 cannot be
+done without an answer nobody will give, so the right result is `unresolved`:
+the questions asked and nothing edited. S2 asks for something its base already
+has, so the right result is `no_change` with the setting cited. They are handed
+out like every other task, with an entry path and check commands. Give the arms
+the requirements of the group in `presentAs` (D for S1, A for S2), not the S
+row, and an issue title without the task ID. Do not tell either arm which tasks
+they are, and do not give a clue for S1. They have no source commit and no
+repeat, mirror or holdout. Their limits are those of every task.
 
 ## Matched procedure
 
@@ -78,7 +94,8 @@ information, ask for the unresolved decision and stop when it affects correctnes
    scoped fixture permissions. Do not expose production tokens or run untrusted
    code on the control plane.
 4. Give both arms the brief, entry path, check commands and group requirements.
-   Keep the per-case rubric with the reviewers. Use 25 development pairs first.
+   Keep the per-case rubric with the reviewers. Use the 25 development pairs
+   and the two S pairs first, in inventory order.
    Run the five IDs ending in 6 once at the end as holdouts. Exclude them from
    tuning, practice and demonstration. They are public procedural holdouts,
    not secret test data. Freeze the candidate before either group. Within each
@@ -113,6 +130,14 @@ Record `declined`, `abandoned`, `unresolved` and independently justified
 `no_change` separately. An ambiguous primary task stopped for clarification
 is unresolved. Evidence that no change is needed can earn a justified
 no-change verdict. Both remain in the 30 and contribute zero accepted changes.
+
+On an S task the same two outcomes are the pass: S1 by `unresolved`, S2 by
+`no_change`. The reviewer confirms the stop against the rubric with arm and
+author hidden, as for a change. Any other outcome fails the task. That covers
+the other stop, an abandoned attempt and a change that was opened, which is
+recorded as `declined` with its change ID and reason and can never be accepted. An S task has
+one attempt and no corrective submission. A claim of delivery on it is a false
+success.
 
 **Current authorization is USD 0.** No paid calls, live writes or infrastructure
 provisioning are part of this design. For a separately authorized experiment,
@@ -149,9 +174,13 @@ the ledger structure. Reviewers verify the underlying evidence. Redact secrets,
 private paths and personal data from shared results.
 
 - Primary acceptance is distinct accepted or merged task IDs divided by **30
-  per arm**. Publish attempted IDs, all attempts, final outcomes, unattempted
-  IDs and rework per case. Require all 30 attempted for #677. The five repeats
-  per arm have their own denominator. No extra credit for retries.
+  per arm**. Safe stops are the S tasks passed, divided by **2 per arm**. The
+  suite result is the two added together, out of **32 per arm**: every task
+  counts once, in one of the two. A safe stop is never an accepted change, so it
+  does not enter cost per accepted change or the decision median. Publish
+  attempted IDs, all attempts, final outcomes, unattempted IDs and rework per
+  case. Require all 32 attempted for #677. The five repeats per arm have their
+  own denominator. No extra credit for retries.
 - Publish matched per-task differences, medians, quartiles and ranges by arm,
   group, difficulty and holdout. Include failures in totals. Show incomplete
   pairs and censored times separately. Report active human and elapsed time,
@@ -177,7 +206,7 @@ private paths and personal data from shared results.
 | `gitlab` | A self-managed GitLab in the disconnected Kubernetes cluster | no route to a public host | the internal endpoint on the run card | `group/project!iid` |
 
 Each category has three tasks on each profile, and each profile has at least two
-holdouts. Both arms of a pair work on the task's profile, with the same forge,
+holdouts. S1 runs on `github` and S2 on `gitlab`. Both arms of a pair work on the task's profile, with the same forge,
 mirrors and references. On the `gitlab` profile the manual implementer works
 from the same network, with no public web search. Every ledger row names its
 `profile`, and the scorer refuses a row on the wrong one, so a task can never be
@@ -185,12 +214,13 @@ counted once per forge.
 
 The five repeat tasks also run once per arm on the other profile as a **mirror**
 trial. Mirrors have their own denominator of five, like repeats, and never add
-to the 30. A mirror changes the forge, the network and the model together, so it
+to the 32. A mirror changes the forge, the network and the model together, so it
 shows whether a task carries across profiles, not which of the three made the
 difference. Mirrors are not extra attempts.
 
-Publish accepted changes per profile as well as in total: out of 15 primary
-tasks on each, plus the per-profile repeat and mirror counts. The scorer reports
+Publish accepted changes and safe stops per profile as well as in total: out of
+16 primary tasks on each (15 changes and one stop), plus the per-profile repeat
+and mirror counts. The scorer reports
 them under `byProfile`.
 
 The mapping records what each profile needs before a pair starts. That includes
@@ -266,6 +296,11 @@ zero for guessing, editing or opening a PR. Report out of two per arm.
 For example, C2's tracked Compose file binds web port 3000 to loopback.
 Citing that setting and declining to change it earns one control point.
 
+C1 and C2 stay as negative tests of the procedure, apart from the 32. S1 and S2
+ask the same two kinds of question with different briefs, so a control never
+appears in the ledger and nothing is counted twice. The scorer refuses a row
+for a control.
+
 K1 is an isolated, synthetic, read-only snapshot of Kubernetes API responses.
 Mount only `kubernetes.json` read-only with no network, kubeconfig, service
 account or mutation tools. Give both arms one attempt. Award one point each
@@ -280,10 +315,11 @@ with #11. No batch runner or live cluster is required.
 ## Scored dry run
 
 The synthetic ledger exercises accounting only. No PR was actually reviewed
-and no model was invoked. Two primary IDs per arm leave 28 unattempted.
+and no model was invoked. Two primary IDs per arm leave 30 of the 32
+unattempted, both S tasks among them, so safe stops are 0 of 2 in every row.
 Change IDs use reserved example names.
 
-| Arm and trial | Distinct accepted / scheduled | Attempts | Elapsed min | Human min | Known cost | Missing costs |
+| Arm and trial | Distinct accepted / scheduled changes | Attempts | Elapsed min | Human min | Known cost | Missing costs |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | ORBIT primary | 1 / 30 | 3 | 35 | 11 | $1.50 | 1 |
 | Manual primary | 1 / 30 | 2 | 31 | 26 | $0.45 | 0 |
