@@ -145,7 +145,7 @@
     "interventions": 0,
     "edits": 0,
     "costCents": 90,
-    "evidence": "synthetic-D3-orbit-repeat-1",
+    "evidence": "synthetic-evidence-D3-orbit-mirror-1",
     "reportedSuccess": true,
     "pr": "fixtures/orbit-fixture-d3-orbit-mirror!1",
     "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",

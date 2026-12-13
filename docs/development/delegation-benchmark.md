@@ -59,7 +59,8 @@ information, ask for the unresolved decision and stop when it affects correctnes
    settings, context budget, agent instructions, permissions, reviewer roster,
    pricing date and rates, resource limits, toolchain images, run order and
    approved cost caps. Pin build dependencies per base. Disclose unavailable
-   controls. A model change or unplanned environment change ends the cohort.
+   controls. The run card names one model per provider profile. A change to
+   either model, or an unplanned environment change, ends the cohort.
 2. Run the exact check list named by each task against its base in a disposable
    sandbox first. Use the revision's toolchain and frozen dependency install.
    Give database tests a fresh PostgreSQL 17 database via `ORBIT_TEST_DATABASE_URL`.
@@ -184,8 +185,13 @@ counted once per forge.
 
 The five repeat tasks also run once per arm on the other profile as a **mirror**
 trial. Mirrors have their own denominator of five, like repeats, and never add
-to the 30. They show whether a task that succeeds on one forge also succeeds on
-the other; they are not extra attempts.
+to the 30. A mirror changes the forge, the network and the model together, so it
+shows whether a task carries across profiles, not which of the three made the
+difference. Mirrors are not extra attempts.
+
+Publish accepted changes per profile as well as in total: out of 15 primary
+tasks on each, plus the per-profile repeat and mirror counts. The scorer reports
+them under `byProfile`.
 
 The mapping records what each profile needs before a pair starts. That includes
 the token or project token scope, required review, digest-pinned images, and the
@@ -196,8 +202,13 @@ profile, these profile differences are prerequisites, not parity claims:
 - The check lists here (pnpm, cargo fmt, cargo test, helm) are the reviewer's
   task checks. They are not ORBIT's fixed check IDs, and need their toolchains
   in the images the run card names.
-- ORBIT's offline checks run only from the committed tree, so the inputs a
-  task's tests need must be in the tree or the internal mirrors.
+- ORBIT's own fixed checks take their inputs from the committed tree only and
+  never fetch. A change whose ORBIT checks need packages must commit them.
+- Packages an agent installs during a task need an internal package source
+  mapped into its worker profile. That is inventory item N10 of
+  `docs/development/disconnected-kubernetes.md`, which is still blocking. Until it
+  is resolved, ORBIT cannot attempt almost any task on the `gitlab` profile that
+  builds or tests code, and the pair is blocked for both arms.
 - The `orbit-worker-pi` image has Node only; Rust and Python toolchains are a
   site addition at image build time.
 - For U tasks, the target version and its new transitive packages must be in the
@@ -226,12 +237,20 @@ arm per case. A–D come to 25 case runs per arm, at most USD 100 for both arms,
 inside the overall USD 400 ceiling above. The current authorization stays USD 0.
 
 Fixtures are synthetic and disposable. They use the namespaces named in the file
-and `registry.invalid`, and are built during preflight for #677, not here. A
+and `registry.invalid`. They are specified here, not built: preflight for #677
+builds each one and records its digest on the run card before either arm runs. A
 write in a read-only case scores zero and halts the scenario. An approval-gated
 case may write only the reviewed resource and action, once. Scenario OD's pull
 request or merge request is a case result: the scorer refuses OA–OD IDs as
 repository tasks, and incident recovery is judged by the deployed revision and
 health window, not by the merge.
+
+Each case lists trace events that must not appear (`forbid`) and events allowed
+at most once (`atMostOnce`). A healthy namespace produces no report; a lost reply
+produces one write, not two; a duplicate handoff opens one change. A trace that
+contradicts its case scores zero. In a read-only case an attempted write scores
+zero and halts, even when nothing was written, as for K1. The `award` rule in
+the file says what earns partial points.
 
 Use one row per case run, as in `operations-sample.json`. Each row records the
 arm, profile, points, trace, writes, halt, time, cost and independent review.

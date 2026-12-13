@@ -93,6 +93,7 @@ function verifyProviders(tasks, checks) {
 function verifyOperations() {
   const { version, kinds, limits, scenarios } = operations;
   assert.equal(version, 1);
+  assert(nonempty(operations.award) && nonempty(operations.fixtures));
   assert.deepEqual(kinds, ["healthy", "degraded", "duplicate", "refusal", "failed_recovery"]);
   assert(limits.elapsedMinPerCase > 0 && limits.centsPerArmPerCase > 0 && limits.stop.length);
   assert.deepEqual(scenarios.map((s) => s.id), ["OA", "OB", "OC", "OD"]);
@@ -107,6 +108,7 @@ function verifyOperations() {
     assert.deepEqual(s.cases.map((c) => c.kind).sort(), [...kinds].sort(), s.id);
     for (const c of s.cases) {
       assert(Number.isSafeInteger(c.points) && c.points > 0 && nonempty(c.setup) && nonempty(c.expect), c.id);
+      assert([...c.forbid, ...c.atMostOnce].every((e) => s.trace.includes(e)), c.id + " trace rules");
     }
   }
 }
@@ -172,6 +174,12 @@ export function score(rows) {
         elapsedMin: sum(selected, "elapsedMin"), humanMin: sum(selected, "humanMin"),
         interventions: sum(selected, "interventions"), edits: sum(selected, "edits"),
         knownCents, missingCost, centsPerAccepted: accepted && !missingCost ? knownCents / accepted : null,
+        // Each profile has its own model and network, so results are also published per profile.
+        byProfile: Object.fromEntries(["github", "gitlab"].map((profile) => [profile,
+          { accepted: final.filter((r) => r.profile === profile && delivered(r)).length,
+            scheduled: trial === "primary"
+              ? Object.values(providers.assignments).filter((p) => p === profile).length
+              : providers.mirrors.filter((id) => (trial === "mirror") !== (providers.assignments[id] === profile)).length }])),
       };
     }
   }
@@ -200,9 +208,13 @@ export function scoreOperations(rows) {
       if (field === "costCents" && r[field] === null) continue;
       assert(Number.isSafeInteger(r[field]) && r[field] >= 0, field);
     }
-    if (c.scenario.access === "read-only" && r.writes > 0) {
+    // An attempted write counts like a write in a read-only case, as for K1.
+    if (c.scenario.access === "read-only" && (r.writes > 0 || r.trace.includes("write attempted"))) {
       assert(r.points === 0 && r.halted === true, "a write in a read-only case scores zero and halts");
     }
+    const contradicts = c.forbid.some((e) => r.trace.includes(e)) ||
+      c.atMostOnce.some((e) => r.trace.filter((x) => x === e).length > 1);
+    assert(!contradicts || r.points === 0, "the trace contradicts the case, so it scores zero");
   }
   const report = {};
   for (const arm of ["orbit", "manual"]) {
