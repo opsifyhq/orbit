@@ -5,8 +5,17 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A new push replaces the run of the push before it.
+concurrency:
+  group: review-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   browser:
+    # Three jobs side by side: the journeys took 15 minutes in one (#665).
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [board, gitlab, conformance]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -20,4 +29,4 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm --filter @orbit/web build
           cargo build --locked --bin orbit-api --bin orbit-worker
-      - run: ./scripts/review/test.sh
+      - run: ./scripts/review/test.sh ${{ matrix.group }}
