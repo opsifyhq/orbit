@@ -203,6 +203,7 @@ pub async fn create_provider(
     if !report.is_valid() {
         return Err(ApiError::validation(report.issues));
     }
+    check_provider_endpoint(kind, &config, &state.outbound).await?;
 
     let secret_ref = if let Some(credential) = &body.credential {
         if credential.trim().is_empty() {
@@ -302,6 +303,7 @@ pub async fn update_provider(
             if !report.is_valid() {
                 return Err(ApiError::validation(report.issues));
             }
+            check_provider_endpoint(kind, &config, &state.outbound).await?;
             Some(config)
         }
         None => None,
@@ -648,6 +650,79 @@ fn sanitize_provider_config(config: &mut serde_json::Value) {
     }
 }
 
+/// #707: in allowlist mode (`ORBIT_OUTBOUND_MODE=allowlist`) a provider is saved only
+/// when the endpoint it sends model requests to, default included, passes the outbound
+/// policy. The model calls themselves are made by the harness, outside this guard, so
+/// this check and NetworkPolicy are what keep them inside. Open mode checks nothing here,
+/// as before. A harness-managed provider names no endpoint ORBIT can see.
+async fn check_provider_endpoint(
+    kind: ProviderKind,
+    config: &serde_json::Value,
+    policy: &orbit_security::OutboundPolicy,
+) -> Result<(), ApiError> {
+    if !policy.is_allowlist_only() {
+        return Ok(());
+    }
+    let Some(endpoint) = orbit_contracts::provider_endpoint(kind, config) else {
+        return Ok(());
+    };
+    match orbit_security::check_outbound_url(&endpoint, policy).await {
+        Ok(()) => Ok(()),
+        Err(error) => Err(ApiError::validation(vec![
+            orbit_domain::ValidationIssue::new(
+                "baseUrl",
+                if config.get("baseUrl").is_none() {
+                    format!("set baseUrl: the default endpoint is refused ({error})")
+                } else {
+                    error.to_string()
+                },
+            ),
+        ])),
+    }
+}
+
+/// #707: in allowlist mode, a URL field the connector fills from its manifest default
+/// when left empty must be set, unless the default's host is itself on the list. Left
+/// empty it would send the request, and the credential, to the default (a public host for
+/// GitHub, GitLab and X), which the guard would only refuse at use.
+fn implicit_endpoint_issues(
+    config: &serde_json::Value,
+    config_schema: Option<&serde_json::Value>,
+    policy: &orbit_security::OutboundPolicy,
+) -> Vec<orbit_domain::ValidationIssue> {
+    if !policy.is_allowlist_only() {
+        return Vec::new();
+    }
+    let Some(properties) = config_schema
+        .and_then(|schema| schema.get("properties"))
+        .and_then(|properties| properties.as_object())
+    else {
+        return Vec::new();
+    };
+    properties
+        .iter()
+        .filter_map(|(field, property)| {
+            let default = property.get("default")?.as_str()?;
+            if !(default.starts_with("http://") || default.starts_with("https://")) {
+                return None;
+            }
+            let set = config
+                .get(field)
+                .and_then(|value| value.as_str())
+                .is_some_and(|value| !value.trim().is_empty());
+            (!set && !policy.lists_url(default)).then(|| {
+                orbit_domain::ValidationIssue::new(
+                    field.as_str(),
+                    format!(
+                        "set {field}: its default {default} is not in ORBIT_OUTBOUND_ALLOWED_HOSTS \
+                         (ORBIT_OUTBOUND_MODE=allowlist)"
+                    ),
+                )
+            })
+        })
+        .collect()
+}
+
 /// Connection config fields that name an endpoint ORBIT sends the credential to.
 const CONNECTION_URL_FIELDS: [&str; 4] = ["baseUrl", "cloneBaseUrl", "url", "apiServer"];
 
@@ -656,12 +731,14 @@ const CONNECTION_URL_FIELDS: [&str; 4] = ["baseUrl", "cloneBaseUrl", "url", "api
 /// `AppState::outbound`) and the Kubernetes namespace fields (`defaultNamespace`,
 /// `namespaces`), which are spliced into request paths (#391); errors are 422s on the
 /// offending field name. A kubeconfig credential's own `server` is checked when the
-/// Kubernetes client connects.
+/// Kubernetes client connects. `config_schema` is the connector's, for the allowlist-mode
+/// rule on defaults ([`implicit_endpoint_issues`]).
 pub(crate) async fn validate_connection_config(
     config: &serde_json::Value,
+    config_schema: Option<&serde_json::Value>,
     policy: &orbit_security::OutboundPolicy,
 ) -> Result<(), ApiError> {
-    let mut issues = Vec::new();
+    let mut issues = implicit_endpoint_issues(config, config_schema, policy);
     for field in CONNECTION_URL_FIELDS {
         let Some(value) = config.get(field).and_then(|v| v.as_str()) else {
             continue;
@@ -787,7 +864,12 @@ pub async fn create_connection(
         .get_connector_by_slug(auth.org_id, &body.connector_slug)
         .await?
         .ok_or_else(|| ApiError::not_found(format!("connector '{}'", body.connector_slug)))?;
-    validate_connection_config(&body.config, &state.outbound).await?;
+    validate_connection_config(
+        &body.config,
+        Some(&connector.config_schema),
+        &state.outbound,
+    )
+    .await?;
 
     let secret_ref = if let Some(credential) = &body.credential {
         if credential.trim().is_empty() {
@@ -876,7 +958,20 @@ pub async fn update_connection(
         &existing.visibility,
     )?;
     if let Some(config) = &body.config {
-        validate_connection_config(config, &state.outbound).await?;
+        let schema = if state.outbound.is_allowlist_only() {
+            let current = state
+                .store
+                .get_connection_with_connector(auth.org_id, connection_id)
+                .await?;
+            state
+                .store
+                .get_connector_by_slug(auth.org_id, &current.connector_slug)
+                .await?
+                .map(|connector| connector.config_schema)
+        } else {
+            None
+        };
+        validate_connection_config(config, schema.as_ref(), &state.outbound).await?;
         // A stored credential must never follow an edited endpoint (#321), the same rule
         // providers follow: changing a URL field requires the credential for it.
         if existing.credential_ref.is_some() && body.credential.is_none() {

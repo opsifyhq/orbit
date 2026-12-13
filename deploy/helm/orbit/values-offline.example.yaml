@@ -48,9 +48,13 @@ launcher:
 # The application-level outbound policy cannot refuse public hosts; the NetworkPolicy
 # below and the site boundary do that. Private targets must stay allowed: GitLab and the
 # model server are on private addresses.
+# Only the listed internal hosts, in the API and every worker (#707). List each name the
+# connections and providers use; a name resolving into a listed range is not enough for
+# the save-time check, which reads the list as written.
 outbound:
+  mode: allowlist
   allowPrivate: true
-  allowedHosts: ""
+  allowedHosts: "gitlab.site.example,llm.site.example,192.0.2.10,192.0.2.20"
 
 networkPolicy:
   enabled: true
@@ -75,6 +79,23 @@ networkPolicy:
       - to: [{ ipBlock: { cidr: 192.0.2.20/32 } }]
         ports: [{ protocol: TCP, port: 443 }]
       # Internal identity provider (OIDC discovery, token exchange, JWKS).
+      - to: [{ ipBlock: { cidr: 192.0.2.30/32 } }]
+        ports: [{ protocol: TCP, port: 443 }]
+  # DNS only to the cluster resolver, which forwards to the site resolver.
+  dns:
+    to:
+      - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+        podSelector: { matchLabels: { k8s-app: kube-dns } }
+  launcher:
+    restrictEgress: true
+    extraEgress:
+      # Kubernetes API server endpoint.
+      - to: [{ ipBlock: { cidr: 192.0.2.40/32 } }]
+        ports: [{ protocol: TCP, port: 6443 }]
+  web:
+    restrictEgress: true
+    extraEgress:
+      # Internal identity provider (sign-in).
       - to: [{ ipBlock: { cidr: 192.0.2.30/32 } }]
         ports: [{ protocol: TCP, port: 443 }]
 

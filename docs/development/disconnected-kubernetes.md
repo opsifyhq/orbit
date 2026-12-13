@@ -124,6 +124,71 @@ What is shown, and what is not:
 | Provenance | Unsigned: it records how the bundle was made and proves nothing. `--expect` is the only check that does not trust the bundle itself |
 | Licence notices of the third-party software in the images | Not collected; only the repository's licence is included |
 
+## Network and trust
+
+The profile sets `outbound.mode: allowlist`. ORBIT's own requests then go only to the
+hosts in `outbound.allowedHosts`, and NetworkPolicy holds the rest.
+
+| Layer | What it refuses | Where it runs |
+|---|---|---|
+| Application check | Any host not listed by name or inside a listed range: a public address, an internal one nobody listed, and a default such as `https://gitlab.com/api/v4`. Addresses that are never allowed (cloud metadata) stay refused even inside a listed range. | API and every worker. The launcher hands `ORBIT_OUTBOUND_*` to each worker it starts and refuses a worker profile that sets them. |
+| Save-time check | A connection that leaves out a URL whose manifest default is not listed (GitHub `baseUrl` and `cloneBaseUrl`, GitLab `baseUrl` and `cloneBaseUrl`, X `baseUrl`, Kubernetes `apiServer`). A provider whose endpoint does not pass, Anthropic's default included. The 422 names the field. A Kubernetes connection with a kubeconfig credential ignores `apiServer` but is still asked for it: set it to the cluster's address, or list `kubernetes.default.svc`. | API, on create, update and import |
+| Run-time provider check | A platform provider whose endpoint is off the list, checked when each run's model is resolved. This catches providers saved before the mode was switched. | API, before the worker gets the run |
+| Git | A repository URL off the list, before clone or push. Git follows no redirect. | Worker |
+| Redirects | A redirect to another host is returned, not followed. This was already true in open mode. | Every guarded client |
+| NetworkPolicy | Everything else in the pods. The chart refuses allowlist mode without it, with an empty list, or with a worker rule for `0.0.0.0/0` or `::/0`. | Cluster CNI |
+| DNS | `networkPolicy.dns.to` limits port 53 in every chart policy to the named resolvers. The profile names the cluster DNS. | Cluster CNI |
+| Launcher and web app | With `networkPolicy.launcher.restrictEgress` the launcher reaches DNS and the Kubernetes API server only. With `networkPolicy.web.restrictEgress` the web app reaches DNS, orbit-api and the identity provider only. | Cluster CNI |
+
+These requests are outside the application check, so only NetworkPolicy and the site
+firewall keep them inside:
+- **Model calls:** made by the harness. The save-time check keeps a provider's endpoint
+  on the list. A harness-managed provider names no endpoint ORBIT can see.
+- **Agent traffic:** tools and anything else the agent runs.
+- **Git after the check:** the name is resolved again when git connects.
+- **Operator-set endpoints:** the identity provider, `ORBIT_API_URL` and the launcher URL.
+
+A connection saved before the mode was switched is not checked again until it is
+edited. When it is used, the application check refuses it. A platform provider is
+checked before every run.
+
+Trust:
+- **One bundle for every workload:** the bundle comes from `caCertificates` and is
+  mounted into the API, the workers, the web app and orbit-mcp. Launched Jobs receive it
+  through `ORBIT_CA_SECRET_NAME`.
+- **Who reads it:**
+  - ORBIT's HTTPS clients read `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and
+    `NODE_EXTRA_CA_CERTS`.
+  - Git reads `GIT_SSL_CAINFO` in launched Jobs.
+  - Node reads `NODE_EXTRA_CA_CERTS`.
+- **No setting turns off verification.** A case-insensitive search of the Rust, web,
+  script, chart and Docker sources for `insecure`, `accept_invalid`, `danger`,
+  `skip…verify`, `rejectUnauthorized`, `GIT_SSL_NO_VERIFY` and
+  `NODE_TLS_REJECT_UNAUTHORIZED` found:
+  - **Kubernetes connector:** it refuses a kubeconfig with `insecure-skip-tls-verify`.
+  - **Git:** it is never handed `GIT_SSL_NO_VERIFY`, and it refuses repository config
+    that changes `http.sslVerify`.
+  - **SMTP outputs:** they offer `security: none`, a plain connection chosen per
+    output. It is not a way to accept an untrusted certificate.
+
+  Nothing else matched.
+- **Rotation needs a restart:**
+  - The bundle is mounted with `subPath`, so a changed Secret reaches a pod only when it
+    starts, and a client keeps the certificates it read when it was built.
+  - To rotate, put both CAs in the Secret, restart the Deployments (`kubectl rollout
+    restart`), move the servers to the new certificates, then remove the old CA and
+    restart again.
+  - Launched Jobs read the Secret when their pod starts.
+
+| Shown | Not shown |
+|---|---|
+| Unit tests of allowlist mode in `orbit-security`: refusals, listed names and ranges, subpath base URLs, a refused redirect to another host, a followed redirect on the same host, a mode typo failing closed | An enforcing CNI, and DNS and connection logs kept outside ORBIT (T5) |
+| API tests: save-time refusals for GitLab, GitHub, Kubernetes, OpenAI-compatible and Anthropic, the same documents saved in open mode, and a provider stored before the switch refused before its run | Public egress cut off on a real cluster |
+| Worker test: the repository URL is checked and git follows no redirect | GitLab and inference reached on a real internal network |
+| Launcher test: the policy reaches Jobs and Docker containers, and a profile cannot override it | Rotation on running pods. Registry pulls with a private CA, which the node runtime does, not ORBIT |
+| Real TLS on loopback with `openssl`-made CAs: the bundle is trusted, an unknown CA is refused with no fallback, and both CAs in one bundle let clients work through a rotation | The web app's and the harnesses' trust, which belong to Node and the harness |
+| `offline-bom.mjs render`: the profile carries the mode and the DNS limit, and the chart refuses the four unsafe allowlist settings | A connected GitHub run in allowlist mode. Open mode is unchanged, and the connected renders are line for line the same |
+
 ## Reading the tables
 
 Each dependency has one class:
@@ -159,10 +224,13 @@ Blocking rows, by owner:
     (`17-alpine`, say) may still move upstream; the digest is what holds.
 
   What has not been observed is listed in [The bundle](#the-bundle).
-- **#707 (network and trust).** The application cannot refuse public hosts; only
-  NetworkPolicy and the site firewall can (N11). Workers may ask any resolver on port 53
-  (N13). The launcher and the web app have no egress rule, and the API's internal
-  destinations are added by hand (N14).
+- **#707 (network and trust).** No blocking row is left:
+  - `outbound.mode: allowlist` refuses unlisted hosts in the API and every worker (N11).
+  - DNS goes only to the cluster resolver (N13).
+  - The launcher and the web app have egress policies (N14).
+
+  What rests on NetworkPolicy alone, and what has not been observed, is in
+  [Network and trust](#network-and-trust).
 - **#708 (harness and inference).** What the harness sends on its own is not known from
   this repository (N5).
 - **#709 (checks).** No worker image has `cargo` or `python3`, and no internal package
@@ -307,7 +375,7 @@ The profile runs one harness: **Pi** (proposed). Pi takes a platform provider, s
 | I4 | Helm chart | bundled | No subcharts, no hooks and no install Jobs. Installed from the chart archive in the bundle (scripts/offline-bundle.mjs). | #706 | T1 | rendered |
 | I5 | Image identity | internal | Each ORBIT component takes a digest (<component>.digest), and PostgreSQL and NATS a full reference ending in @sha256. images.requireDigest refuses to render an image without one. scripts/offline-bundle.mjs import writes these values from what the site registry stored. | #706 | T1 | rendered |
 | I6 | Names for the ingress, registry, GitLab, inference and identity provider | internal | Site DNS | #707 | T1, T5 | unverified |
-| I7 | Certificates and CA bundle | internal | caCertificates and the ingress TLS Secret | #707 | T2 | rendered |
+| I7 | Certificates and CA bundle | internal | caCertificates and the ingress TLS Secret. ORBIT's own HTTPS clients trust the bundle, refuse a certificate it does not vouch for, and read it when built (a rotated bundle reaches clients built afterwards); shown on loopback TLS, not on a cluster. | #707 | T2 | code |
 | I8 | Secrets: master key, database password, registry credential, OIDC client secret | internal | Five Secrets created on site before the install (see the table). The bundled PostgreSQL also takes its password as a plain chart value. | #707 | T1 | rendered |
 
 #### First start
@@ -326,8 +394,8 @@ The profile runs one harness: **Pi** (proposed). Pi takes a platform provider, s
 
 | ID | Dependency | Class | How | Owner | Test | Evidence |
 |---|---|---|---|---|---|---|
-| N1 | GitLab API: polling, labels, comments, change requests | internal | Connection baseUrl. Left empty it falls back to the public GitLab address. | #707 | T2, T5 | code |
-| N2 | Git clone and push from the worker | internal | Connection cloneBaseUrl, with the CA bundle passed to git | #707 | T2, T5 | code |
+| N1 | GitLab API: polling, labels, comments, change requests | internal | Connection baseUrl. With outbound.mode=allowlist, a connection left on the public default or naming a host off the list is refused when saved, and the guard refuses the default again at use. | #707 | T2, T5 | code |
+| N2 | Git clone and push from the worker | internal | Connection cloneBaseUrl, with the CA bundle passed to git. With outbound.mode=allowlist, the repository URL is checked against the list before git runs, and git follows no redirect. | #707 | T2, T5 | code |
 | N3 | Model requests | internal | An openai_compatible provider with the internal baseUrl | #708 | T2, T6 | code |
 | N4 | Model discovery | internal | Only when someone tests a provider: one request for the model list at the provider's own baseUrl. compat.modelsEndpoint=false skips it. No catalog is fetched from anywhere else. | #708 | T6 | code |
 | N5 | What the harness sends on its own: update checks, telemetry, model catalogs, plugins | blocking | The Pi adapter sets PI_OFFLINE=1. What Pi still attempts is not known from this repository and must be observed. | #708 | T6 | unverified |
@@ -336,10 +404,10 @@ The profile runs one harness: **Pi** (proposed). Pi takes a platform provider, s
 | N8 | gh and glab | bundled | Inside the Pi worker image | #706 | T3 | code |
 | N9 | Repository checks | blocking | The fixed commands install nothing, and the Rust one runs offline. The Pi image has Node.js but no cargo or python3, and a project's own dependencies must already be present. | #709 | T8 | code |
 | N10 | Packages an agent installs during a task | blocking | No internal package source is defined yet. A task that runs a package manager fails or tries a public registry. | #709 | T8 | unverified |
-| N11 | Refusing public hosts in the application | blocking | The outbound policy can refuse private and local addresses but has no setting that refuses public ones. The boundary rests on NetworkPolicy and the site firewall. | #707 | T5 | code |
+| N11 | Refusing public hosts in the application | internal | outbound.mode=allowlist: only outbound.allowedHosts pass, in the API and in every worker; the launcher hands the policy on and a profile cannot replace it. Model calls, tools and git in a worker pod are outside this check and rest on NetworkPolicy. | #707 | T5 | code |
 | N12 | Worker egress | internal | networkPolicy.worker.egressCidrs emptied; GitLab and inference added in extraEgress. Launched Jobs carry the labels the policy selects. | #707 | T5 | rendered |
-| N13 | DNS from workers | blocking | The worker policy allows port 53 to any address, so a worker can ask any resolver it can reach. | #707 | T5 | rendered |
-| N14 | Egress of the API, launcher and web app | blocking | The API policy needs GitLab, inference and the identity provider added by hand (networkPolicy.api.extraEgress). The launcher and the web app have no egress rule. | #707 | T5 | rendered |
+| N13 | DNS from workers | internal | networkPolicy.dns.to limits port 53 to the named resolvers in every chart policy; the profile names the cluster DNS. The chart default still allows any address. | #707 | T5 | rendered |
+| N14 | Egress of the API, launcher and web app | internal | The API rule lists GitLab, inference and the identity provider (networkPolicy.api.extraEgress). networkPolicy.launcher and networkPolicy.web restrict the launcher to DNS and the Kubernetes API server, and the web app to DNS, orbit-api and the identity provider. | #707 | T5 | rendered |
 | N15 | Launcher to the Kubernetes API | bundled | kubectl inside the launcher image with the pod's service account. The launcher makes no other outbound call, so it needs no site CA bundle. | #710 | T3 | code |
 | N16 | ORBIT telemetry and update checks | bundled | None exist. Metrics are pulled from /metrics by a site monitoring system. | #707 | T5 | code |
 | N17 | Public services ORBIT can talk to: GitHub, Telegram, X, S3, webhooks, mail, hosted model providers | disabled | Not configured in the profile. Nothing calls them until a connection, output or provider is created. Public GitHub is a separate connected configuration. | #707 | T5 | code |

@@ -218,6 +218,7 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
                 "type": "object",
                 "properties": {
                     "baseUrl": { "type": "string", "default": "https://api.github.com" },
+                    "cloneBaseUrl": { "type": "string", "default": "https://github.com", "description": "Where repo.checkout clones from and repo.push pushes to" },
                     "allowedRepositories": {
                         "type": "array",
                         "items": { "type": "string" },

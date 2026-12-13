@@ -977,6 +977,184 @@ async fn provider_credentials_are_write_only() {
     assert!(!body.to_string().contains("sk-"), "{body}");
 }
 
+/// #707: in allowlist mode a connection or provider is not saved when it would send
+/// requests to a host off the list, including the public default a connector or provider
+/// uses when a URL is left out. Open mode saves the same documents, as before.
+#[tokio::test]
+async fn allowlist_mode_refuses_implicit_and_unlisted_endpoints_at_save() {
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    let open = app.router.clone();
+    app.state.outbound = orbit_security::OutboundPolicy::new(true, "192.0.2.0/24").allowlist_only();
+    app.router = build_router(app.state.clone());
+    let paths = |body: &Value| -> Vec<String> {
+        let mut paths: Vec<String> = body["error"]["details"]
+            .as_array()
+            .map(|details| {
+                details
+                    .iter()
+                    .map(|d| d["path"].as_str().unwrap_or_default().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        paths.sort();
+        paths
+    };
+    let connection = |slug: &str, config: Value| json!({ "connectorSlug": slug, "name": format!("{slug}-{}", Uuid::now_v7()), "config": config });
+
+    // Left on their defaults, GitLab and GitHub would go to the public hosts.
+    let (status, body) = send(
+        &app.router,
+        post("/api/v1/connections", connection("gitlab", json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(paths(&body), ["baseUrl", "cloneBaseUrl"]);
+    assert!(body.to_string().contains("https://gitlab.com"), "{body}");
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/connections",
+            connection("github", json!({ "baseUrl": "https://192.0.2.10/api/v3" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(paths(&body), ["cloneBaseUrl"]);
+
+    // The Kubernetes connector's in-cluster default is caught too, even for a kubeconfig
+    // credential that ignores it: set apiServer or list kubernetes.default.svc.
+    let (status, body) = send(
+        &app.router,
+        post("/api/v1/connections", connection("kubernetes", json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(paths(&body).contains(&"apiServer".to_string()), "{body}");
+
+    // Named, but off the list.
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/connections",
+            connection(
+                "gitlab",
+                json!({ "baseUrl": "https://198.51.100.7/api/v4", "cloneBaseUrl": "https://192.0.2.10" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(paths(&body), ["baseUrl"]);
+    assert!(body.to_string().contains("not listed"), "{body}");
+
+    // Internal, on a subpath: saved.
+    let internal = json!({
+        "baseUrl": "https://192.0.2.10/gitlab/api/v4",
+        "cloneBaseUrl": "https://192.0.2.10/gitlab"
+    });
+    let (status, created) = send(
+        &app.router,
+        post("/api/v1/connections", connection("gitlab", internal)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap();
+
+    // An edit that drops a field falls back to the default again: refused.
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/connections/{id}"),
+            json!({ "config": { "baseUrl": "https://192.0.2.10/gitlab/api/v4" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(paths(&body), ["cloneBaseUrl"]);
+
+    // Providers: Anthropic's default endpoint is public; an internal gateway is not; a
+    // harness-managed provider names no endpoint ORBIT can see.
+    let provider = |kind: &str, config: Value| json!({ "name": format!("{kind}-{}", Uuid::now_v7()), "kind": kind, "config": config });
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/providers",
+            provider("anthropic", json!({ "model": "m" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(paths(&body), ["baseUrl"]);
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/providers",
+            provider(
+                "openai_compatible",
+                json!({ "baseUrl": "https://198.51.100.7/v1", "model": "m" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, created) = send(
+        &app.router,
+        post(
+            "/api/v1/providers",
+            provider(
+                "openai_compatible",
+                json!({ "baseUrl": "https://192.0.2.20/v1", "model": "m" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let provider_id = created["id"].as_str().unwrap();
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/providers/{provider_id}"),
+            json!({ "config": { "baseUrl": "https://198.51.100.7/v1", "model": "m" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/providers",
+            provider("harness_managed", json!({ "harness": "opencode" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    // Open mode (the connected default) saves the documents refused above.
+    let (status, body) = send(
+        &open,
+        post("/api/v1/connections", connection("gitlab", json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = send(
+        &open,
+        post("/api/v1/connections", connection("github", json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = send(
+        &open,
+        post(
+            "/api/v1/providers",
+            provider("anthropic", json!({ "model": "m" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
 #[tokio::test]
 async fn connections_are_org_scoped_and_credentials_hidden() {
     let Some(app) = test_app(true).await else {
@@ -5064,6 +5242,70 @@ async fn queued_execution(
         .await
         .unwrap();
     execution.id
+}
+
+/// #707: a provider saved before allowlist mode was switched on is refused when a run's
+/// model is resolved, since the harness, not ORBIT, makes the model calls.
+#[tokio::test]
+async fn allowlist_mode_refuses_a_stored_provider_endpoint_before_the_run() {
+    let Some(mut f) = provider_fixture().await else {
+        return;
+    };
+    let issued = orbit_security::issue_worker_token();
+    let token = f
+        .app
+        .store
+        .create_worker_token(
+            f.app.org_id,
+            None,
+            "allowlist",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    let definition: orbit_domain::AgentDefinition =
+        serde_json::from_value(provider_definition("platform", &f.provider_name)).unwrap();
+    let (agent, _) = f
+        .app
+        .store
+        .create_agent(f.app.org_id, Some(f.owner.id), &definition)
+        .await
+        .unwrap();
+    let context = |id: Uuid| format!("/api/v1/worker/executions/{id}/context");
+
+    // The fixture's endpoint (127.0.0.1) is not on the list.
+    f.app.state.outbound =
+        orbit_security::OutboundPolicy::new(true, "192.0.2.0/24").allowlist_only();
+    f.app.router = build_router(f.app.state.clone());
+    let refused = queued_execution(&f, agent.id, Some(f.owner.id), json!({}), token.id).await;
+    let (status, body) = send(
+        &f.app.router,
+        worker_request("GET", &context(refused), &issued.token, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.to_string().contains("endpoint refused (not_listed)"),
+        "{body}"
+    );
+    assert!(!body.to_string().contains("sk-victim-secret"));
+
+    // Listed: the run gets its model as before.
+    f.app.state.outbound = orbit_security::OutboundPolicy::new(true, "127.0.0.1").allowlist_only();
+    f.app.router = build_router(f.app.state.clone());
+    let allowed = queued_execution(&f, agent.id, Some(f.owner.id), json!({}), token.id).await;
+    let (status, body) = send(
+        &f.app.router,
+        worker_request("GET", &context(allowed), &issued.token, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["model"]["endpoint"]["baseUrl"], "http://127.0.0.1:9/v1",
+        "{body}"
+    );
 }
 
 #[tokio::test]

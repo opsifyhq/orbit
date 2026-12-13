@@ -326,7 +326,41 @@ export function renderProblems(manifests, bom, appVersion) {
       if (!launched.includes(`cidr: ${cidr}`)) problems.push(`launched workers cannot reach ${name} (${cidr})`);
     }
   }
+  problems.push(...networkProblems(manifests));
   return problems;
+}
+
+/**
+ * #707: the outbound allowlist reaches the API and the launcher (which hands it to every
+ * worker it starts), DNS goes only to named resolvers, and the launcher and web app have
+ * egress policies.
+ */
+export function networkProblems(manifests) {
+  const problems = [];
+  for (const name of ['orbit-api', 'orbit-launcher']) {
+    const deployment = renderedDocument(manifests, 'Deployment', name);
+    if (deployment && renderedEnv(deployment, 'ORBIT_OUTBOUND_MODE') !== 'allowlist') {
+      problems.push(`${name} does not run with ORBIT_OUTBOUND_MODE=allowlist`);
+    }
+  }
+  for (const doc of manifests.split(/^---\s*$/m).filter((d) => /^kind: NetworkPolicy$/m.test(d))) {
+    const name = /^  name: (\S+)$/m.exec(doc)?.[1];
+    if (/- ports:\n\s+- protocol: (UDP|TCP)\n\s+port: 53\b/.test(doc)) problems.push(`NetworkPolicy ${name} lets DNS go to any address`);
+  }
+  for (const name of ['orbit-launcher-egress', 'orbit-web-egress']) {
+    if (!renderedDocument(manifests, 'NetworkPolicy', name)) problems.push(`no NetworkPolicy ${name} is rendered`);
+  }
+  return problems;
+}
+
+/** Whether helm refuses to render with these arguments. */
+function refuses(args) {
+  try {
+    execFileSync('helm', ['template', 'orbit', CHART, '-n', 'orbit', ...args], { cwd: root, stdio: 'ignore' });
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 function renderCheck(bom) {
@@ -350,6 +384,23 @@ function renderCheck(bom) {
   const defaults = helmTemplate(['-f', `${CHART}/values.yaml`, '--set', 'auth.acknowledgeInsecureDev=true', '--set', 'networkPolicy.enabled=true', '--set', 'monitoring.port=9090']);
   if (!renderProblems(defaults, bom, appVersion).includes('a NetworkPolicy allows every address')) {
     problems.push('the default worker NetworkPolicy no longer allows every address: row N12 is out of date');
+  }
+  // Negative case 4 (#707): the chart default lets DNS go anywhere and has no launcher or
+  // web egress policy, so the profile's settings are what close them.
+  const network = networkProblems(defaults);
+  for (const expected of ['NetworkPolicy orbit-workers lets DNS go to any address', 'no NetworkPolicy orbit-launcher-egress is rendered']) {
+    if (!network.includes(expected)) problems.push(`the chart default no longer shows "${expected}": rows N13 and N14 are out of date`);
+  }
+  // Negative case 5 (#707): allowlist mode is refused without NetworkPolicy, with an empty
+  // list, and with a worker rule that reaches every address.
+  const base = ['-f', bom.valuesFile, '--set', 'postgresql.password=render-check-only'];
+  for (const [what, extra] of [
+    ['without NetworkPolicy', ['--set', 'networkPolicy.enabled=false']],
+    ['with an empty allowedHosts', ['--set', 'outbound.allowedHosts=']],
+    ['with workers reaching every address', ['--set', 'networkPolicy.worker.egressCidrs[0]=0.0.0.0/0']],
+    ['with an unknown mode', ['--set', 'outbound.mode=strict']],
+  ]) {
+    if (!refuses([...base, ...extra])) problems.push(`the chart renders allowlist mode ${what}`);
   }
   return problems;
 }
@@ -388,7 +439,7 @@ function main() {
   const blocking = bom.dependencies.filter((row) => row.class === 'blocking').length;
   console.log(
     command === 'render'
-      ? 'Offline profile render OK: every image and URL is inside the placeholders; three negative cases hold.'
+      ? 'Offline profile render OK: every image and URL is inside the placeholders; five negative cases hold.'
       : `Offline inventory OK: ${bom.dependencies.length} dependencies (${blocking} blocking), ${bom.tests.length} tests, ${bom.images.length} images.`,
   );
 }

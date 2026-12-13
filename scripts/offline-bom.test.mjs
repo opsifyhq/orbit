@@ -20,7 +20,21 @@ import {
 const bom = () => JSON.parse(readFileSync(new URL(`../${BOM_PATH}`, import.meta.url), 'utf8'));
 
 const env = (name, value) => `            - name: ${name}\n              value: "${value}"\n`;
-const manifests = ({ images, extra = '', tag = '1.2.3', cidr = '192.0.2.10/32', policy = 'orbit-launched-workers' }) =>
+const dns = (open) =>
+  open
+    ? `    - ports:\n        - protocol: UDP\n          port: 53\n`
+    : `    - to:\n        - podSelector:\n            matchLabels:\n              k8s-app: kube-dns\n      ports:\n        - protocol: UDP\n          port: 53\n`;
+const egress = (name, openDns = false) => `---\nkind: NetworkPolicy\nmetadata:\n  name: ${name}\nspec:\n  egress:\n${dns(openDns)}`;
+const manifests = ({
+  images,
+  extra = '',
+  tag = '1.2.3',
+  cidr = '192.0.2.10/32',
+  policy = 'orbit-launched-workers',
+  mode = 'allowlist',
+  openDns = false,
+  egressPolicies = ['orbit-launcher-egress', 'orbit-web-egress'],
+}) =>
   `kind: Deployment\nmetadata:\n  name: orbit-api\nspec:\n${images.map((image) => `          image: "${image}"\n`).join('')}` +
   env('ORBIT_IMAGE_PREFIX', 'registry.site.example/orbit') +
   env('ORBIT_LAUNCHER_TOOLS_IMAGE', 'registry.site.example/orbit/orbit-worker-tools:1.2.3') +
@@ -29,10 +43,13 @@ const manifests = ({ images, extra = '', tag = '1.2.3', cidr = '192.0.2.10/32', 
   env('ORBIT_CA_SECRET_NAME', 'orbit-ca') +
   env('NEXT_TELEMETRY_DISABLED', '1') +
   env('ORBIT_API_URL', 'http://orbit-api:8080') +
+  env('ORBIT_OUTBOUND_MODE', mode) +
   extra +
   `---\nkind: NetworkPolicy\nmetadata:\n  name: ${policy}\nspec:\n  podSelector:\n    matchLabels:\n      app.kubernetes.io/name: orbit-worker\n` +
   `    matchExpressions:\n      - key: orbit.launch-id\n        operator: Exists\n  egress:\n    - to:\n      - ipBlock:\n          cidr: ${cidr}\n` +
-  `    - to:\n      - ipBlock:\n          cidr: 192.0.2.20/32\n`;
+  `    - to:\n      - ipBlock:\n          cidr: 192.0.2.20/32\n` +
+  dns(openDns) +
+  egressPolicies.map((name) => egress(name)).join('');
 const profileImages = ['api', 'web', 'launcher']
   .map((name) => `registry.site.example/orbit/orbit-${name}:1.2.3`)
   .concat(['registry.site.example/mirror/postgres:17-alpine', 'registry.site.example/mirror/nats:2.11-alpine']);
@@ -78,6 +95,10 @@ test('a render that would reach outside is refused', () => {
   assert.match(problems({ tag: 'latest' }).join('\n'), /ORBIT_IMAGE_TAG is latest/);
   assert.match(problems({ policy: 'orbit-workers' }).join('\n'), /no NetworkPolicy for launched workers/);
   assert.match(problems({ cidr: '192.0.2.99/32' }).join('\n'), /launched workers cannot reach gitlab/);
+  // #707
+  assert.match(problems({ mode: 'open' }).join('\n'), /orbit-api does not run with ORBIT_OUTBOUND_MODE=allowlist/);
+  assert.match(problems({ openDns: true }).join('\n'), /NetworkPolicy orbit-launched-workers lets DNS go to any address/);
+  assert.match(problems({ egressPolicies: ['orbit-web-egress'] }).join('\n'), /no NetworkPolicy orbit-launcher-egress is rendered/);
 });
 
 test('inventory rows need a known class, an owner and a defined test', () => {
