@@ -14,6 +14,7 @@ import { Status } from "@/components/ui/status";
 import { api } from "@/lib/api";
 import { useMeta, useMe, useWorkers, queryKeys, unwrap } from "@/lib/queries";
 import { brandName } from "@/lib/presentation";
+import { brokerOnlyHosts, codeHostName, findingLabel } from "@/lib/readiness";
 import { relativeTime } from "@/lib/utils";
 import { workerVersionState } from "@/lib/worker-versions";
 import { toolSummary } from "@/lib/worker-tools";
@@ -152,6 +153,22 @@ export function LiveWorkersSection({
                   {worker.tools.length ? (
                     <p className="mt-0.5 truncate text-xs text-muted-foreground" title={toolSummary(worker.tools)}>
                       Tools: {toolSummary(worker.tools)}
+                    </p>
+                  ) : null}
+                  {brokerOnlyHosts(worker).length ? (
+                    <p className="mt-0.5 break-words text-xs text-muted-foreground">
+                      Takes policy work for {brokerOnlyHosts(worker).map(codeHostName).join(" and ")}: no credential
+                      for it in the agent&apos;s reach
+                    </p>
+                  ) : null}
+                  {worker.isolation?.length ? (
+                    <p className="mt-0.5 break-words text-xs text-warning">
+                      Found {worker.isolation.map(findingLabel).join(", ")} where an agent can read it. This worker
+                      takes no work under a completion policy for{" "}
+                      {[...new Set(worker.isolation.flatMap((finding) => finding.codeHosts))]
+                        .map(codeHostName)
+                        .join(" and ")}
+                      .
                     </p>
                   ) : null}
                 </div>

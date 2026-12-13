@@ -142,6 +142,15 @@ export function cancelTeamRun(runId: string): Promise<TeamRunDetail> {
 
 export type IssueSync = components["schemas"]["IssueSync"];
 
+/**
+ * What stands between a team's GitHub or GitLab work source and work that can start:
+ * the instance, what the credential may do there, the checks and the workers. Reads
+ * the code host once and changes nothing.
+ */
+export function getReadiness(teamId: string): Promise<components["schemas"]["ProviderReadiness"]> {
+  return request<components["schemas"]["ProviderReadiness"]>(`/api/v1/agent-teams/${teamId}/readiness`);
+}
+
 /** Whether the run's source issue shows its outcome, one entry per operation. */
 export function getIssueSync(runId: string): Promise<IssueSync[]> {
   return request<IssueSync[]>(`/api/v1/team-runs/${runId}/issue-sync`);
