@@ -419,14 +419,24 @@ rejected required step, a cancelled run and a write without a confirmed result
 wait for an operator. See the delivery result section of the ADR for the table.
 
 With a policy, the labels and the comment are recorded operations of their own
-(#662). The queue item closes on the delivery result. ORBIT then reads the
-issue, posts the comment unless one with its hidden marker exists, and adds and
-removes only the work source's own labels. Each operation is `pending`,
-`synchronized`, `failed` or `needs_review` at
-`GET /api/v1/team-runs/{id}/issue-sync`, and the queue item shows the worst as
-`syncState`. Attempts repeat after 1, 5, 30 and 120 minutes and then stop.
-`POST /api/v1/team-runs/{id}/issue-sync/retry` writes what is outstanding and
-starts no run. See the issue synchronization section of the ADR.
+(#662), on GitHub and on GitLab (#701). The queue item closes on the delivery
+result. ORBIT then reads the issue, posts the comment unless its own comment
+with the hidden marker exists, and adds and removes only the work source's own
+labels. Each operation is `pending`, `synchronized`, `failed` or
+`needs_review` at `GET /api/v1/team-runs/{id}/issue-sync`, and the queue item
+shows the worst as `syncState`. Attempts repeat after 1, 5, 30 and 120 minutes
+and then stop. `POST /api/v1/team-runs/{id}/issue-sync/retry` writes what is
+outstanding and starts no run.
+
+A comment that carries the marker counts as ORBIT's only when an account the
+comment was sent as wrote it. A copy by somebody else, a duplicate, or a
+marked comment that cannot be attributed sets `hold` on the operation and
+waits for a person; it is never answered with a second comment. An operation
+is tied to the code host and the instance it was planned for. On GitLab only
+the labels operation is planned today, because no GitLab result is `completed`
+yet. A team without a policy has no such operations: its issue is updated in
+one pass when the run ends. See "Issue synchronization" and "Issue
+synchronization on both code hosts" in the ADR.
 
 ## Closing the loop
 

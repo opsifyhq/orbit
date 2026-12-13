@@ -482,11 +482,11 @@ outstanding or an attempt is in progress.
 
 ### Limits
 
-- GitHub work sources with a completion policy only. GitLab sources and teams
-  without a policy keep the earlier single pass.
-- The marker is matched by text, not by author. Someone who copies the marker
-  from ORBIT's comment into another comment and deletes the original makes a
-  later retry accept the copy.
+- Work sources with a completion policy only, on GitHub and, since #701, on
+  GitLab. Teams without a policy keep the earlier single pass on both. See
+  "Issue synchronization on both code hosts" below.
+- Since #701 a marked comment counts only from an account ORBIT wrote the
+  comment as. A copy of the marker is no longer accepted.
 - An issue that gained more than 1,000 comments since the plan stops as
   `needs_review` when a comment write is unconfirmed.
 - A person who removes the done label after synchronization is not corrected.
@@ -1139,14 +1139,122 @@ Limits of #698:
 - The run page says "ORBIT cannot verify this on GitLab yet" above
   requirements that are met. The wording follows the cap and changes with it.
 
+### Issue synchronization on both code hosts (#701)
+
+The operations of #662 were GitHub's. A GitLab policy run updated its issue in
+one pass: the note first, then the labels, with nothing recorded, so a failed
+label update repeated the note. And the marker of a completion comment was
+matched by text alone.
+
+**One flow, two adapters.** `team_issue_sync` rows now carry `provider` and
+`instance` (migration `0099_issue_sync_provenance.sql`). The flow in
+`crates/orbit-api/src/issue_sync.rs` is the same for both code hosts: read
+first, write only what is missing, record how far it got. The rules are in
+`orbit_contracts::issue_sync` and `orbit_contracts::source_claim`. Only the
+requests differ:
+
+| | GitHub | GitLab |
+| --- | --- | --- |
+| Account of the credential | `GET /user` | `GET /user` |
+| Comments since the plan | `GET …/issues/{n}/comments?since=` | `GET …/issues/{iid}/notes?sort=desc&order_by=created_at&activity_filter=only_comments`, read until the first note older than the plan |
+| Post | `POST …/comments` | `POST …/notes` |
+| Labels | `POST …/labels`, `DELETE …/labels/{name}` | one `PUT …/issues/{iid}` with `add_labels` and `remove_labels` |
+
+GitLab's notes list has no filter by time, so it is read newest first, 100 a
+page, at most 10 pages. System notes (GitLab writes one for a label change)
+are not comments and are skipped, also on an instance that does not know
+`activity_filter`. Label names are compared without regard to case on both.
+
+A GitLab policy run now takes this path: its queue item closes on the stored
+decision, and the labels follow as their own operation with their own state,
+retries and repair. No GitLab result is a verified completion yet, so today
+the product plans only the labels operation for GitLab; the note operation
+exists and is tested, and starts to be used when a GitLab result can be
+`completed`. The completion comment names the verified change request in the
+code host's own form (`Pull request #12`, `Merge request !12`) and contains
+no text from the run, so none of its lines can be a GitLab quick action.
+
+**Who wrote the comment.** The marker says which run a comment is for. It
+does not say who wrote it: once the comment exists, anyone who can read the
+issue can copy the marker. So:
+
+1. Before a comment is sent, ORBIT asks the code host which account the
+   connection's credential writes as and stores that account's id with the
+   mark that a write is being sent (`writer_ids`). Ids accumulate, so a
+   comment sent before a credential rotation is still recognised after it.
+2. A comment that carries the marker counts only when one of those accounts
+   wrote it (`classify_marked`).
+
+| The issue shows | Result |
+| --- | --- |
+| No marked comment | Nothing of this operation is there: the comment is posted |
+| One marked comment by a recorded writer | `synchronized`, with its id |
+| The same, next to copies by other authors | `synchronized`; the note says a copy exists |
+| Marked comments by other authors only | `needs_review`, `hold: foreign_marker` |
+| More than one by a recorded writer | `needs_review`, `hold: duplicate_comment` |
+| A marked comment, and a write went out with a credential whose account the code host did not reveal | `needs_review`, `hold: unknown_writer` |
+| A marked comment before ORBIT sent anything | `needs_review`, `hold: foreign_marker` |
+
+A held operation is never answered with a second comment, however often it is
+retried. The reason says what to do (remove the copy or the extra comment,
+then update the issue), and `POST …/issue-sync/retry` reads the issue again.
+`hold` is part of `IssueSync`, so the web app shows the reason alone instead
+of the wording for a write in doubt.
+
+**Pinned to the code host and instance.** An operation is attempted only
+while the team's work source is of the row's provider and its connection
+points at the row's instance (the origin ADR 0020 defines). Otherwise it
+stops with a reason and sends nothing: a project of the same name on another
+instance is another project. Rows from before the migration have no instance;
+it is recorded with their next write.
+
+**Not taken by another pass.** A new plan and an operator's retry are not due
+for the scheduled pass for one minute. The planner attempts them at once
+whatever the schedule says, and the scheduled pass of another replica can no
+longer take the operation in between (which made the planner report it as
+still pending).
+
+**Without a completion policy** nothing changed, on either code host: no
+stored decision, one pass when the run ends, no recorded operations, nothing
+to repair on its own. Its known limit stays: the comment goes first, so a
+pass whose label update fails is repeated with its comment
+(`*_runs_without_a_policy_keep_the_single_pass`).
+
+Limits of this part:
+
+- Checked against stand-ins that count every request, with PostgreSQL, the
+  real API and the web app. Not against GitHub.com or a GitLab instance. That
+  the marker (an HTML comment) survives GitLab's storage of a note, the
+  shape of `GET /user` for project and group access tokens, and the status
+  GitLab answers without access are taken from GitLab's documentation.
+- A credential whose account the code host does not reveal can still write.
+  After a lost answer its comment cannot be attributed and is held.
+- An operation whose comment write was sent before the upgrade keeps the
+  earlier rule for that comment: the marker alone decides.
+- Somebody who can write as ORBIT's account can still forge the comment.
+- A person who deletes ORBIT's comment after synchronization is not corrected.
+- Operator reconciliation after an uncertain GitLab write is #702.
+- **Upgrade:** replace all API replicas in one rollout. An older replica stops
+  a GitLab operation as "no GitHub work source", which ends it as `failed`
+  until an operator retries it on a new replica.
+
+```sh
+cargo test --locked -p orbit-contracts issue_sync
+cargo test --locked -p orbit-store --test store_integration issue_sync
+cargo test --locked -p orbit-api --test api_integration issue_sync_is_reconciled
+cargo test --locked -p orbit-api --test api_integration without_a_policy
+node scripts/review/gitlab-sync.cjs        # labels, PostgreSQL restart, 1280 and 360
+HOLD=1 node scripts/review/browser.cjs     # a copied marker, held and repaired
+```
+
 ### Limits
 
 - No verified completion on GitLab. Check receipts (#696), exact review
   (#697), write receipts and the comparison with the instance (#698) fill the
   requirements of a result, and the result is still capped at `unverified`:
   the adapter declares no guarantee until these paths have run against a real
-  GitLab. Issue sync is #701, holds and recovery #702, worker declarations
-  and refusal before dispatch #703.
+  GitLab. Holds and recovery are #702, worker declarations and refusal before
+  dispatch #703.
 - Check receipts were exercised against a GitLab stand-in and local Git
   repositories. No live GitLab, connected or self-managed, and no real
   air-gapped worker image.

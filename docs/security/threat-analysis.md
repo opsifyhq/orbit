@@ -317,6 +317,13 @@ These are known gaps. They are not mitigated by ORBIT today:
   an issue in the same moment can both claim it, and anyone who may label issues can
   keep ORBIT from picking one up by adding the claim label. ORBIT never removes a
   claim label it did not confirm writing.
+- **A completion comment is recognised by its author, and that author is an account.**
+  ORBIT accepts a comment with its hidden marker only from an account it sent the
+  comment as (#701), so copying the marker into another comment no longer passes for
+  ORBIT's own. Whoever can write as that account, or holds its token, can still post
+  such a comment. Give the work source's credential an account of its own. A
+  credential whose account the code host does not reveal can write, but after a lost
+  answer its comment cannot be attributed and waits for a person.
 - **The in-memory event bus is not durable.** It is refused in production, where the
   NATS bus is required; PostgreSQL remains the source of truth.
 
