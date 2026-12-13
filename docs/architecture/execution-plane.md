@@ -103,6 +103,17 @@ refuses calls between turns.
   policy rules before every call, creates approvals through the API and waits for the
   decision, and fetches the connector credential from the API only for the call
   (`GET /api/v1/worker/connections/{id}`). The credential never reaches the harness.
+- A workflow step that declares outcomes is also served `report_outcome`, the
+  platform's own tool (`crates/orbit-contracts/src/step_result.rs`, #610). It has no connector and no credential and changes nothing outside ORBIT, so
+  connector policy and approvals do not apply to it; `POST /policy` allows it when it
+  comes from the ORBIT MCP server. The broker checks the label against the step's
+  outcomes, sends it with a call id to
+  `POST /api/v1/worker/executions/{id}/step-outcome` and records the call as a
+  `tool_call` event. The API checks the label again against the run and stores the
+  first report. A step with outcomes gets a broker for this tool even when its agent
+  has no connector tools. A recorded or refused report writes a `tool.call.executed`
+  or `tool.call.failed` audit row. No run of a real harness through this tool is
+  recorded yet.
 - The harness reaches those tools over MCP. The harness spawns a stdio bridge,
   `orbit-worker mcp-broker` by default (`ORBIT_MCP_BROKER_BIN` overrides it), which
   forwards `tools/list` and `tools/call` to the broker with `ORBIT_BROKER_URL` and

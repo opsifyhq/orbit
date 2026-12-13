@@ -83,6 +83,16 @@ whole label or its first word, so `OUTCOME: pass (2 warnings)` counts as `pass`)
 line such as `Outcome: see the notes above` does not hide it. If no line names one of the
 listed outcomes, the step counts as failed.
 
+The worker also serves such a step the tool `report_outcome`, through the same ORBIT
+tool server that carries connector tools. The tool offers exactly the step's outcomes,
+so a label cannot be misspelled, and the first report stands. A report through the
+tool wins over a line in the answer. This path is tested against the worker's broker
+and the API; a run of a real OpenCode, Pi or Claude Code agent that reports through
+the tool has not been recorded yet (#610), so keep relying on the line until it has. The run page's API shows how each
+outcome was obtained (`reportedVia`: `tool` or `text`). A report only chooses the next
+step. It is the agent's statement and never proof that a change was delivered; that is
+decided by the delivery result of the run.
+
 **Limits.** A step on a loop runs at most 3 times in one run unless you set another
 limit (1 to 10) on the step. When a step would run more often, the run fails and says
 which step reached its limit; the run page marks that step on the graph. A run creates

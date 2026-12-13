@@ -1419,6 +1419,65 @@ pub async fn review_evidence(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn report_refused(refusal: orbit_contracts::step_result::ReportRefusal) -> ApiError {
+    use orbit_contracts::step_result::ReportRefusal;
+    let status = match refusal {
+        ReportRefusal::UnknownOutcome { .. } | ReportRefusal::InvalidCallId => {
+            StatusCode::UNPROCESSABLE_ENTITY
+        }
+        _ => StatusCode::CONFLICT,
+    };
+    ApiError::new(status, refusal.code(), refusal.to_string())
+}
+
+/// #610: the outcome a workflow step reports through the broker's `report_outcome`
+/// tool. The label is checked against the step as the run froze it, never against
+/// anything the worker sends, and the first report stands. It routes the workflow;
+/// it is not evidence of anything outside it. The broker records the call as an
+/// event of the execution.
+pub async fn step_outcome(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(execution_id): Path<Uuid>,
+    crate::extract::ApiJson(report): crate::extract::ApiJson<
+        orbit_contracts::step_result::StepOutcomeReport,
+    >,
+) -> Result<Json<orbit_contracts::step_result::StepOutcomeRecorded>, ApiError> {
+    use orbit_contracts::step_result::{
+        declared_label, valid_call_id, ReportRefusal, StepOutcomeRecorded,
+    };
+    use orbit_store::agent_teams::StepReportWrite;
+    let execution = ensure_execution(&state, &auth, execution_id).await?;
+    valid_call_id(&report.call_id).map_err(report_refused)?;
+    let step = state
+        .store
+        .team_step_by_execution(execution.id)
+        .await?
+        .ok_or_else(|| report_refused(ReportRefusal::NotAStep))?;
+    // The labels of the step as the run froze them at its start.
+    let run = state.store.get_team_run(auth.org_id, step.run_id).await?;
+    let declared = crate::team_runs::run_definition(&run)
+        .and_then(|definition| definition.workflow)
+        .zip(step.node_id.as_deref())
+        .and_then(|(workflow, node)| workflow.node(node).map(|node| node.outcomes.clone()))
+        .ok_or_else(|| report_refused(ReportRefusal::NotAStep))?;
+    let outcome = declared_label(&declared, &report.outcome).map_err(report_refused)?;
+    let written = state
+        .store
+        .report_team_step_outcome(execution.id, &outcome, &report.call_id)
+        .await?;
+    let recorded = match written {
+        StepReportWrite::Recorded => true,
+        StepReportWrite::Repeated => false,
+        StepReportWrite::Already(outcome) => {
+            return Err(report_refused(ReportRefusal::AlreadyReported { outcome }))
+        }
+        StepReportWrite::NotRunning => return Err(report_refused(ReportRefusal::NotRunning)),
+        StepReportWrite::NotAStep => return Err(report_refused(ReportRefusal::NotAStep)),
+    };
+    Ok(Json(StepOutcomeRecorded { outcome, recorded }))
+}
+
 pub async fn event(
     State(state): State<AppState>,
     auth: WorkerAuth,

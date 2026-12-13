@@ -4100,6 +4100,215 @@ async fn insert_step(
     (step, execution)
 }
 
+/// #610: the outcome a running step reports is stored once, by one statement, and only
+/// while the step and its execution are running and nobody asked for a stop.
+#[tokio::test]
+async fn a_step_outcome_report_is_stored_once_and_only_while_running() {
+    use orbit_store::agent_teams::StepReportWrite;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Outcome Report Agent"))
+        .await
+        .unwrap();
+    let team = store
+        .create_agent_team(
+            org,
+            "Outcome Report Team",
+            "",
+            &serde_json::json!({}),
+            Some(user),
+        )
+        .await
+        .unwrap();
+    let run = store
+        .create_team_run(org, team.id, &serde_json::json!({}), Some(user))
+        .await
+        .unwrap();
+    let report = |execution: uuid::Uuid, outcome: &'static str, call: &'static str| {
+        let store = store.clone();
+        async move {
+            store
+                .report_team_step_outcome(execution, outcome, call)
+                .await
+                .unwrap()
+        }
+    };
+    let stored = |step: uuid::Uuid| {
+        let store = store.clone();
+        async move {
+            sqlx::query_as::<_, (Option<String>, Option<String>, bool)>(
+                "SELECT reported_outcome, reported_call_id, reported_at IS NOT NULL FROM team_steps WHERE id = $1",
+            )
+            .bind(step)
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+        }
+    };
+
+    // No step belongs to this execution.
+    assert_eq!(
+        report(uuid::Uuid::now_v7(), "pass", "c1").await,
+        StepReportWrite::NotAStep
+    );
+
+    // Queued and dispatched are not running: nothing is stored.
+    let (step, execution) =
+        insert_step(&store, org, user, &agent, version.id, run.id, "report-1").await;
+    assert_eq!(
+        report(execution.id, "pass", "c1").await,
+        StepReportWrite::NotRunning
+    );
+    store
+        .claim_execution(execution.id, "worker-a")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        report(execution.id, "pass", "c1").await,
+        StepReportWrite::NotRunning
+    );
+    assert_eq!(stored(step.id).await, (None, None, false));
+
+    // Running: the first call is stored, the same call repeats, any other is told
+    // what stands.
+    store
+        .mark_execution_running(execution.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        report(execution.id, "pass", "c1").await,
+        StepReportWrite::Recorded
+    );
+    assert_eq!(
+        report(execution.id, "pass", "c1").await,
+        StepReportWrite::Repeated
+    );
+    for (outcome, call) in [("fail", "c2"), ("fail", "c1"), ("pass", "c2")] {
+        assert_eq!(
+            report(execution.id, outcome, call).await,
+            StepReportWrite::Already("pass".into())
+        );
+    }
+    assert_eq!(
+        stored(step.id).await,
+        (Some("pass".into()), Some("c1".into()), true)
+    );
+    // Settling records how the outcome was obtained and keeps the report.
+    let settled = store
+        .finish_team_step_with_outcome(step.id, "succeeded", None, None, Some("pass"), Some("tool"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(settled.outcome.as_deref(), Some("pass"));
+    assert_eq!(settled.reported_via.as_deref(), Some("tool"));
+    assert_eq!(settled.reported_outcome.as_deref(), Some("pass"));
+    // The step is over: the same call is still recognised, a new one stores nothing.
+    assert_eq!(
+        report(execution.id, "pass", "c1").await,
+        StepReportWrite::Repeated
+    );
+    assert_eq!(
+        report(execution.id, "fail", "c9").await,
+        StepReportWrite::Already("pass".into())
+    );
+
+    // Asked to stop while running: nothing is stored.
+    let cancelled_run = store
+        .create_team_run(org, team.id, &serde_json::json!({}), Some(user))
+        .await
+        .unwrap();
+    let (step, execution) = insert_step(
+        &store,
+        org,
+        user,
+        &agent,
+        version.id,
+        cancelled_run.id,
+        "report-2",
+    )
+    .await;
+    store
+        .claim_execution(execution.id, "worker-a")
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .mark_execution_running(execution.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query("UPDATE executions SET cancel_requested = true WHERE id = $1")
+        .bind(execution.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        report(execution.id, "pass", "c1").await,
+        StepReportWrite::NotRunning
+    );
+    assert_eq!(stored(step.id).await, (None, None, false));
+
+    // The execution ended before the step was settled: nothing is stored.
+    let ended_run = store
+        .create_team_run(org, team.id, &serde_json::json!({}), Some(user))
+        .await
+        .unwrap();
+    let (step, execution) = insert_step(
+        &store,
+        org,
+        user,
+        &agent,
+        version.id,
+        ended_run.id,
+        "report-3",
+    )
+    .await;
+    store
+        .claim_execution(execution.id, "worker-a")
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .mark_execution_running(execution.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .finish_execution(
+            execution.id,
+            orbit_domain::ExecutionStatus::Succeeded,
+            Some(&serde_json::json!({ "text": "done" })),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        report(execution.id, "pass", "c1").await,
+        StepReportWrite::NotRunning
+    );
+    assert_eq!(stored(step.id).await, (None, None, false));
+
+    // The constraints: a report is whole or absent, and `reported_via` is one of two.
+    for statement in [
+        "UPDATE team_steps SET reported_outcome = 'pass' WHERE id = $1",
+        "UPDATE team_steps SET reported_call_id = 'c1', reported_at = now() WHERE id = $1",
+        "UPDATE team_steps SET reported_via = 'operator' WHERE id = $1",
+    ] {
+        let refused = sqlx::query(statement)
+            .bind(step.id)
+            .execute(store.pool())
+            .await;
+        assert!(refused.is_err(), "{statement}");
+    }
+}
+
 /// #393: a cancel and a step start can interleave either way. The step start checks its
 /// run after creating its execution, and the cancel sweeps again after marking the run, so
 /// no execution of a cancelled run is left live whichever side moves first.

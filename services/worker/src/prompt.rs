@@ -25,7 +25,11 @@ fn push_section(out: &mut String, heading: &str, body: &str) {
 /// Sources, in order: the agent's configured instructions, the team goal (configuration,
 /// never a user task) and native-team delegation guidance. The run instruction is not
 /// included and must not be duplicated here.
-pub fn system_instructions(spec_system: &str, raw_input: &serde_json::Value) -> String {
+pub fn system_instructions(
+    spec_system: &str,
+    raw_input: &serde_json::Value,
+    report_tool: bool,
+) -> String {
     let mut out = spec_system.trim_end().to_string();
     if let Some(goal) = raw_input
         .get("team")
@@ -37,6 +41,15 @@ pub fn system_instructions(spec_system: &str, raw_input: &serde_json::Value) -> 
     if let Some(delegation) = crate::subagents::system_instruction(raw_input) {
         push_section(&mut out, "Native subagents (delegation)", &delegation);
     }
+    // #610: a workflow step with outcomes whose broker serves `report_outcome`. The
+    // instruction for the `OUTCOME:` line is part of the goal above and stays.
+    if report_tool && !orbit_contracts::step_result::step_outcomes(raw_input).is_empty() {
+        push_section(
+            &mut out,
+            "Reporting your outcome (tool)",
+            &orbit_contracts::step_result::tool_directive(),
+        );
+    }
     out
 }
 
@@ -45,6 +58,30 @@ mod tests {
     use super::*;
     use orbit_contracts::ExecutionInput;
     use serde_json::json;
+
+    #[test]
+    fn the_report_tool_is_named_only_to_a_step_that_can_call_it() {
+        let step = json!({
+            "task": "go",
+            "team": { "mode": "workflow", "goal": "ship", "step": { "id": "test", "outcomes": ["pass", "fail"] } },
+        });
+        let with = system_instructions("agent", &step, true);
+        assert!(with.contains("Reporting your outcome (tool)"), "{with}");
+        assert!(with.contains("`orbit_report_outcome`"), "{with}");
+        // No broker for this execution: only the line is asked for.
+        assert!(!system_instructions("agent", &step, false).contains("report_outcome"));
+        // A step without outcomes, and an execution that is no step.
+        for other in [
+            json!({ "task": "go", "team": { "goal": "ship", "step": { "id": "build" } } }),
+            json!({ "task": "go" }),
+            json!({ "task": "go", "payload": { "team": { "step": { "outcomes": ["pass"] } } } }),
+        ] {
+            assert!(
+                !system_instructions("agent", &other, true).contains("report_outcome"),
+                "{other}"
+            );
+        }
+    }
 
     const TASK: &str = "AURORA-259-UNIQUE-RUN-INSTRUCTION";
     const AGENT: &str = "AURORA-259-AGENT-SYSTEM-INSTRUCTIONS";
@@ -62,7 +99,7 @@ mod tests {
                 "receivedAt": chrono::Utc::now(),
             },
         });
-        let system = system_instructions(AGENT, &raw);
+        let system = system_instructions(AGENT, &raw, false);
         assert!(system.contains(AGENT));
         assert!(system.contains(GOAL));
         assert!(!system.contains(TASK));
@@ -89,7 +126,7 @@ mod tests {
                 }]
             }
         });
-        let system = system_instructions(AGENT, &raw);
+        let system = system_instructions(AGENT, &raw, false);
         assert!(system.contains("Team goal (configured)"));
         assert!(system.contains("Native subagents (delegation)"));
         assert!(system.contains("@reviewer"));

@@ -35,7 +35,11 @@ Agent Team ──ordered agents───────────────┘
     run, with parallel branches, joins and bounded loops. The rules are in
     `crates/orbit-domain/src/workflow.rs`, the run-time part in
     `crates/orbit-api/src/team_workflow.rs`; see
-    [decision 0015](../decisions/0015-team-workflows.md).
+    [decision 0015](../decisions/0015-team-workflows.md). A step with outcomes reports
+    one through the broker's `report_outcome` tool or, as before, in the last
+    `OUTCOME:` line of its answer; the tool wins, and the step records which one routed
+    it (`reportedVia`). A step whose execution failed has no outcome, whatever it
+    reported.
 - **Where the code lives**: the run definition, step starts and the run state machine
   are in `crates/orbit-api/src/team_runs.rs`. The HTTP handlers
   (`handlers/teams.rs`, `handlers/team_queue.rs`) and the background loops

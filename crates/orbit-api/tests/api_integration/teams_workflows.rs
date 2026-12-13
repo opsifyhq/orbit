@@ -1147,6 +1147,454 @@ async fn a_workflow_branches_on_an_outcome_and_loops_until_it_changes() {
     );
 }
 
+/// The running step of workflow step `node`, with its execution claimed and running
+/// as a worker would have it.
+async fn running_workflow_step(app: &TestApp, run_id: Uuid, node: &str) -> orbit_store::TeamStep {
+    let steps = app.store.list_team_steps(run_id).await.unwrap();
+    let step = steps
+        .into_iter()
+        .find(|step| step.node_id.as_deref() == Some(node) && step.status == "running")
+        .unwrap_or_else(|| panic!("no running step for '{node}'"));
+    let execution_id = step.execution_id.unwrap();
+    app.store
+        .claim_execution(execution_id, "test-worker")
+        .await
+        .unwrap();
+    app.store
+        .mark_execution_running(execution_id, None)
+        .await
+        .unwrap();
+    step
+}
+
+/// End a step that `running_workflow_step` started and advance the run once.
+async fn end_workflow_step(
+    app: &TestApp,
+    run_id: Uuid,
+    step: &orbit_store::TeamStep,
+    status: orbit_domain::ExecutionStatus,
+    text: &str,
+) {
+    let failed = status != orbit_domain::ExecutionStatus::Succeeded;
+    app.store
+        .finish_execution(
+            step.execution_id.unwrap(),
+            status,
+            Some(&json!({ "text": text })),
+            failed.then(|| json!({ "message": text })).as_ref(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    orbit_api::team_runs::advance(&app.state, run)
+        .await
+        .unwrap();
+}
+
+async fn report_outcome(
+    app: &TestApp,
+    token: &str,
+    execution: Uuid,
+    body: Value,
+) -> (StatusCode, Value) {
+    send(
+        &app.router,
+        worker_request(
+            "POST",
+            &format!("/api/v1/worker/executions/{execution}/step-outcome"),
+            token,
+            Some(body),
+        ),
+    )
+    .await
+}
+
+async fn step_of(app: &TestApp, run_id: Uuid, id: Uuid) -> orbit_store::TeamStep {
+    app.store
+        .list_team_steps(run_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|step| step.id == id)
+        .unwrap()
+}
+
+async fn outcome_workflow(app: &TestApp) -> Uuid {
+    let agent = app.agent_id;
+    let (status, team) = make_workflow_team(
+        app,
+        json!({
+            "nodes": [
+                workflow_node("test", agent, &["pass", "fail"]),
+                workflow_node("fix", agent, &[]),
+                workflow_node("deploy", agent, &[]),
+            ],
+            "edges": [
+                workflow_edge("start", "test", "always", None),
+                workflow_edge("test", "deploy", "outcome", Some("pass")),
+                workflow_edge("test", "fix", "outcome", Some("fail")),
+                workflow_edge("fix", "test", "success", None),
+            ],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    team["id"].as_str().unwrap().parse().unwrap()
+}
+
+/// #610: a step reports its outcome through the broker. The label is checked against
+/// the run, the first report stands and wins over the answer's line, and a step that
+/// reports nothing that way is read from its answer as before.
+#[tokio::test]
+async fn a_workflow_step_reports_its_outcome_through_the_broker() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    use orbit_domain::ExecutionStatus::Succeeded;
+    let token = worker_token(&app.store, app.org_id, "outcome-worker").await;
+    let team = outcome_workflow(&app).await;
+    let run_id = start_run(&app, team).await;
+
+    // The step's execution carries its labels, for the broker's tool.
+    let queued = app.store.list_team_steps(run_id).await.unwrap().remove(0);
+    let execution = queued.execution_id.unwrap();
+    let input = app
+        .store
+        .get_execution_by_id(execution)
+        .await
+        .unwrap()
+        .input;
+    assert_eq!(input["team"]["step"]["outcomes"], json!(["pass", "fail"]));
+    assert_eq!(
+        orbit_contracts::step_result::step_outcomes(&input),
+        ["pass", "fail"]
+    );
+    // No worker holds it yet: it does not exist for a worker.
+    let (status, body) = report_outcome(
+        &app,
+        &token,
+        execution,
+        json!({"outcome": "fail", "callId": "c0"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    let step = running_workflow_step(&app, run_id, "test").await;
+    // Not a label of the step: refused in a way the agent can correct, nothing stored.
+    for outcome in ["passed", "Pass", "", "deploy"] {
+        let (status, body) = report_outcome(
+            &app,
+            &token,
+            execution,
+            json!({"outcome": outcome, "callId": "c0"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"]["code"], "unknown_outcome", "{body}");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("pass, fail"),
+            "{body}"
+        );
+    }
+    // Malformed: a body that names its own labels, no label, no call id, a call id
+    // that is too long.
+    for body in [
+        json!({"outcome": "fail", "callId": "c0", "declared": ["fail"]}),
+        json!({"callId": "c0"}),
+        json!({"outcome": "fail"}),
+        json!({"outcome": "fail", "callId": ""}),
+        json!({"outcome": "fail", "callId": "c".repeat(129)}),
+        json!({"outcome": ["fail"], "callId": "c0"}),
+    ] {
+        let (status, answer) = report_outcome(&app, &token, execution, body.clone()).await;
+        assert!(
+            status == StatusCode::BAD_REQUEST || status == StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}: {status} {answer}"
+        );
+        assert!(answer["error"]["code"].is_string(), "{answer}");
+    }
+    assert_eq!(step_of(&app, run_id, step.id).await.reported_outcome, None);
+
+    // The first report is stored. The same call again is answered alike; another call
+    // is refused, also with the same call id and another label.
+    let first = json!({"outcome": "fail", "callId": "c1"});
+    let (status, body) = report_outcome(&app, &token, execution, first.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"outcome": "fail", "recorded": true}));
+    let (status, body) = report_outcome(&app, &token, execution, first).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"outcome": "fail", "recorded": false}));
+    for second in [
+        json!({"outcome": "pass", "callId": "c2"}),
+        json!({"outcome": "pass", "callId": "c1"}),
+        json!({"outcome": "fail", "callId": "c2"}),
+    ] {
+        let (status, body) = report_outcome(&app, &token, execution, second).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "outcome_already_reported");
+        assert!(body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("'fail'"));
+    }
+    let reported = step_of(&app, run_id, step.id).await;
+    assert_eq!(reported.reported_outcome.as_deref(), Some("fail"));
+    assert!(reported.reported_at.is_some());
+    // Nothing routed yet: the step is still running.
+    assert_eq!((reported.outcome, reported.reported_via), (None, None));
+
+    // The report wins over what the answer says.
+    end_workflow_step(&app, run_id, &step, Succeeded, "all green\n\nOUTCOME: pass").await;
+    let settled = step_of(&app, run_id, step.id).await;
+    assert_eq!(settled.status, "succeeded");
+    assert_eq!(settled.outcome.as_deref(), Some("fail"));
+    assert_eq!(settled.reported_via.as_deref(), Some("tool"));
+    assert_eq!(workflow_trace(&app, run_id).await, ["test#1", "fix#1"]);
+    // A report for a step that is over stores nothing.
+    let (status, body) = report_outcome(
+        &app,
+        &token,
+        execution,
+        json!({"outcome": "pass", "callId": "c3"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    // A step without outcomes has nothing to report.
+    let fix = running_workflow_step(&app, run_id, "fix").await;
+    let input = app
+        .store
+        .get_execution_by_id(fix.execution_id.unwrap())
+        .await
+        .unwrap()
+        .input;
+    assert!(input["team"]["step"].get("outcomes").is_none(), "{input}");
+    // It receives the answer without the line that named another outcome than the
+    // one that routed the run. The stored output of the step keeps it.
+    assert_eq!(input["payload"]["previous"], json!({"text": "all green"}));
+    assert!(!input.to_string().contains("OUTCOME: pass"), "{input}");
+    assert_eq!(
+        settled.output,
+        Some(json!({"text": "all green\n\nOUTCOME: pass"}))
+    );
+    let (status, body) = report_outcome(
+        &app,
+        &token,
+        fix.execution_id.unwrap(),
+        json!({"outcome": "pass", "callId": "c1"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "step_has_no_outcomes");
+    end_workflow_step(&app, run_id, &fix, Succeeded, "fixed").await;
+    let fixed = step_of(&app, run_id, fix.id).await;
+    assert_eq!((fixed.outcome, fixed.reported_via), (None, None));
+
+    // The second run of the step reports nothing through the broker: its answer is
+    // read as before, and the step says so.
+    let again = running_workflow_step(&app, run_id, "test").await;
+    assert_eq!(
+        again.reported_outcome, None,
+        "a report belongs to one attempt"
+    );
+    end_workflow_step(&app, run_id, &again, Succeeded, "green\n\nOUTCOME: pass").await;
+    let settled = step_of(&app, run_id, again.id).await;
+    assert_eq!(settled.outcome.as_deref(), Some("pass"));
+    assert_eq!(settled.reported_via.as_deref(), Some("text"));
+    assert_eq!(settled.reported_outcome, None);
+    assert_eq!(
+        workflow_trace(&app, run_id).await,
+        ["test#1", "fix#1", "test#2", "deploy#1"]
+    );
+
+    // The run view shows how each outcome was obtained.
+    let (status, body) = send(&app.router, get(&format!("/api/v1/team-runs/{run_id}"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let shown: Vec<_> = body["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| (step["outcome"].clone(), step["reportedVia"].clone()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (json!("fail"), json!("tool")),
+            (json!(null), json!(null)),
+            (json!("pass"), json!("text")),
+            (json!(null), json!(null)),
+        ]
+    );
+}
+
+/// #610: what a report cannot do. It does not rescue a failed execution, it is refused
+/// once the step was asked to stop, and only a workflow step of the caller's own
+/// organization can report.
+#[tokio::test]
+async fn a_reported_outcome_does_not_rescue_cancel_or_cross_a_boundary() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    use orbit_domain::ExecutionStatus::{Failed, Succeeded};
+    let token = worker_token(&app.store, app.org_id, "outcome-worker").await;
+    let team = outcome_workflow(&app).await;
+
+    // Reported, then the execution fails: the step is failed and has no outcome. The
+    // report stays visible.
+    let run_id = start_run(&app, team).await;
+    let step = running_workflow_step(&app, run_id, "test").await;
+    let execution = step.execution_id.unwrap();
+    let (status, body) = report_outcome(
+        &app,
+        &token,
+        execution,
+        json!({"outcome": "pass", "callId": "c1"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    end_workflow_step(&app, run_id, &step, Failed, "the harness crashed").await;
+    let settled = step_of(&app, run_id, step.id).await;
+    assert_eq!(settled.status, "failed");
+    assert_eq!((settled.outcome, settled.reported_via), (None, None));
+    assert_eq!(settled.reported_outcome.as_deref(), Some("pass"));
+    assert_eq!(workflow_trace(&app, run_id).await, ["test#1"], "no deploy");
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    assert_eq!(run.status, "failed");
+
+    // Asked to stop: a report that arrives afterwards stores nothing, and the same
+    // step that then ends cleanly is read from its answer.
+    let run_id = start_run(&app, team).await;
+    let step = running_workflow_step(&app, run_id, "test").await;
+    let execution = step.execution_id.unwrap();
+    sqlx::query("UPDATE executions SET cancel_requested = true WHERE id = $1")
+        .bind(execution)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    let (status, body) = report_outcome(
+        &app,
+        &token,
+        execution,
+        json!({"outcome": "pass", "callId": "c1"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "step_not_running");
+    assert_eq!(step_of(&app, run_id, step.id).await.reported_outcome, None);
+
+    // A missing outcome is still a failed step with the reason, as before.
+    let run_id = start_run(&app, team).await;
+    let step = running_workflow_step(&app, run_id, "test").await;
+    end_workflow_step(&app, run_id, &step, Succeeded, "looks fine to me").await;
+    let settled = step_of(&app, run_id, step.id).await;
+    assert_eq!(settled.status, "failed");
+    assert!(settled
+        .error
+        .unwrap()
+        .contains("finished without reporting an outcome (expected one of: pass, fail)"));
+
+    // Two calls at once: one is stored.
+    let run_id = start_run(&app, team).await;
+    let step = running_workflow_step(&app, run_id, "test").await;
+    let execution = step.execution_id.unwrap();
+    let (a, b) = tokio::join!(
+        report_outcome(
+            &app,
+            &token,
+            execution,
+            json!({"outcome": "pass", "callId": "a"})
+        ),
+        report_outcome(
+            &app,
+            &token,
+            execution,
+            json!({"outcome": "fail", "callId": "b"})
+        ),
+    );
+    let mut statuses = [a.0, b.0];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+    let winner = if a.0 == StatusCode::OK {
+        "pass"
+    } else {
+        "fail"
+    };
+    assert_eq!(
+        step_of(&app, run_id, step.id)
+            .await
+            .reported_outcome
+            .as_deref(),
+        Some(winner)
+    );
+
+    // Another organization's worker does not see the execution.
+    let other = orbit_domain::new_id();
+    sqlx::query("INSERT INTO organizations (id, name, slug) VALUES ($1, $2, $3)")
+        .bind(other)
+        .bind("Other")
+        .bind(format!("other-{other}"))
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    let foreign = worker_token(&app.store, other, "foreign-worker").await;
+    let (status, body) = report_outcome(
+        &app,
+        &foreign,
+        execution,
+        json!({"outcome": "pass", "callId": "z"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    // An execution that is not a step of a workflow: a direct run and a pipeline step.
+    // Other agents: this one's runs above are still active and it runs one at a time.
+    let owner = app.store.list_users(app.org_id).await.unwrap()[0].id;
+    let direct_agent = create_demo_agent(&app.store, app.org_id, owner).await;
+    let pipeline_agent = create_demo_agent(&app.store, app.org_id, owner).await;
+    let direct = new_execution(&app, direct_agent).await;
+    app.store
+        .claim_execution(direct, "test-worker")
+        .await
+        .unwrap();
+    app.store
+        .mark_execution_running(direct, None)
+        .await
+        .unwrap();
+    let pipeline = make_team(&app, vec![pipeline_agent], json!({})).await;
+    let pipeline_run = start_run(&app, pipeline).await;
+    let pipeline_step = app
+        .store
+        .current_team_step(pipeline_run)
+        .await
+        .unwrap()
+        .unwrap();
+    let pipeline_execution = pipeline_step.execution_id.unwrap();
+    app.store
+        .claim_execution(pipeline_execution, "test-worker")
+        .await
+        .unwrap();
+    app.store
+        .mark_execution_running(pipeline_execution, None)
+        .await
+        .unwrap();
+    for execution in [direct, pipeline_execution] {
+        let (status, body) = report_outcome(
+            &app,
+            &token,
+            execution,
+            json!({"outcome": "pass", "callId": "c1"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "not_a_workflow_step", "{body}");
+    }
+}
+
 #[tokio::test]
 async fn a_workflow_runs_branches_in_parallel_and_joins_them() {
     let Some(app) = test_app(true).await else {

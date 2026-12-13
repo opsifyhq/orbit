@@ -36,6 +36,15 @@ Facts that shaped the answer:
   API reads the last such line of the answer. A missing or unknown label makes the step
   *failed*, so a `failure` line (or the run failing) covers it. The control plane parses
   one line of text; it never judges the work.
+
+  *Since #610* a step can report the label through the broker instead, with the tool
+  `report_outcome`. The input schema lists the step's labels, the API checks the call
+  against the run as it was frozen and stores the first one, and a stored report wins
+  over the answer's line. The line is still read when nothing was reported that way,
+  and the step records which of the two routed it (`reported_via`). Still declared,
+  reported and never inferred: the control plane compares a label with a list. A
+  report routes the workflow only; it is not evidence of a delivery (ADR 0019, 0020)
+  or of a work contract (ADR 0023).
 - **One start rule instead of join types.** A finished step delivers on every matching
   line. A step with deliveries waiting starts when no step that is still running can
   reach it through the graph; it then takes everything that is waiting. This gives

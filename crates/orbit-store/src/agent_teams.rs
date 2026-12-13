@@ -873,7 +873,7 @@ impl Store {
         output: Option<&Value>,
         error: Option<&str>,
     ) -> StoreResult<Option<TeamStep>> {
-        self.finish_team_step_with_outcome(step_id, status, output, error, None)
+        self.finish_team_step_with_outcome(step_id, status, output, error, None, None)
             .await
     }
 
@@ -885,11 +885,12 @@ impl Store {
         output: Option<&Value>,
         error: Option<&str>,
         outcome: Option<&str>,
+        reported_via: Option<&str>,
     ) -> StoreResult<Option<TeamStep>> {
         Ok(sqlx::query_as::<_, TeamStep>(
             r#"
             UPDATE team_steps
-            SET status = $2, output = $3, error = $4, outcome = $5,
+            SET status = $2, output = $3, error = $4, outcome = $5, reported_via = $6,
                 finished_at = now(), updated_at = now()
             WHERE id = $1 AND status = 'running'
             RETURNING *
@@ -900,9 +901,71 @@ impl Store {
         .bind(output)
         .bind(error)
         .bind(outcome)
+        .bind(reported_via)
         .fetch_optional(&self.pool)
         .await?)
     }
+
+    /// Record the outcome a running step reported through the broker (#610). One
+    /// statement decides: the first call is stored, and only while the step and its
+    /// execution are running and nobody asked the execution to stop. Anything else
+    /// stores nothing.
+    pub async fn report_team_step_outcome(
+        &self,
+        execution_id: Uuid,
+        outcome: &str,
+        call_id: &str,
+    ) -> StoreResult<StepReportWrite> {
+        let recorded = sqlx::query_scalar::<_, Uuid>(
+            r#"
+            UPDATE team_steps s
+            SET reported_outcome = $2, reported_call_id = $3, reported_at = now(),
+                updated_at = now()
+            FROM executions e
+            WHERE s.execution_id = $1 AND e.id = s.execution_id
+              AND s.status = 'running' AND s.reported_outcome IS NULL
+              AND e.status = 'running' AND NOT e.cancel_requested
+            RETURNING s.id
+            "#,
+        )
+        .bind(execution_id)
+        .bind(outcome)
+        .bind(call_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        if recorded.is_some() {
+            return Ok(StepReportWrite::Recorded);
+        }
+        let stored = sqlx::query_as::<_, (Option<String>, Option<String>)>(
+            "SELECT reported_outcome, reported_call_id FROM team_steps WHERE execution_id = $1 ORDER BY step_index DESC LIMIT 1",
+        )
+        .bind(execution_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(match stored {
+            None => StepReportWrite::NotAStep,
+            Some((Some(stored), Some(id))) if id == call_id && stored == outcome => {
+                StepReportWrite::Repeated
+            }
+            Some((Some(stored), _)) => StepReportWrite::Already(stored),
+            Some((None, _)) => StepReportWrite::NotRunning,
+        })
+    }
+}
+
+/// What [`Store::report_team_step_outcome`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepReportWrite {
+    /// Stored: the first report of this step.
+    Recorded,
+    /// The same call was stored before (same call id, same label). Nothing changed.
+    Repeated,
+    /// Another call was stored before, with this label. Nothing changed.
+    Already(String),
+    /// The step or its execution is not running, or the execution was asked to stop.
+    NotRunning,
+    /// No team step belongs to this execution.
+    NotAStep,
 }
 
 impl Store {

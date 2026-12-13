@@ -604,8 +604,17 @@ pub struct TeamStep {
     pub node_id: Option<String>,
     /// Workflow runs: 1 for the first time the workflow step ran, 2 for the second…
     pub attempt: i32,
-    /// Workflow runs: the outcome label the agent reported, if the step has outcomes.
+    /// Workflow runs: the outcome label that routed the workflow, if the step has
+    /// outcomes. Written when the step is settled.
     pub outcome: Option<String>,
+    /// How `outcome` was obtained: `tool` (the step called `report_outcome`) or `text`
+    /// (the `OUTCOME:` line of its answer). `null` without an outcome and for steps
+    /// settled before this was recorded.
+    pub reported_via: Option<String>,
+    /// The label the step reported through the broker while it ran, if it did. It
+    /// stays when the step's execution failed afterwards; `outcome` is then `null`.
+    pub reported_outcome: Option<String>,
+    pub reported_at: Option<DateTime<Utc>>,
     /// Workflow runs: the lines that started this step, as
     /// `[{ "edge": lineId, "step": sourceStepIndex | null }]`.
     #[schema(value_type = Vec<TeamStepActivation>)]

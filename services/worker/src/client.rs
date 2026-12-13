@@ -398,6 +398,20 @@ impl WorkerClient {
         Ok(())
     }
 
+    /// #610: the outcome a workflow step reports through the broker. A retry carries
+    /// the same call id and is answered as the first call was.
+    pub async fn step_outcome(
+        &self,
+        execution_id: Uuid,
+        report: &orbit_contracts::step_result::StepOutcomeReport,
+    ) -> anyhow::Result<orbit_contracts::step_result::StepOutcomeRecorded> {
+        self.post_json(
+            &format!("/api/v1/worker/executions/{execution_id}/step-outcome"),
+            report,
+        )
+        .await
+    }
+
     /// Post an event with an id the API uses to recognise a retry of the same post, so an
     /// event whose response was lost is not stored twice (#433). Pass the same `event_id`
     /// to every attempt of one event.
