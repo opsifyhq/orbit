@@ -525,13 +525,17 @@ bounded:
   without a definition snapshot, is refused with 409. It needs `executions:create` and use
   access to the team, and the same preflight as a new run; `autoApprove` is dropped unless
   the caller holds `approvals:decide`.
-- **Recovery hold.** A queue item whose attempt wrote to GitHub under a completion policy
-  and did not complete is held (`team_queue_items.recovery_hold`). The statements that
-  claim, retry or requeue an item refuse a held one, and so does the rerun of that run.
-  The hold lifts only through one recorded resolution per attempt, made after a fresh
-  read of GitHub: the existing pull request is accepted as the delivery, or its absence
-  is confirmed. See
-  [ADR 0019](../decisions/0019-github-completion.md#recovery-after-a-github-write-663).
+- **Recovery hold.** A queue item whose attempt wrote to GitHub or GitLab under a
+  completion policy and did not complete is held (`team_queue_items.recovery_hold`), from
+  the first write the worker records. The statements that claim, retry or requeue an item
+  refuse a held one, and so does the rerun of that run. The hold lifts only through one
+  recorded resolution per attempt, made after a fresh read of the code host: the existing
+  pull request is accepted as the delivery (GitHub only; no GitLab delivery can be
+  verified yet), or its absence is confirmed. A person with manage access can also close
+  an attempt without a verification; the item then stays held and starts nothing unless
+  an absence is confirmed later. See ADR 0019:
+  [recovery](../decisions/0019-github-completion.md#recovery-after-a-github-write-663) and
+  [both code hosts](../decisions/0019-github-completion.md#holds-and-recovery-on-both-code-hosts-702).
 
 ## Current limitations
 

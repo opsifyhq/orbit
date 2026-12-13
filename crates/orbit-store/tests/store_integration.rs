@@ -8883,6 +8883,332 @@ async fn held_queue_items_start_nothing_until_resolved_once() {
     assert!(store.consume_absence_resolution(run).await.unwrap());
 }
 
+/// #702: a closure verifies nothing, so it keeps every start refused; only an absence
+/// may follow it, and that keeps the closure on record. A run bound by version 2 is
+/// held from its first write like a version 1 run, and the migration holds the bound
+/// items that ended before it.
+#[tokio::test]
+async fn a_closure_keeps_the_hold_and_bound_runs_are_held() {
+    use orbit_store::recovery::NewResolution;
+    use orbit_store::StoreError;
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(org, "closure", "", &json!({}), Some(user))
+        .await
+        .unwrap();
+    let pool = store.pool().clone();
+    let attempt = |key: &'static str, status: &'static str, input: serde_json::Value| {
+        let (store, pool) = (&store, &pool);
+        async move {
+            let run = store
+                .create_team_run(org, team.id, &input, Some(user))
+                .await
+                .unwrap();
+            let item = store
+                .try_enqueue_team_item(org, team.id, key, Some("acme/app"), &json!({}), 3)
+                .await
+                .unwrap()
+                .unwrap();
+            sqlx::query(
+                "UPDATE team_queue_items SET status=$3, team_run_id=$2, attempts=1 WHERE id=$1",
+            )
+            .bind(item.id)
+            .bind(run.id)
+            .bind(status)
+            .execute(pool)
+            .await
+            .unwrap();
+            (run.id, item.id)
+        }
+    };
+    let resolution =
+        |run: uuid::Uuid, item: uuid::Uuid, kind: &'static str, reason: &'static str| {
+            let store = &store;
+            async move {
+                store
+                    .resolve_team_run(&NewResolution {
+                        org_id: org,
+                        team_id: team.id,
+                        team_run_id: run,
+                        queue_item_id: Some(item),
+                        kind,
+                        actor_user_id: user,
+                        reason,
+                        verification: &json!({"status": "unreadable"}),
+                        outcome: &json!({"verifiedByOrbit": kind != "closed"}),
+                    })
+                    .await
+            }
+        };
+    let starts = |item: uuid::Uuid| {
+        let store = &store;
+        async move {
+            let claimed = store.claim_team_queue_item(org, item).await.unwrap();
+            let retried = store.retry_team_queue_item(org, item, None).await.unwrap();
+            let requeued = store.requeue_team_queue_item(org, item).await.unwrap();
+            claimed.is_some() || retried.is_some() || requeued.is_some()
+        }
+    };
+
+    for status in ["failed", "cancelled", "pending"] {
+        let key: &'static str = Box::leak(format!("acme/app#closed-{status}").into_boxed_str());
+        let (run, item) = attempt(key, status, json!({})).await;
+        // Nothing to close without a hold.
+        assert!(matches!(
+            resolution(run, item, "closed", "looked").await,
+            Err(StoreError::Conflict(_))
+        ));
+        sqlx::query("DELETE FROM team_run_resolutions WHERE team_run_id = $1")
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+        store
+            .hold_team_queue_item(run, "write_attempted")
+            .await
+            .unwrap();
+        // Two closures at once: one is recorded.
+        let (first, second) = tokio::join!(
+            resolution(run, item, "closed", "merged by hand"),
+            resolution(run, item, "closed", "merged by hand")
+        );
+        assert_eq!(first.is_ok() as u8 + second.is_ok() as u8, 1);
+        let closed = store.get_team_queue_item(org, item).await.unwrap();
+        assert_eq!(
+            (
+                closed.status.as_str(),
+                closed.recovery_hold.as_deref(),
+                closed.resolution.as_deref(),
+                closed.held_run_id
+            ),
+            (status, Some("operator_closed"), Some("closed"), Some(run))
+        );
+        // Every start stays refused, the run's later outcome neither lifts the
+        // closure nor replaces it, and no other resolution is taken but an absence.
+        assert!(!starts(item).await, "{status}");
+        store.release_team_queue_hold(run).await.unwrap();
+        assert!(!store
+            .hold_team_queue_item(run, "write_unconfirmed")
+            .await
+            .unwrap());
+        store.hold_team_queue_item_for_write(run).await.unwrap();
+        for kind in ["closed", "reconciled"] {
+            assert!(matches!(
+                resolution(run, item, kind, "again").await,
+                Err(StoreError::Conflict(_))
+            ));
+        }
+        let still = store.get_team_queue_item(org, item).await.unwrap();
+        assert_eq!(still.recovery_hold.as_deref(), Some("operator_closed"));
+        assert!(!store.consume_absence_resolution(run).await.unwrap());
+        // The absence replaces the closure, keeps it, and is the one start it allows.
+        let absent = resolution(run, item, "absence", "branch deleted")
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                absent.kind.as_str(),
+                absent.reason.as_str(),
+                &absent.outcome["closed"]["reason"],
+                &absent.outcome["closed"]["outcome"]["verifiedByOrbit"],
+                absent.consumed_at.is_some()
+            ),
+            (
+                "absence",
+                "branch deleted",
+                &json!("merged by hand"),
+                &json!(false),
+                true
+            )
+        );
+        let open = store.get_team_queue_item(org, item).await.unwrap();
+        assert_eq!(
+            (open.recovery_hold.as_deref(), open.resolution.as_deref()),
+            (None, Some("absence"))
+        );
+        assert!(matches!(
+            resolution(run, item, "absence", "twice").await,
+            Err(StoreError::Conflict(_))
+        ));
+        assert!(starts(item).await, "{status}");
+    }
+
+    // A run under either kind of completion policy is held from its first write. A
+    // run without one is not.
+    for (key, input, held) in [
+        ("acme/app#v1", json!({"completionSnapshot": {}}), true),
+        ("acme/app#v2", json!({"deliveryBinding": {}}), true),
+        ("acme/app#none", json!({}), false),
+    ] {
+        let (run, item) = attempt(key, "running", input).await;
+        store.hold_team_queue_item_for_write(run).await.unwrap();
+        let item = store.get_team_queue_item(org, item).await.unwrap();
+        assert_eq!(
+            item.recovery_hold.as_deref(),
+            held.then_some("write_unconfirmed"),
+            "{key}"
+        );
+    }
+
+    // The migration's own statement, on items as they were before it: bound runs that
+    // ended, wrote or were handed an approved write, and were neither completed nor
+    // resolved.
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Closure"))
+        .await
+        .unwrap();
+    let execution = |run: uuid::Uuid| {
+        let (store, pool, agent, version) = (&store, &pool, &agent, &version);
+        async move {
+            let execution = store
+                .create_execution(NewExecution {
+                    org_id: org,
+                    agent_id: agent.id,
+                    agent_version_id: version.id,
+                    agent_name: &agent.name,
+                    harness_kind: HarnessKind::Mock,
+                    trigger_source: TriggerSource::Manual,
+                    placement: "auto",
+                    trigger_id: None,
+                    input: json!({ "task": "x", "payload": {}, "provenance": { "source": "test", "trusted": true, "receivedAt": chrono::Utc::now() } }),
+                    session_ref: None,
+                    skills: &[],
+                    timeout_seconds: 30,
+                    requested_by: Some(user),
+                    idempotency_key: None,
+                    team_run_id: Some(run),
+                    team_step_index: Some(0),
+                })
+                .await
+                .unwrap();
+            sqlx::query("UPDATE team_runs SET status = 'succeeded' WHERE id = $1")
+                .bind(run)
+                .execute(pool)
+                .await
+                .unwrap();
+            execution.id
+        }
+    };
+    let receipt = |execution: uuid::Uuid, confirmed: bool| {
+        let pool = &pool;
+        async move {
+            sqlx::query(
+                "INSERT INTO bound_write_receipts
+                     (execution_id, write_id, intent, confirmation, confirmed_at)
+                 VALUES ($1, $2, '{}', CASE WHEN $3 THEN '{}'::jsonb END,
+                         CASE WHEN $3 THEN now() END)",
+            )
+            .bind(execution)
+            .bind(uuid::Uuid::now_v7())
+            .bind(confirmed)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    };
+    let bound = json!({"deliveryBinding": {}});
+    let (confirmed_run, confirmed_item) = attempt("acme/app#b1", "failed", bound.clone()).await;
+    receipt(execution(confirmed_run).await, true).await;
+    let (lost_run, lost_item) = attempt("acme/app#b2", "cancelled", bound.clone()).await;
+    let lost = execution(lost_run).await;
+    receipt(lost, true).await;
+    receipt(lost, false).await;
+    let (old_run, old_item) = attempt("acme/app#b3", "failed", bound.clone()).await;
+    let approval = store
+        .create_approval(
+            org,
+            execution(old_run).await,
+            json!({"connector": "gitlab", "capability": "repo.push"}),
+            None,
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE approvals SET status='approved', decided_at=now() WHERE id=$1")
+        .bind(approval.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Left alone: a run that wrote nothing, a completed one, a resolved one, a
+    // succeeded item, a run still going, and a run without a binding.
+    let (quiet_run, quiet_item) = attempt("acme/app#b4", "failed", bound.clone()).await;
+    execution(quiet_run).await;
+    let (done_run, done_item) = attempt("acme/app#b5", "failed", bound.clone()).await;
+    receipt(execution(done_run).await, true).await;
+    sqlx::query("UPDATE team_runs SET delivery = '{\"result\":\"completed\"}' WHERE id = $1")
+        .bind(done_run)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (resolved_run, resolved_item) = attempt("acme/app#b6", "failed", bound.clone()).await;
+    receipt(execution(resolved_run).await, true).await;
+    store
+        .hold_team_queue_item(resolved_run, "write_attempted")
+        .await
+        .unwrap();
+    resolution(resolved_run, resolved_item, "absence", "gone")
+        .await
+        .unwrap();
+    let (succeeded_run, succeeded_item) = attempt("acme/app#b7", "succeeded", bound.clone()).await;
+    receipt(execution(succeeded_run).await, true).await;
+    let (going_run, going_item) = attempt("acme/app#b8", "running", bound.clone()).await;
+    receipt(execution(going_run).await, false).await;
+    sqlx::query("UPDATE team_runs SET status = 'running' WHERE id = $1")
+        .bind(going_run)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (plain_run, plain_item) = attempt("acme/app#b9", "failed", json!({})).await;
+    execution(plain_run).await;
+
+    let migration = include_str!("../migrations/0100_recovery_closure.sql");
+    // The statement as the migration has it, narrowed to this test's organization:
+    // tests share a database, and other tests' rows are not this one's to change.
+    let backfill = migration[migration.find("UPDATE team_queue_items q").unwrap()..]
+        .trim_end()
+        .trim_end_matches(';')
+        .to_owned()
+        + " AND q.org_id = $1";
+    for _ in 0..2 {
+        // The migration's own text plus a fixed clause; nothing in it comes from input.
+        sqlx::query(sqlx::AssertSqlSafe(backfill.clone()))
+            .bind(org)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    for (item, run, expected) in [
+        (confirmed_item, confirmed_run, Some("write_attempted")),
+        (lost_item, lost_run, Some("write_unconfirmed")),
+        (old_item, old_run, Some("write_unrecorded")),
+        (quiet_item, quiet_run, None),
+        (done_item, done_run, None),
+        (resolved_item, resolved_run, None),
+        (succeeded_item, succeeded_run, None),
+        (going_item, going_run, None),
+        (plain_item, plain_run, None),
+    ] {
+        let item = store.get_team_queue_item(org, item).await.unwrap();
+        assert_eq!(
+            item.recovery_hold.as_deref(),
+            expected,
+            "{}",
+            item.external_key
+        );
+        if expected.is_some() {
+            assert_eq!(item.held_run_id, Some(run));
+            assert!(store
+                .claim_team_queue_item(org, item.id)
+                .await
+                .unwrap()
+                .is_none());
+        }
+    }
+}
+
 /// #697: a GitLab proposal (version 2) and a GitHub proposal (version 1) on one
 /// execution are separate requests. A changed commit withdraws only the request of
 /// its own code host, evidence is stored for the digest that names the project, and

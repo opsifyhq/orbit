@@ -29383,7 +29383,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             body["error"]["message"]
                 .as_str()
                 .unwrap()
-                .contains("only for GitHub"),
+                .contains("only for items that ran under a completion policy"),
             "{body}"
         );
     }
@@ -29648,6 +29648,61 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     for kind in ["absence", "reconciled"] {
         let (status, body) = resolve(orphan_item, kind, "the connection is gone").await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    }
+    refused_everywhere(orphan_item, orphan_run).await;
+    // #702: what is left is to close the attempt. That records that GitHub was not
+    // read, claims nothing about it, writes nothing and starts nothing; before, the
+    // item could only be released in the database.
+    assert!(allowed(&view, "close"), "{view}");
+    assert_eq!(
+        resolve(orphan_item, "closed", " ").await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let before = hits.lock().unwrap().len();
+    let (first, second) = tokio::join!(
+        resolve(orphan_item, "closed", "merged by hand as pull request 12"),
+        resolve(orphan_item, "closed", "merged by hand as pull request 12")
+    );
+    let mut statuses = [first.0, second.0];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+    assert_eq!(
+        hits.lock().unwrap().len(),
+        before,
+        "closing asked GitHub nothing"
+    );
+    let view = recovery(orphan_item).await;
+    assert_eq!(
+        json!([
+            view["item"]["status"],
+            view["item"]["recoveryHold"],
+            view["item"]["resolution"],
+            view["resolution"]["kind"],
+            view["resolution"]["reason"],
+            view["resolution"]["outcome"]["verifiedByOrbit"],
+            view["resolution"]["outcome"]["remote"]["read"]
+        ]),
+        json!([
+            "failed",
+            "operator_closed",
+            "closed",
+            "closed",
+            "merged by hand as pull request 12",
+            false,
+            false
+        ]),
+        "{view}"
+    );
+    for action in [
+        "refresh",
+        "reconcile",
+        "resolve_absence",
+        "close",
+        "retry",
+        "requeue",
+        "run",
+    ] {
+        assert!(!allowed(&view, action), "{action}: {view}");
     }
     refused_everywhere(orphan_item, orphan_run).await;
 }
@@ -32710,6 +32765,933 @@ async fn github_runs_without_a_policy_keep_the_single_pass() {
 #[tokio::test]
 async fn gitlab_runs_without_a_policy_keep_the_single_pass() {
     runs_without_a_policy_keep_the_single_pass(true).await;
+}
+
+/// #702: a GitLab attempt that wrote holds its item from the first recorded intent,
+/// on every route that could start it again. What the instance holds is read by
+/// project id under the connection as it is now. An attempt is resolved by a verified
+/// absence, or closed by a person without any claim about the instance; a closure
+/// starts nothing, needs manage access, and is replaced only by a verified absence.
+/// No merge request is accepted as a delivery while GitLab's delivery cannot be
+/// verified. Nothing here writes to the instance.
+#[tokio::test]
+async fn gitlab_writes_hold_the_item_until_resolved_or_closed() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let pool = raw_pool().await;
+    let gitlab = GitlabIntentFixture::start().await;
+    const PROJECT: &str = GitlabIntentFixture::PROJECT;
+    const ID: u64 = GitlabIntentFixture::PROJECT_ID;
+    const BASE: &str = "1111111111111111111111111111111111111111";
+    const SHA: &str = "2222222222222222222222222222222222222222";
+    let policy = json!({"version":"v1","goal":{"kind":"tested_pull_request","baseBranch":"main",
+        "headPrefix":"orbit/","requiredChecks":["node-test-v1"]}});
+    let (team, connection) = gitlab.team(&app, Some(&policy)).await;
+    const TOKEN: &str = "fixture-read-token";
+    let secret = format!("secret://connection/{}", Uuid::now_v7());
+    store
+        .put_secret(
+            Some(org),
+            &secret,
+            &orbit_security::SecretValue::new(TOKEN),
+            "gitlab fixture",
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE connections SET credential_ref=$2 WHERE id=$1")
+        .bind(connection)
+        .bind(&secret)
+        .execute(&pool)
+        .await
+        .unwrap();
+    {
+        let mut state = gitlab.state.lock().unwrap();
+        state.token = Some(TOKEN.into());
+        let known = Some((ID, PROJECT.to_string()));
+        state.projects.insert(PROJECT.into(), known.clone());
+        state.projects.insert(ID.to_string(), known);
+        state.branches = [("main".to_string(), BASE.to_string())].into();
+    }
+    let issued = orbit_security::issue_worker_token();
+    let worker = store
+        .create_worker_token(
+            org,
+            None,
+            "gitlab-recovery-worker",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    let token = issued.token;
+    let post_as = |execution: Uuid, path: &str, body: Value| {
+        let (app, token, path) = (&app, token.clone(), path.to_owned());
+        async move {
+            send(
+                &app.router,
+                worker_request(
+                    "POST",
+                    &format!("/api/v1/worker/executions/{execution}/{path}"),
+                    &token,
+                    Some(body),
+                ),
+            )
+            .await
+        }
+    };
+    // Start the issue's run and its step as the worker would.
+    let begin = |issue: u64| {
+        let (app, token, post_as) = (&app, token.clone(), &post_as);
+        let worker = worker.id;
+        async move {
+            let key = format!("{PROJECT}#{issue}");
+            let (status, body, item) =
+                run_queue_item(app, team, &key, json!({"task": "fix it"})).await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            let run: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+            let execution = app
+                .store
+                .current_team_step(run)
+                .await
+                .unwrap()
+                .unwrap()
+                .execution_id
+                .unwrap();
+            app.store
+                .claim_execution(execution, "gitlab-recovery-worker")
+                .await
+                .unwrap()
+                .unwrap();
+            app.store
+                .bind_execution_worker_token(execution, worker)
+                .await
+                .unwrap();
+            assert!(post_as(execution, "running", json!({}))
+                .await
+                .0
+                .is_success());
+            let (status, context) = send(
+                &app.router,
+                worker_request(
+                    "GET",
+                    &format!("/api/v1/worker/executions/{execution}/context"),
+                    &token,
+                    None,
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{context}");
+            (
+                run,
+                item,
+                execution,
+                context["execution"]["startedAt"].clone(),
+                context["boundCheckPlan"]["attemptDigest"].clone(),
+            )
+        }
+    };
+    // Apply this run's outcome, as the periodic pass does. That pass is global; tests
+    // share a database, so only this run is replayed.
+    let replay = |run: Uuid| {
+        let app = &app;
+        async move {
+            let run = app.store.get_team_run(org, run).await.unwrap();
+            orbit_api::team_runs::replay_outcome(&app.state, &run)
+                .await
+                .unwrap();
+        }
+    };
+    let finish = |run: Uuid, execution: Uuid, status: orbit_domain::ExecutionStatus| {
+        let app = &app;
+        async move {
+            app.store
+                .finish_execution(
+                    execution,
+                    status,
+                    Some(&json!({"summary": "done"})),
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            let run = app.store.get_team_run(org, run).await.unwrap();
+            orbit_api::team_runs::advance(&app.state, run.clone())
+                .await
+                .unwrap();
+            replay(run.id).await;
+        }
+    };
+    let intent = |dispatched: &Value, digest: &Value, capability: &str, branch: &str| {
+        let mut body = json!({"phase":"intent","version":2,"writeId":Uuid::now_v7(),
+            "capability":capability,"dispatchedAt":dispatched,"connectionId":connection,
+            "instance":{"kind":"gitlab","origin":gitlab.origin()},"repositoryId":ID,
+            "repository":PROJECT,"attemptDigest":digest,"branch":branch,"sha":SHA});
+        if capability == "merge_requests.create" {
+            body["base"] = json!("main");
+        }
+        body
+    };
+    let confirmed = |intent: &Value, request: Option<(u64, u64)>| {
+        let mut body = json!({"phase":"confirmation","writeId":intent["writeId"],
+            "capability":intent["capability"],"repositoryId":ID,"branch":intent["branch"],
+            "sha":intent["sha"]});
+        if let Some((number, id)) = request {
+            body["changeRequest"] = json!({"number":number,"id":id,"base":"main","baseSha":BASE,
+                "sourceRepositoryId":ID,"targetRepositoryId":ID});
+        }
+        body
+    };
+    let record = |execution: Uuid, body: Value| {
+        let post_as = &post_as;
+        async move {
+            let (status, answer) = post_as(execution, "bound-writes", body.clone()).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{body}: {answer}");
+        }
+    };
+    let listed = |iid: u64, branch: &str, state: &str, source: u64| {
+        json!({"id":9000 + iid,"iid":iid,"project_id":ID,"source_project_id":source,
+            "target_project_id":ID,"source_branch":branch,"target_branch":"main","state":state,
+            "sha":SHA,"created_at":chrono::Utc::now()})
+    };
+    let item_of = |item: Uuid| {
+        let app = &app;
+        async move {
+            let (status, body) = send(
+                &app.router,
+                get(&format!("/api/v1/agent-teams/{team}/queue/{item}/recovery")),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body
+        }
+    };
+    let refresh = |item: Uuid| {
+        let app = &app;
+        async move {
+            send(
+                &app.router,
+                post(
+                    &format!("/api/v1/agent-teams/{team}/queue/{item}/recovery/refresh"),
+                    json!({}),
+                ),
+            )
+            .await
+        }
+    };
+    let resolve = |item: Uuid, kind: &'static str, reason: &'static str| {
+        let app = &app;
+        async move {
+            send(
+                &app.router,
+                post(
+                    &format!("/api/v1/agent-teams/{team}/queue/{item}/recovery/resolve"),
+                    json!({"kind": kind, "reason": reason}),
+                ),
+            )
+            .await
+        }
+    };
+    let action = |view: &Value, name: &str| -> (bool, String) {
+        let state = view["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["action"] == name)
+            .unwrap_or_else(|| panic!("{name} not listed: {view}"));
+        (
+            state["allowed"].as_bool().unwrap(),
+            state["detail"].as_str().unwrap().to_owned(),
+        )
+    };
+    let message = |body: &Value| body["error"]["message"].as_str().unwrap().to_owned();
+    // Every route that could start work again, and whether any of them did. A GitLab
+    // item is refused in GitLab's words.
+    let refused_everywhere = |item: Uuid, run: Uuid| {
+        let (app, pool, message) = (&app, &pool, &message);
+        Box::pin(async move {
+            let count = || async {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM team_runs WHERE team_id = $1")
+                    .bind(team)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap()
+            };
+            let before = count().await;
+            for path in [
+                format!("/api/v1/agent-teams/{team}/queue/{item}/run"),
+                format!("/api/v1/agent-teams/{team}/queue/{item}/retry"),
+                format!("/api/v1/agent-teams/{team}/queue/{item}/requeue"),
+                format!("/api/v1/team-runs/{run}/rerun"),
+            ] {
+                let (status, body) = send(&app.router, post(&path, json!({}))).await;
+                assert_eq!(status, StatusCode::CONFLICT, "{path}: {body}");
+                let said = message(&body);
+                assert!(
+                    said.contains("GitLab") && !said.contains("GitHub"),
+                    "{path}: {said}"
+                );
+            }
+            assert!(app
+                .store
+                .claim_team_queue_item(org, item)
+                .await
+                .unwrap()
+                .is_none());
+            // The dispatcher starts items through the same claim. Its tick is not
+            // called here: it polls every team in the shared test database. The
+            // browser journey runs the real dispatcher beside a held item.
+            assert_eq!(before, count().await, "a held item started a run");
+        })
+    };
+    let writes = || gitlab.state.lock().unwrap().writes.len();
+    let terminal = orbit_domain::ExecutionStatus::Succeeded;
+
+    // ---- 1. The merge request was created and its answer was lost ----
+    const BRANCH: &str = "orbit/issue-7";
+    let (run, item, execution, dispatched, digest) = begin(7).await;
+    let push = intent(&dispatched, &digest, "repo.push", BRANCH);
+    record(execution, push.clone()).await;
+    // Held from the first intent, before the write is made and long before any result.
+    let early = item_of(item).await;
+    assert_eq!(
+        json!([
+            early["item"]["status"],
+            early["item"]["recoveryHold"],
+            early["item"]["heldRunId"]
+        ]),
+        json!(["running", "write_unconfirmed", run]),
+        "{early}"
+    );
+    record(execution, confirmed(&push, None)).await;
+    let create = intent(&dispatched, &digest, "merge_requests.create", BRANCH);
+    record(execution, create.clone()).await;
+    {
+        let mut state = gitlab.state.lock().unwrap();
+        state.branches.insert(BRANCH.into(), SHA.into());
+        state.merge_requests = vec![listed(5, BRANCH, "opened", ID)];
+        state.closes = [(
+            5,
+            json!([{"id":77,"iid":7,"project_id":ID,"state":"opened"}]),
+        )]
+        .into();
+    }
+    finish(run, execution, terminal).await;
+    refused_everywhere(item, run).await;
+    let view = item_of(item).await;
+    assert_eq!(
+        json!([
+            view["provider"],
+            view["hold"],
+            view["item"]["status"],
+            view["repository"],
+            view["issue"],
+            view["branch"],
+            view["expectedSha"],
+            view["observedSha"],
+            view["pulls"].as_array().unwrap().len(),
+            view["pulls"][0]["number"],
+            view["pulls"][0]["state"],
+            view["lastConfirmed"]["capability"],
+            view["unconfirmed"][0]["capability"],
+            view["unrecordedWrites"],
+            view["links"]
+        ]),
+        json!([
+            "gitlab",
+            "write_unconfirmed",
+            "failed",
+            PROJECT,
+            7,
+            BRANCH,
+            SHA,
+            SHA,
+            1,
+            5,
+            "open",
+            "repo.push",
+            "merge_requests.create",
+            0,
+            []
+        ]),
+        "{view}"
+    );
+    // Not one word about another code host, on a view that shows every action.
+    let text = view["actions"].to_string();
+    assert!(
+        text.contains("GitLab") && text.contains("merge request"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("GitHub") && !text.contains("pull request"),
+        "{text}"
+    );
+    for (name, allowed) in [
+        ("refresh", true),
+        ("reconcile", false),
+        ("resolve_absence", true),
+        ("close", true),
+        ("run", false),
+        ("retry", false),
+        ("requeue", false),
+    ] {
+        assert_eq!(action(&view, name).0, allowed, "{name}: {view}");
+    }
+    // No merge request is accepted as the delivery while GitLab's delivery cannot be
+    // verified, whatever the instance shows. No done label, no completion note.
+    let cannot = action(&view, "reconcile").1;
+    assert!(
+        cannot.contains("cannot verify a delivery on GitLab yet"),
+        "{cannot}"
+    );
+    let before = writes();
+    let (status, body) = resolve(item, "reconciled", "merge request 5 is fine").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(message(&body), cannot);
+    // A reason is required for every kind, and an unknown kind is refused.
+    for kind in ["absence", "closed"] {
+        assert_eq!(resolve(item, kind, "  ").await.0, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(
+        resolve(item, "accepted", "why").await.0,
+        StatusCode::BAD_REQUEST
+    );
+    // Absence is refused while the work is there, and says that nothing has to be
+    // deleted to get out of this view.
+    let (status, body) = resolve(item, "absence", "nothing there").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let said = message(&body);
+    assert!(
+        said.contains("1 open or merged merge request(s) of the branch orbit/issue-7"),
+        "{said}"
+    );
+    assert!(said.contains("nothing has to be deleted"), "{said}");
+    // A merge request of another project that uses the same branch name is not this
+    // attempt's. The branch still is.
+    gitlab.state.lock().unwrap().merge_requests = vec![listed(6, BRANCH, "opened", 9000)];
+    let (status, body) = resolve(item, "absence", "nothing there").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        message(&body).contains("the branch orbit/issue-7 exists at 222222222222"),
+        "{body}"
+    );
+    gitlab.state.lock().unwrap().merge_requests = vec![listed(5, BRANCH, "opened", ID)];
+
+    // Partial visibility: the project and the branch answer, the merge requests do
+    // not. Nothing is concluded from the part that was seen.
+    gitlab.state.lock().unwrap().fail = Some(("/merge_requests".into(), 403));
+    let (status, shown) = refresh(item).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(
+        json!([
+            shown["verification"],
+            shown["verificationReason"],
+            shown["hold"]
+        ]),
+        json!([
+            "unreadable",
+            "GitLab answered 403 for the merge requests.",
+            "write_unconfirmed"
+        ]),
+        "{shown}"
+    );
+    let (status, body) = resolve(item, "absence", "nothing there").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        message(&body).contains(
+            "GitLab could not be read, so nothing was resolved: GitLab answered 403 for the merge requests."
+        ),
+        "{body}"
+    );
+    // A project the credential cannot see answers like one that does not exist. It
+    // is not an absent branch.
+    for (end, status) in [("/projects/4711", 404), ("/projects/4711", 503)] {
+        gitlab.state.lock().unwrap().fail = Some((end.into(), status));
+        let (code, body) = resolve(item, "absence", "nothing there").await;
+        assert_eq!(code, StatusCode::CONFLICT, "{status}: {body}");
+        assert!(message(&body).contains("could not be read"), "{body}");
+    }
+    gitlab.state.lock().unwrap().fail = None;
+    // A merge request GitLab is still merging is not an answer either, also when the
+    // branch is already gone.
+    {
+        let mut state = gitlab.state.lock().unwrap();
+        state.branches.remove(BRANCH);
+        state.merge_requests = vec![listed(5, BRANCH, "locked", ID)];
+    }
+    let (status, body) = resolve(item, "absence", "nothing there").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        message(&body).contains("has not finished updating merge request !5"),
+        "{body}"
+    );
+    {
+        let mut state = gitlab.state.lock().unwrap();
+        state.branches.insert(BRANCH.into(), SHA.into());
+        state.merge_requests = vec![listed(5, BRANCH, "opened", ID)];
+    }
+    refused_everywhere(item, run).await;
+
+    // A person without manage access to the team may read and may ask for an absence,
+    // and may not close an attempt without verification.
+    let operator = store
+        .ensure_user(
+            org,
+            &format!("recovery-operator-{}@test.local", Uuid::now_v7()),
+            "Operator",
+            UserRole::Operator,
+        )
+        .await
+        .unwrap();
+    let operator_token = token_for(store, org, operator.id, "recovery-operator").await;
+    let path = format!("/api/v1/agent-teams/{team}/queue/{item}/recovery");
+    let (status, theirs) = send(&app.router, auth_get(&path, &operator_token)).await;
+    assert_eq!(status, StatusCode::OK, "{theirs}");
+    let (may, why) = action(&theirs, "close");
+    assert!(!may && why.contains("manage access"), "{why}");
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("{path}/resolve"),
+            &operator_token,
+            json!({"kind": "closed", "reason": "I looked"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    // The refusal is about the closure, not about recovery: the same person's
+    // absence is read and answered on what GitLab holds.
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("{path}/resolve"),
+            &operator_token,
+            json!({"kind": "absence", "reason": "I looked"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        message(&body).contains("1 open or merged merge request(s)"),
+        "{body}"
+    );
+    assert_eq!(item_of(item).await["hold"], "write_unconfirmed");
+    // A queue attempt is resolved in its item's view, and a run outside the queue
+    // has no closure: nothing would start it again by itself.
+    for (kind, expected) in [
+        ("closed", StatusCode::BAD_REQUEST),
+        ("absence", StatusCode::CONFLICT),
+    ] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                &format!("/api/v1/team-runs/{run}/recovery/resolve"),
+                json!({"kind": kind, "reason": "I looked"}),
+            ),
+        )
+        .await;
+        assert_eq!(status, expected, "{kind}: {body}");
+    }
+
+    // Two operators close the attempt at once: one closure is recorded. It says what
+    // the instance showed, claims nothing, and wrote nothing.
+    let (first, second) = tokio::join!(
+        resolve(
+            item,
+            "closed",
+            "merge request 5 was reviewed and merged by hand"
+        ),
+        resolve(
+            item,
+            "closed",
+            "merge request 5 was reviewed and merged by hand"
+        )
+    );
+    let mut statuses = [first.0, second.0];
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        [StatusCode::OK, StatusCode::CONFLICT],
+        "{first:?} {second:?}"
+    );
+    assert_eq!(writes(), before, "recovery wrote to GitLab");
+    let view = item_of(item).await;
+    assert_eq!(
+        json!([
+            view["item"]["status"],
+            view["item"]["recoveryHold"],
+            view["item"]["resolution"],
+            view["resolution"]["kind"],
+            view["resolution"]["outcome"]["verifiedByOrbit"],
+            view["resolution"]["outcome"]["remote"]["read"],
+            view["resolution"]["outcome"]["remote"]["branches"][0]["branch"],
+            view["resolution"]["outcome"]["remote"]["branches"][0]["head"],
+            view["resolution"]["outcome"]["remote"]["branches"][0]["openOrMerged"],
+            view["resolution"]["outcome"]["writes"]
+        ]),
+        json!([
+            "failed",
+            "operator_closed",
+            "closed",
+            "closed",
+            false,
+            true,
+            BRANCH,
+            SHA,
+            [5],
+            {"recorded": 2, "unconfirmed": 1, "unrecorded": 0}
+        ]),
+        "{view}"
+    );
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE action = 'team_queue.recovery_resolved'
+         AND metadata->>'itemId' = $1 AND metadata->>'kind' = 'closed'",
+    )
+    .bind(item.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 1);
+    // A closure verified nothing, so it opens nothing.
+    for (name, allowed) in [
+        ("refresh", true),
+        ("reconcile", false),
+        ("resolve_absence", true),
+        ("close", false),
+        ("run", false),
+        ("retry", false),
+        ("requeue", false),
+    ] {
+        assert_eq!(action(&view, name).0, allowed, "{name}: {view}");
+    }
+    refused_everywhere(item, run).await;
+    // The delivery result the run got is untouched by all of this.
+    let (_, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
+    assert_ne!(shown["run"]["delivery"]["result"], "completed", "{shown}");
+    // Replaying the run's outcome does not lift a closure.
+    sqlx::query("UPDATE team_runs SET outcome_claimed_at = NULL WHERE id = $1")
+        .bind(run)
+        .execute(&pool)
+        .await
+        .unwrap();
+    replay(run).await;
+    assert_eq!(item_of(item).await["hold"], "operator_closed");
+
+    // The one thing that may follow a closure: GitLab shows that nothing is there.
+    // The merge request was closed and the branch deleted by a person; only then is
+    // new work allowed, and the closure stays on record.
+    let (status, body) = resolve(item, "absence", "closed and deleted").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    {
+        let mut state = gitlab.state.lock().unwrap();
+        state.branches.remove(BRANCH);
+        state.merge_requests = vec![listed(5, BRANCH, "closed", ID)];
+    }
+    let (status, body) = resolve(item, "absence", "closed and deleted").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        json!([
+            body["item"]["recoveryHold"],
+            body["item"]["resolution"],
+            body["item"]["status"],
+            body["resolution"]["kind"],
+            body["resolution"]["outcome"]["branches"][0]["closedPullRequests"],
+            body["resolution"]["outcome"]["closed"]["reason"]
+        ]),
+        json!([
+            null,
+            "absence",
+            "failed",
+            "absence",
+            [5],
+            "merge request 5 was reviewed and merged by hand"
+        ]),
+        "{body}"
+    );
+    assert_eq!(writes(), before, "recovery wrote to GitLab");
+    // Retry starts one new run. It inherits nothing: no approval and no receipt.
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team}/queue/{item}/retry"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team}/queue/{item}/run"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let second: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    assert_ne!(second, run);
+    let inherited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM approvals a JOIN executions e ON e.id = a.execution_id
+         WHERE e.team_run_id = $1",
+    )
+    .bind(second)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(inherited, 0);
+    assert!(store.bound_write_receipts(second).await.unwrap().is_empty());
+    // The first run cannot be run again beside it.
+    let (status, _) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{run}/rerun"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{second}/cancel"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // ---- 2. A worker from before write receipts wrote after an approval ----
+    let (run, item, execution, _, _) = begin(8).await;
+    let approval = store
+        .create_approval(
+            org,
+            execution,
+            json!({"connector": "gitlab", "capability": "repo.push",
+                "arguments": {"branch": "orbit/issue-8"}}),
+            None,
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE approvals SET status='approved', decided_at=now() WHERE id=$1")
+        .bind(approval.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    finish(run, execution, terminal).await;
+    let view = item_of(item).await;
+    assert_eq!(
+        json!([
+            view["hold"],
+            view["item"]["status"],
+            view["unrecordedWrites"]
+        ]),
+        json!(["write_unrecorded", "failed", 1]),
+        "{view}"
+    );
+    refused_everywhere(item, run).await;
+    // ORBIT does not know what was written, so it does not pretend to look for it.
+    for kind in ["reconciled", "absence"] {
+        let (status, body) = resolve(item, kind, "I think nothing was pushed").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{kind}: {body}");
+    }
+    assert!(action(&view, "resolve_absence")
+        .1
+        .contains("nothing ORBIT could look for"));
+    let (status, body) = resolve(
+        item,
+        "closed",
+        "the old worker pushed nothing; checked the project",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        json!([
+            body["hold"],
+            body["resolution"]["outcome"]["verifiedByOrbit"],
+            body["resolution"]["outcome"]["writes"]["unrecorded"]
+        ]),
+        json!(["operator_closed", false, 1]),
+        "{body}"
+    );
+    // Nothing follows this closure: there is no branch ORBIT could confirm as absent.
+    let (status, body) = resolve(item, "absence", "nothing there").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    refused_everywhere(item, run).await;
+
+    // ---- 3. The harness failed; six branches were pushed ----
+    // No check ran, and there are more branches than are read. Both are said, and
+    // neither needs anything deleted.
+    let (run, item, execution, dispatched, digest) = begin(9).await;
+    for index in 0..6 {
+        let push = intent(
+            &dispatched,
+            &digest,
+            "repo.push",
+            &format!("orbit/issue-9-{index}"),
+        );
+        record(execution, push.clone()).await;
+        record(execution, confirmed(&push, None)).await;
+    }
+    finish(run, execution, orbit_domain::ExecutionStatus::Failed).await;
+    let view = item_of(item).await;
+    assert_eq!(view["hold"], "write_attempted", "{view}");
+    refused_everywhere(item, run).await;
+    let (status, body) = resolve(item, "absence", "nothing there").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        message(&body).contains("wrote to too many branches to read"),
+        "{body}"
+    );
+    let (status, body) = resolve(item, "closed", "six scratch branches, removed by the team").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        json!([
+            body["resolution"]["outcome"]["remote"]["read"],
+            body["resolution"]["outcome"]["remote"]["reason"]
+        ]),
+        json!([false, "This attempt wrote to too many branches to read."]),
+        "{body}"
+    );
+
+    // ---- 4. The item was cancelled while its run was pushing ----
+    let (run, item, execution, dispatched, digest) = begin(10).await;
+    record(
+        execution,
+        intent(&dispatched, &digest, "repo.push", "orbit/issue-10"),
+    )
+    .await;
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team}/queue/{item}/cancel"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let held = item_of(item).await;
+    // The cancelled run is decided at once as a write in doubt, so the item is a
+    // failed one that is held, not a cancelled one that could be queued again. A
+    // GitHub run cancelled with an unconfirmed push ends the same way.
+    assert_eq!(
+        json!([
+            held["item"]["status"],
+            held["hold"],
+            held["attempts"][0]["status"]
+        ]),
+        json!(["failed", "write_unconfirmed", "cancelled"]),
+        "{held}"
+    );
+    // While the execution is still stopping nothing is resolved.
+    let (status, body) = resolve(item, "absence", "the push never arrived").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let _ = app
+        .store
+        .finish_execution(
+            execution,
+            orbit_domain::ExecutionStatus::Cancelled,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    replay(run).await;
+    refused_everywhere(item, run).await;
+    // The push never arrived: the project answers and the branch does not exist. A
+    // merge request of that branch that somebody closed is an answer too, also when
+    // the instance no longer shows a commit for it: nothing about a closed merge
+    // request is still to come. One that is open without a commit is not.
+    let mut without_commit = listed(8, "orbit/issue-10", "opened", ID);
+    without_commit.as_object_mut().unwrap().remove("sha");
+    gitlab.state.lock().unwrap().merge_requests = vec![without_commit.clone()];
+    let (status, body) = resolve(item, "absence", "the push never arrived").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        message(&body).contains("has not finished updating merge request !8"),
+        "{body}"
+    );
+    without_commit["state"] = json!("closed");
+    gitlab.state.lock().unwrap().merge_requests = vec![without_commit];
+    let (status, body) = resolve(item, "absence", "the push never arrived").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["resolution"]["outcome"]["branches"][0]["closedPullRequests"],
+        json!([8]),
+        "{body}"
+    );
+    assert_eq!(body["item"]["recoveryHold"], Value::Null, "{body}");
+    assert!(action(&body, "retry").0, "{body}");
+
+    // ---- 5. The connection is removed ----
+    let (run, item, execution, dispatched, digest) = begin(11).await;
+    let push = intent(&dispatched, &digest, "repo.push", "orbit/issue-11");
+    record(execution, push.clone()).await;
+    record(execution, confirmed(&push, None)).await;
+    finish(run, execution, terminal).await;
+    assert_eq!(item_of(item).await["hold"], "write_attempted");
+    let asked = gitlab.state.lock().unwrap().reads.len();
+    sqlx::query("DELETE FROM connections WHERE id = $1")
+        .bind(connection)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let view = item_of(item).await;
+    for name in [
+        "refresh",
+        "reconcile",
+        "resolve_absence",
+        "run",
+        "retry",
+        "requeue",
+    ] {
+        assert!(!action(&view, name).0, "{name}: {view}");
+    }
+    assert!(
+        action(&view, "resolve_absence")
+            .1
+            .contains("GitLab cannot be read"),
+        "{view}"
+    );
+    for kind in ["absence", "reconciled"] {
+        let (status, body) = resolve(item, kind, "the connection is gone").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    }
+    // Closing is what remains, and it needs no database edit. It records that
+    // GitLab was not read.
+    assert!(action(&view, "close").0, "{view}");
+    let (status, body) = resolve(item, "closed", "branch removed by hand in the project").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        json!([
+            body["hold"],
+            body["resolution"]["outcome"]["remote"]["read"],
+            // The attempt recorded no merge request, which the comparison of its
+            // records calls "missing". GitLab was not read, so the closure says
+            // unreadable and keeps that comparison beside it.
+            body["resolution"]["verification"]["status"],
+            body["resolution"]["verification"]["comparison"]["status"]
+        ]),
+        json!(["operator_closed", false, "unreadable", "missing"]),
+        "{body}"
+    );
+    assert_eq!(
+        gitlab.state.lock().unwrap().reads.len(),
+        asked,
+        "nothing was read without a connection"
+    );
+    refused_everywhere(item, run).await;
+
+    // Every read carried the connection's credential, and recovery wrote nothing.
+    let state = gitlab.state.lock().unwrap();
+    assert_eq!(state.untokened, Vec::<String>::new());
+    assert!(
+        state
+            .writes
+            .iter()
+            .all(|(method, path, _)| method == "PUT" && path.contains("/issues/")),
+        "only issue labels were written: {:?}",
+        state.writes
+    );
 }
 
 /// #706: a worker profile pinned by digest keeps it. The tag field takes

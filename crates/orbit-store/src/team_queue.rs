@@ -36,7 +36,7 @@ pub struct TeamQueueItem {
     #[sqlx(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_run_id: Option<Uuid>,
-    /// How that attempt was resolved: `reconciled` or `absence`.
+    /// How that attempt was resolved: `reconciled`, `absence` or `closed`.
     #[sqlx(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<String>,

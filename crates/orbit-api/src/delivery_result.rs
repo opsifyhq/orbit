@@ -59,6 +59,22 @@ pub(crate) async fn decide(
     decide_with(state, run, item, retry_allowed, false).await
 }
 
+/// Whether a delivery under this binding can be verified at all in this build: the
+/// code host's adapter guarantees everything the goal requires. While it does not,
+/// every result is capped, whatever the code host shows (#695), and no change request
+/// can be accepted as the delivery (#702).
+pub(crate) fn verifiable(binding: &DeliveryBinding) -> bool {
+    use orbit_domain::guarantees::{adapter_guarantees, negotiate, required, ContractVersion};
+    let host = binding.work.repository.instance.kind;
+    negotiate(
+        host,
+        &required(ContractVersion::V2, binding.goal.kind()),
+        &adapter_guarantees(host),
+        None,
+    )
+    .is_ok()
+}
+
 /// The result the evidence gives now, computed again and not stored (#663). The
 /// stored result of the run is left as it is. Used when an operator reconciles an
 /// attempt with what GitHub holds by then.

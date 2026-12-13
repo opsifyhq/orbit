@@ -973,7 +973,7 @@
         "tags": [
           "agent-teams"
         ],
-        "summary": "What ORBIT recorded about the item's last attempt and what GitHub held at the\nlast read, with the actions that apply now and the reason for each that does not.",
+        "summary": "What ORBIT recorded about the item's last attempt and what its code host held at\nthe last read, with the actions that apply now and the reason for each that does\nnot.",
         "operationId": "get_recovery",
         "parameters": [
           {
@@ -1034,7 +1034,7 @@
         "tags": [
           "agent-teams"
         ],
-        "summary": "Read GitHub again for the item's last attempt and return the view. Read-only: it\nwrites nothing to GitHub and changes neither the item nor its delivery result.",
+        "summary": "Read the code host again for the item's last attempt and return the view.\nRead-only: it writes nothing to the code host and changes neither the item nor its\ndelivery result.",
         "operationId": "refresh_recovery",
         "parameters": [
           {
@@ -1095,8 +1095,8 @@
         "tags": [
           "agent-teams"
         ],
-        "summary": "Resolve the item's held attempt. GitHub is read inside this call.",
-        "description": "`reconciled` needs the attempt's pull request to be there with the authorized\ncommit, its issue link and its checks; the item then closes as succeeded and the\nissue gets the done label and the comment. `absence` needs no open or merged pull\nrequest and no branch (closed ones are recorded); the hold lifts and new work is allowed. One resolution per\nattempt. It starts no run.",
+        "summary": "Resolve the item's held attempt. The code host is read inside this call.",
+        "description": "`reconciled` needs the attempt's change request to be there with the authorized\ncommit, its issue link and its checks; the item then closes as succeeded and the\nissue gets the done label and the comment. Not available where ORBIT cannot verify\na delivery yet (GitLab). `absence` needs no open or merged change request and no\nbranch (closed ones are recorded); the hold lifts and new work is allowed.\n`closed` records that an operator dealt with the attempt outside ORBIT: what could\nbe read is stored as it was, nothing is verified, nothing is written to the code\nhost, and the item is not started again. It needs manage access to the team. One\nresolution per attempt; only a verified `absence` may follow a `closed`. It starts\nno run.",
         "operationId": "resolve_recovery",
         "parameters": [
           {
@@ -8246,7 +8246,7 @@
         "tags": [
           "agent-teams"
         ],
-        "summary": "Record that GitHub holds nothing of a run no queue item answers for (a rerun of an\nearlier run), which allows one rerun of it. GitHub is read inside this call.",
+        "summary": "Resolve a run no queue item answers for (a rerun of an earlier run). `absence`\nrecords that the code host holds nothing of it, which allows one rerun. It is the\nonly kind here: such a run is never started again by itself, so a closure would\nstop nothing. The code host is read inside this call.",
         "operationId": "resolve_run",
         "parameters": [
           {
@@ -17870,7 +17870,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "How that attempt was resolved: `reconciled` or `absence`."
+                  "description": "How that attempt was resolved: `reconciled`, `absence` or `closed`."
                 },
                 "sourceConnectionId": {
                   "type": [
@@ -19271,6 +19271,7 @@
           "sync",
           "reconcile",
           "resolve_absence",
+          "close",
           "run",
           "retry",
           "requeue"
@@ -19316,10 +19317,12 @@
       },
       "RecoveryHold": {
         "type": "string",
-        "description": "Why new work on an item is held back until an operator resolves the last attempt.",
+        "description": "Why new work on an item is held back.",
         "enum": [
           "write_attempted",
-          "write_unconfirmed"
+          "write_unconfirmed",
+          "write_unrecorded",
+          "operator_closed"
         ]
       },
       "RecoveryLink": {
@@ -19339,6 +19342,7 @@
       },
       "RecoveryPull": {
         "type": "object",
+        "description": "A change request of the attempt's branch: a pull request on GitHub, a merge\nrequest on GitLab.",
         "required": [
           "number",
           "state",
@@ -19376,11 +19380,12 @@
       },
       "RecoveryView": {
         "type": "object",
-        "description": "What ORBIT recorded about an item's last attempt, what GitHub holds, and what an\noperator may do about it.",
+        "description": "What ORBIT recorded about an item's last attempt, what its code host holds, and\nwhat an operator may do about it.",
         "required": [
           "item",
           "attempts",
           "unconfirmed",
+          "unrecordedWrites",
           "pulls",
           "sync",
           "links",
@@ -19474,21 +19479,21 @@
               "string",
               "null"
             ],
-            "description": "The head of that branch on GitHub at the last read. Absent when the branch\ndoes not exist or was not read."
+            "description": "The head of that branch on the code host at the last read. Absent when the\nbranch does not exist or was not read."
           },
           "provider": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The provider whose remote this view compares the attempt with: `github`, or\nabsent when the item has no such attempt (GitLab, generic, no policy). The\nremote actions are listed only when it is present."
+            "description": "The code host whose remote this view compares the attempt with: `github` or\n`gitlab`, or absent when the item has no attempt under a completion policy.\nThe remote actions are listed only when it is present."
           },
           "pulls": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/RecoveryPull"
             },
-            "description": "Open, closed and merged pull requests of the attempt's branch."
+            "description": "Open, closed and merged change requests of the attempt's branch."
           },
           "repository": {
             "type": [
@@ -19526,6 +19531,11 @@
               "$ref": "#/components/schemas/RecoveryWrite"
             }
           },
+          "unrecordedWrites": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Writes that were approved and handed to a worker that recorded nothing about\nthem. ORBIT does not know what they wrote, or where."
+          },
           "verification": {
             "type": [
               "string",
@@ -19559,7 +19569,7 @@
           },
           "capability": {
             "type": "string",
-            "description": "`repo.push` or `pulls.create`."
+            "description": "`repo.push`, or the creation of a change request: `pulls.create` on GitHub,\n`merge_requests.create` on GitLab."
           },
           "pull": {
             "type": [
@@ -19567,6 +19577,7 @@
               "null"
             ],
             "format": "int64",
+            "description": "The change request's number: a pull request on GitHub, a merge request on\nGitLab.",
             "minimum": 0
           },
           "repository": {
@@ -19650,7 +19661,7 @@
         "properties": {
           "kind": {
             "type": "string",
-            "description": "`reconciled`: accept the existing pull request as the delivery.\n`absence`: record that GitHub holds nothing of the attempt."
+            "description": "`reconciled`: accept the existing change request as the delivery.\n`absence`: record that the code host holds nothing of the attempt.\n`closed`: record that you dealt with the attempt outside ORBIT. ORBIT verifies\nnothing and does not start the item again. Needs manage access to the team."
           },
           "reason": {
             "type": "string",
@@ -20636,7 +20647,7 @@
               "string",
               "null"
             ],
-            "description": "How that attempt was resolved: `reconciled` or `absence`."
+            "description": "How that attempt was resolved: `reconciled`, `absence` or `closed`."
           },
           "sourceConnectionId": {
             "type": [
@@ -20992,7 +21003,7 @@
       },
       "TeamRunResolution": {
         "type": "object",
-        "description": "An operator's decision about an attempt that wrote to GitHub without completing.",
+        "description": "An operator's decision about an attempt that wrote to its code host without\ncompleting.",
         "required": [
           "teamRunId",
           "kind",
@@ -21030,7 +21041,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`reconciled`: the existing pull request was accepted as the delivery.\n`absence`: GitHub held nothing of the attempt, so new work was allowed."
+            "description": "`reconciled`: the existing change request was accepted as the delivery.\n`absence`: the code host held nothing of the attempt, so new work was allowed.\n`closed`: an operator dealt with the attempt outside ORBIT. Nothing was\nverified and no new work is allowed."
           },
           "outcome": {},
           "queueItemId": {
@@ -21048,7 +21059,7 @@
             "format": "uuid"
           },
           "verification": {
-            "description": "The comparison with GitHub the decision rests on, as read at that moment."
+            "description": "What the code host showed when the decision was recorded. For `closed` this\nis recorded as it was, also when nothing could be read."
           }
         }
       },

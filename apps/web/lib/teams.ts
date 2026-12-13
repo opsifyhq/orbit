@@ -171,7 +171,7 @@ export function refreshQueueRecovery(teamId: string, itemId: string): Promise<Qu
 export function resolveQueueRecovery(
   teamId: string,
   itemId: string,
-  kind: "reconciled" | "absence",
+  kind: "reconciled" | "absence" | "closed",
   reason: string,
 ): Promise<QueueRecovery> {
   return request<QueueRecovery>(`/api/v1/agent-teams/${teamId}/queue/${itemId}/recovery/resolve`, {

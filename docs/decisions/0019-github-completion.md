@@ -521,6 +521,9 @@ decided the hold gets its final kind, or lifts because the delivery completed.
 | `write_unconfirmed` | From the first write intent, and afterwards while a receipt has no confirmation |
 | `write_attempted` | Every recorded write is confirmed and the delivery is not completed |
 
+#702 adds `write_unrecorded` and `operator_closed`, and holds for GitLab runs;
+see [Holds and recovery on both code hosts](#holds-and-recovery-on-both-code-hosts-702).
+
 No hold is set for a run without writes, for a completed delivery, or for runs
 without a completion policy: those cannot be verified, and they keep the
 earlier behaviour. A lost answer that GitHub settles by itself (the pull
@@ -562,6 +565,10 @@ removed connection or lost access resolves nothing.
 | `reconciled` | The delivery evaluator of #658 returns `completed` with only the run's own ending set aside (failed, cancelled or worker lost): authorized commit, passing required checks, write accounting, verified pull request, issue link | The item becomes `succeeded`; the issue update is planned again as done with the completion comment |
 | `absence` | For every branch the attempt wrote to: no branch, and no open or merged pull request. Pull requests closed without a merge are recorded and do not block | The hold lifts; the item stays `failed` and Retry, Requeue or Run apply again |
 
+A third kind, `closed` (#702), records that a person dealt with the attempt
+without a verification by ORBIT. It needs manage access to the team and starts
+nothing.
+
 A resolution is one row per attempt in `team_run_resolutions` with the actor,
 the reason, the comparison and the outcome, written in one transaction with
 the item change. A second resolution of the same attempt, or one racing it,
@@ -575,26 +582,26 @@ asks for its own approvals.
 
 ### Provider boundary
 
-Recovery is implemented for GitHub items that ran under a completion policy.
-The rule itself (`orbit_domain::recovery`) names no provider: it takes facts
-and returns the actions. One fact, `remote_recovery`, says whether the
-attempt's remote can be compared at all. It is true only for such a GitHub
-attempt. When it is false, Refresh, Reconcile and Confirm nothing exists are
-not listed, the view has no `provider`, the calls answer 409, and the start
-rules are unchanged. A GitLab or generic item is therefore never offered a
-GitHub action. GitLab recovery and mixed worker versions are #702.
+Recovery exists for items that ran under a completion policy, on GitHub and,
+since #702, on GitLab. The rule itself (`orbit_domain::recovery`) takes facts
+and returns the actions. One fact, `host`, names the code host of the
+attempt, and is absent for a run without a policy. Then Refresh, Reconcile,
+Confirm nothing exists and Close are not listed, the view has no `provider`,
+the calls answer 409, and the start rules are unchanged. An item is never
+offered an action of another code host.
 
-The cases #702 has to repeat for GitLab, each a test here:
+The cases, each a test for GitHub here (the GitLab cases are listed with
+#702):
 
 | Case | Expected | Test |
 | --- | --- | --- |
-| Remote actions without a comparable provider, for every status, hold and connection state | Not listed, refused | `remote_actions_exist_only_for_a_comparable_provider` (domain) |
+| Remote actions without a comparable code host, for every status, hold and connection state | Not listed, refused | `remote_actions_exist_only_for_a_comparable_code_host` (domain) |
 | Write answer lost, change exists | Held; every start route refused; accept only after the comparison verifies | API test, journey 1 and 2 |
 | Write request lost, nothing or only a branch exists | Held; absence refused while the branch or an open or merged change request exists | API test, journey 3 |
 | Result undecided, item cancelled | Held from the first write intent | API test |
 | Required check without a passing result | Accept refused | API test, journey |
 | Remote unreadable, commit moved, access insufficient | Nothing resolved | API test |
-| Connection deleted | Nothing resolved, nothing starts | API test |
+| Connection deleted | Nothing accepted or confirmed absent, nothing starts; closing applies (#702) | API test |
 | Two operators at once | One 200, one 409 | API and store test |
 | Automatic retry of a held item | Item stays failed | Store test |
 | Rerun of a resolved attempt | Refused | API test, journey 3 |
@@ -602,8 +609,8 @@ The cases #702 has to repeat for GitLab, each a test here:
 
 ### Limits
 
-- Unsupported: a worker that predates write receipts. It records no intent, so
-  its runs set no hold and nothing here protects them.
+- Unsupported on GitHub: a worker that predates write receipts. It records no
+  intent, so its runs set no hold and nothing here protects them.
 - Unsupported: accepting the pull request of a run whose required check did
   not produce a passing result, including every run whose harness failed.
 - A run whose harness failed has no final check result, because the worker
@@ -615,8 +622,9 @@ The cases #702 has to repeat for GitLab, each a test here:
   something else is not seen.
 - The run's snapshot names its connection. When that connection is deleted,
   or the team owner loses access to it, GitHub cannot be read for the attempt
-  and the item stays held: the view says so and every action is refused. There
-  is no operator action for this yet; lifting it needs a database change.
+  and the item stays held: nothing can be accepted or confirmed absent. Since
+  #702 a person with manage access can close the attempt; the item then stays
+  held as closed and starts nothing.
 - Checked through PostgreSQL and HTTP against a GitHub stand-in, and with the
   real API, worker and broker in `scripts/review/browser.cjs` (`HOLD=1`). No
   live GitHub run.
@@ -1273,14 +1281,145 @@ node scripts/review/gitlab-sync.cjs        # labels, PostgreSQL restart, 1280 an
 HOLD=1 node scripts/review/browser.cjs     # a copied marker, held and repaired
 ```
 
+### Holds and recovery on both code hosts (#702)
+
+Recovery (#663) existed for GitHub runs with a completion snapshot only. A
+GitLab policy run that pushed a branch or created a merge request and did not
+complete could be retried, requeued, run again or picked up by the dispatcher,
+and each of those would push another branch and open another merge request.
+
+**One rule, two adapters.** `orbit_domain::recovery` takes the code host as a
+fact (`RecoveryFacts.host`) and words every reason with that host's name and
+its noun for a change request. GitHub's sentences are what they were
+(`github_wording_is_what_it_was`), and no item is told about another code
+host (`an_item_is_never_told_about_another_code_host`). In the API,
+`recovery::Policy` picks the adapter from what the run froze at its start: a
+completion snapshot is GitHub (version 1), a delivery binding is read through
+`gitlab_delivery`. Only the reads of the code host are adapter code: the
+branch, the change requests of the branch and the comparison. Guards,
+resolutions, storage, the view and the audit entry are shared.
+
+**Hold.** A run with a delivery binding holds its queue item from the first
+intent recorded on `…/worker/executions/{id}/bound-writes`
+(`repo.push`, `merge_requests.create`), in the request the broker waits for
+before it writes; a failure to set the hold refuses the write. When the
+result is decided the hold gets its final kind:
+
+| Hold | When |
+| --- | --- |
+| `write_unconfirmed` | A recorded write has no confirmation |
+| `write_unrecorded` | Every recorded write is confirmed, and a write to the run's code host was approved and handed out without any record: the worker predates write receipts. Version 2 runs only |
+| `write_attempted` | Every write is recorded and confirmed, and the delivery is not completed |
+| `operator_closed` | An operator closed the attempt (below) |
+
+A GitLab delivery is never `completed` today: the adapter declares no
+guarantee, so the result is capped at `unverified`. Every GitLab policy run
+that wrote therefore ends held, and a person decides what follows. That is
+the intended state until GitLab delivery is verified against a real instance.
+
+The guards are the ones of #663: the statements that claim, retry or requeue
+an item carry `recovery_hold IS NULL`, and the rerun of the run is refused.
+Each refusal names the item's own code host.
+
+**Resolutions.** `POST …/recovery/resolve` takes a third kind.
+
+| Kind | GitHub | GitLab | Effect |
+| --- | --- | --- | --- |
+| `reconciled` | As in #663 | Listed and refused, with the reason: ORBIT cannot verify a delivery on GitLab yet, so no merge request is accepted as the delivery, whatever the instance shows. No done label and no completion note are written | Item `succeeded` (GitHub only) |
+| `absence` | As in #663 | The project answers by id, and for every branch the receipts name: no branch, and no open or merged merge request whose source project is this project. Closed merge requests are recorded and do not block | The hold lifts; Retry, Requeue and Run apply again |
+| `closed` | New on both | New on both | The hold becomes `operator_closed`. Nothing starts |
+
+Not an answer for `absence` on GitLab, each refused with its reason: a
+refusal (403, 404) or an outage of the project, the branch or the merge
+request list; a list that is incomplete; more than five branches; a receipt
+that names another project; a merge request GitLab is still changing
+(`locked`, or open or merged without a commit). A closed merge request is an
+answer whatever else it shows, also when the instance no longer lists a
+commit for it. A project the credential cannot see answers like one
+that does not exist, so a 404 for the project is never an absent branch. An
+attempt with an unrecorded write, or with no recorded branch at all, has
+nothing ORBIT could confirm as absent, and `absence` is refused for it also
+after a closure.
+
+**Closing an attempt.** `closed` records that a person dealt with what the
+attempt left: merged the merge request by hand, kept it for review, or looked
+at the project after an old worker wrote. It needs manage access to the team
+(`reconciled` and `absence` need use access) and a reason. ORBIT reads the
+code host when it can and stores what it showed beside the reason
+(`outcome.remote`, with `read: false` and why when it could not), together
+with `verifiedByOrbit: false` and the write counts. When the attempt's
+branches could not all be read, the stored comparison says `unreadable` and
+keeps the comparison of the records under `comparison`, so "no merge request
+was recorded" never stands as what the code host showed. A run outside the
+queue has no closure: nothing starts it again by itself. A closure writes
+nothing to the
+code host, changes neither the delivery result nor the issue, and does not
+make the item `succeeded`.
+
+A closure verified nothing, so it allows nothing: the item keeps a hold
+(`operator_closed`), and Run, Retry, Requeue, the rerun and the dispatcher
+stay refused. The one thing that may follow is an `absence` the code host
+confirms. It replaces the closure in the attempt's one resolution row, keeps
+it under `outcome.closed` (actor, reason, time, what was read), lifts the
+hold and allows one new start. Replaying the run's outcome does not lift a
+closure. This kind was decided here, on the maintainer's behalf: #663 left a
+held item whose connection was removed without any operator action, and the
+alternative, a closure that reopens the item, would start a second run on a
+person's word alone.
+
+**Rows from before.** Migration `0100_recovery_closure.sql` widens the checks
+on `recovery_hold`, `resolution` and `team_run_resolutions.kind`, and holds
+the items of bound runs that had already ended when it ran: terminal, not
+completed, not resolved, and with a write receipt or an approved GitLab write
+without one. The store test runs that statement on rows of each kind.
+
+**Mixed versions.**
+
+- API replicas: an older replica refuses a held item, because the guard is in
+  the SQL it already runs. It does not set the hold for a bound run, and when
+  it applies a run's outcome it can lift a closure. Replace all API replicas
+  in one rollout.
+- A worker from before write receipts (#698): a write it made after an
+  approval is found when the run ends and holds the item as
+  `write_unrecorded`; only closing applies. A write of such a worker that
+  needed no approval leaves no record at all and holds nothing.
+- Refusing a worker that cannot record writes before a run is dispatched to it
+  is #703. No worker declares what it guarantees yet.
+
+| Case | Expected | Test |
+| --- | --- | --- |
+| Merge request created, answer lost | Held from the first intent; Run, Retry, Requeue and Run again refused, in GitLab's words | `gitlab_writes_hold_the_item_until_resolved_or_closed`, journey |
+| Automatic start of a held or closed item | The claim the dispatcher uses returns nothing, for pending, failed and cancelled items | Store test |
+| Merge request or branch exists | `absence` refused, with what exists | API test, journey |
+| Merge requests unreadable (403), project 404 or 503, merge request still changing | Nothing resolved; the view shows the read as failed, not as none | API test, journey |
+| Closed merge request, with and without a commit | Counts as closed; absence confirmed | API test (both), journey (without) |
+| Merge request of another project on the same branch name | Not counted as the attempt's | API test |
+| Accept the merge request | Refused with the reason | API test, domain test, journey |
+| Two operators close at once | One 200, one 409, one audit entry | API, store test, journey |
+| Closed attempt | Every start refused; outcome replay does not lift it; only `absence` follows | API, store test, journey |
+| Absence after a closure, then Retry | One new run with no inherited approval or receipt; the earlier run is not run again | API test, journey |
+| Approved write without a receipt | `write_unrecorded`; only closing applies, and no absence after it | API test, domain test |
+| Close without manage access | 403, and the action is listed as not allowed | API test |
+| Harness failed after six pushes | Held; absence refused ("too many branches"); closing applies | API test |
+| Item cancelled while its run was pushing | Held; nothing resolved until the execution has stopped; absence when the push never arrived | API test |
+| Connection removed | Nothing is read; `absence` refused; closing applies and records that nothing was read | API test (GitLab and GitHub) |
+| API restart | Still held | Journey |
+| Items that ended before the migration | Held by the backfill | `a_closure_keeps_the_hold_and_bound_runs_are_held` |
+
+```sh
+cargo test --locked -p orbit-domain recovery
+cargo test --locked -p orbit-store --test store_integration a_closure_keeps
+cargo test --locked -p orbit-api --test api_integration gitlab_writes_hold
+node scripts/review/gitlab-recovery.cjs
+```
+
 ### Limits
 
 - No verified completion on GitLab. Check receipts (#696), exact review
   (#697), write receipts and the comparison with the instance (#698) fill the
   requirements of a result, and the result is still capped at `unverified`:
   the adapter declares no guarantee until these paths have run against a real
-  GitLab. Holds and recovery are #702, worker declarations and refusal before
-  dispatch #703.
+  GitLab. Worker declarations and refusal before dispatch are #703.
 - Check receipts were exercised against a GitLab stand-in and local Git
   repositories. No live GitLab, connected or self-managed, and no real
   air-gapped worker image.
@@ -1288,8 +1427,25 @@ HOLD=1 node scripts/review/browser.cjs     # a copied marker, held and repaired
   for a GitLab policy run. Nothing is then proven for that run.
 - A GitLab write by a worker from before #698 that needed no approval leaves
   no record the evaluator reads.
-- A GitLab policy run that wrote and did not complete is not held. Retry and
-  rerun are not refused for it as they are for GitHub.
+- Every GitLab policy run that wrote ends held, because no GitLab delivery
+  completes yet. No merge request can be accepted as a delivery; an attempt is
+  resolved by a verified absence or closed by a person.
+- A closed attempt whose branch or merge request stays on GitLab never starts
+  again from its queue item. That is the point of the closure, and it has no
+  undo short of a verified absence.
+- A GitLab write by a worker from before #698 that needed no approval holds
+  nothing.
+- A GitHub run (version 1) with an approved write and no receipt is still not
+  held: the `write_unrecorded` rule reads version 2 records only.
+- The recovery view has no links to GitLab: the address of the API is not
+  known to be the address a browser uses.
+- A merged or open merge request for which GitLab lists no commit refuses an
+  absence as "still updating", not as an existing merge request. Nothing is
+  resolved either way; the reason is less exact.
+- Recovery on GitLab was checked through PostgreSQL and HTTP against a GitLab
+  stand-in, and with the real API, worker, broker and web app in
+  `scripts/review/gitlab-recovery.cjs`. No live GitLab, connected or
+  self-managed.
 - A project that was renamed or moved after its issue was claimed does not
   start: the key names the old path.
 - The team form has no fields for a completion policy on either provider.
