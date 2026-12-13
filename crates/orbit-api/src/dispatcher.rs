@@ -77,15 +77,31 @@ async fn try_team_lock(
 
 /// Poll one team's work source now, whether or not its interval has passed. For
 /// tests and operator tooling: it takes the same lock and follows the same rules.
+/// Poll one team now with another scan time budget than the default. The budget is the
+/// only thing that differs from [`dispatch_team_now`]; tests use it to reach the cutoff
+/// without waiting for it.
+pub async fn dispatch_team_within(
+    state: &AppState,
+    team: AgentTeam,
+    scan_budget: std::time::Duration,
+) -> anyhow::Result<()> {
+    poll_team(state, team, true, scan_budget).await
+}
+
 pub async fn dispatch_team_now(state: &AppState, team: AgentTeam) -> anyhow::Result<()> {
-    poll_team(state, team, true).await
+    poll_team(state, team, true, SCAN_TIME_BUDGET).await
 }
 
 async fn dispatch_team(state: &AppState, team: AgentTeam) -> anyhow::Result<()> {
-    poll_team(state, team, false).await
+    poll_team(state, team, false, SCAN_TIME_BUDGET).await
 }
 
-async fn poll_team(state: &AppState, team: AgentTeam, now: bool) -> anyhow::Result<()> {
+async fn poll_team(
+    state: &AppState,
+    team: AgentTeam,
+    now: bool,
+    scan_budget: std::time::Duration,
+) -> anyhow::Result<()> {
     let definition = parse_definition(&team).map_err(|error| anyhow::anyhow!(error.message))?;
     let Some(source) = definition.work_source.clone() else {
         return Ok(());
@@ -113,7 +129,7 @@ async fn poll_team(state: &AppState, team: AgentTeam, now: bool) -> anyhow::Resu
         return Ok(());
     };
 
-    let result = dispatch_team_locked(state, &team, &source).await;
+    let result = dispatch_team_locked(state, &team, &source, scan_budget).await;
     if let Err(error) = &result {
         // Record the failure so the next attempt waits for `pollSeconds` instead of
         // retrying the connector on every tick.
@@ -130,12 +146,17 @@ async fn dispatch_team_locked(
     state: &AppState,
     team: &AgentTeam,
     source: &WorkSourceDefinition,
+    scan_budget: std::time::Duration,
 ) -> anyhow::Result<()> {
+    // Nothing is requested for a selection the listing cannot honour (#699).
+    if let Some(reason) = work_sources::unsupported_selection(source) {
+        anyhow::bail!("The work source is not polled: {reason}.");
+    }
     let connector = WorkSourceConnection::new(state, team, source).await?;
     let started = std::time::Instant::now();
     // First settle claims an earlier poll left open (#661), then look for new work.
     let withdrawn =
-        reconcile_claims(state, team, source, &connector, started + SCAN_TIME_BUDGET).await?;
+        reconcile_claims(state, team, source, &connector, started + scan_budget).await?;
     let mut existing = state
         .store
         .list_team_queue_external_keys(team.id, 5000)
@@ -165,7 +186,7 @@ async fn dispatch_team_locked(
         if dispatched >= budget {
             break page;
         }
-        if pages >= MAX_PAGES_PER_POLL || started.elapsed() >= SCAN_TIME_BUDGET {
+        if pages >= MAX_PAGES_PER_POLL || started.elapsed() >= scan_budget {
             last_error.get_or_insert_with(|| {
                 format!(
                     "Inspected {inspected} records on {pages} pages without filling the queue \
@@ -201,6 +222,12 @@ async fn dispatch_team_locked(
             }
         };
         inspected += listing.records.len();
+        if listing.unidentified > 0 {
+            last_error = Some(format!(
+                "{} issue(s) on page {page} do not name their project and were skipped.",
+                listing.unidentified
+            ));
+        }
         // A provider that ignores the page number would repeat itself forever.
         let known = seen.len();
         seen.extend(listing.records.iter().cloned());
@@ -213,7 +240,7 @@ async fn dispatch_team_locked(
             }
             // The time budget is checked before every claim, so the hard cutoff of the
             // tick never interrupts one between its database write and its label write.
-            if dispatched >= budget || started.elapsed() >= SCAN_TIME_BUDGET {
+            if dispatched >= budget || started.elapsed() >= scan_budget {
                 break;
             }
             let payload = serde_json::json!({
@@ -275,7 +302,7 @@ async fn dispatch_team_locked(
                 }
             }
         }
-        if dispatched >= budget || started.elapsed() >= SCAN_TIME_BUDGET {
+        if dispatched >= budget || started.elapsed() >= scan_budget {
             // Claimed issues leave the listing, so the rest of this page moves up. Out
             // of time: the same page is read again at the next poll.
             if dispatched < budget {
@@ -811,11 +838,13 @@ async fn claim_gitlab(
     Ok(())
 }
 
+/// The advisory lock of a team: both halves of its id folded together. The first half
+/// of a version 7 id is its millisecond timestamp, so teams created in the same
+/// millisecond shared a lock while only that half was used, and a poll of one was
+/// skipped whenever the other was being polled (#699).
 fn advisory_lock_id(team_id: Uuid) -> i64 {
-    let bytes: [u8; 8] = team_id.as_bytes()[..8]
-        .try_into()
-        .expect("uuid has at least 8 bytes");
-    i64::from_be_bytes(bytes)
+    let (high, low) = team_id.as_u64_pair();
+    (high ^ low) as i64
 }
 
 fn poll_due(team: &AgentTeam, source: &WorkSourceDefinition) -> bool {
@@ -897,7 +926,24 @@ mod tests {
         let id = Uuid::parse_str("00000000-0000-0000-0000-000000000000").unwrap();
         assert_eq!(advisory_lock_id(id), 0);
         let other = Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
-        assert_eq!(advisory_lock_id(other), 0, "last 8 bytes are ignored");
+        assert_eq!(advisory_lock_id(other), 1, "every byte counts");
+    }
+
+    #[test]
+    fn teams_created_together_do_not_share_a_lock() {
+        // Ids made back to back share their timestamp half most of the time.
+        let ids: Vec<Uuid> = (0..2000).map(|_| Uuid::now_v7()).collect();
+        let same_first_half = ids
+            .windows(2)
+            .filter(|pair| pair[0].as_u64_pair().0 == pair[1].as_u64_pair().0)
+            .count();
+        assert!(
+            same_first_half > 0,
+            "the premise: ids share their first half"
+        );
+        let locks: std::collections::HashSet<i64> =
+            ids.iter().map(|id| advisory_lock_id(*id)).collect();
+        assert_eq!(locks.len(), ids.len());
     }
 
     #[test]
