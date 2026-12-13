@@ -4127,6 +4127,9 @@ async fn gitlab_board_selection_is_refused_before_polling() {
 /// may send anything but that query and the existing issue label and comment calls.
 #[tokio::test]
 async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
+    // An operator's check must write nothing to GitHub (#665). The global outcome
+    // pass of another test would settle this run and write its labels in between.
+    let _alone = OUTCOME_PASS.read().await;
     let Some(app) = test_app_allowing_loopback().await else {
         return;
     };
@@ -4698,6 +4701,15 @@ async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
         (StatusCode::OK, &json!("unreadable"))
     );
     *remote.lock().unwrap() = listed(vec![edited(7, issue, &|_| {})]);
+    // Everything but a read that reached GitHub since `from`.
+    let written = |from: usize| -> Vec<String> {
+        hits.lock().unwrap()[from..]
+            .iter()
+            .filter(|(method, path, _)| method != "GET" && path != "/graphql")
+            .map(|(method, path, _)| format!("{method} {path}"))
+            .collect()
+    };
+    let from = hits.lock().unwrap().len();
     let (status, body) = send(
         &restarted,
         post(
@@ -4713,6 +4725,7 @@ async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
         body["nextCheckAt"].is_null() && body["unreadableAttempts"] == 0,
         "{body}"
     );
+    assert_eq!(written(from), Vec::<String>::new());
     assert_eq!(reads(), 1);
     assert_eq!(
         store
@@ -4754,6 +4767,7 @@ async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
         .await;
         assert_eq!(status, StatusCode::OK, "{state}: {body}");
         assert_eq!(body["status"], verified, "{state}: {body}");
+        assert_eq!(written(0), Vec::<String>::new(), "{state}");
         assert_eq!(reads(), 1, "{state}");
     }
     let kept: Vec<String> = sqlx::query_scalar(
@@ -8996,10 +9010,16 @@ async fn gitlab_writes_hold_the_item_until_resolved_or_closed() {
         "{first:?} {second:?}"
     );
     // The closure is the winner's alone: their reason, and their name in the audit
-    // log. The other person is told that the attempt was already resolved.
+    // log. The other person is told why, in one of two wordings: the insert lost to
+    // the winner's ("already resolved"), or the winner had committed before this
+    // request read the item, and the rule for a closed attempt answered.
     let colleague_won = second.0 == StatusCode::OK;
     let lost = if colleague_won { &first.1 } else { &second.1 };
-    assert!(message(lost).contains("already resolved"), "{lost}");
+    let told = message(lost);
+    assert!(
+        told.contains("already resolved") || told.contains("closed by an operator"),
+        "{lost}"
+    );
     let (reason, actor): (String, Option<Uuid>) = sqlx::query_as(
         "SELECT reason, actor_user_id FROM team_run_resolutions WHERE team_run_id = $1",
     )
