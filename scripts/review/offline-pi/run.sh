@@ -107,6 +107,10 @@ run_case endpoint-503 off ls "${KEY[@]}" "${OFFLINE[@]}" -- "$PI"
 run_case endpoint-refusing down ls "${KEY[@]}" "${OFFLINE[@]}" -- "$PI"
 # No credential.
 run_case no-credential on ls -e OPENAI_BASE_URL=http://llm.site.example:8080/v1 -e PI_CODING_AGENT_DIR=/tmp/agent "${OFFLINE[@]}" -- "$PI"
+# models.json and OPENAI_BASE_URL name different hosts: which one does Pi call?
+run_case url-env-differs on ls -e OPENAI_API_KEY=test-only-not-a-secret -e OPENAI_BASE_URL=http://other.site.example:8080/v1 -e PI_CODING_AGENT_DIR=/tmp/agent "${OFFLINE[@]}" -- "$PI"
+# What the adapter passed before #708 when an agent's Pi settings named another model.
+run_case settings-model-before-708 on ls "${KEY[@]}" "${OFFLINE[@]}" -- "$(pi_cmd | sed 's|--model scripted-1|--model openrouter/other-model|')"
 # Without the switches, to show what they prevent.
 run_case ls-without-switches on ls "${KEY[@]}" -- "$PI"
 

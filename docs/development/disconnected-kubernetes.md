@@ -198,18 +198,21 @@ Trust:
   and `rg` helpers. They are set after the operator's environment, so a profile or agent
   cannot turn them off.
 - **The model:** `--provider orbit-platform --model <id>`, with a `models.json` holding
-  that one provider and one model. The provider's model wins over a model named in the
-  agent's Pi settings, which Pi could otherwise resolve to a public provider. The file
+  that one provider and one model. Pi calls the `baseUrl` in this file. The provider's model
+  wins over a model named in the agent's Pi settings; before #708 that setting replaced the
+  model id sent to the endpoint. The file
   carries the provider's `contextWindow` and `maxTokens` when the provider sets them, so
   Pi needs no catalog.
 - **Endpoint and credential:** `OPENAI_BASE_URL` and `OPENAI_API_KEY`, also set after the
-  operator's environment. The credential is never written to disk. Pi refuses to run
+  operator's environment. A key the operator's environment sets is removed when the
+  provider has none. The credential is never written to disk. Pi refuses to run
   without a key, so a provider for an endpoint that checks none still needs one; any value
   works.
-- **Helpers:** the Pi image installs `ripgrep` and `fd-find`, which Pi's `grep` and `find`
-  tools need.
+- **Helpers:** the Pi Dockerfile installs `ripgrep` and `fd-find`, which Pi's `grep` and
+  `find` tools need. The image with `fd-find` has not been built yet.
 
-`crates/orbit-harness/tests/process_supervision.rs` checks all of this with a stub Pi.
+`crates/orbit-harness/tests/process_supervision.rs` checks the switches, the model file,
+the model and the endpoint variables with a stub Pi.
 It also replays Pi 1.5.2's recorded output for the failure cases below through the
 adapter.
 
@@ -235,6 +238,8 @@ arm64. The image was built locally; its source commit is not recorded.
 | Endpoint answering 503 | Four requests to the same host and model, then `stopReason: error`. The adapter fails the run with the 503. |
 | Endpoint refusing connections | Four lookups of the same name, then `ECONNREFUSED`. The adapter fails the run with it. |
 | No credential | Pi exits 1 with `No API key found` before any request. The adapter says to set the provider's API key. |
+| `OPENAI_BASE_URL` naming another host | Pi called the `baseUrl` from `models.json` only. |
+| A Pi settings model, as before #708 | Pi warned that the model was not defined, then sent that model id to the same endpoint. No other host. |
 | `ls` without the switches | The same requests as with them. In a short `--print` run, Pi 1.5.2 makes no other request at startup. |
 
 **Not shown:**
@@ -294,8 +299,8 @@ Blocking rows, by owner:
   What rests on NetworkPolicy alone, and what has not been observed, is in
   [Network and trust](#network-and-trust).
 - **#708 (harness and inference).** No blocking row is left. Pi 1.5.2 is pinned, its
-  startup network operations and helper downloads are switched off, and the helpers it
-  needs are in the image (N5). What was run, and what was not, is in
+  startup network operations and helper downloads are switched off, and the Pi Dockerfile
+  now installs the `fd` helper it lacked (N5). What was run, and what was not, is in
   [Harness and inference](#harness-and-inference).
 - **#709 (checks).** No worker image has `cargo` or `python3`, and no internal package
   source is defined (N9, N10).
@@ -462,7 +467,7 @@ The profile runs one harness: **Pi** (pinned at 1.5.2). Pi takes a platform prov
 | N2 | Git clone and push from the worker | internal | Connection cloneBaseUrl, with the CA bundle passed to git. With outbound.mode=allowlist, the repository URL is checked against the list before git runs, and git follows no redirect. | #707 | T2, T5 | code |
 | N3 | Model requests | internal | An openai_compatible provider with the internal baseUrl. Pi gets one provider with one model and the provider's context and output limits, and is started with --provider and --model. With the endpoint down, Pi retried the same host and model three times and the run failed; it tried no other provider or host. | #708 | T2, T6 | code |
 | N4 | Model discovery | internal | Only when someone tests a provider: one request for the model list at the provider's own baseUrl. compat.modelsEndpoint=false skips it. No catalog is fetched from anywhere else. | #708 | T6 | code |
-| N5 | What the harness sends on its own: update checks, telemetry, model catalogs, plugins | disabled | The Pi adapter sets PI_OFFLINE=1, PI_SKIP_VERSION_CHECK=1 and PI_TELEMETRY=0. In Pi 1.5.2 these gate the version check, install telemetry, catalog refresh and the download of its fd and rg helpers. In a local run with DNS and connections recorded, Pi asked for the endpoint's name only, and the broker's with ORBIT's extension. Without the switches, its find tool tried to download fd from github.com, so the Pi image now installs fd-find. The share command and pi install were not run. Not yet observed on a site. | #708 | T6 | unverified |
+| N5 | What the harness sends on its own: update checks, telemetry, model catalogs, plugins | disabled | The Pi adapter sets PI_OFFLINE=1, PI_SKIP_VERSION_CHECK=1 and PI_TELEMETRY=0. In Pi 1.5.2 these gate the version check, install telemetry, catalog refresh and the download of its fd and rg helpers. In a local run with DNS and connections recorded, Pi asked for the endpoint's name only, and the broker's with ORBIT's extension. Without the switches, its find tool tried to download fd from github.com, so the Pi Dockerfile now installs fd-find; that image has not been built. The share command and pi install were not run. Not yet observed on a site. | #708 | T6 | unverified |
 | N6 | Harness settings from the operator | internal | Harness processes start with a cleared environment and inherit a fixed list (paths and CA variables). Proxy variables and vendor switches reach them only through worker profile environment mappings. | #708 | T6 | code |
 | N7 | Worker tools (yq, kubectl, helm, tofu) | bundled | Copied from the tools image by an init container. Nothing is installed at run time. | #706 | T3 | code |
 | N8 | gh and glab | bundled | Inside the Pi worker image | #706 | T3 | code |

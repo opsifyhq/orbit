@@ -307,6 +307,57 @@ echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"te
     );
 }
 
+/// #708: a platform provider saved without a key. What the operator's environment sets for
+/// the endpoint or key must not reach Pi; Pi then refuses to run, and says what to change.
+#[tokio::test]
+async fn pi_platform_without_a_key_takes_no_endpoint_or_key_from_the_operator() {
+    let _serial = SERIAL.lock().await;
+    let stubs = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let adapter = PiHarnessAdapter;
+    let mut request = execution_request(&adapter, "go");
+    request.workspace.root = ws.path().to_string_lossy().into_owned();
+    request.model = Some(orbit_contracts::ResolvedModel {
+        selection: orbit_contracts::ModelSelection::Platform {
+            provider_id: uuid::Uuid::now_v7(),
+            provider_name: "internal".into(),
+            model: "site-model".into(),
+        },
+        endpoint: Some(orbit_contracts::ModelEndpoint {
+            base_url: "http://llm.site.example:8080/v1".into(),
+            model: "site-model".into(),
+            protocol: Default::default(),
+            headers: Default::default(),
+            request_params: serde_json::json!({}),
+            compat: Default::default(),
+            context_window: None,
+            max_output_tokens: None,
+        }),
+        credential: None,
+    });
+    request.extra_env = [
+        ("OPENAI_BASE_URL", "https://api.public.example/v1"),
+        ("OPENAI_API_KEY", "from-the-profile"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_string(), value.to_string()))
+    .collect();
+    request.harness_config = serde_json::json!({ "binary": write_stub(
+        stubs.path(),
+        r#"env > seen-env
+echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"ok"}],"stopReason":"stop"}}'"#,
+    ) });
+    adapter.execute(request).await.unwrap();
+    let env = std::fs::read_to_string(ws.path().join("seen-env")).unwrap();
+    assert!(env
+        .lines()
+        .any(|l| l == "OPENAI_BASE_URL=http://llm.site.example:8080/v1"));
+    assert!(
+        !env.lines().any(|l| l.starts_with("OPENAI_API_KEY=")),
+        "{env}"
+    );
+}
+
 fn fixture(name: &str) -> String {
     format!(
         "{}/tests/fixtures/pi-1.5.2/{name}",

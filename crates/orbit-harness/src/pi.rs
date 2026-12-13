@@ -780,14 +780,16 @@ impl PiHarnessAdapter {
         }
         // Platform-managed providers: inject endpoint + credential via env vars.
         // Pi's built-in OpenAI provider reads OPENAI_API_KEY and OPENAI_BASE_URL.
+        // Set after the operator's environment and the same with or without a credential, so
+        // nothing a profile or agent sets can point the run at another endpoint or key (#708).
         if let Some(model) = &request.model {
-            if let (
-                orbit_contracts::ModelSelection::Platform { .. },
-                Some(endpoint),
-                Some(credential),
-            ) = (&model.selection, &model.endpoint, &model.credential)
+            if let (orbit_contracts::ModelSelection::Platform { .. }, Some(endpoint)) =
+                (&model.selection, &model.endpoint)
             {
-                command.env("OPENAI_API_KEY", credential.expose());
+                match &model.credential {
+                    Some(credential) => command.env("OPENAI_API_KEY", credential.expose()),
+                    None => command.env_remove("OPENAI_API_KEY"),
+                };
                 command.env("OPENAI_BASE_URL", &endpoint.base_url);
                 for (key, value) in &endpoint.headers {
                     command.env(
