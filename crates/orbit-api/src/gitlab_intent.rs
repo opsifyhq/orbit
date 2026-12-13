@@ -40,22 +40,26 @@ pub(crate) async fn freeze(
         .map(|(project, _)| project.trim())
         .filter(|project| !project.is_empty())
         .ok_or_else(|| refuse("the item does not name its project and issue".into()))?;
-    let connector = crate::team_outcomes::connector_for_team(state, team, source, connection_id)
-        .await
-        .map_err(|error| refuse(error.to_string()))?;
     // A verified run names its instance (#703). Without a `baseUrl` the public
     // gitlab.com would be used, which is far more often a self-managed instance
-    // nobody named than what was meant, and it would be sent the credential.
-    if !connector.connection_config["baseUrl"]
+    // nobody named than what was meant, and it would be sent the credential. Checked
+    // before anything is resolved or sent.
+    let named = crate::work_sources::work_source_connection(state, team, connection_id)
+        .await
+        .map_err(|error| refuse(error.to_string()))?
+        .config["baseUrl"]
         .as_str()
-        .is_some_and(|url| !url.trim().is_empty())
-    {
+        .is_some_and(|url| !url.trim().is_empty());
+    if !named {
         return Err(refuse(
             "the GitLab connection sets no baseUrl. Set the API URL of your instance on \
              the connection (for gitlab.com: https://gitlab.com/api/v4)"
                 .into(),
         ));
     }
+    let connector = crate::team_outcomes::connector_for_team(state, team, source, connection_id)
+        .await
+        .map_err(|error| refuse(error.to_string()))?;
     // The rule every other use of the source's credential follows: the source's own
     // project, or a project of its group, inside the connection's allowlist.
     if !crate::work_sources::work_source_allows_target(

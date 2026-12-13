@@ -172,10 +172,13 @@ pub async fn get_readiness(
     };
     let name = crate::broker_only::host_name(host);
     view.code_host = Some(host.as_str().into());
-    view.target = source
-        .repository
-        .clone()
-        .or_else(|| source.group_id.clone());
+    // One repository or project is checked for access; a GitLab group is a scope,
+    // not one project.
+    let single = match host {
+        CodeHostKind::Github => source.repository.clone(),
+        CodeHostKind::Gitlab => source.project.clone(),
+    };
+    view.target = single.clone().or_else(|| source.group_id.clone());
 
     // The policy, and what it asks of this ORBIT version and of a worker.
     let goal = source.completion_policy.as_ref().map(GoalKind::of_v1);
@@ -320,60 +323,68 @@ pub async fn get_readiness(
                             ),
                         ));
                     }
-                    match crate::team_outcomes::connector_for_team(
-                        &state,
-                        &team,
-                        source,
-                        connection_id,
-                    )
-                    .await
-                    {
-                        Err(error) => view.problems.push(problem(
-                            "host",
+                    if host == CodeHostKind::Gitlab && !view.host_configured {
+                        // Nothing is resolved or sent to a host nobody named.
+                        view.problems.push(problem(
+                            "host_default",
                             true,
-                            format!("The {name} host cannot be used: {error}."),
-                        )),
-                        Ok(connector) => {
-                            view.host = crate::team_outcomes::instance_origin(
-                                &source.provider,
-                                &connector.base_url,
-                            );
-                            if !view.host_configured {
-                                // GitHub.com is the connected default. For GitLab a
-                                // missing URL is far more often a self-managed instance
-                                // nobody named than a wish to use gitlab.com.
-                                view.problems.push(problem(
-                                    "host_default",
-                                    host == CodeHostKind::Gitlab,
-                                    format!(
-                                        "The connection sets no baseUrl, so ORBIT uses the \
-                                         public {}. Set the API URL of your instance on the \
-                                         connection{}.",
-                                        connector.base_url,
-                                        if host == CodeHostKind::Gitlab {
-                                            "; a GitLab completion policy is not started without it"
-                                        } else {
-                                            " if this is not GitHub.com"
-                                        }
-                                    ),
-                                ));
-                            }
-                            view.permission = probe(
-                                host,
-                                &connector.client,
-                                &connector.base_url,
-                                connector.token.as_deref(),
-                                source.repository.as_deref(),
-                                goal,
-                            )
-                            .await;
-                            match view.permission.status.as_str() {
-                                "sufficient" | "not_checked" | "unknown" => {}
-                                _ => view.problems.push(problem(
-                                    "permission",
-                                    true,
-                                    view.permission.detail.clone(),
-                                )),
+                            "The GitLab connection sets no baseUrl. ORBIT does not fall \
+                             back to the public gitlab.com for work under a completion \
+                             policy: set the API URL of your instance on the connection \
+                             (for gitlab.com: https://gitlab.com/api/v4).",
+                        ));
+                        view.permission.detail =
+                            "Not checked: the connection names no host.".into();
+                    } else {
+                        match crate::team_outcomes::connector_for_team(
+                            &state,
+                            &team,
+                            source,
+                            connection_id,
+                        )
+                        .await
+                        {
+                            Err(error) => view.problems.push(problem(
+                                "host",
+                                true,
+                                format!("The {name} host cannot be used: {error}."),
+                            )),
+                            Ok(connector) => {
+                                view.host = crate::team_outcomes::instance_origin(
+                                    &source.provider,
+                                    &connector.base_url,
+                                );
+                                if !view.host_configured {
+                                    // GitHub.com is the connected default; it is said, not
+                                    // assumed in silence.
+                                    view.problems.push(problem(
+                                        "host_default",
+                                        false,
+                                        format!(
+                                            "The connection sets no baseUrl, so ORBIT uses the \
+                                         public {}. Set the API URL on the connection if \
+                                         this is not GitHub.com.",
+                                            connector.base_url,
+                                        ),
+                                    ));
+                                }
+                                view.permission = probe(
+                                    host,
+                                    &connector.client,
+                                    &connector.base_url,
+                                    connector.token.as_deref(),
+                                    single.as_deref(),
+                                    goal,
+                                )
+                                .await;
+                                match view.permission.status.as_str() {
+                                    "sufficient" | "not_checked" | "unknown" => {}
+                                    _ => view.problems.push(problem(
+                                        "permission",
+                                        true,
+                                        view.permission.detail.clone(),
+                                    )),
+                                }
                             }
                         }
                     }
