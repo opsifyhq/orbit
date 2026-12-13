@@ -34086,6 +34086,199 @@ async fn policy_work_waits_for_a_worker_that_guarantees_broker_only_access() {
     assert!(body["execution"].get("brokerOnly").is_none(), "{body}");
 }
 
+/// #702, #703: the same refusals for GitLab work, each for GitLab's own reason. The
+/// requirement is frozen with the run under GitLab's name. A worker that declares
+/// nothing, an unknown version, receipts only or GitHub only leaves the work queued,
+/// and so does a profile that gives `glab` a token, sets a variable `glab` reads, or
+/// maps a variable to a GitLab connection. A profile that gives `gh` a token is no
+/// obstacle. A worker launched for one execution is refused at its context fetch.
+#[tokio::test]
+async fn gitlab_policy_work_waits_for_a_worker_that_guarantees_broker_only_access() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let pool = raw_pool().await;
+    let gitlab = GitlabIntentFixture::start().await;
+    let project = GitlabIntentFixture::PROJECT;
+    let change = json!({"version":"v1","goal":{"kind":"tested_pull_request","baseBranch":"main",
+        "headPrefix":"orbit/","requiredChecks":["cargo-test-v1"]}});
+    let (team, connection) = gitlab.team(&app, Some(&change)).await;
+    give_credential(&app, connection, "glpat-not-a-real-credential-702").await;
+    gitlab.state.lock().unwrap().project_extra = Some(json!({"permissions": {
+        "project_access": {"access_level": 30}, "group_access": null}}));
+
+    let (run, execution) = start_policy_item(&app, team, &format!("{project}#31")).await;
+    let needed = json!([
+        "gitlab:check_receipts",
+        "gitlab:exact_review",
+        "gitlab:write_receipts",
+        "gitlab:broker_only_writes"
+    ]);
+    assert_eq!(
+        store.get_team_run(org, run).await.unwrap().input["workerRequirement"],
+        needed
+    );
+    let (status, shown) = send(&app.router, get(&format!("/api/v1/executions/{execution}"))).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(shown["requiredGuarantees"], needed);
+
+    let claimed = |body: &Value| {
+        body["execution"]["execution"]["id"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    // Worker ids are unique across the shared test database.
+    let unique = Uuid::now_v7().simple().to_string();
+    let current = current_guarantees();
+    let token = worker_token(store, org, "undeclared-gitlab").await;
+    let receipts_only = json!({"version": 1, "codeHosts": {
+        "gitlab": ["check_receipts", "exact_review", "write_receipts"]}});
+    let github_only = json!(orbit_domain::guarantees::WorkerGuarantees::of_this_build([
+        orbit_domain::work::CodeHostKind::Github
+    ]));
+    let mut future = current.clone();
+    future["version"] = json!(9);
+    for (worker, declared) in [
+        ("old", None),
+        ("receipts-only", Some(receipts_only.clone())),
+        ("github-only", Some(github_only)),
+        ("future", Some(future)),
+    ] {
+        let worker = format!("{worker}-{unique}");
+        let (status, body) = send(&app.router, claim_declaring(&token, &worker, declared)).await;
+        assert_eq!(status, StatusCode::OK, "{worker}: {body}");
+        assert_eq!(claimed(&body), None, "{worker} took policy work: {body}");
+    }
+    // A worker that declares everything is not credited under a profile that would
+    // hand the harness a GitLab credential.
+    let glab = cli_profile(&app, "gives glab a token", true, false, json!([])).await;
+    let mapped = cli_profile(
+        &app,
+        "maps a GitLab token",
+        false,
+        false,
+        json!([{"envVar": "GITLAB_TOKEN", "value": "not-a-real-token"}]),
+    )
+    .await;
+    let connector = store
+        .get_connector_by_slug(org, "gitlab")
+        .await
+        .unwrap()
+        .unwrap();
+    let carried = store
+        .create_connection(
+            org,
+            connector.id,
+            &format!("carried-{unique}"),
+            &json!({}),
+            &[],
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .id;
+    let connected = cli_profile(
+        &app,
+        "maps a GitLab connection",
+        false,
+        false,
+        json!([{"envVar": "DEPLOY_KEY", "connectionId": carried}]),
+    )
+    .await;
+    for (profile, worker) in [
+        (glab, "glab-profile"),
+        (mapped, "mapping-profile"),
+        (connected, "connection-profile"),
+    ] {
+        let worker = format!("{worker}-{unique}");
+        let (profile_token, _) = profile_worker_token(&app, Some(profile), &worker).await;
+        let (status, body) = send(
+            &app.router,
+            claim_declaring(&profile_token, &worker, Some(current.clone())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(claimed(&body), None, "{worker} took policy work: {body}");
+    }
+    // Still queued, and never handed to anyone.
+    let state: String = sqlx::query_scalar("SELECT status FROM executions WHERE id = $1")
+        .bind(execution)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "queued");
+
+    // A profile that gives `gh` a token is no obstacle for GitLab work.
+    let gh = cli_profile(&app, "gives gh a token", false, true, json!([])).await;
+    let gh_worker = format!("gh-profile-{unique}");
+    let (gh_token, _) = profile_worker_token(&app, Some(gh), &gh_worker).await;
+    let (status, body) = send(
+        &app.router,
+        claim_declaring(&gh_token, &gh_worker, Some(current.clone())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(claimed(&body), Some(execution.to_string()), "{body}");
+    assert_eq!(
+        body["execution"]["brokerOnly"],
+        json!({"codeHost": "gitlab", "profile": "supervised_change"})
+    );
+    // What it was credited with is on the execution: all four for GitLab, and for
+    // GitHub not the one its profile rules out.
+    let kept: Value = sqlx::query_scalar("SELECT worker_guarantees FROM executions WHERE id = $1")
+        .bind(execution)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept["codeHosts"]["gitlab"], current["codeHosts"]["gitlab"]);
+    assert_eq!(
+        kept["codeHosts"]["github"],
+        json!(["check_receipts", "exact_review", "write_receipts"])
+    );
+    sqlx::query("UPDATE executions SET status = 'succeeded', finished_at = now() WHERE id = $1")
+        .bind(execution)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // A worker launched for one execution declares when it fetches the context. One
+    // that does not cover GitLab is handed nothing, and the run ends with the reason.
+    let (launched_token, token_id) =
+        profile_worker_token(&app, None, &format!("launched-{unique}")).await;
+    let (_, second) = start_policy_item(&app, team, &format!("{project}#32")).await;
+    store
+        .claim_execution_for_launch(second, "launched", token_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        context_declaring(&launched_token, second, Some(receipts_only)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("does not guarantee broker_only_writes.")
+            && message.contains("Nothing was run"),
+        "{message}"
+    );
+    for key in ["spec", "env", "grants", "execution"] {
+        assert!(body.get(key).is_none(), "{body}");
+    }
+    let state: String = sqlx::query_scalar("SELECT status FROM executions WHERE id = $1")
+        .bind(second)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "failed");
+    // None of this wrote to GitLab.
+    assert!(gitlab.writes().is_empty());
+}
+
 /// #703: a worker started for one execution never sends a claim. It declares when it
 /// fetches the execution's context, and one that does not cover the policy is handed
 /// nothing: the run ends with the reason before any credential or task leaves.
