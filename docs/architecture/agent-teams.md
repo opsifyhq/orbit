@@ -173,8 +173,8 @@ A team can discover its own work. Set `workSource` on the team definition:
 }
 ```
 
-GitLab uses the same shape with `project`/`groupId` (and optional `boardId`) instead of
-`repository`.
+GitLab uses the same shape with `project` or `groupId` instead of `repository`. A
+`boardId` is refused while the source is enabled (see below).
 
 The API dispatcher (`dispatcher.rs`) runs every 15s:
 
@@ -233,9 +233,28 @@ queued or completed that still carry them. A poll reads past those.
   before every claim and every auto-run start (30 seconds for the scan, 60 in total),
   so the hard cutoff at 90 seconds only ends a request that hangs.
 
-GitLab is listed and paged the same way (`order_by=created_at&sort=asc`). Two gaps
-remain there: `boardId` is stored but does not narrow the listing, and the paging has
-no multi-page test fixture of its own.
+GitLab is listed and paged the same way (`order_by=created_at&sort=asc`), per project
+or per group with its nested groups, and goes through the same dispatcher. The tests
+run the claim, recovery, paging, time budget and throttling cases for both code hosts
+against counting stand-ins (#699). None of this has been run against a live GitLab,
+so it is evidence about ORBIT's dispatcher, not about a GitLab instance.
+
+- **Boards.** The issue listing is not narrowed to a board. An enabled source with a
+  `boardId` fails validation (`workSource.boardId`), and a definition stored before
+  that rule is not polled: the dispatcher records the reason in `lastPollError`
+  without sending a request.
+- **Item identity.** A GitLab item is keyed `{project}#{iid}`: the configured
+  `project` for a project source, `references.full` for a group source. A record of a
+  group listing that carries no project reference is skipped and counted in
+  `lastPollError`, because its IID alone is shared by every project of the group. A
+  project configured by numeric id is keyed by that id, so the same issue seen through
+  a group source has another key until items carry a stable identity (#695).
+- **Throttling.** `429`, or `403` with a spent limit, stops the poll after one request.
+  `Retry-After` is honoured; without it the default wait applies.
+
+The per-team advisory lock is derived from the whole team id. Only its first half was
+used before, which is the creation time of a version 7 id, so two teams created in the
+same millisecond shared a lock and one was skipped while the other was polled (#699).
 
 ### Source claims
 
