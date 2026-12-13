@@ -16,6 +16,7 @@ pub mod harness_kind;
 pub mod ids;
 pub mod measures;
 pub mod names;
+pub mod outbound_env;
 pub mod pagination;
 pub mod recovery;
 pub mod required_tools;
@@ -36,6 +37,7 @@ pub use execution::*;
 pub use harness_kind::*;
 pub use ids::*;
 pub use names::{name_length_issue, MAX_NAME_CHARS};
+pub use outbound_env::{is_outbound_policy_env, outbound_policy_env, OUTBOUND_POLICY_ENV};
 pub use pagination::*;
 pub use required_tools::{required_tools_issues, MAX_REQUIRED_TOOLS, WORKER_TOOL_SLUGS};
 pub use runtime::{

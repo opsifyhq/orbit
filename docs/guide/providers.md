@@ -119,7 +119,13 @@ metadata endpoint:
 - `ORBIT_OUTBOUND_ALLOWED_HOSTS`: comma-separated hostnames, IPs or CIDRs that are exempt,
   for example `localhost,ollama.internal,10.20.0.0/16`. Use it for a model server on the
   same host (`localhost`).
-- Helm: `outbound.allowPrivate` and `outbound.allowedHosts`.
+- `ORBIT_OUTBOUND_MODE` (default `open`): `allowlist` lets only the hosts in
+  `ORBIT_OUTBOUND_ALLOWED_HOSTS` through, by name or range. It is meant for a disconnected
+  site. A refused target shows `endpoint refused (not_listed)`. A provider or connection
+  that would use a host off the list, its public default included, is refused when saved.
+  Any value other than `open` is read as `allowlist`. See
+  [Network and trust](../development/disconnected-kubernetes.md#network-and-trust).
+- Helm: `outbound.mode`, `outbound.allowPrivate` and `outbound.allowedHosts`.
 - Host names are resolved and every resulting address is checked, also at connection time
   (so DNS rebinding does not bypass it). Redirects are followed only within the same host.
 - Failures are reported as a category (`blocked`, `dns`, `connect`, `tls`, `status N`),

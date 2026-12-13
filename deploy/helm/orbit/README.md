@@ -103,6 +103,12 @@ replicas are safe.
 | `opencodeWorker.image` / `.tag` | `orbit-worker-opencode` / appVersion | |
 | `piWorker.image` / `.tag` | `orbit-worker-pi` / appVersion | |
 | `launcher.image` / `.tag` | `orbit-launcher` / appVersion | |
+| `<component>.digest` | `""` | `sha256:...`; pins the image (`<registry>/<image>:<tag>@<digest>`). Also `launcher.tools.digest` |
+| `images.requireDigest` | `false` | refuse to render any image without a digest, including `postgresql.image` and `nats.image`; also refuses `platform.seedWorkerProfile` |
+| `images.allowedPrefixes` | `[]` | image prefixes the launcher admission policy lets worker pods use; with `requireDigest` it also requires their digest |
+
+The disconnected profile sets all three from the bundle; see
+`docs/development/disconnected-kubernetes.md` (#706).
 
 ### Control plane
 
@@ -265,6 +271,10 @@ applied on the next API start.
 | `networkPolicy.enabled` | `false` | NetworkPolicies for workers, the database, NATS, the launcher and API egress; needs a CNI that enforces them |
 | `networkPolicy.worker.extraEgress` | `[]` | extra worker egress, e.g. a private Git or model server |
 | `networkPolicy.api.extraEgress` | `[]` | extra API egress, e.g. an on-premises Exchange server used by the connection test |
+| `networkPolicy.dns.to` | `[]` | peers DNS may go to, e.g. the cluster DNS pods; empty allows port 53 to any address |
+| `networkPolicy.launcher.restrictEgress`, `.extraEgress` | `false`, `[]` | egress policy for the launcher: DNS plus the given rules (the Kubernetes API server) |
+| `networkPolicy.web.restrictEgress`, `.extraEgress` | `false`, `[]` | egress policy for the web app: DNS, orbit-api plus the given rules (the identity provider) |
+| `outbound.mode` | `open` | `allowlist`: only `outbound.allowedHosts` pass in the API and every worker; needs `networkPolicy.enabled`, a non-empty list and no worker rule for every address |
 | `serviceAccount.create` / `.name` / `.annotations` | `true` / `""` / `{}` | namespaced, no cluster-admin |
 | `podAnnotations` | `{}` | |
 | `extraEnv` | `[]` | extra env for backend workloads |

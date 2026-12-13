@@ -42,6 +42,9 @@ struct AppState {
     tools_image: Option<String>,
     /// Catalog tools a launch may deliver (`ORBIT_WORKER_TOOLS`), checked again here.
     tool_policy: orbit_contracts::WorkerToolPolicy,
+    /// The outbound policy variables set on the launcher (#707), handed to every worker it
+    /// starts. While any is set, a worker profile may not set them itself.
+    outbound_env: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -169,6 +172,7 @@ async fn main() -> anyhow::Result<()> {
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty()),
         tool_policy: orbit_contracts::WorkerToolPolicy::from_env(),
+        outbound_env: orbit_domain::outbound_policy_env(|name| std::env::var(name).ok()),
     };
     let addr = std::env::var("ORBIT_LAUNCHER_ADDR").unwrap_or_else(|_| "0.0.0.0:8090".into());
     let app = Router::new()
@@ -367,12 +371,15 @@ async fn resolve_docker_image(state: &AppState, image: &str, tag: &str) -> Strin
 
 /// Env values that must never appear in argv, Job/Deployment specs or logs: the worker
 /// token and every worker-profile env value (which may carry provider keys).
-fn docker_secret_env(request: &LaunchRequest) -> anyhow::Result<Vec<(String, String)>> {
+fn docker_secret_env(
+    request: &LaunchRequest,
+    outbound_env: &[(String, String)],
+) -> anyhow::Result<Vec<(String, String)>> {
     let mut env = vec![(
         "ORBIT_WORKER_TOKEN".to_string(),
         request.worker_token.clone(),
     )];
-    env.extend(profile_env(request)?);
+    env.extend(profile_env(request, outbound_env)?);
     Ok(env)
 }
 
@@ -383,7 +390,11 @@ fn valid_env_name(name: &str) -> bool {
 }
 
 /// Worker-profile env as validated key/value pairs (`env` is an optional JSON object).
-fn profile_env(request: &LaunchRequest) -> anyhow::Result<Vec<(String, String)>> {
+/// While the launcher hands on an outbound policy, a profile may not set its variables.
+fn profile_env(
+    request: &LaunchRequest,
+    outbound_env: &[(String, String)],
+) -> anyhow::Result<Vec<(String, String)>> {
     let Ok(env) = serde_json::from_value::<BTreeMap<String, String>>(request.env.clone()) else {
         return Ok(Vec::new());
     };
@@ -391,6 +402,10 @@ fn profile_env(request: &LaunchRequest) -> anyhow::Result<Vec<(String, String)>>
         anyhow::ensure!(
             valid_env_name(key),
             "invalid worker profile env name '{key}'"
+        );
+        anyhow::ensure!(
+            outbound_env.is_empty() || !orbit_domain::is_outbound_policy_env(key),
+            "worker profile env may not set {key}: the platform's outbound policy applies to every worker"
         );
     }
     Ok(env.into_iter().collect())
@@ -401,6 +416,7 @@ fn docker_env_args(
     request: &LaunchRequest,
     api_url: &str,
     env_file: &std::path::Path,
+    outbound_env: &[(String, String)],
 ) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     for (key, value) in [
@@ -428,6 +444,10 @@ fn docker_env_args(
             orbit_contracts::MAX_APPROVAL_WAIT_ENV,
             orbit_contracts::max_approval_wait_seconds()
         ));
+    }
+    for (key, value) in outbound_env {
+        args.push("--env".into());
+        args.push(format!("{key}={value}"));
     }
     args.push("--env-file".into());
     args.push(env_file.display().to_string());
@@ -699,11 +719,16 @@ async fn launch_docker(state: &AppState, request: &LaunchRequest) -> anyhow::Res
         args.push("--memory".into());
         args.push(memory.to_string());
     }
-    let secret_env = docker_secret_env(request)?;
+    let secret_env = docker_secret_env(request, &state.outbound_env)?;
     // Secret values travel in a 0600 env-file that is removed right after `docker run`
     // returns, never in argv (visible in `ps`) and never in the launcher's own logs.
     let env_file = EnvFile::write(request.launch_id, &secret_env)?;
-    args.extend(docker_env_args(request, &api_url, env_file.path()));
+    args.extend(docker_env_args(
+        request,
+        &api_url,
+        env_file.path(),
+        &state.outbound_env,
+    ));
     let mut tools_volume = None;
     if let Some(image) = tools_image {
         let volume = prepare_docker_tools(state, image, &request.tools).await?;
@@ -885,6 +910,7 @@ fn kubernetes_resources(resources: &orbit_domain::WorkerResources) -> Option<Val
 fn kubernetes_env(
     request: &LaunchRequest,
     secret_name: &str,
+    outbound_env: &[(String, String)],
 ) -> anyhow::Result<(Vec<Value>, BTreeMap<String, String>)> {
     let mut env = vec![
         json!({ "name": "ORBIT_API_URL", "value": request.api_url }),
@@ -907,8 +933,11 @@ fn kubernetes_env(
             "value": orbit_contracts::max_approval_wait_seconds().to_string()
         }));
     }
+    for (key, value) in outbound_env {
+        env.push(json!({ "name": key, "value": value }));
+    }
     let mut data = BTreeMap::new();
-    for (key, value) in docker_secret_env(request)? {
+    for (key, value) in docker_secret_env(request, outbound_env)? {
         env.push(json!({
             "name": key,
             "valueFrom": { "secretKeyRef": { "name": secret_name, "key": key } }
@@ -986,7 +1015,7 @@ async fn launch_kubernetes(
     let tools_image = tools_for_launch(state, request)?;
     let name = pod_name(request.launch_id);
     let secret_name = format!("{name}-env");
-    let (mut env, secret_data) = kubernetes_env(request, &secret_name)?;
+    let (mut env, secret_data) = kubernetes_env(request, &secret_name, &state.outbound_env)?;
     let mut command = vec!["/usr/local/bin/orbit-worker".to_string()];
     let mut mounts = vec![json!({ "name": "tmp", "mountPath": "/tmp" })];
     let mut pod_volumes = vec![json!({ "name": "tmp", "emptyDir": {} })];
@@ -1571,7 +1600,12 @@ mod credential_tests {
     #[test]
     fn docker_args_contain_no_secret_values() {
         let req = request(json!({ "OPENAI_API_KEY": "sk-profile-secret" }), None);
-        let args = docker_env_args(&req, "http://host:8080", std::path::Path::new("/tmp/x.env"));
+        let args = docker_env_args(
+            &req,
+            "http://host:8080",
+            std::path::Path::new("/tmp/x.env"),
+            &[],
+        );
         let joined = args.join(" ");
         assert!(!joined.contains("orbit_wk_supersecret"));
         assert!(!joined.contains("sk-profile-secret"));
@@ -1583,7 +1617,7 @@ mod credential_tests {
     #[test]
     fn env_file_is_private_contains_secrets_and_is_removed() {
         let req = request(json!({ "OPENAI_API_KEY": "sk-profile-secret" }), None);
-        let env = docker_secret_env(&req).unwrap();
+        let env = docker_secret_env(&req, &[]).unwrap();
         let file = EnvFile::write(req.launch_id, &env).unwrap();
         let path = file.path().to_path_buf();
         let contents = std::fs::read_to_string(&path).unwrap();
@@ -1602,17 +1636,17 @@ mod credential_tests {
     #[test]
     fn env_file_rejects_line_breaks_and_bad_names() {
         let bad_value = request(json!({ "A": "x\nINJECTED=1" }), None);
-        let env = docker_secret_env(&bad_value).unwrap();
+        let env = docker_secret_env(&bad_value, &[]).unwrap();
         assert!(EnvFile::write(bad_value.launch_id, &env).is_err());
         let bad_name = request(json!({ "A B": "x" }), None);
-        assert!(docker_secret_env(&bad_name).is_err());
+        assert!(docker_secret_env(&bad_name, &[]).is_err());
     }
 
     #[test]
     fn kubernetes_env_uses_secret_key_refs_not_values() {
         let single = Some(Uuid::now_v7());
         let req = request(json!({ "OPENAI_API_KEY": "sk-profile-secret" }), single);
-        let (env, data) = kubernetes_env(&req, "orbit-worker-x-env").unwrap();
+        let (env, data) = kubernetes_env(&req, "orbit-worker-x-env", &[]).unwrap();
         let rendered = serde_json::to_string(&env).unwrap();
         assert!(!rendered.contains("orbit_wk_supersecret"));
         assert!(!rendered.contains("sk-profile-secret"));
@@ -1674,7 +1708,53 @@ mod credential_tests {
             docker_sandbox: orbit_domain::DockerSandbox::default(),
             tools_image: Some("registry/orbit-worker-tools:1".into()),
             tool_policy: orbit_contracts::WorkerToolPolicy::default(),
+            outbound_env: Vec::new(),
         }
+    }
+
+    /// #707: the launcher's outbound policy reaches every worker it starts, on both
+    /// targets, and a profile cannot replace it. Without a policy on the launcher nothing
+    /// changes: no variable is added and a profile may set them as before.
+    #[test]
+    fn workers_get_the_launchers_outbound_policy_and_profiles_cannot_override_it() {
+        let policy = vec![
+            ("ORBIT_OUTBOUND_MODE".to_string(), "allowlist".to_string()),
+            (
+                "ORBIT_OUTBOUND_ALLOWED_HOSTS".to_string(),
+                "gitlab.site.example".to_string(),
+            ),
+        ];
+        let req = request(json!({ "OPENAI_API_KEY": "x" }), Some(Uuid::now_v7()));
+        let (env, data) = kubernetes_env(&req, "orbit-worker-x-env", &policy).unwrap();
+        let mode = env
+            .iter()
+            .find(|e| e["name"] == "ORBIT_OUTBOUND_MODE")
+            .unwrap();
+        assert_eq!(mode["value"], "allowlist");
+        assert!(!data.contains_key("ORBIT_OUTBOUND_MODE"));
+        let args = docker_env_args(
+            &req,
+            "http://host:8080",
+            std::path::Path::new("/tmp/x.env"),
+            &policy,
+        );
+        assert!(args.contains(&"ORBIT_OUTBOUND_ALLOWED_HOSTS=gitlab.site.example".to_string()));
+
+        let widened = request(json!({ "ORBIT_OUTBOUND_MODE": "open" }), None);
+        let error = kubernetes_env(&widened, "orbit-worker-x-env", &policy).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("may not set ORBIT_OUTBOUND_MODE"),
+            "{error}"
+        );
+        assert!(docker_secret_env(&widened, &policy).is_err());
+
+        let (env, _) = kubernetes_env(&widened, "orbit-worker-x-env", &[]).unwrap();
+        assert!(env
+            .iter()
+            .all(|e| e["name"] != "ORBIT_OUTBOUND_MODE" || e.get("valueFrom").is_some()));
+        assert!(docker_secret_env(&widened, &[]).is_ok());
     }
 
     #[test]
@@ -1867,6 +1947,47 @@ mod credential_tests {
         assert!(plain["spec"]["template"]["spec"]
             .get("initContainers")
             .is_none());
+        let _ = std::fs::remove_dir_all(kubectl.parent().unwrap());
+    }
+
+    /// #706: images pinned by digest reach the Job as given, worker and tools alike, and
+    /// no other image is added.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kubernetes_launch_keeps_images_pinned_by_digest() {
+        let digest = format!("sha256:{}", "d".repeat(64));
+        let (kubectl, log) = stub_kubectl();
+        let mut state = state_with(orbit_domain::AuthSecretPolicy::default_policy());
+        state.kubectl = kubectl.display().to_string();
+        state.tool_policy = orbit_contracts::WorkerToolPolicy::parse("all");
+        let tools = format!("registry.site.example/orbit/orbit-worker-tools:0.41.1@{digest}");
+        state.tools_image = Some(tools.clone());
+        let mut req = request(json!({}), Some(Uuid::now_v7()));
+        req.image = "registry.site.example/orbit/orbit-worker-pi".into();
+        req.image_tag = format!("0.41.1@{digest}");
+        req.tools = vec!["yq".into()];
+        launch_kubernetes(&state, &req).await.unwrap();
+        let job: Value = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|m| m["kind"] == "Job")
+            .expect("a Job");
+        let spec = &job["spec"]["template"]["spec"];
+        let images: Vec<&str> = spec["initContainers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(spec["containers"].as_array().unwrap())
+            .map(|c| c["image"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            images,
+            [
+                tools.as_str(),
+                &format!("registry.site.example/orbit/orbit-worker-pi:0.41.1@{digest}")
+            ]
+        );
         let _ = std::fs::remove_dir_all(kubectl.parent().unwrap());
     }
 

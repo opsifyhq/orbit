@@ -15,9 +15,11 @@ Auth mode:   {{ .Values.auth.mode }}
 Registry:    {{ .Values.imageRegistry }}
 
 Images:
-  {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.api.image "tag" .Values.api.tag) }}
-  {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.worker.image "tag" .Values.worker.tag) }}
-  {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.web.image "tag" .Values.web.tag) }}
+  {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.api.image "tag" .Values.api.tag "digest" .Values.api.digest) }}
+{{- if .Values.worker.enabled }}
+  {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.worker.image "tag" .Values.worker.tag "digest" .Values.worker.digest) }}
+{{- end }}
+  {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.web.image "tag" .Values.web.tag "digest" .Values.web.digest) }}
 
 {{- if .Values.secrets.create }}
 The chart created a secret. Replace ORBIT_MASTER_KEY and the database URL for real
