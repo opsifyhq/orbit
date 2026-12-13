@@ -1867,7 +1867,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The stored comparison of this run's GitHub write receipts with the remote state. */
+        /**
+         * The stored comparison of this run's write receipts with the code host: GitHub
+         *     for a run with a completion snapshot, GitLab for a run held to a delivery binding.
+         */
         get: operations["get_run_delivery"];
         put?: never;
         post?: never;
@@ -1887,7 +1890,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Read GitHub again and replace the stored result. Read-only: it never pushes,
+         * Read the code host again and replace the stored result. Read-only: it never pushes,
          *     creates, closes or merges anything, and it does not change the run or its issue.
          */
         post: operations["verify_run_delivery"];
@@ -2936,7 +2939,10 @@ export interface components {
         };
         /** @enum {string} */
         ApprovalMode: "auto" | "always" | "writes";
-        /** @description Everything a reviewer needs to decide one GitHub change request in the web app. */
+        /**
+         * @description Everything a reviewer needs to decide one proposed Git change (a commit, a push,
+         *     or a pull request or merge request) in the web app.
+         */
         ApprovalReview: {
             agentName: string;
             /** Format: uuid */
@@ -2946,6 +2952,8 @@ export interface components {
             /** @description The branch that is committed to, pushed, or proposed as the pull request head. */
             branch: string;
             checks: components["schemas"]["ReviewChecks"];
+            /** @description The kind of code host the change is for: `github` or `gitlab`. */
+            codeHost: string;
             connectionName?: string | null;
             /**
              * Format: date-time
@@ -2960,10 +2968,20 @@ export interface components {
             /** Format: uuid */
             executionId: string;
             head: string;
-            /** @description `repo.commit`, `repo.push` or `pulls.create`. */
+            /**
+             * @description The instance and the repository's id on it, for a proposal that names them
+             *     (GitLab). Absent for GitHub proposals, which name the repository by path.
+             */
+            instance?: string | null;
+            /**
+             * @description `repo.commit`, `repo.push`, and `pulls.create` on GitHub or
+             *     `merge_requests.create` on GitLab.
+             */
             operation: string;
             /** @description The repository the broker resolved, not the one the agent named. */
             repository: string;
+            /** Format: int64 */
+            repositoryId?: number | null;
             /** @description Who started the run, when a person did. */
             requestedBy?: string | null;
             /** @description The object the decision is bound to: `tree` for a commit, else `commit`. */

@@ -36,6 +36,7 @@ pub mod agent_teams;
 pub mod agents;
 pub mod approvals;
 pub mod audit;
+pub mod bound_delivery;
 pub mod catalog;
 pub mod changes;
 pub mod checks;

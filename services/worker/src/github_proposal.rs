@@ -1,8 +1,26 @@
 //! Resolve targets through the binding and checkout manifest, never via an agent URL.
 use super::*;
-use orbit_contracts::proposal::{branch_name, policy_hash, GitProposal};
+use orbit_contracts::proposal::{branch_name, policy_hash, GitProposal, Proposal};
 
+/// The proposal of a Git write that needs approval, for the code host of its binding.
+/// `None` for every other tool.
 pub(super) async fn prepare(
+    state: &BrokerState,
+    tool: &ToolSpec,
+    args: &Value,
+) -> anyhow::Result<Option<Proposal>> {
+    if state.binding(tool).slug == "gitlab"
+        && matches!(
+            tool.capability.as_str(),
+            "repo.commit" | "repo.push" | "merge_requests.create"
+        )
+    {
+        return gitlab_proposal::prepare(state, tool, args).await.map(Some);
+    }
+    Ok(prepare_github(state, tool, args).await?.map(Proposal::V1))
+}
+
+async fn prepare_github(
     state: &BrokerState,
     tool: &ToolSpec,
     args: &Value,
@@ -112,12 +130,13 @@ pub(super) async fn prepare(
 /// Show the reviewer the change itself (#659). The proposal names objects that exist only
 /// in this worker's checkout until they are pushed, so the diff has to come from here.
 /// Never fails the tool call: a missing upload leaves the reviewer the checkout procedure.
-pub(super) async fn upload_evidence(state: &BrokerState, tool: &ToolSpec, p: &GitProposal) {
+pub(super) async fn upload_evidence(state: &BrokerState, tool: &ToolSpec, p: &Proposal) {
     let binding = state.binding(tool);
-    let Ok((root, id, _)) = state.repo_target(Some(&p.repository), binding.connection.id) else {
+    let git = p.git();
+    let Ok((root, id, _)) = state.repo_target(Some(&git.repository), binding.connection.id) else {
         return;
     };
-    if id != p.connection_id {
+    if id != git.connection_id {
         return;
     }
     let built = tokio::time::timeout(
@@ -127,10 +146,7 @@ pub(super) async fn upload_evidence(state: &BrokerState, tool: &ToolSpec, p: &Gi
     .await;
     let outcome = match built {
         Ok(Ok(evidence)) => {
-            let upload = orbit_contracts::review::ReviewUpload {
-                proposal: p.clone(),
-                evidence,
-            };
+            let upload = orbit_contracts::review::AnyReviewUpload::new(p, evidence);
             state
                 .client
                 .review_evidence(state.execution.id, &upload)
@@ -150,38 +166,43 @@ pub(super) async fn consume(
     tool: &ToolSpec,
     args: &Value,
     approval: &Approval,
-    p: &GitProposal,
+    p: &Proposal,
 ) -> anyhow::Result<()> {
     let binding = state.binding(tool);
+    let git = p.git();
     anyhow::ensure!(
         !state.cancel.is_cancelled()
             && approval.execution_id == state.execution.id
-            && GitProposal::read(&approval.requested_action)
+            && Proposal::read(&approval.requested_action)
                 .ok()
                 .flatten()
                 .as_ref()
                 == Some(p)
-            && p.arguments_hash == orbit_domain::canonical_checksum(args)
+            && git.arguments_hash == orbit_domain::canonical_checksum(args)
             && approval.comment.as_deref() == Some(&p.review_comment()),
         "proposal changed"
     );
     let fresh = state
         .client
-        .connection(state.execution.id, p.connection_id)
+        .connection(state.execution.id, git.connection_id)
         .await?;
     anyhow::ensure!(
         fresh.connection.id == binding.connection.id
             && fresh.connection.is_usable()
-            && fresh.connector.slug == "github"
+            && fresh.connector.slug == p.connector()
             && fresh.connection.config == binding.connection.config,
         "binding changed"
     );
-    if p.operation != "pulls.create" {
+    if !p.opens_change_request() {
         let (root, id, _) = state
-            .repo_target(Some(&p.repository), binding.connection.id)
+            .repo_target(Some(&git.repository), binding.connection.id)
             .map_err(anyhow::Error::msg)?;
-        anyhow::ensure!(id == p.connection_id, "changed connection");
+        anyhow::ensure!(id == git.connection_id, "changed connection");
         crate::git::review::recheck(&root, p, &state.cancel).await?;
+    }
+    // The approval is spent only on the project and refs the reviewer saw.
+    if let Proposal::V2(bound) = p {
+        gitlab_proposal::still_current(state, tool, bound).await?;
     }
     state
         .client

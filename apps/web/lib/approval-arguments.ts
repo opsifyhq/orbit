@@ -42,16 +42,25 @@ export function rowValue(value: unknown, limit = 1000): string {
   return text.length <= limit ? text : `${text.slice(0, limit)}… (truncated; see Full arguments)`;
 }
 
-/** Missing evidence blocks only the GitHub operations that need reviewed objects. */
+/**
+ * Missing evidence blocks only the Git writes that need reviewed objects: a commit, a
+ * push, and a pull request (GitHub) or merge request (GitLab). A GitLab proposal is
+ * version 2: it names the project by instance and id around the same Git change.
+ */
 export function gitReview(raw: unknown) {
   const action = (raw ?? {}) as Record<string, unknown>;
   const op = String(action.capability);
-  if (!["repo.commit", "repo.push", "pulls.create"].includes(op) ||
-      action.connector === "harness" || (action.connector === "gitlab" && op !== "pulls.create")) return null;
-  const proposal = (action.proposal ?? {}) as Record<string, unknown>;
+  const gitlab = action.connector === "gitlab";
+  const reviewed = ["repo.commit", "repo.push", gitlab ? "merge_requests.create" : "pulls.create"];
+  if (!reviewed.includes(op) || action.connector === "harness") return null;
+  const outer = (action.proposal ?? {}) as Record<string, unknown>;
+  const proposal = (gitlab ? (outer.change ?? {}) : outer) as Record<string, unknown>;
+  const versioned = gitlab
+    ? outer.version === 2 && proposal.version === 2 && typeof outer.repositoryId === "number" && outer.repositoryId > 0
+    : action.connector === "github" && proposal.version === 1;
   const tree = op === "repo.commit";
   const oid = tree ? proposal.tree : proposal.head;
-  if (action.connector !== "github" || proposal.version !== 1 || proposal.operation !== op ||
+  if (!versioned || proposal.operation !== op ||
       action.argumentsTruncated !== false || typeof action.proposalDigest !== "string" ||
       !/^[0-9a-f]{64}$/.test(action.proposalDigest) ||
       ![proposal.baseSha, proposal.head, proposal.tree].every((v) => typeof v === "string" && /^[0-9a-f]{40}$/.test(v)) ||

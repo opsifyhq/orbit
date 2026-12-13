@@ -302,21 +302,37 @@ fn push_command(workspace: &Path, url: &str, branch: &str, source: &str) -> Comm
 }
 
 /// The HTTPS URL of `repo` on the connection's host, the same one the clone uses.
-fn repository_url(connection: &WorkerConnection, repo: &str) -> String {
-    let clone_base = connection
-        .connection
-        .config
-        .get("cloneBaseUrl")
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| {
-            if connection.connector.slug == "gitlab" {
-                "https://gitlab.com"
+///
+/// Without `cloneBaseUrl` the host is the instance the connection's API base names.
+/// The public host is used only when the connection names no instance at all, so a
+/// self-managed connection never clones from, pushes to, or offers its token to it.
+fn repository_url(connection: &WorkerConnection, repo: &str) -> anyhow::Result<String> {
+    use orbit_domain::work::{CodeHost, CodeHostKind};
+    let config = &connection.connection.config;
+    let text = |key: &str| {
+        config
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let gitlab = connection.connector.slug == "gitlab";
+    let clone_base = match (text("cloneBaseUrl"), text("baseUrl")) {
+        (Some(base), _) => base.to_owned(),
+        (None, Some(api)) => {
+            let kind = if gitlab {
+                CodeHostKind::Gitlab
             } else {
-                "https://github.com"
-            }
-        })
-        .trim_end_matches('/');
-    format!("{clone_base}/{repo}.git")
+                CodeHostKind::Github
+            };
+            CodeHost::from_api_base(kind, api)
+                .map_err(|_| anyhow::anyhow!("the connection's base URL names no Git host"))?
+                .origin
+        }
+        (None, None) if gitlab => "https://gitlab.com".to_owned(),
+        (None, None) => "https://github.com".to_owned(),
+    };
+    Ok(format!("{}/{repo}.git", clone_base.trim_end_matches('/')))
 }
 
 fn write_askpass() -> anyhow::Result<TempPath> {
@@ -621,7 +637,7 @@ async fn checkout_repository(
     if let Some(branch) = branch.filter(|branch| !branch.is_empty()) {
         command.args(["--branch", branch]);
     }
-    command.arg(repository_url(&connection, repo)).arg(".");
+    command.arg(repository_url(&connection, repo)?).arg(".");
     if let Some(token) = &token {
         command.env("ORBIT_GIT_TOKEN", token);
     }
@@ -718,7 +734,7 @@ pub async fn push(
     branch: &str,
     // Commit recorded in the write receipt. Without it HEAD is resolved here, once.
     pinned: Option<&str>,
-    approved: Option<(&orbit_contracts::proposal::GitProposal, &Value)>,
+    approved: Option<(&orbit_contracts::proposal::Proposal, &Value)>,
     cancel: &CancellationToken,
 ) -> anyhow::Result<Value> {
     if branch.is_empty()
@@ -735,18 +751,26 @@ pub async fn push(
         .or_else(|| repo_name(&connection, input))
         .ok_or_else(|| anyhow::anyhow!("no repository is configured for this workspace"))?;
     validate_repo(&connection, &repo)?;
-    let source = if let Some((proposal, config)) = approved {
+    let source = if let Some((reviewed, config)) = approved {
+        use orbit_contracts::proposal::Proposal;
+        let proposal = reviewed.git();
+        // A GitLab proposal carries the path as the instance spells it; the checkout
+        // was made under the name the run was given.
+        let same_repository = match reviewed {
+            Proposal::V1(_) => repo == proposal.repository,
+            Proposal::V2(_) => repo.eq_ignore_ascii_case(&proposal.repository),
+        };
         anyhow::ensure!(
             proposal.operation == "repo.push"
                 && proposal.connection_id == connection_id
-                && connection.connector.slug == "github"
+                && connection.connector.slug == reviewed.connector()
                 && connection.connection.is_usable()
                 && connection.connection.config == *config
-                && repo == proposal.repository
+                && same_repository
                 && branch == proposal.branch,
             "push destination changed"
         );
-        review::recheck(workspace, proposal, cancel).await?;
+        review::recheck(workspace, reviewed, cancel).await?;
         anyhow::ensure!(
             pinned.is_none_or(|sha| sha == proposal.head),
             "push commit changed"
@@ -772,7 +796,7 @@ pub async fn push(
     let askpass = write_askpass()?;
     let mut command = push_command(
         workspace,
-        &repository_url(&connection, &repo),
+        &repository_url(&connection, &repo)?,
         branch,
         &source,
     );
@@ -835,6 +859,123 @@ mod tests {
                 ok,
                 "{connector} {repo}"
             );
+        }
+    }
+
+    /// #697: without a clone URL the remote is the connection's own instance. A
+    /// self-managed connection never clones from, pushes to, or offers its token to
+    /// the public host.
+    #[test]
+    fn the_git_remote_is_the_connections_own_instance() {
+        let connection = |slug: &str, config: Value| -> WorkerConnection {
+            let now = chrono::Utc::now();
+            serde_json::from_value(serde_json::json!({
+                "connection": orbit_store::Connection {
+                    id: uuid::Uuid::now_v7(),
+                    org_id: uuid::Uuid::now_v7(),
+                    owner_user_id: None,
+                    owner_team_id: None,
+                    visibility: "org".into(),
+                    connector_id: uuid::Uuid::now_v7(),
+                    name: slug.into(),
+                    status: "active".into(),
+                    credential_ref: None,
+                    config,
+                    scopes: vec![],
+                    created_by: None,
+                    last_checked_at: None,
+                    last_check_message: None,
+                    created_at: now,
+                    updated_at: now,
+                },
+                "connector": orbit_store::ConnectorRecord {
+                    id: uuid::Uuid::now_v7(),
+                    org_id: None,
+                    slug: slug.into(),
+                    name: slug.into(),
+                    version: "1".into(),
+                    description: String::new(),
+                    auth: serde_json::json!({}),
+                    capabilities: serde_json::json!([]),
+                    config_schema: serde_json::json!({}),
+                    webhooks: false,
+                    builtin: true,
+                    docs_url: None,
+                    created_at: now,
+                },
+                "credential": null,
+            }))
+            .unwrap()
+        };
+        let json = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        for (slug, config, repo, expected) in [
+            // A self-managed GitLab, also under a relative URL, with only its API base.
+            (
+                "gitlab",
+                r#"{"baseUrl":"https://gitlab.internal.example/api/v4"}"#,
+                "acme/platform/app",
+                Some("https://gitlab.internal.example/acme/platform/app.git"),
+            ),
+            (
+                "gitlab",
+                r#"{"baseUrl":"https://host.internal.example:8443/gitlab/api/v4/"}"#,
+                "acme/app",
+                Some("https://host.internal.example:8443/gitlab/acme/app.git"),
+            ),
+            // The clone URL, when given, decides.
+            (
+                "gitlab",
+                r#"{"baseUrl":"https://gitlab.internal.example/api/v4","cloneBaseUrl":"https://git.internal.example/"}"#,
+                "acme/app",
+                Some("https://git.internal.example/acme/app.git"),
+            ),
+            (
+                "gitlab",
+                r#"{"cloneBaseUrl":" ","baseUrl":"https://gitlab.internal.example/api/v4"}"#,
+                "acme/app",
+                Some("https://gitlab.internal.example/acme/app.git"),
+            ),
+            // No instance named at all: the documented default of the connector.
+            (
+                "gitlab",
+                "{}",
+                "acme/app",
+                Some("https://gitlab.com/acme/app.git"),
+            ),
+            (
+                "github",
+                "{}",
+                "acme/app",
+                Some("https://github.com/acme/app.git"),
+            ),
+            (
+                "github",
+                r#"{"baseUrl":"https://api.github.com"}"#,
+                "acme/app",
+                Some("https://github.com/acme/app.git"),
+            ),
+            (
+                "github",
+                r#"{"baseUrl":"https://github.internal.example/api/v3"}"#,
+                "acme/app",
+                Some("https://github.internal.example/acme/app.git"),
+            ),
+            // A base that names no host is refused, not replaced by the public host.
+            (
+                "gitlab",
+                r#"{"baseUrl":"gitlab.internal.example"}"#,
+                "acme/app",
+                None,
+            ),
+            (
+                "gitlab",
+                r#"{"baseUrl":"https://user:secret@gitlab.internal.example/api/v4"}"#,
+                "acme/app",
+                None,
+            ),
+        ] {
+            let url = repository_url(&connection(slug, json(config)), repo).ok();
+            assert_eq!(url.as_deref(), expected, "{slug} {config}");
         }
     }
 
