@@ -1199,13 +1199,19 @@ static WORKER_LAUNCH_COUNT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::co
 /// holds the write lock; a test that decides an approval as the person who started the
 /// run takes `approvals_without_four_eyes`, or it is refused while the other runs.
 static APPROVAL_SETTINGS_LOCK: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+static APPROVAL_POLICY_RESET: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
 
-/// Four-eyes off, and held off until the guard is dropped. The policy is reset first,
-/// in case an earlier run ended with it on.
+/// Four-eyes off, and held off until the guard is dropped. Tests that take this run
+/// side by side. The policy is reset once per process, in case an earlier run ended
+/// with it on; the test that turns it on turns it off again before it lets go.
 async fn approvals_without_four_eyes(app: &TestApp) -> tokio::sync::RwLockReadGuard<'static, ()> {
-    let changing = APPROVAL_SETTINGS_LOCK.write().await;
-    reset_approval_policy(app).await;
-    changing.downgrade()
+    APPROVAL_POLICY_RESET
+        .get_or_init(|| async {
+            let _changing = APPROVAL_SETTINGS_LOCK.write().await;
+            reset_approval_policy(app).await;
+        })
+        .await;
+    APPROVAL_SETTINGS_LOCK.read().await
 }
 
 async fn reset_approval_policy(app: &TestApp) {
