@@ -11,6 +11,7 @@ import {
   holdLine,
   holdText,
   hostWords,
+  noRequests,
   needsDecision,
   needsReason,
   offered,
@@ -110,6 +111,13 @@ test("the branch is compared with the pushed commit only after a read", () => {
   assert.match(branchState({ ...base, observedSha: other })!, /^b{12}, not the commit/);
   assert.equal(branchState({ ...base, expectedSha: null, observedSha: other }), "b".repeat(12));
   assert.equal(shortSha(undefined), "");
+  // A read that failed is never shown as an absence, of the branch or of its requests.
+  assert.equal(branchState({ ...base, observedSha: null, verification: "unreadable" }), "Not known: the last read failed");
+  assert.match(branchState({ ...base, observedSha: sha, verification: "unreadable" })!, /the commit this attempt pushed/);
+  assert.equal(noRequests({ ...base, verification: "unreadable" }), "Not known: the last read failed.");
+  assert.equal(noRequests({ ...base, verification: "missing" }), "None at the last read.");
+  assert.equal(noRequests({ ...base, checkedAt: null }), "Not read.");
+  assert.equal(noRequests({ ...base, branch: null }), "Not read.");
 });
 
 test("writes, reads and resolutions have plain words and unknown values pass through", () => {

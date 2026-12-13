@@ -25,6 +25,7 @@ import {
   holdText,
   hostWords,
   needsReason,
+  noRequests,
   offered,
   readWords,
   reasonExample,
@@ -334,7 +335,7 @@ function Remote({
       <div className="space-y-1">
         <p className="text-[13px] text-muted-foreground">{host.Request}s of the branch, open and closed</p>
         {view.pulls.length === 0 ? (
-          <p className="text-[13px]">{view.checkedAt && view.branch ? "None at the last read." : "Not read."}</p>
+          <p className="text-[13px]">{noRequests(view)}</p>
         ) : (
           <ul className="divide-y rounded-md border text-[13px]">
             {view.pulls.map((pull) => (

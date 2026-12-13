@@ -14,3 +14,4 @@ NODE_PATH="$deps/node_modules" node scripts/review/gitlab-review.cjs
 NODE_PATH="$deps/node_modules" node scripts/review/gitlab-delivery.cjs
 NODE_PATH="$deps/node_modules" node scripts/review/gitlab-claims.cjs
 NODE_PATH="$deps/node_modules" node scripts/review/gitlab-sync.cjs
+NODE_PATH="$deps/node_modules" node scripts/review/gitlab-recovery.cjs

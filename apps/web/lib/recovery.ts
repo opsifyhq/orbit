@@ -112,14 +112,22 @@ export function shortSha(sha: string | null | undefined): string {
 
 /** How the branch on the code host compares with the commit the attempt pushed. */
 export function branchState(
-  view: Pick<RecoveryView, "expectedSha" | "observedSha" | "checkedAt" | "branch" | "provider">,
+  view: Pick<RecoveryView, "expectedSha" | "observedSha" | "checkedAt" | "branch" | "provider" | "verification">,
 ): string | null {
   if (!view.branch || !view.checkedAt) return null;
+  // A read that failed says nothing about the branch. It is never shown as absent.
+  if (!view.observedSha && view.verification === "unreadable") return "Not known: the last read failed";
   if (!view.observedSha) return `Not on ${hostWords(view.provider).name} at the last read`;
   if (!view.expectedSha) return shortSha(view.observedSha);
   return view.observedSha === view.expectedSha
     ? `${shortSha(view.observedSha)}, the commit this attempt pushed`
     : `${shortSha(view.observedSha)}, not the commit this attempt pushed`;
+}
+
+/** What the list of change requests says when it is empty. A failed read is not "none". */
+export function noRequests(view: Pick<RecoveryView, "checkedAt" | "branch" | "verification">): string {
+  if (!view.checkedAt || !view.branch) return "Not read.";
+  return view.verification === "unreadable" ? "Not known: the last read failed." : "None at the last read.";
 }
 
 export function writeLabel(capability: string): string {
