@@ -49,6 +49,14 @@ export function readinessState(view: ProviderReadiness): { label: string; tone: 
       summary: `${blocking === 1 ? "One thing keeps" : `${blocking} things keep`} ${host} work from starting.`,
     };
   }
+  // Someone who may not see the connection gets no answer about it: not "Ready".
+  if (view.problems.some((problem) => problem.code === "connection_hidden")) {
+    return {
+      label: "Partly checked",
+      tone: "secondary",
+      summary: `You may not see this team's ${host} connection, so its instance and access were not checked.`,
+    };
+  }
   if (!view.profile) {
     return {
       label: "Not verified",

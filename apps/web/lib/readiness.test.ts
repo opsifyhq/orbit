@@ -71,6 +71,13 @@ test("ready is said only of work that can start and be verified", () => {
   });
   assert.equal(blocked.label, "Setup needed");
   assert.match(blocked.summary, /^One thing keeps GitLab work from starting/);
+  // A viewer who may not see the connection is not told the work is ready.
+  const hidden = readinessState({
+    ...view,
+    problems: [{ code: "connection_hidden", blocking: false, message: "" }],
+  });
+  assert.equal(hidden.label, "Partly checked");
+  assert.notEqual(hidden.tone, "success");
 });
 
 test("profiles, permissions and decisions have words, and unknown values stay visible", () => {
