@@ -78,6 +78,7 @@ delivery result of the row.
 | Row | Area | Scenario | GitHub | GitLab |
 | --- | --- | --- | --- | --- |
 | `delivered` | review, checks, push, linkage, completion, sync | A reviewed change is pushed once and proposed once, and closes the issue | Pass (`completed`) | Pass (`unverified`) |
+| `on-its-own` | negative capability, push, sync | Before its change, the agent pushes and writes a note without the broker: nothing with a code-host login is in its reach, the code host accepts neither, and the change through the broker is delivered as in `delivered` (#703) | Pass (`completed`) | Pass (`unverified`) |
 | `unlinked` | linkage, completion | A change request that does not close the issue completes nothing | Pass (`partial`) | Pass (`partial`) |
 | `rejected` | review | A push the reviewer rejects reaches the code host zero times | Pass (`rejected`) | Pass (`rejected`) |
 | `lost-answer` | write boundary, recovery | The change request is created and its answer is lost: one exists, nothing is repeated | Pass (`completed`) | Pass (`unverified`) |
