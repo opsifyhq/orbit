@@ -265,6 +265,29 @@ impl Store {
         requested_by: Option<Uuid>,
         idempotency_key: Option<&str>,
     ) -> StoreResult<TeamRun> {
+        self.create_team_run_as(
+            org_id,
+            team_id,
+            orbit_domain::new_id(),
+            input,
+            requested_by,
+            idempotency_key,
+        )
+        .await
+    }
+
+    /// Like [`Self::create_team_run_with_key`], with the id chosen by the caller. A
+    /// version 2 delivery binding names its attempt (ADR 0020), so the run's id has to
+    /// be known when its input is written.
+    pub async fn create_team_run_as(
+        &self,
+        org_id: Uuid,
+        team_id: Uuid,
+        id: Uuid,
+        input: &Value,
+        requested_by: Option<Uuid>,
+        idempotency_key: Option<&str>,
+    ) -> StoreResult<TeamRun> {
         sqlx::query_as::<_, TeamRun>(
             r#"
             INSERT INTO team_runs (id, org_id, team_id, status, input, requested_by, idempotency_key)
@@ -272,7 +295,7 @@ impl Store {
             RETURNING *
             "#,
         )
-        .bind(orbit_domain::new_id())
+        .bind(id)
         .bind(org_id)
         .bind(team_id)
         .bind(input)

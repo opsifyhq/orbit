@@ -1313,6 +1313,8 @@ pub(crate) async fn start_queue_item(
         "queueItemId": item.id,
         "externalKey": item.external_key,
     });
+    // Chosen now: a version 2 delivery binding names its attempt (ADR 0020).
+    let run_id = orbit_domain::new_id();
     // Shared execution preflight (#140) before any run row is created. A refusal ends the
     // claim with the reason instead of leaving the item `running` without a run (#383).
     let authorized = async {
@@ -1335,6 +1337,20 @@ pub(crate) async fn start_queue_item(
                 input["completionSnapshot"] = serde_json::json!(snapshot);
             }
         }
+        // GitLab: a version 2 binding, with the project resolved at the instance (#695).
+        if let Some(source) = definition
+            .work_source
+            .as_ref()
+            .filter(|s| s.enabled && s.provider == "gitlab")
+        {
+            if let Some(policy) = &source.completion_policy {
+                let binding = crate::gitlab_intent::freeze(
+                    state, team, source, policy, &item, &payload, run_id,
+                )
+                .await?;
+                input["deliveryBinding"] = serde_json::json!(binding);
+            }
+        }
         let access = crate::access::AccessScope::load(state, auth).await?;
         let step_agent_ids: Vec<Uuid> = definition.steps.iter().map(|step| step.agent_id).collect();
         crate::preflight::authorize_team_run(
@@ -1349,12 +1365,31 @@ pub(crate) async fn start_queue_item(
     }
     .await;
     if let Err(error) = authorized {
+        // The code host did not answer (#695): nothing is known about the item, so it
+        // goes back to the queue, one attempt poorer, and not to `failed`.
+        if error.code == crate::error::UPSTREAM_UNAVAILABLE {
+            if let Err(store_error) = state
+                .store
+                .requeue_unstarted_team_queue_item(auth.org_id, item.id, &error.message)
+                .await
+            {
+                tracing::warn!(error = %store_error, queue_item = %item.id, "failed to requeue queue item");
+            }
+            return Err(error);
+        }
         release_failed_claim(state, auth, &item, None, &error.message).await;
         return Err(error);
     }
     let run = match state
         .store
-        .create_team_run(auth.org_id, team.id, &input, Some(auth.user_id))
+        .create_team_run_as(
+            auth.org_id,
+            team.id,
+            run_id,
+            &input,
+            Some(auth.user_id),
+            None,
+        )
         .await
     {
         Ok(run) => run,
