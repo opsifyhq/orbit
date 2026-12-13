@@ -24104,6 +24104,8 @@ struct ClaimFixtureState {
     /// GitHub only: answer the read of the repository with this status.
     fail_repository: Option<u16>,
     repository_reads: usize,
+    /// Issue and credential of every label write, in order.
+    write_tokens: Vec<(u64, String)>,
     reads: usize,
     /// Method, raw path, query and body of every request, in order.
     requests: Vec<(String, String, String, String)>,
@@ -24134,6 +24136,12 @@ impl ClaimFixture {
                 let method = request.method().clone();
                 let path = request.uri().path().to_string();
                 let query = request.uri().query().unwrap_or_default().to_string();
+                let credential = request
+                    .headers()
+                    .get(if gitlab { "private-token" } else { "authorization" })
+                    .and_then(|value| value.to_str().ok())
+                    .map(|value| value.trim_start_matches("Bearer ").to_string())
+                    .unwrap_or_default();
                 let body = axum::body::to_bytes(request.into_body(), 1 << 20)
                     .await
                     .unwrap_or_default();
@@ -24251,6 +24259,7 @@ impl ClaimFixture {
                     );
                 };
                 let label = label.map(|l| l.replace("%20", " ").replace("%3A", ":"));
+                state.write_tokens.push((number, credential));
                 let only_removes = kind == "put"
                     && serde_json::from_slice::<Value>(&body)
                         .is_ok_and(|body| body.get("add_labels").is_none());
@@ -24350,20 +24359,41 @@ impl ClaimFixture {
     }
 
     async fn connection(&self, app: &TestApp) -> Uuid {
+        self.connection_for(app, app.org_id, None).await
+    }
+
+    /// A connection of `org` to the fixture, with its own credential when one is named.
+    async fn connection_for(&self, app: &TestApp, org: Uuid, token: Option<&str>) -> Uuid {
         let connector = app
             .store
-            .get_connector_by_slug(app.org_id, self.provider)
+            .get_connector_by_slug(org, self.provider)
             .await
             .unwrap()
             .unwrap();
+        let credential = match token {
+            Some(token) => {
+                let reference = format!("secret://connection/{}", Uuid::now_v7());
+                app.store
+                    .put_secret(
+                        Some(org),
+                        &reference,
+                        &orbit_security::SecretValue::new(token),
+                        "claims",
+                    )
+                    .await
+                    .unwrap();
+                Some(reference)
+            }
+            None => None,
+        };
         app.store
             .create_connection(
-                app.org_id,
+                org,
                 connector.id,
                 &format!("claims-{}", Uuid::now_v7()),
                 &json!({ "baseUrl": format!("http://{}", self.addr.get().unwrap()) }),
                 &[],
-                None,
+                credential.as_deref(),
                 None,
             )
             .await
@@ -24374,21 +24404,40 @@ impl ClaimFixture {
     /// A team on the fixture's repository that only this test polls: created disabled
     /// and marked as just polled, so another test's global tick leaves it alone.
     async fn team(&self, app: &TestApp, connection: Uuid, auto_run: bool) -> Uuid {
+        self.team_in(app, app.org_id, connection, auto_run).await
+    }
+
+    async fn team_for(&self, app: &TestApp, org: Uuid, connection: Uuid) -> Uuid {
+        self.team_in(app, org, connection, false).await
+    }
+
+    async fn team_in(&self, app: &TestApp, org: Uuid, connection: Uuid, auto_run: bool) -> Uuid {
         let target = if self.provider == "gitlab" {
             "project"
         } else {
             "repository"
         };
-        let team = make_team(
-            app,
-            vec![app.agent_id],
-            json!({ "workSource": {
-                "provider": self.provider, "enabled": false, "connectionId": connection,
-                target: Self::TARGET, "labels": ["ready"], "maxItems": 5,
-                "pollSeconds": 86400, "autoRun": auto_run
-            } }),
-        )
-        .await;
+        let team = app
+            .store
+            .create_agent_team(
+                org,
+                "T",
+                "",
+                &json!({
+                    "mode": "pipeline",
+                    "instructions": "do the work",
+                    "steps": [{ "agentId": app.agent_id }],
+                    "workSource": {
+                        "provider": self.provider, "enabled": false, "connectionId": connection,
+                        target: Self::TARGET, "labels": ["ready"], "maxItems": 5,
+                        "pollSeconds": 86400, "autoRun": auto_run
+                    }
+                }),
+                None,
+            )
+            .await
+            .unwrap()
+            .id;
         sqlx::query(
             "UPDATE agent_teams SET last_poll_at = now(),
              definition = jsonb_set(definition, '{workSource,enabled}', 'true') WHERE id = $1",
@@ -24417,6 +24466,21 @@ impl ClaimFixture {
         let mut labels = self.state.lock().unwrap().issues[&number].0.clone();
         labels.sort();
         labels
+    }
+
+    /// Somebody else adds a label, now.
+    fn add_label(&self, number: u64, label: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.issues.get_mut(&number).unwrap().0.push(label.into());
+    }
+
+    /// Somebody else adds a label just before the next write to the issue is applied.
+    fn edit_before_write(&self, number: u64, label: &str) {
+        self.state.lock().unwrap().edit_before_write = Some((number, label.into()));
+    }
+
+    fn removals(&self) -> Vec<(u64, String)> {
+        self.state.lock().unwrap().removals.clone()
     }
 
     fn lose_answer_for(&self, number: u64) {
@@ -24534,6 +24598,658 @@ async fn interrupt_source_claim(
     tokio::select! {
         _ = &mut claim => panic!("the claim finished; it was to be interrupted"),
         stored = at_claim => stored.expect("the item was stored and its claim begun"),
+    }
+}
+
+/// Polls one claim fixture team and returns the error the poll stored, if any.
+async fn poll_source(app: &TestApp, org: Uuid, team: Uuid) -> Option<String> {
+    let record = app.store.get_agent_team(org, team).await.unwrap();
+    let _ = orbit_api::dispatcher::dispatch_team_now(&app.state, record).await;
+    app.store
+        .get_agent_team(org, team)
+        .await
+        .unwrap()
+        .last_poll_error
+}
+
+async fn source_item(
+    app: &TestApp,
+    org: Uuid,
+    team: Uuid,
+    key: &str,
+) -> Option<orbit_store::team_queue::TeamQueueItem> {
+    app.store
+        .list_team_queue(org, team, 100, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| item.external_key == key)
+}
+
+async fn cancel_source_item(app: &TestApp, team: Uuid, item: Uuid) -> Value {
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team}/queue/{item}/cancel"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "cancelled", "{body}");
+    body
+}
+
+/// Makes every waiting claim and release of a team due, as time passing would.
+async fn make_claims_due(team: Uuid) {
+    sqlx::query(
+        "UPDATE team_queue_items SET
+           claim_next_at = CASE WHEN claim_next_at IS NULL THEN NULL ELSE now() END,
+           release_next_at = CASE WHEN release_next_at IS NULL THEN NULL ELSE now() END
+         WHERE team_id = $1",
+    )
+    .bind(team)
+    .execute(&raw_pool().await)
+    .await
+    .unwrap();
+}
+
+/// #700: an issue has one owner in an organization whatever connection and credential
+/// reach it, with every replica of every team polling at once.
+#[tokio::test]
+async fn github_work_has_one_owner_across_connections() {
+    Box::pin(one_owner_across_connections("github")).await;
+}
+
+#[tokio::test]
+async fn gitlab_work_has_one_owner_across_connections() {
+    Box::pin(one_owner_across_connections("gitlab")).await;
+}
+
+async fn one_owner_across_connections(provider: &'static str) {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let org = app.org_id;
+    let fixture = ClaimFixture::start(provider).await;
+    let a = fixture
+        .connection_for(&app, org, Some("credential-a"))
+        .await;
+    let b = fixture
+        .connection_for(&app, org, Some("credential-b"))
+        .await;
+    let first = fixture.team_for(&app, org, a).await;
+    let second = fixture.team_for(&app, org, b).await;
+    for number in 20..=23 {
+        fixture.issue(number, &["ready", "keep"]);
+    }
+    // Two replicas per team, all at the same time.
+    tokio::join!(
+        poll_source(&app, org, first),
+        poll_source(&app, org, second),
+        poll_source(&app, org, first),
+        poll_source(&app, org, second)
+    );
+    // Database: four items for four issues, each claimed, each under a key that names
+    // the organization, the instance and the repository's id, never a path or a
+    // connection.
+    let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT team_id, external_key, owner_key, claim_state FROM team_queue_items
+         WHERE team_id = ANY($1) ORDER BY external_key",
+    )
+    .bind(vec![first, second])
+    .fetch_all(&raw_pool().await)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    let tokens = fixture.state.lock().unwrap().write_tokens.clone();
+    for (number, (team, key, owner, claim)) in (20..).zip(&rows) {
+        assert_eq!((key, claim.as_str()), (&fixture.key(number), "claimed"));
+        assert!(
+            owner.starts_with(&format!("{org}:{provider}:http://127.0.0.1")),
+            "{owner}"
+        );
+        assert!(owner.ends_with(&format!(":4242#{number}")), "{owner}");
+        assert!(!owner.contains("acme"), "{owner}");
+        assert_eq!(fixture.labels(number), ["agent-in-progress", "keep"]);
+        // Every write to the issue used the credential of the team that owns it.
+        let expected = if *team == first {
+            "credential-a"
+        } else {
+            "credential-b"
+        };
+        let used: Vec<&str> = tokens
+            .iter()
+            .filter(|(issue, _)| *issue == number)
+            .map(|(_, token)| token.as_str())
+            .collect();
+        assert!(
+            !used.is_empty() && used.iter().all(|token| *token == expected),
+            "{used:?}"
+        );
+    }
+    // Stand-in: one claim per issue and nothing else. GitHub takes two requests that
+    // name one label each; GitLab one request that names both.
+    let mut writes = fixture.writes();
+    writes.sort();
+    assert_eq!(writes, [20, 21, 22, 23]);
+    let mut removals = fixture.removals();
+    removals.sort();
+    if provider == "github" {
+        let ready = |number| (number, "ready".to_string());
+        assert_eq!(removals, [ready(20), ready(21), ready(22), ready(23)]);
+        // The repository is read at most once per poll, and only to claim.
+        let reads = fixture.state.lock().unwrap().repository_reads;
+        assert!((1..=4).contains(&reads), "{reads}");
+    } else {
+        assert!(removals.is_empty(), "{removals:?}");
+        assert_eq!(fixture.state.lock().unwrap().repository_reads, 0);
+    }
+    assert_eq!(started_runs(first).await + started_runs(second).await, 0);
+}
+
+/// #700: claims and releases change labels by name, so an edit somebody makes at the
+/// same moment stays; a cancelled claim is given up and the issue can change owner.
+#[tokio::test]
+async fn github_claims_and_releases_keep_other_labels() {
+    Box::pin(claims_and_releases_keep_other_labels("github")).await;
+}
+
+#[tokio::test]
+async fn gitlab_claims_and_releases_keep_other_labels() {
+    Box::pin(claims_and_releases_keep_other_labels("gitlab")).await;
+}
+
+async fn claims_and_releases_keep_other_labels(provider: &'static str) {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let org = app.org_id;
+    let fixture = ClaimFixture::start(provider).await;
+    let a = fixture
+        .connection_for(&app, org, Some("credential-a"))
+        .await;
+    let b = fixture
+        .connection_for(&app, org, Some("credential-b"))
+        .await;
+    let first = fixture.team_for(&app, org, a).await;
+    let second = fixture.team_for(&app, org, b).await;
+    let key = fixture.key(30);
+    fixture.issue(30, &["ready", "keep"]);
+    // Somebody labels the issue while the claim is on its way.
+    fixture.edit_before_write(30, "urgent");
+    assert_eq!(poll_source(&app, org, first).await, None);
+    assert_eq!(fixture.labels(30), ["agent-in-progress", "keep", "urgent"]);
+
+    // The ready label comes back while the first team holds the issue. The second
+    // team reaches it through another connection, leaves it alone and writes nothing.
+    fixture.add_label(30, "ready");
+    let before = (fixture.writes().len(), fixture.removals().len());
+    assert_eq!(poll_source(&app, org, second).await, None);
+    assert!(source_item(&app, org, second, &key).await.is_none());
+    assert_eq!((fixture.writes().len(), fixture.removals().len()), before);
+
+    // The owner cancels while somebody else edits the issue again. The release takes
+    // the claim label off and nothing else: one request that names that label.
+    fixture.edit_before_write(30, "triage");
+    let item = source_item(&app, org, first, &key).await.unwrap();
+    let cancelled = cancel_source_item(&app, first, item.id).await;
+    assert_eq!(cancelled["releaseState"], "released", "{cancelled}");
+    assert!(cancelled.get("releaseError").is_none(), "{cancelled}");
+    assert_eq!(fixture.labels(30), ["keep", "ready", "triage", "urgent"]);
+    let release = fixture.write_requests().last().cloned().unwrap();
+    if provider == "github" {
+        let path = "/repos/acme/app/issues/30/labels/agent-in-progress";
+        assert_eq!(release, ("DELETE".into(), path.into(), Value::Null));
+    } else {
+        let body = json!({"remove_labels": "agent-in-progress"});
+        assert_eq!(
+            release,
+            ("PUT".into(), "/projects/acme%2Fapp/issues/30".into(), body)
+        );
+    }
+    assert_eq!(fixture.removals().last().unwrap().0, 30);
+    // The audit trail of the cancellation says how the release ended.
+    assert_eq!(fixture.writes().len(), before.0, "a release adds nothing");
+
+    // The issue is free: the second team claims it with its own credential.
+    assert_eq!(poll_source(&app, org, second).await, None);
+    let taken = source_item(&app, org, second, &key).await.unwrap();
+    assert_eq!(taken.claim_state.as_deref(), Some("claimed"));
+    assert_eq!(
+        fixture.labels(30),
+        ["agent-in-progress", "keep", "triage", "urgent"]
+    );
+    let last = fixture.state.lock().unwrap().write_tokens.last().cloned();
+    assert_eq!(last, Some((30, "credential-b".to_string())));
+    // The former owner cannot take it back, and is told no more than that.
+    for action in ["requeue", "retry"] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                &format!("/api/v1/agent-teams/{first}/queue/{}/{action}", item.id),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{action}: {body}");
+        assert_eq!(
+            body["error"]["message"],
+            "another team now holds this issue"
+        );
+    }
+    // Cancelling the new owner's item while the label is the only thing left of the
+    // old claim: its release removes the label once, the old item's never again.
+    let before = fixture.removals().len();
+    let cancelled = cancel_source_item(&app, second, taken.id).await;
+    assert_eq!(cancelled["releaseState"], "released", "{cancelled}");
+    assert_eq!(fixture.removals().len(), before + 1);
+    assert_eq!(fixture.labels(30), ["keep", "triage", "urgent"]);
+    assert_eq!(started_runs(first).await + started_runs(second).await, 0);
+}
+
+/// #700: what happens to the claim label when an item is cancelled before it ran, in
+/// every state the claim and the source can be in.
+#[tokio::test]
+async fn github_cancelled_claims_are_released_or_kept_with_a_reason() {
+    Box::pin(cancelled_claims("github")).await;
+}
+
+#[tokio::test]
+async fn gitlab_cancelled_claims_are_released_or_kept_with_a_reason() {
+    Box::pin(cancelled_claims("gitlab")).await;
+}
+
+async fn cancelled_claims(provider: &'static str) {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let org = app.org_id;
+    let store = &app.store;
+    let fixture = ClaimFixture::start(provider).await;
+    let connection = fixture
+        .connection_for(&app, org, Some("credential-a"))
+        .await;
+    let team = fixture.team_for(&app, org, connection).await;
+    let record = store.get_agent_team(org, team).await.unwrap();
+    let app = &app;
+    let item = |number: u64| {
+        let key = fixture.key(number);
+        async move { source_item(app, org, team, &key).await.unwrap() }
+    };
+    let claim_removals = || {
+        let mut issues: Vec<u64> = fixture
+            .removals()
+            .into_iter()
+            .filter(|(_, label)| label == "agent-in-progress")
+            .map(|(issue, _)| issue)
+            .collect();
+        issues.sort();
+        issues
+    };
+
+    // 40: cancelled while the claim is being written. Nothing is on the issue yet, so
+    // there is nothing to give up: one read, no write.
+    fixture.issue(40, &["ready"]);
+    interrupt_source_claim(
+        store,
+        &record,
+        connection,
+        &fixture.key(40),
+        ClaimFixture::TARGET,
+        40,
+    )
+    .await;
+    let reads = fixture.reads();
+    let cancelled = cancel_source_item(&app, team, item(40).await.id).await;
+    assert_eq!(cancelled["releaseState"], "released", "{cancelled}");
+    assert_eq!(fixture.reads(), reads + 1);
+    assert!(fixture.write_requests().is_empty());
+    // The write lands after all and is confirmed late. The label it left is taken off
+    // at the next poll.
+    fixture.issue(40, &["agent-in-progress", "keep"]);
+    assert!(store.confirm_source_claim(item(40).await.id).await.unwrap());
+    assert_eq!(item(40).await.release_state.as_deref(), Some("pending"));
+    poll_source(&app, org, team).await;
+    assert_eq!(item(40).await.release_state.as_deref(), Some("released"));
+    assert_eq!(fixture.labels(40), ["keep"]);
+    assert_eq!(claim_removals(), [40]);
+
+    // 41: the claim was written but its answer was lost, so it is not confirmed. The
+    // label may be somebody else's: it stays, and the operator is told why.
+    fixture.issue(41, &["ready"]);
+    fixture.lose_answer_for(41);
+    poll_source(&app, org, team).await;
+    assert_eq!(item(41).await.claim_state.as_deref(), Some("claiming"));
+    assert_eq!(fixture.labels(41), ["agent-in-progress"]);
+    let cancelled = cancel_source_item(&app, team, item(41).await.id).await;
+    assert_eq!(cancelled["releaseState"], "kept", "{cancelled}");
+    assert!(
+        cancelled["releaseError"]
+            .as_str()
+            .unwrap()
+            .contains("never confirmed"),
+        "{cancelled}"
+    );
+    assert_eq!(fixture.labels(41), ["agent-in-progress"]);
+    assert_eq!(claim_removals(), [40]);
+
+    // 42 to 45 are claimed and confirmed.
+    for number in 42..=45 {
+        fixture.issue(number, &["ready", "keep"]);
+    }
+    poll_source(&app, org, team).await;
+    for number in 42..=45 {
+        assert_eq!(item(number).await.claim_state.as_deref(), Some("claimed"));
+    }
+
+    // 42: the source is down when the item is cancelled. The cancellation stands, the
+    // release waits, and a later poll (a restart changes nothing: the state is in the
+    // database) finishes it.
+    fixture.fail_reads(Some(503));
+    let cancelled = cancel_source_item(&app, team, item(42).await.id).await;
+    assert_eq!(cancelled["releaseState"], "pending", "{cancelled}");
+    assert!(
+        cancelled["releaseError"].as_str().unwrap().contains("503"),
+        "{cancelled}"
+    );
+    assert_eq!(fixture.labels(42), ["agent-in-progress", "keep"]);
+    // Not before its wait is over.
+    fixture.fail_reads(None);
+    poll_source(&app, org, team).await;
+    assert_eq!(item(42).await.release_state.as_deref(), Some("pending"));
+    make_claims_due(team).await;
+    poll_source(&app, org, team).await;
+    let released = item(42).await;
+    assert_eq!(
+        (released.release_state.as_deref(), released.release_error),
+        (Some("released"), None)
+    );
+    assert_eq!(fixture.labels(42), ["keep"]);
+    assert_eq!(claim_removals(), [40, 42]);
+
+    // 43: the source refuses the removal. Asking again would not change that.
+    if provider == "github" {
+        fixture.state.lock().unwrap().refuse_removals = Some(403);
+    } else {
+        fixture.refuse_writes(Some(403));
+    }
+    let cancelled = cancel_source_item(&app, team, item(43).await.id).await;
+    assert_eq!(cancelled["releaseState"], "kept", "{cancelled}");
+    assert!(
+        cancelled["releaseError"]
+            .as_str()
+            .unwrap()
+            .starts_with("the source refused to remove the label"),
+        "{cancelled}"
+    );
+    assert_eq!(fixture.labels(43), ["agent-in-progress", "keep"]);
+    fixture.state.lock().unwrap().refuse_removals = None;
+    fixture.refuse_writes(None);
+
+    // 44: the source stays down. The release is tried a bounded number of times, then
+    // the label is kept for the operator.
+    fixture.fail_reads(Some(503));
+    cancel_source_item(&app, team, item(44).await.id).await;
+    let tries = orbit_store::team_queue::RELEASE_BACKOFF_MINUTES.len();
+    for attempt in 0..tries {
+        assert_eq!(
+            item(44).await.release_state.as_deref(),
+            Some("pending"),
+            "{attempt}"
+        );
+        make_claims_due(team).await;
+        poll_source(&app, org, team).await;
+    }
+    let kept = item(44).await;
+    assert_eq!(kept.release_state.as_deref(), Some("kept"));
+    assert!(kept.release_error.unwrap().contains("503"));
+    let reads = fixture.reads();
+    make_claims_due(team).await;
+    poll_source(&app, org, team).await;
+    fixture.fail_reads(None);
+    // Decided: no further read of that issue (the poll's listing is the one read).
+    assert_eq!(fixture.reads(), reads + 1);
+    assert_eq!(fixture.labels(44), ["agent-in-progress", "keep"]);
+
+    // 45: somebody already took the claim label off. Nothing to write.
+    fixture.issue(45, &["keep"]);
+    let cancelled = cancel_source_item(&app, team, item(45).await.id).await;
+    assert_eq!(cancelled["releaseState"], "released", "{cancelled}");
+    // Over the whole scenario the claim label was asked off three issues: 40 and 42
+    // (released) and 43 (refused).
+    assert_eq!(claim_removals(), [40, 42, 43]);
+
+    // An item that never had a claim has no release, and none of this started a run.
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team}/queue"),
+            json!({ "items": [{ "externalKey": "manual-1", "payload": { "task": "by hand" } }] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let manual = source_item(&app, org, team, "manual-1").await.unwrap();
+    let cancelled = cancel_source_item(&app, team, manual.id).await;
+    assert!(cancelled.get("releaseState").is_none(), "{cancelled}");
+    assert_eq!(started_runs(team).await, 0);
+}
+
+/// #700: a GitHub claim takes two requests. One that stops after the first is finished
+/// from a fresh read, never repeated and never dropped with its label left behind.
+#[tokio::test]
+async fn a_half_written_github_claim_is_finished_from_a_fresh_read() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let org = app.org_id;
+    let fixture = ClaimFixture::start("github").await;
+    let connection = fixture
+        .connection_for(&app, org, Some("credential-a"))
+        .await;
+    let team = fixture.team_for(&app, org, connection).await;
+    let app = &app;
+    let item = |number: u64| {
+        let key = fixture.key(number);
+        async move { source_item(app, org, team, &key).await }
+    };
+    let ready = |number: u64| (number, "ready".to_string());
+
+    // 50: the claim label is added, the answer is lost, and the process stops there.
+    fixture.issue(50, &["ready", "keep"]);
+    fixture.state.lock().unwrap().lose_add_answer = Some(50);
+    let error = poll_source(&app, org, team).await.unwrap();
+    assert!(error.contains("is not confirmed"), "{error}");
+    assert_eq!(
+        item(50).await.unwrap().claim_state.as_deref(),
+        Some("claiming")
+    );
+    assert_eq!(fixture.labels(50), ["agent-in-progress", "keep", "ready"]);
+    assert_eq!((fixture.writes(), fixture.removals()), (vec![50], vec![]));
+    // After a restart the next poll reads the issue and sends only what is missing.
+    make_claims_due(team).await;
+    assert_eq!(poll_source(&app, org, team).await, None);
+    assert_eq!(
+        item(50).await.unwrap().claim_state.as_deref(),
+        Some("claimed")
+    );
+    assert_eq!(fixture.labels(50), ["agent-in-progress", "keep"]);
+    assert_eq!(
+        (fixture.writes(), fixture.removals()),
+        (vec![50], vec![ready(50)])
+    );
+
+    // 51: the first request succeeds and the second is refused. The claim label is on
+    // the issue, so the item is kept, at the first attempt and at every check.
+    fixture.issue(51, &["ready"]);
+    fixture.state.lock().unwrap().refuse_removals = Some(403);
+    poll_source(&app, org, team).await;
+    for _ in 0..2 {
+        assert_eq!(
+            item(51).await.unwrap().claim_state.as_deref(),
+            Some("claiming")
+        );
+        assert_eq!(fixture.labels(51), ["agent-in-progress", "ready"]);
+        make_claims_due(team).await;
+        poll_source(&app, org, team).await;
+    }
+    fixture.state.lock().unwrap().refuse_removals = None;
+    make_claims_due(team).await;
+    poll_source(&app, org, team).await;
+    assert_eq!(
+        item(51).await.unwrap().claim_state.as_deref(),
+        Some("claimed")
+    );
+    assert_eq!(fixture.labels(51), ["agent-in-progress"]);
+    assert_eq!(
+        fixture.writes(),
+        [50, 51],
+        "the claim label is added once per issue"
+    );
+
+    // 52: the first request is refused. Nothing changed, so the item is withdrawn.
+    fixture.issue(52, &["ready", "keep"]);
+    fixture.refuse_writes(Some(403));
+    let error = poll_source(&app, org, team).await.unwrap();
+    assert!(error.contains("403"), "{error}");
+    assert!(item(52).await.is_none());
+    assert_eq!(fixture.labels(52), ["keep", "ready"]);
+    fixture.refuse_writes(None);
+    assert_eq!(started_runs(team).await, 0);
+}
+
+/// #700: an issue whose repository cannot be named by a stable id is not claimed, on
+/// either code host, and the poll says so.
+#[tokio::test]
+async fn work_without_a_stable_repository_id_is_not_claimed() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let org = app.org_id;
+    for provider in ["github", "gitlab"] {
+        let fixture = ClaimFixture::start(provider).await;
+        let connection = fixture.connection_for(&app, org, None).await;
+        let team = fixture.team_for(&app, org, connection).await;
+        fixture.issue(53, &["ready"]);
+        let expected = "acme/app#53 is not claimed: its repository cannot be identified";
+        // The source names no id.
+        fixture.state.lock().unwrap().repository_id = Some(0);
+        let error = poll_source(&app, org, team).await.unwrap();
+        assert!(error.starts_with(expected), "{provider}: {error}");
+        if provider == "github" {
+            // Or does not answer when asked for it.
+            let mut state = fixture.state.lock().unwrap();
+            state.repository_id = None;
+            state.fail_repository = Some(500);
+            drop(state);
+            let error = poll_source(&app, org, team).await.unwrap();
+            assert!(
+                error.starts_with(expected) && error.contains("500"),
+                "{error}"
+            );
+        }
+        assert!(source_item(&app, org, team, &fixture.key(53))
+            .await
+            .is_none());
+        assert!(fixture.write_requests().is_empty(), "{provider}");
+        assert_eq!(fixture.labels(53), ["ready"]);
+        // Once the id is there, the same issue is claimed.
+        let mut state = fixture.state.lock().unwrap();
+        state.repository_id = None;
+        state.fail_repository = None;
+        drop(state);
+        assert_eq!(poll_source(&app, org, team).await, None, "{provider}");
+        let item = source_item(&app, org, team, &fixture.key(53))
+            .await
+            .unwrap();
+        assert_eq!(item.claim_state.as_deref(), Some("claimed"));
+    }
+}
+
+/// #700: organizations do not share ownership. An issue another organization claimed
+/// is recognized by its label alone, left untouched, and nothing about the other
+/// organization is shown.
+#[tokio::test]
+async fn another_organizations_claim_is_respected_and_not_exposed() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let org = app.org_id;
+    let other = app
+        .store
+        .create_organization(
+            &format!("claims-other-{}", Uuid::now_v7()),
+            "Other",
+            orbit_domain::OrganizationMode::Personal,
+        )
+        .await
+        .unwrap()
+        .id;
+    for provider in ["github", "gitlab"] {
+        let fixture = ClaimFixture::start(provider).await;
+        let mine = fixture
+            .connection_for(&app, org, Some("credential-a"))
+            .await;
+        let theirs = fixture
+            .connection_for(&app, other, Some("credential-b"))
+            .await;
+        let team = fixture.team_for(&app, org, mine).await;
+        let foreign = fixture.team_for(&app, other, theirs).await;
+        fixture.issue(60, &["ready"]);
+        assert_eq!(poll_source(&app, org, team).await, None);
+        let item = source_item(&app, org, team, &fixture.key(60))
+            .await
+            .unwrap();
+        // The ready label comes back. The other organization sees the claim label,
+        // holds nothing under it, and leaves the issue alone.
+        fixture.add_label(60, "ready");
+        let before = fixture.write_requests().len();
+        let error = poll_source(&app, other, foreign).await.unwrap();
+        assert_eq!(
+            error,
+            "acme/app#60 already carries the label agent-in-progress and is not claimed. \
+             Remove the label if nobody else is working on it."
+        );
+        for hidden in [org.to_string(), team.to_string(), item.id.to_string()] {
+            assert!(!error.contains(&hidden), "{error}");
+        }
+        assert_eq!(fixture.write_requests().len(), before);
+        let theirs_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM team_queue_items WHERE team_id = $1")
+                .bind(foreign)
+                .fetch_one(&raw_pool().await)
+                .await
+                .unwrap();
+        assert_eq!(theirs_count, 0);
+        // The item of one organization does not exist for the other.
+        assert!(app.store.get_team_queue_item(other, item.id).await.is_err());
+        // Each organization owns under its own key: the other one can claim an issue
+        // that is free, and then this organization leaves that one alone.
+        fixture.issue(61, &["ready"]);
+        let error = poll_source(&app, other, foreign).await.unwrap();
+        assert!(error.starts_with("acme/app#60 already carries"), "{error}");
+        let owner: String = sqlx::query_scalar(
+            "SELECT owner_key FROM team_queue_items WHERE team_id = $1 AND external_key = $2",
+        )
+        .bind(foreign)
+        .bind(fixture.key(61))
+        .fetch_one(&raw_pool().await)
+        .await
+        .unwrap();
+        assert!(
+            owner.starts_with(&format!("{other}:{provider}:")),
+            "{owner}"
+        );
+        fixture.add_label(61, "ready");
+        let before = fixture.write_requests().len();
+        let error = poll_source(&app, org, team).await.unwrap();
+        assert!(error.starts_with("acme/app#61 already carries"), "{error}");
+        assert!(source_item(&app, org, team, &fixture.key(61))
+            .await
+            .is_none());
+        assert_eq!(fixture.write_requests().len(), before);
+        assert_eq!(fixture.labels(61), ["agent-in-progress", "ready"]);
     }
 }
 

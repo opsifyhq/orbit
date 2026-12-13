@@ -353,6 +353,20 @@ impl Store {
         .await?)
     }
 
+    /// Whether another unfinished source item holds the work this item held. Its
+    /// claim label is then the other item's, not this one's to remove.
+    pub async fn source_work_passed_on(&self, item_id: Uuid) -> StoreResult<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM team_queue_items mine
+               JOIN team_queue_items other ON other.owner_key = mine.owner_key
+              WHERE mine.id = $1 AND other.id <> mine.id AND other.claim_state IS NOT NULL
+                AND other.status IN ('pending', 'running', 'failed'))",
+        )
+        .bind(item_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Cancelled items of a team whose claim label is still to be given up.
     pub async fn due_claim_releases(
         &self,

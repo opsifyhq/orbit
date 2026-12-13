@@ -161,7 +161,7 @@ async fn dispatch_team_locked(
         reconcile_claims(state, team, source, &connector, started + scan_budget).await?;
     // GitHub's issue records do not carry the repository's id. It is read once per
     // poll, when the first issue is about to be claimed.
-    let mut github_repository_id: Option<Result<u64, String>> = None;
+    let mut github_repository_ids = std::collections::HashMap::<String, Result<u64, String>>::new();
     let mut existing = state
         .store
         .list_team_queue_external_keys(team.id, 5000)
@@ -278,23 +278,18 @@ async fn dispatch_team_locked(
             let repository_id = match source.provider.as_str() {
                 "github" => {
                     let target = repository.clone().unwrap_or_default();
-                    if github_repository_id.is_none() {
-                        github_repository_id = Some(
-                            work_sources::get_github_repository_id(
-                                &client,
-                                &base_url,
-                                token.as_deref(),
-                                &target,
-                            )
-                            .await
-                            .map_err(|error| error.to_string()),
-                        );
+                    if !github_repository_ids.contains_key(&target) {
+                        let read = work_sources::get_github_repository_id(
+                            &client,
+                            &base_url,
+                            token.as_deref(),
+                            &target,
+                        )
+                        .await
+                        .map_err(|error| error.to_string());
+                        github_repository_ids.insert(target.clone(), read);
                     }
-                    match github_repository_id.as_ref() {
-                        Some(Ok(id)) => Ok(Some(*id)),
-                        Some(Err(error)) => Err(error.clone()),
-                        None => Ok(None),
-                    }
+                    github_repository_ids[&target].clone().map(Some)
                 }
                 _ => Ok(issue.repository_id),
             };
@@ -650,6 +645,7 @@ enum Release {
 /// wrote it. Nothing else on the issue changes, and the labels that made it eligible
 /// are not put back.
 async fn try_release(
+    state: &AppState,
     source: &WorkSourceDefinition,
     connector: &WorkSourceConnection,
     item: &TeamQueueItem,
@@ -716,6 +712,11 @@ async fn try_release(
         ReleaseCheck::Nothing => Ok(Release::Released),
         ReleaseCheck::Keep(reason) => kept(reason),
         ReleaseCheck::Remove => {
+            // Another team took the issue since the cancellation: the label on it is
+            // that team's claim now.
+            if state.store.source_work_passed_on(item.id).await? {
+                return Ok(Release::Released);
+            }
             let change = release_plan(&source.claim_label);
             let written = if github {
                 work_sources::change_github_labels(
@@ -788,7 +789,7 @@ pub(crate) async fn release_claim(state: &AppState, team: &AgentTeam, item: &Tea
         return;
     };
     let ended = match WorkSourceConnection::new(state, team, &source).await {
-        Ok(connector) => try_release(&source, &connector, item).await,
+        Ok(connector) => try_release(state, &source, &connector, item).await,
         Err(error) => Err(error),
     };
     record_release(state, item, ended).await;
@@ -810,7 +811,7 @@ async fn reconcile_releases(
         if std::time::Instant::now() >= deadline {
             break;
         }
-        let ended = try_release(source, connector, &item).await;
+        let ended = try_release(state, source, connector, &item).await;
         record_release(state, &item, ended).await;
     }
     Ok(())
@@ -950,8 +951,18 @@ async fn reconcile_claims(
                     Ok(()) => {
                         state.store.confirm_source_claim(item.id).await?;
                     }
-                    Err(error) if error.is::<work_sources::ProviderRefusal>() => {
-                        // Nothing changed at the source: start over at a later poll.
+                    // Nothing changed at the source: start over at a later poll. Not
+                    // when the claim label is already on the issue (a claim written in
+                    // two requests that stopped after the first, #700): the item stays,
+                    // so the label is never left behind without an owner.
+                    Err(error)
+                        if error.is::<work_sources::ProviderRefusal>()
+                            && !has_label(
+                                &issue.labels,
+                                &source.claim_label,
+                                source.provider == "github",
+                            ) =>
+                    {
                         state
                             .store
                             .delete_pending_team_queue_item(team.org_id, item.id)
@@ -1203,6 +1214,7 @@ mod tests {
         let issue = |labels: &[&str], closed: bool| work_sources::ExternalIssue {
             key: "acme/app#1".into(),
             repository: None,
+            repository_id: None,
             project: None,
             number: 1,
             title: String::new(),

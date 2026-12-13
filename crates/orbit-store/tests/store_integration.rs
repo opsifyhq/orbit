@@ -7692,6 +7692,185 @@ async fn team_scan_progress_keeps_the_next_page_with_the_poll_status() {
         .await
         .is_err());
 }
+/// #700: one unfinished source item per owner key, whatever connection stored it, and
+/// the release of a cancelled item's claim is recorded and bounded.
+#[tokio::test]
+async fn work_has_one_owner_across_connections_and_releases_are_recorded() {
+    use orbit_store::team_queue::{SourceEnqueue, RELEASE_BACKOFF_MINUTES};
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let mut teams = Vec::new();
+    for name in ["a", "b"] {
+        let team = store
+            .create_agent_team(org, name, "", &serde_json::json!({}), Some(user))
+            .await
+            .unwrap();
+        teams.push(team.id);
+    }
+    let (first, second) = (teams[0], teams[1]);
+    let payload = serde_json::json!({});
+    // The same issue, reached through two connections and under two paths.
+    let owner = format!("{org}:gitlab:https://gitlab.test:42#7");
+    let enqueue = |team, key: &'static str, owner: String| {
+        let (store, payload) = (store.clone(), payload.clone());
+        async move {
+            store
+                .enqueue_source_item(
+                    org,
+                    team,
+                    uuid::Uuid::now_v7(),
+                    key,
+                    &owner,
+                    None,
+                    &payload,
+                    3,
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let SourceEnqueue::Stored(item) = enqueue(first, "old/path#7", owner.clone()).await else {
+        panic!("stored");
+    };
+    assert!(matches!(
+        enqueue(second, "new/path#7", owner.clone()).await,
+        SourceEnqueue::OwnedElsewhere
+    ));
+    assert!(store.source_work_is_held(&owner).await.unwrap());
+    // Another organization's key is another key, even for the same repository id.
+    assert!(!store
+        .source_work_is_held(&format!(
+            "{}:gitlab:https://gitlab.test:42#7",
+            uuid::Uuid::now_v7()
+        ))
+        .await
+        .unwrap());
+
+    // Cancelled while its claim is confirmed: the release is due at once.
+    assert!(store.confirm_source_claim(item.id).await.unwrap());
+    let cancelled = store
+        .cancel_team_queue_item(org, item.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cancelled.release_state.as_deref(), Some("pending"));
+    assert_eq!(store.due_claim_releases(first, 10).await.unwrap().len(), 1);
+    assert!(!store.source_work_is_held(&owner).await.unwrap());
+    // Each failed attempt waits longer. After the last wait the label is kept.
+    for attempt in 0..RELEASE_BACKOFF_MINUTES.len() {
+        assert!(store
+            .defer_claim_release(item.id, "unreachable")
+            .await
+            .unwrap());
+        let (state, attempts, wait): (String, i32, Option<f64>) = sqlx::query_as(
+            "SELECT release_state, release_attempts,
+                    extract(epoch FROM release_next_at - now())::float8
+             FROM team_queue_items WHERE id = $1",
+        )
+        .bind(item.id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!((state.as_str(), attempts), ("pending", attempt as i32 + 1));
+        let expected = f64::from(RELEASE_BACKOFF_MINUTES[attempt]) * 60.0;
+        assert!((wait.unwrap() - expected).abs() <= 5.0, "{wait:?}");
+        assert!(store
+            .due_claim_releases(first, 10)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+    assert!(store
+        .defer_claim_release(item.id, "still unreachable")
+        .await
+        .unwrap());
+    let kept = store.get_team_queue_item(org, item.id).await.unwrap();
+    assert_eq!(
+        (kept.release_state.as_deref(), kept.release_error.as_deref()),
+        (Some("kept"), Some("still unreachable"))
+    );
+    // A decided release does not change again.
+    assert!(!store.defer_claim_release(item.id, "x").await.unwrap());
+    assert!(!store
+        .finish_claim_release(item.id, true, None)
+        .await
+        .unwrap());
+
+    // The other team takes the issue. The former owner's label is then the new
+    // owner's, and its item cannot come back.
+    let SourceEnqueue::Stored(taken) = enqueue(second, "new/path#7", owner.clone()).await else {
+        panic!("the issue is free once its owner is cancelled");
+    };
+    assert!(store.source_work_passed_on(item.id).await.unwrap());
+    assert!(!store.source_work_passed_on(taken.id).await.unwrap());
+    assert!(store
+        .requeue_team_queue_item(org, item.id)
+        .await
+        .unwrap_err()
+        .is_unique_violation());
+
+    // Requeueing forgets the release. A manual item never has one.
+    store
+        .cancel_team_queue_item(org, taken.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(store
+        .finish_claim_release(taken.id, true, None)
+        .await
+        .unwrap());
+    let again = store
+        .requeue_team_queue_item(org, item.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (again.status.as_str(), again.release_state),
+        ("pending", None)
+    );
+    let manual = store
+        .try_enqueue_team_item(org, first, "manual", None, &payload, 3)
+        .await
+        .unwrap()
+        .unwrap();
+    let manual = store
+        .cancel_team_queue_item(org, manual.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(manual.release_state, None);
+    // A claim that lands after the cancellation is given up at the next poll.
+    let SourceEnqueue::Stored(late) = enqueue(
+        second,
+        "new/path#8",
+        format!("{org}:gitlab:https://gitlab.test:42#8"),
+    )
+    .await
+    else {
+        panic!("stored");
+    };
+    store
+        .cancel_team_queue_item(org, late.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(store
+        .finish_claim_release(late.id, true, None)
+        .await
+        .unwrap());
+    assert!(store
+        .due_claim_releases(second, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(store.confirm_source_claim(late.id).await.unwrap());
+    let due = store.due_claim_releases(second, 10).await.unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].id, late.id);
+}
+
 /// #661: source claims gate the start, belong to one team, and back off in bounds.
 #[tokio::test]
 async fn source_claims_gate_starts_and_have_one_owner() {

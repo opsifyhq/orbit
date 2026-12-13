@@ -120,7 +120,7 @@ const github = createServer(async (req, res) => {
   }
   if (req.url.startsWith("/repos/sample/docs/issues")) {
     if (req.method !== "GET")
-      outcomes.push([req.method, req.url, JSON.parse(body)]);
+      outcomes.push([req.method, req.url, body ? JSON.parse(body) : null]);
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(
       JSON.stringify(
@@ -427,11 +427,12 @@ async function main() {
             ],
           ]
         : [];
-      expected.push([
-        "PATCH",
-        issue,
-        { labels: [success ? "agent-done" : "agent-failed"] },
-      ]);
+      // Labels change by name (#700): one request adds the outcome label, one takes
+      // the claim label off. The list as a whole is never written.
+      expected.push(
+        ["POST", issue + "/labels", { labels: [success ? "agent-done" : "agent-failed"] }],
+        ["DELETE", issue + "/labels/agent-in-progress", null],
+      );
       assert.deepEqual(outcomes.splice(0), expected);
       if (refused) {
         assert.match(
