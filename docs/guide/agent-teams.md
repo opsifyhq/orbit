@@ -291,8 +291,8 @@ completing is refused; recover its queue item first.
   Items with the same key are added once. A pending item has **Run**; **Run N pending**
   starts all pending items. Failed or cancelled items offer **Retry**, **Requeue** and
   **Runs and recovery** in their "More actions" menu, and a running item offers
-  **Cancel item**. An item held after a GitHub write shows **Recover** instead; see
-  [Recover a GitHub queue item](#recover-a-github-queue-item). **Open run** goes
+  **Cancel item**. An item held after a write to GitHub or GitLab shows **Recover**
+  instead; see [Recover a queue item](#recover-a-queue-item). **Open run** goes
   to the team run of an item.
 - Team Studio (`/agent-teams/new`, `/agent-teams/<id>/edit`) asks before you leave with
   unsaved changes.
@@ -327,9 +327,10 @@ The delivery result is still **Not verified**, also when every requirement is me
 paths were checked against a GitLab stand-in only, so ORBIT does not claim a verified
 completion on GitLab yet. The issue gets the failed label, not the done label, and the item
 is closed as failed. Look at the issue, the branch and its merge requests yourself. Such a
-run is never started again automatically. Recovery holds do not exist for GitLab yet, so
-Retry and Requeue are not refused; check GitLab first. Upgrade the API and the workers
-together: an older worker writes without these records.
+run is never started again automatically: once it wrote, its item is held, and Run, Retry
+and Requeue are refused until you resolve or close the attempt; see
+[Recover a queue item](#recover-a-queue-item). Upgrade the API and the workers together:
+an older worker writes without these records.
 
 With a tested-change goal the worker runs the policy's required checks in its checkout of
 the project, after the agent finishes and, with `workSource.checkBaseline`, also before it
@@ -342,28 +343,29 @@ dependencies, because nothing is installed or downloaded when a check runs; the 
 a GitLab connector binding with `repo.checkout`, and a harness with the tool broker. See
 [worker prerequisites](../decisions/0019-github-completion.md#worker-prerequisites).
 
-## Recover a GitHub queue item
+## Recover a queue item
 
-When a run under a completion policy wrote to GitHub and did not complete, its queue item shows
-"Cannot start: the last attempt wrote to GitHub and needs your decision" and a **Recover**
-button. The hold begins with the run's first write, before its result is known, and
-lifts by itself when the delivery completes. While the run is still going the item is an
-ordinary running item and keeps **Cancel item**. Recovery exists for GitHub items with a
-completion policy only: a GitLab or other item shows its runs and the queue actions, and no
-GitHub action. Run, Retry, Requeue and Run again are refused for it, over the API as well, until
-you resolve that attempt. Runs without a completion policy are not held; inspect the remote
-yourself before retrying those.
+When a run under a completion policy wrote to GitHub or GitLab and did not complete, its queue
+item shows "Cannot start: the last attempt wrote to GitHub and needs your decision" (or
+GitLab) and a **Recover** button. The hold begins with the run's first write, before its
+result is known, and lifts by itself when the delivery completes. While the run is still
+going the item is an ordinary running item and keeps **Cancel item**. Run, Retry, Requeue
+and Run again are refused for a held item, over the API as well, until you resolve that
+attempt. The view uses the words of the item's own code host throughout. Runs without a
+completion policy are not held; inspect the remote yourself before retrying those.
 
 **Recover** opens what ORBIT recorded (the attempt, the last confirmed write, writes without
-an answer, the commit pushed) beside what GitHub holds (branch head, pull requests of the
-branch open and closed, the comparison and the issue update). **Read GitHub again** refreshes
-it and changes nothing. Only the actions that apply are offered; the others are listed with
-the reason.
+an answer, the commit pushed) beside what the code host holds (branch head, pull or merge
+requests of the branch open and closed, the comparison and the issue update). **Read GitHub
+again** (or GitLab) refreshes it and changes nothing. When the last read failed, the branch
+and the list say "Not known", never "none". Only the actions that apply are offered; the
+others are listed with the reason.
 
 | Action | Use it when | What it does |
 | --- | --- | --- |
 | **Accept the pull request** | The attempt's pull request exists and is the work | Reads GitHub; if the authorized commit, its required checks, the pull request and its issue link all hold, the item becomes succeeded and the issue gets the done label and comment. Starts no run |
 | **Confirm nothing exists** | The write never arrived, or you closed the pull request and deleted the branch | Reads GitHub; if the branch is gone and no pull request of it is open or merged, records that. Retry, Requeue and Run apply again |
+| **Close the attempt** | You dealt with what the attempt left yourself, or ORBIT cannot read the code host for it | Records your reason and what the code host showed, if it could be read. ORBIT verifies nothing and writes nothing, and the item does not start again. Needs manage access to the team |
 | **Update issue** | Only the issue's comment or labels are missing | Writes those. Starts no run and uses no attempt |
 | **Retry** | You want a new attempt and attempts are left | Queues attempt N of the maximum. The new run pushes and opens its own pull request and asks for its own approvals |
 | **Requeue** | Same, without counting an attempt | Queues the item again; the attempt count is unchanged |
@@ -373,15 +375,27 @@ showed. An attempt can be resolved once, and its evidence stays with it when a n
 starts. If a refusal names what GitHub holds (an open pull request, a branch, a missing
 issue link), fix that on GitHub and submit again.
 
+On GitLab, **Accept the merge request** is listed and never available: ORBIT cannot verify
+a delivery on GitLab yet, so every GitLab run that wrote ends held. Look at the merge
+request yourself. If it is the work, merge or keep it and **Close the attempt**; if it is
+not, close it, delete the branch and **Confirm nothing exists**, then Retry.
+
+A closed attempt shows "Cannot start: an operator closed the last attempt without a
+verification" and a **Closure** button. It starts nothing. The only thing that changes
+this is **Confirm nothing exists**, once the code host shows that the branch is gone and
+no pull or merge request of it is open or merged; the closure stays on record beside it.
+An attempt whose worker recorded nothing about an approved write ("Approved without a
+record") can only be closed: ORBIT does not know what to look for.
+
 - A pull request of a run whose agent process failed cannot be accepted: its checks did not
   run. Close it, delete the branch and confirm that nothing exists.
 - After an API restart, reopen Approvals. The worker reconnects to the same decision until its deadline or retry budget runs out. Changed arguments require a new decision.
 - After worker loss, wait for the heartbeat reaper, then open **Recover**. Do not force push over existing work.
-- If the connection the run used was deleted, or its owner lost access to it, GitHub cannot be read for that attempt. The view says so, nothing can be resolved and the item stays held. Keep the connection until its held items are resolved.
+- If the connection the run used was deleted, or its owner lost access to it, the code host cannot be read for that attempt. The view says so; nothing can be accepted or confirmed absent, and only **Close the attempt** applies. Keep the connection until its held items are resolved.
 
 Over the API: `GET /api/v1/agent-teams/{team_id}/queue/{item_id}/recovery`,
 `POST …/recovery/refresh` and `POST …/recovery/resolve` with
-`{"kind": "reconciled" | "absence", "reason": "…"}`.
+`{"kind": "reconciled" | "absence" | "closed", "reason": "…"}`.
 
 Run `./scripts/review/test.sh` after the [browser test setup](../development/ui-test-plan.md).
 The recovery pass starts queue items through the API with retry capacity, uses a
@@ -389,4 +403,7 @@ local Git HTTP remote and counts PR requests. It drops a response after recordin
 creation and ages the lost worker heartbeat to trigger normal reconciliation.
 The hold pass runs policy items in a checkout with a real required check, loses an
 answer or a request, and recovers in the browser and through the API.
+`scripts/review/gitlab-recovery.cjs` does the same against a GitLab stand-in: a lost
+merge request answer, a partly readable project, an API restart, two operators, a
+closure and a verified absence.
 The live label poll and a real GitHub write still need separate verification.

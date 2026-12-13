@@ -32561,6 +32561,17 @@ async fn gitlab_writes_hold_the_item_until_resolved_or_closed() {
             )
         }
     };
+    // Apply this run's outcome, as the periodic pass does. That pass is global; tests
+    // share a database, so only this run is replayed.
+    let replay = |run: Uuid| {
+        let app = &app;
+        async move {
+            let run = app.store.get_team_run(org, run).await.unwrap();
+            orbit_api::team_runs::replay_outcome(&app.state, &run)
+                .await
+                .unwrap();
+        }
+    };
     let finish = |run: Uuid, execution: Uuid, status: orbit_domain::ExecutionStatus| {
         let app = &app;
         async move {
@@ -32577,12 +32588,10 @@ async fn gitlab_writes_hold_the_item_until_resolved_or_closed() {
                 .unwrap()
                 .unwrap();
             let run = app.store.get_team_run(org, run).await.unwrap();
-            orbit_api::team_runs::advance(&app.state, run)
+            orbit_api::team_runs::advance(&app.state, run.clone())
                 .await
                 .unwrap();
-            orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-                .await
-                .unwrap();
+            replay(run.id).await;
         }
     };
     let intent = |dispatched: &Value, digest: &Value, capability: &str, branch: &str| {
@@ -32701,7 +32710,9 @@ async fn gitlab_writes_hold_the_item_until_resolved_or_closed() {
                 .await
                 .unwrap()
                 .is_none());
-            let _ = orbit_api::dispatcher::dispatch_tick(&app.state).await;
+            // The dispatcher starts items through the same claim. Its tick is not
+            // called here: it polls every team in the shared test database. The
+            // browser journey runs the real dispatcher beside a held item.
             assert_eq!(before, count().await, "a held item started a run");
         })
     };
@@ -33003,9 +33014,7 @@ async fn gitlab_writes_hold_the_item_until_resolved_or_closed() {
         .execute(&pool)
         .await
         .unwrap();
-    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-        .await
-        .unwrap();
+    replay(run).await;
     assert_eq!(item_of(item).await["hold"], "operator_closed");
 
     // The one thing that may follow a closure: GitLab shows that nothing is there.
@@ -33220,9 +33229,7 @@ async fn gitlab_writes_hold_the_item_until_resolved_or_closed() {
             None,
         )
         .await;
-    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-        .await
-        .unwrap();
+    replay(run).await;
     refused_everywhere(item, run).await;
     // The push never arrived: the project answers, the branch does not exist, and no
     // merge request names it. That is an absence, and Retry applies again.
