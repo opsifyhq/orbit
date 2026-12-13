@@ -396,6 +396,120 @@ async fn terminal_team_run_can_be_rerun_with_its_original_input() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
 }
 
+/// ADR 0023: nothing in this build runs a work contract. A caller cannot give a run
+/// one, and a run that carries one (written by a later release, before a rollback) is
+/// refused where its contract is read. It is never run again as work without a policy.
+#[tokio::test]
+async fn a_work_contract_is_not_taken_from_a_caller_and_not_run_again() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+    let contract = json!({"version": 1, "verified": true});
+
+    // In the payload it is the caller's data and stays there.
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team_id}/runs"),
+            json!({"task": "go", "payload": {"workContract": contract}}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let run: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let stored = app.store.get_team_run(app.org_id, run).await.unwrap();
+    assert!(
+        stored.input.get("workContract").is_none(),
+        "{}",
+        stored.input
+    );
+    assert_eq!(
+        orbit_contracts::binding::RunContract::of_run(run, &stored.input),
+        Ok(orbit_contracts::binding::RunContract::Legacy)
+    );
+    // Beside the task it is not a field of the request, and is not stored.
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team_id}/runs"),
+            json!({"task": "go", "workContract": contract}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert!(body["run"]["input"].get("workContract").is_none(), "{body}");
+
+    // A stored run that carries one.
+    app.store
+        .update_team_run(run, "failed", None, Some("boom"))
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE team_runs SET input = jsonb_set(input, '{workContract}', $2) WHERE id = $1",
+    )
+    .bind(run)
+    .bind(&contract)
+    .execute(&raw_pool().await)
+    .await
+    .unwrap();
+    let carried = app.store.get_team_run(app.org_id, run).await.unwrap();
+    assert!(orbit_contracts::binding::RunContract::declared(
+        &carried.input
+    ));
+    assert!(orbit_contracts::binding::RunContract::of_run(run, &carried.input).is_err());
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{run}/rerun"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        body["error"]["message"],
+        "this build does not run work contracts"
+    );
+
+    // A run in progress that carries one starts no further step.
+    let second = make_team(&app, vec![app.agent_id, app.agent_id], json!({})).await;
+    let midway = start_run(&app, second).await;
+    sqlx::query(
+        "UPDATE team_runs SET input = jsonb_set(input, '{workContract}', $2) WHERE id = $1",
+    )
+    .bind(midway)
+    .bind(&contract)
+    .execute(&raw_pool().await)
+    .await
+    .unwrap();
+    succeed_current_step(&app, midway).await;
+    let stored = app.store.get_team_run(app.org_id, midway).await.unwrap();
+    let _ = orbit_api::team_runs::advance(&app.state, stored).await;
+    let after = app.store.get_team_run(app.org_id, midway).await.unwrap();
+    assert_eq!(after.status, "failed");
+    assert!(
+        after
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("this build does not run work contracts"),
+        "{:?}",
+        after.error
+    );
+    assert_eq!(app.store.list_team_steps(midway).await.unwrap().len(), 1);
+
+    // When its outcome is applied it completes nothing, and says why.
+    orbit_api::team_runs::replay_outcome(&app.state, &carried)
+        .await
+        .unwrap();
+    let (_, body) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
+    let delivery = &body["run"]["delivery"];
+    assert_eq!(delivery["result"], "incomplete", "{body}");
+    assert_eq!(
+        delivery["reason"],
+        "This run carries a work contract, which this release does not run, so nothing can be verified."
+    );
+    assert_eq!(delivery["requirements"], json!([]), "{body}");
+}
+
 async fn advance_concurrently(
     state: &AppState,
     run: &orbit_store::TeamRun,
