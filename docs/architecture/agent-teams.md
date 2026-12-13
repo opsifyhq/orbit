@@ -315,11 +315,16 @@ The start is refused in the database, for the Run button, the API and auto-run a
     `lastPollError` says so without naming anyone. Two organizations or installations
     that read the same issue in the same moment can still both claim it. Use
     different claim labels, or one organization per repository, where that matters.
+    The same holds when someone removes the claim label at the code host: the other
+    organization then claims the issue under its own key, and the first one's item
+    is not touched and not shown to it.
   - The instance in the key is the origin of the connection's `baseUrl`. Connections
     that reach one instance under two addresses that ORBIT does not know to be the
     same (an in-cluster service name next to the ingress host, for example) get two
-    keys, and then only the claim label keeps their teams apart. Give every
-    connection to one instance the same `baseUrl`.
+    keys. For GitLab the declared key below still gives the issue one owner. For
+    GitHub (GitHub Enterprise behind two addresses) nothing detects it, and only the
+    claim label keeps the teams apart. Give every connection to one instance the
+    same `baseUrl`.
   - Items stored by a release before #700 have no owner key. They keep the earlier
     rule (one owner per connection and issue), and their claim label keeps other
     teams away as described above.
