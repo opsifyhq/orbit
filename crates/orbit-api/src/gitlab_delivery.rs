@@ -119,7 +119,9 @@ struct Listed {
 fn parse_request(node: &Value) -> Option<Listed> {
     let state = node["state"].as_str()?;
     // `locked` is the state while GitLab merges. The head is absent while a new
-    // merge request is still being prepared. Neither is a final answer.
+    // merge request is still being prepared. Neither is a final answer. A closed
+    // merge request is one whatever else it shows: nothing about it is still to
+    // come, and it is never a delivery, so its head is not needed (#702).
     let sha = node["sha"].as_str();
     Some(Listed {
         request: RemotePull {
@@ -137,7 +139,7 @@ fn parse_request(node: &Value) -> Option<Listed> {
             closes_complete: true,
         },
         state: state.to_owned(),
-        settled: sha.is_some() && matches!(state, "opened" | "closed" | "merged"),
+        settled: state == "closed" || (sha.is_some() && matches!(state, "opened" | "merged")),
     })
 }
 

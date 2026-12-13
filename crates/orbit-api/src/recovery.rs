@@ -708,13 +708,28 @@ async fn evidence_for(
         // Nothing is required of the code host, and nothing is claimed about it. What
         // could be read is recorded as it is; what could not is recorded as not read.
         let fresh = read_again(state, run, policy).await.map_err(internal)?;
-        let remote = match read_branches(state, run, policy).await.map_err(internal)? {
-            Ok(branches) => json!({ "read": true, "branches": listed(&branches) }),
-            Err(reason) => json!({ "read": false, "reason": reason }),
-        };
+        let compared = fresh.as_ref().map(comparison).unwrap_or_else(not_compared);
+        let (remote, verification) =
+            match read_branches(state, run, policy).await.map_err(internal)? {
+                Ok(branches) => (
+                    json!({ "read": true, "branches": listed(&branches) }),
+                    compared,
+                ),
+                // The attempt's branches were not all read. A comparison made from the
+                // records alone ("no merge request was recorded") must not stand as
+                // what the code host showed, so the closure says unreadable and keeps
+                // the comparison beside it.
+                Err(reason) => (
+                    json!({ "read": false, "reason": reason }),
+                    json!({
+                        "status": "unreadable", "reason": reason,
+                        "checkedAt": chrono::Utc::now(), "comparison": compared,
+                    }),
+                ),
+            };
         let (writes, unconfirmed, unrecorded) = write_counts(state, run).await.map_err(internal)?;
         return Ok((
-            fresh.as_ref().map(comparison).unwrap_or_else(not_compared),
+            verification,
             json!({
                 "verifiedByOrbit": false,
                 "remote": remote,
@@ -951,9 +966,9 @@ pub async fn resolve_recovery(
 }
 
 /// Resolve a run no queue item answers for (a rerun of an earlier run). `absence`
-/// records that the code host holds nothing of it, which allows one rerun. `closed`
-/// records that an operator dealt with it outside ORBIT, which allows none and needs
-/// manage access to the team. The code host is read inside this call.
+/// records that the code host holds nothing of it, which allows one rerun. It is the
+/// only kind here: such a run is never started again by itself, so a closure would
+/// stop nothing. The code host is read inside this call.
 #[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/recovery/resolve", tag = "agent-teams", request_body = ResolveRequest, responses((status = 200, body = TeamRunResolution), (status = 409, description = "the code host does not support the resolution, or the run was already resolved")))]
 pub async fn resolve_run(
     State(state): State<AppState>,
@@ -965,13 +980,12 @@ pub async fn resolve_run(
     let run = state.store.get_team_run(auth.org_id, run_id).await?;
     crate::handlers::teams::require_team_use(&state, &auth, run.team_id).await?;
     let (kind, reason) = reason_of(&request)?;
-    if kind == "reconciled" {
+    // A run no queue item answers for is never started again by itself, so there is
+    // nothing a closure would stop. Only the one thing that allows a rerun exists here.
+    if kind != "absence" {
         return Err(ApiError::bad_request(
-            "a run outside the queue can only be resolved as absence or closed",
+            "a run outside the queue can only be resolved as absence",
         ));
-    }
-    if kind == "closed" {
-        crate::handlers::teams::require_team_manage(&state, &auth, run.team_id).await?;
     }
     if !matches!(run.status.as_str(), "succeeded" | "failed" | "cancelled") {
         return Err(ApiError::conflict(
@@ -984,15 +998,12 @@ pub async fn resolve_run(
         ));
     }
     let policy = Policy::of(&run);
-    match run_hold(&state, &run)
+    if run_hold(&state, &run)
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?
+        .is_none()
     {
-        None => return Err(ApiError::conflict("nothing of this run is unresolved")),
-        Some(RecoveryHold::OperatorClosed) if kind == "closed" => {
-            return Err(ApiError::conflict("this run was already closed"))
-        }
-        Some(_) => {}
+        return Err(ApiError::conflict("nothing of this run is unresolved"));
     }
     let (verification, outcome) = evidence_for(&state, &run, &policy, kind).await?;
     let resolution = state

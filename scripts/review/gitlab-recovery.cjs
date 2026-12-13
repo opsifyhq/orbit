@@ -75,10 +75,6 @@ let outage = false;
 let denied = false;
 // Merge requests a person closed on the instance.
 const closed = new Set();
-// The commit each merge request last showed. The stand-in keeps showing it after the
-// branch is deleted. Whether a real instance does is not verified here; a merge
-// request without a commit is one ORBIT treats as still changing, and resolves nothing.
-const shownHeads = new Map();
 const open = () =>
   sql("select coalesce(string_agg((intent->>'capability') || ' ' || (intent->>'branch'), ','), '') from bound_write_receipts where confirmation is null");
 const json = (res, status, value, headers = {}) => {
@@ -135,8 +131,9 @@ const gitlab = createServer(async (req, res) => {
   // a real instance, so it is absent here.
   const shown = (iid) => {
     const body = merges[iid - 1];
-    const sha = head(body.source_branch) ?? shownHeads.get(iid) ?? null;
-    if (sha) shownHeads.set(iid, sha);
+    // The commit is the branch's. Once the branch is deleted this stand-in shows none,
+    // the harder case for ORBIT: a closed merge request must still count as closed.
+    const sha = head(body.source_branch);
     return {
       id: 9000 + iid,
       iid,
@@ -560,7 +557,7 @@ async function main() {
     await shot(page, "360-close");
     await page.keyboard.press("Enter");
     await page.getByText("Closed by an operator, not verified").first().waitFor();
-    await page.getByRole("heading", { name: "Closed attempt of " + PROJECT + "#" + b.issue }).waitFor().catch(() => {});
+    await page.getByRole("heading", { name: "Closed attempt of " + PROJECT + "#" + b.issue }).waitFor();
     await page.getByText("Close the attempt is not available").waitFor();
     await ownWords(page);
     assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)) <= 1);

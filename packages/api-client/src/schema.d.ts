@@ -1958,9 +1958,9 @@ export interface paths {
         put?: never;
         /**
          * Resolve a run no queue item answers for (a rerun of an earlier run). `absence`
-         *     records that the code host holds nothing of it, which allows one rerun. `closed`
-         *     records that an operator dealt with it outside ORBIT, which allows none and needs
-         *     manage access to the team. The code host is read inside this call.
+         *     records that the code host holds nothing of it, which allows one rerun. It is the
+         *     only kind here: such a run is never started again by itself, so a closure would
+         *     stop nothing. The code host is read inside this call.
          */
         post: operations["resolve_run"];
         delete?: never;

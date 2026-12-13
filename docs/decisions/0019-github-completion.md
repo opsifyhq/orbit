@@ -1332,8 +1332,10 @@ Each refusal names the item's own code host.
 Not an answer for `absence` on GitLab, each refused with its reason: a
 refusal (403, 404) or an outage of the project, the branch or the merge
 request list; a list that is incomplete; more than five branches; a receipt
-that names another project; a merge request GitLab is still changing (`locked`
-or without a commit). A project the credential cannot see answers like one
+that names another project; a merge request GitLab is still changing
+(`locked`, or open or merged without a commit). A closed merge request is an
+answer whatever else it shows, also when the instance no longer lists a
+commit for it. A project the credential cannot see answers like one
 that does not exist, so a 404 for the project is never an absent branch. An
 attempt with an unrecorded write, or with no recorded branch at all, has
 nothing ORBIT could confirm as absent, and `absence` is refused for it also
@@ -1345,7 +1347,12 @@ at the project after an old worker wrote. It needs manage access to the team
 (`reconciled` and `absence` need use access) and a reason. ORBIT reads the
 code host when it can and stores what it showed beside the reason
 (`outcome.remote`, with `read: false` and why when it could not), together
-with `verifiedByOrbit: false` and the write counts. It writes nothing to the
+with `verifiedByOrbit: false` and the write counts. When the attempt's
+branches could not all be read, the stored comparison says `unreadable` and
+keeps the comparison of the records under `comparison`, so "no merge request
+was recorded" never stands as what the code host showed. A run outside the
+queue has no closure: nothing starts it again by itself. A closure writes
+nothing to the
 code host, changes neither the delivery result nor the issue, and does not
 make the item `succeeded`.
 
@@ -1381,9 +1388,11 @@ without one. The store test runs that statement on rows of each kind.
 
 | Case | Expected | Test |
 | --- | --- | --- |
-| Merge request created, answer lost | Held from the first intent; every start route and the dispatcher refused, in GitLab's words | `gitlab_writes_hold_the_item_until_resolved_or_closed`, journey |
+| Merge request created, answer lost | Held from the first intent; Run, Retry, Requeue and Run again refused, in GitLab's words | `gitlab_writes_hold_the_item_until_resolved_or_closed`, journey |
+| Automatic start of a held or closed item | The claim the dispatcher uses returns nothing, for pending, failed and cancelled items | Store test |
 | Merge request or branch exists | `absence` refused, with what exists | API test, journey |
 | Merge requests unreadable (403), project 404 or 503, merge request still changing | Nothing resolved; the view shows the read as failed, not as none | API test, journey |
+| Closed merge request, with and without a commit | Counts as closed; absence confirmed | API test (both), journey (without) |
 | Merge request of another project on the same branch name | Not counted as the attempt's | API test |
 | Accept the merge request | Refused with the reason | API test, domain test, journey |
 | Two operators close at once | One 200, one 409, one audit entry | API, store test, journey |
@@ -1430,9 +1439,6 @@ node scripts/review/gitlab-recovery.cjs
   held: the `write_unrecorded` rule reads version 2 records only.
 - The recovery view has no links to GitLab: the address of the API is not
   known to be the address a browser uses.
-- The stand-ins keep the commit of a closed merge request after its branch is
-  deleted. Whether a real instance does is not verified; without a commit
-  ORBIT treats the merge request as still changing and resolves nothing.
 - Recovery on GitLab was checked through PostgreSQL and HTTP against a GitLab
   stand-in, and with the real API, worker, broker and web app in
   `scripts/review/gitlab-recovery.cjs`. No live GitLab, connected or

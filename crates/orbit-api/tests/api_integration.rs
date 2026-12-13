@@ -32931,7 +32931,39 @@ async fn gitlab_writes_hold_the_item_until_resolved_or_closed() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    // The refusal is about the closure, not about recovery: the same person's
+    // absence is read and answered on what GitLab holds.
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("{path}/resolve"),
+            &operator_token,
+            json!({"kind": "absence", "reason": "I looked"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        message(&body).contains("1 open or merged merge request(s)"),
+        "{body}"
+    );
     assert_eq!(item_of(item).await["hold"], "write_unconfirmed");
+    // A queue attempt is resolved in its item's view, and a run outside the queue
+    // has no closure: nothing would start it again by itself.
+    for (kind, expected) in [
+        ("closed", StatusCode::BAD_REQUEST),
+        ("absence", StatusCode::CONFLICT),
+    ] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                &format!("/api/v1/team-runs/{run}/recovery/resolve"),
+                json!({"kind": kind, "reason": "I looked"}),
+            ),
+        )
+        .await;
+        assert_eq!(status, expected, "{kind}: {body}");
+    }
 
     // Two operators close the attempt at once: one closure is recorded. It says what
     // the instance showed, claims nothing, and wrote nothing.
@@ -33205,7 +33237,8 @@ async fn gitlab_writes_hold_the_item_until_resolved_or_closed() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let held = item_of(item).await;
     // The cancelled run is decided at once as a write in doubt, so the item is a
-    // failed one that is held, not a cancelled one that could be queued again.
+    // failed one that is held, not a cancelled one that could be queued again. A
+    // GitHub run cancelled with an unconfirmed push ends the same way.
     assert_eq!(
         json!([
             held["item"]["status"],
@@ -33231,10 +33264,28 @@ async fn gitlab_writes_hold_the_item_until_resolved_or_closed() {
         .await;
     replay(run).await;
     refused_everywhere(item, run).await;
-    // The push never arrived: the project answers, the branch does not exist, and no
-    // merge request names it. That is an absence, and Retry applies again.
+    // The push never arrived: the project answers and the branch does not exist. A
+    // merge request of that branch that somebody closed is an answer too, also when
+    // the instance no longer shows a commit for it: nothing about a closed merge
+    // request is still to come. One that is open without a commit is not.
+    let mut without_commit = listed(8, "orbit/issue-10", "opened", ID);
+    without_commit.as_object_mut().unwrap().remove("sha");
+    gitlab.state.lock().unwrap().merge_requests = vec![without_commit.clone()];
+    let (status, body) = resolve(item, "absence", "the push never arrived").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        message(&body).contains("has not finished updating merge request !8"),
+        "{body}"
+    );
+    without_commit["state"] = json!("closed");
+    gitlab.state.lock().unwrap().merge_requests = vec![without_commit];
     let (status, body) = resolve(item, "absence", "the push never arrived").await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["resolution"]["outcome"]["branches"][0]["closedPullRequests"],
+        json!([8]),
+        "{body}"
+    );
     assert_eq!(body["item"]["recoveryHold"], Value::Null, "{body}");
     assert!(action(&body, "retry").0, "{body}");
 
@@ -33243,14 +33294,6 @@ async fn gitlab_writes_hold_the_item_until_resolved_or_closed() {
     let push = intent(&dispatched, &digest, "repo.push", "orbit/issue-11");
     record(execution, push.clone()).await;
     record(execution, confirmed(&push, None)).await;
-    let create = intent(
-        &dispatched,
-        &digest,
-        "merge_requests.create",
-        "orbit/issue-11",
-    );
-    record(execution, create.clone()).await;
-    record(execution, confirmed(&create, Some((12, 9012)))).await;
     finish(run, execution, terminal).await;
     assert_eq!(item_of(item).await["hold"], "write_attempted");
     let asked = gitlab.state.lock().unwrap().reads.len();
@@ -33289,9 +33332,13 @@ async fn gitlab_writes_hold_the_item_until_resolved_or_closed() {
         json!([
             body["hold"],
             body["resolution"]["outcome"]["remote"]["read"],
-            body["resolution"]["verification"]["status"]
+            // The attempt recorded no merge request, which the comparison of its
+            // records calls "missing". GitLab was not read, so the closure says
+            // unreadable and keeps that comparison beside it.
+            body["resolution"]["verification"]["status"],
+            body["resolution"]["verification"]["comparison"]["status"]
         ]),
-        json!(["operator_closed", false, "unreadable"]),
+        json!(["operator_closed", false, "unreadable", "missing"]),
         "{body}"
     );
     assert_eq!(

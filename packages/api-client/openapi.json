@@ -8246,7 +8246,7 @@
         "tags": [
           "agent-teams"
         ],
-        "summary": "Resolve a run no queue item answers for (a rerun of an earlier run). `absence`\nrecords that the code host holds nothing of it, which allows one rerun. `closed`\nrecords that an operator dealt with it outside ORBIT, which allows none and needs\nmanage access to the team. The code host is read inside this call.",
+        "summary": "Resolve a run no queue item answers for (a rerun of an earlier run). `absence`\nrecords that the code host holds nothing of it, which allows one rerun. It is the\nonly kind here: such a run is never started again by itself, so a closure would\nstop nothing. The code host is read inside this call.",
         "operationId": "resolve_run",
         "parameters": [
           {

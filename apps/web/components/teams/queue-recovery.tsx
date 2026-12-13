@@ -143,11 +143,13 @@ function Body({
   });
 
   const view = recovery.data;
+  // The row's hold is as old as the queue list; the view's is what the server says now.
+  const hold = view ? view.hold : item.recoveryHold;
   return (
     <>
       <DialogHeader>
         <DialogTitle>
-          {item.recoveryHold === "operator_closed" ? "Closed attempt of" : item.recoveryHold ? "Recover" : "Runs of"} {item.externalKey}
+          {hold === "operator_closed" ? "Closed attempt of" : hold ? "Recover" : "Runs of"} {item.externalKey}
         </DialogTitle>
         <DialogDescription>
           {view
