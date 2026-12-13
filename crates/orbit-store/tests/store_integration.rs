@@ -7698,6 +7698,235 @@ async fn team_scan_progress_keeps_the_next_page_with_the_poll_status() {
         .await
         .is_err());
 }
+/// #700: a cancelled item keeps its issue while its last attempt's write to the code
+/// host is not resolved. A closure does not end that; a verified absence and a
+/// reconciled delivery do.
+#[tokio::test]
+async fn a_cancelled_item_keeps_its_issue_until_its_attempt_is_resolved() {
+    use orbit_store::recovery::{NewResolution, CLAIM_KEPT_WHILE_HELD};
+    use orbit_store::team_queue::SourceEnqueue;
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let mut teams = Vec::new();
+    for name in ["owner", "rival"] {
+        let team = store
+            .create_agent_team(org, name, "", &json!({}), Some(user))
+            .await
+            .unwrap();
+        teams.push(team.id);
+    }
+    let (owner, rival) = (teams[0], teams[1]);
+    let key = |issue: u32| format!("{org}:gitlab:https://gitlab.test:42#{issue}");
+    let offer = |team, issue: u32| {
+        let store = store.clone();
+        let owner_key = key(issue);
+        async move {
+            store
+                .enqueue_source_item(
+                    org,
+                    team,
+                    uuid::Uuid::now_v7(),
+                    &format!("group/app#{issue}"),
+                    &owner_key,
+                    None,
+                    &json!({}),
+                    3,
+                )
+                .await
+                .unwrap()
+        }
+    };
+    // An item of the first team that was claimed and whose run started.
+    let started = |issue: u32| {
+        let store = store.clone();
+        let offered = offer(owner, issue);
+        async move {
+            let SourceEnqueue::Stored(item) = offered.await else {
+                panic!("stored");
+            };
+            assert!(store.confirm_source_claim(item.id).await.unwrap());
+            let run = store
+                .create_team_run(org, owner, &json!({}), Some(user))
+                .await
+                .unwrap();
+            sqlx::query("UPDATE team_queue_items SET status='running', attempts=1 WHERE id=$1")
+                .bind(item.id)
+                .execute(store.pool())
+                .await
+                .unwrap();
+            assert!(store
+                .attach_team_run_to_queue_item(org, item.id, run.id)
+                .await
+                .unwrap());
+            (item.id, run.id)
+        }
+    };
+    let resolve = |item, run, kind: &'static str| {
+        let store = store.clone();
+        async move {
+            store
+                .resolve_team_run(&NewResolution {
+                    org_id: org,
+                    team_id: owner,
+                    team_run_id: run,
+                    queue_item_id: Some(item),
+                    kind,
+                    actor_user_id: user,
+                    reason: "looked at the project",
+                    verification: &json!({"status":"unreadable"}),
+                    outcome: &json!({}),
+                })
+                .await
+        }
+    };
+    let release = |item| {
+        let store = store.clone();
+        async move {
+            let row = store.get_team_queue_item(org, item).await.unwrap();
+            (row.status, row.release_state, row.release_error)
+        }
+    };
+    let kept = (
+        "cancelled".to_string(),
+        Some("kept".to_string()),
+        Some(CLAIM_KEPT_WHILE_HELD.to_string()),
+    );
+    let taken = |issue: u32| {
+        let offered = offer(rival, issue);
+        async move { matches!(offered.await, SourceEnqueue::Stored(_)) }
+    };
+
+    // 1. Held, then cancelled: the claim stays with its reason and nothing is due.
+    let (item, run) = started(1).await;
+    assert!(store
+        .hold_team_queue_item(run, "write_attempted")
+        .await
+        .unwrap());
+    store
+        .cancel_team_queue_item(org, item, Some("The run was cancelled."))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(release(item).await, kept);
+    assert!(store
+        .due_claim_releases(owner, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(store.source_work_is_held(&key(1)).await.unwrap());
+    assert!(
+        !taken(1).await,
+        "another team took an issue with an unresolved write"
+    );
+    // A closure verifies nothing about the code host: the issue stays.
+    resolve(item, run, "closed").await.unwrap();
+    assert_eq!(release(item).await, kept);
+    assert!(store.source_work_is_held(&key(1)).await.unwrap());
+    assert!(!taken(1).await, "a closure gave the issue away");
+    // The code host shows that nothing is there: the issue is free again.
+    resolve(item, run, "absence").await.unwrap();
+    assert_eq!(release(item).await, ("cancelled".to_string(), None, None));
+    assert!(!store.source_work_is_held(&key(1)).await.unwrap());
+    assert!(taken(1).await);
+
+    // 2. Cancelled first, held afterwards, as when the outcome arrives late.
+    let (item, run) = started(2).await;
+    store
+        .cancel_team_queue_item(org, item, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(release(item).await, ("cancelled".to_string(), None, None));
+    assert!(store
+        .hold_team_queue_item(run, "write_unconfirmed")
+        .await
+        .unwrap());
+    assert_eq!(release(item).await, kept);
+    assert!(!taken(2).await);
+    // Reconciled: the delivery counts, the item is finished, the issue is free.
+    resolve(item, run, "reconciled").await.unwrap();
+    assert_eq!(release(item).await, ("succeeded".to_string(), None, None));
+    assert!(!store.source_work_is_held(&key(2)).await.unwrap());
+
+    // 3. A run that completes lifts its own hold, and the reason goes with it.
+    let (item, run) = started(3).await;
+    store.hold_team_queue_item_for_write(run).await.unwrap();
+    sqlx::query("UPDATE team_runs SET input = '{\"deliveryBinding\":{}}' WHERE id=$1")
+        .bind(run)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    store.hold_team_queue_item_for_write(run).await.unwrap();
+    store
+        .cancel_team_queue_item(org, item, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(release(item).await, kept);
+    store.release_team_queue_hold(run).await.unwrap();
+    assert_eq!(release(item).await, ("cancelled".to_string(), None, None));
+    assert!(taken(3).await);
+
+    // 4. The case #700 names: pending again after an attempt, then cancelled. An
+    // item cannot be retried while it is held, so its earlier attempt was resolved
+    // first, here by a verified absence. Nothing of it is uncertain any more, so the
+    // cancelled item gives the issue up. Its labels were the run's since the run
+    // started, so no release of a claim label is scheduled.
+    let (item, run) = started(5).await;
+    assert!(store
+        .hold_team_queue_item(run, "write_unconfirmed")
+        .await
+        .unwrap());
+    sqlx::query("UPDATE team_queue_items SET status='failed' WHERE id=$1")
+        .bind(item)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(
+        store
+            .retry_team_queue_item(org, item, None)
+            .await
+            .unwrap()
+            .is_none(),
+        "a held item was made pending again"
+    );
+    resolve(item, run, "absence").await.unwrap();
+    let pending = store
+        .retry_team_queue_item(org, item, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.status, "pending");
+    assert!(!taken(5).await, "a pending item lost its issue");
+    store
+        .cancel_team_queue_item(org, item, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(release(item).await, ("cancelled".to_string(), None, None));
+    assert!(store
+        .due_claim_releases(owner, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(taken(5).await);
+
+    // 5. Cancelled after a run that wrote nothing ORBIT recorded: nothing is held,
+    // and the issue is free, as before.
+    let (item, _) = started(4).await;
+    store
+        .cancel_team_queue_item(org, item, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(release(item).await, ("cancelled".to_string(), None, None));
+    assert!(!store.source_work_is_held(&key(4)).await.unwrap());
+    assert!(taken(4).await);
+}
+
 /// #700: one unfinished source item per owner key, whatever connection stored it, and
 /// the release of a cancelled item's claim is recorded and bounded.
 #[tokio::test]
