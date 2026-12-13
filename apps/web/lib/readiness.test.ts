@@ -135,6 +135,16 @@ test("a worker that may not take the work says why and what to change", () => {
   );
   assert.match(instances, /keeps long-running harness instances/);
   assert.doesNotMatch(instances, /It found/);
+  // #703: a keychain in reach is named as what it is, with where the worker found it.
+  const keychain = workerReason(
+    {
+      ...worker,
+      missingGuarantees: ["broker_only_writes"],
+      isolation: [{ kind: "os_keychain", codeHosts: ["github", "gitlab"], location: "the macOS login keychain of the worker's home" }],
+    },
+    "gitlab",
+  );
+  assert.match(keychain, /an operating system keychain/);
   const stale = workerReason({ ...worker, live: false, missingTools: ["cargo", "node"] }, "github");
   assert.match(stale, /heartbeat stopped/);
   assert.match(stale, /lacks cargo and node/);

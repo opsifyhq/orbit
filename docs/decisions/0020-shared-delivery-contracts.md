@@ -192,10 +192,29 @@ host. It is not a sandbox; the limits are listed below.
 | `ssh_key` | A private key in `~/.ssh` |
 | `gh_login` | `gh`'s `hosts.yml` |
 | `glab_login` | `glab`'s `config.yml` with a token |
+| `os_keychain` | The operating system's keychain, tested in the environment a harness gets (below) |
 | `harness_instances` | The worker keeps long-running harness instances (`ORBIT_WORKER_INSTANCES`): a harness is started once for many executions and is not given a run's Git settings |
 
 A finding carries its kind, the code hosts it reaches and a variable name or a
 path written with `~`. Never a value. At most 32 are reported.
+
+**The keychain is tested, not assumed (#703).** `gh`, `glab` and Git's
+`osxkeychain`, `manager` and `libsecret` helpers keep logins in the operating
+system's keychain, and no file in the home shows it. The worker therefore tests
+whether a keychain can be reached with a cleared environment and its own home, as a
+harness would reach it. A keychain that is reachable, or that could not be ruled
+out, is a finding for both code hosts, and the worker takes no work under a
+completion policy.
+
+| System | Test | Result |
+| --- | --- | --- |
+| macOS | `security default-keychain -d user`, which resolves the login keychain from the home directory. It reads a path, never an entry | No default keychain: none in reach. One exists: finding. The tool cannot be run: finding |
+| Windows | None: the account's Credential Manager is always there | Finding. Run policy work in a container |
+| Linux and others | A session bus socket in `$XDG_RUNTIME_DIR`; if there is one, the bus is asked (`dbus-send`) whether `org.freedesktop.secrets` runs or can be started | No bus: none in reach. A bus without that service: none. The service, or a bus that cannot be asked: finding |
+
+A worker's home that is a new directory (a container, a dedicated account, the
+review journeys) has no keychain on macOS. A worker started from a person's own
+desktop session has one and is refused, with this reason in readiness.
 
 **What the worker declares.** All four worker guarantees for both code hosts,
 minus `broker_only_writes` for a code host a finding reaches. It sends the
@@ -275,12 +294,12 @@ worker is now also a condition for being claimed.
 
 **Limits.**
 
-- The inventory covers files and variables. A login kept in an operating
-  system keychain (`gh`, `glab` and Git's `osxkeychain` or `manager` helpers
-  store theirs there) is not inspected. The harness's Git is kept from system
-  and global configuration, which is where those helpers are configured, but
-  `gh` and `glab` read the keychain themselves. Run workers for policy work
-  from the container image or as a user without such logins.
+- The keychain test says whether a keychain is in reach, not what it holds: a
+  reachable keychain without any code-host login still costs the guarantee. A
+  keychain outside the default one (a second keychain file on macOS that a tool is
+  pointed at by name) is not found. Workers built before this test declare the
+  guarantee without it; the declaration's version is unchanged, so the API cannot
+  tell them apart.
 - It is not a sandbox. Network egress is not policed: an agent that brings its
   own credential (in a prompt, a skill, a repository file) can use it. A
   process that reads the worker's memory or environment (`/proc/<pid>/environ`
@@ -288,8 +307,11 @@ worker is now also a condition for being claimed.
 - A long-running harness instance (`ORBIT_WORKER_INSTANCES`) is started once
   and is not given the per-run Git environment. A worker that keeps instances
   therefore does not declare `broker_only_writes` and takes no policy work.
-- A credential mounted outside the worker's home, and the operating system's
-  keychain, are not inspected.
+- A credential mounted outside the worker's home is not inspected. The worker
+  cannot list what a harness with a shell could find on the machine. Neither this
+  nor the network is ruled out by anything the worker observes; whether work under
+  a policy should be refused for that reason on every worker is an open decision
+  (#703).
 - The inventory runs at worker start. A credential placed in the home later is
   found at the next start.
 - Check runtimes are reported in readiness. They are not a claim filter:

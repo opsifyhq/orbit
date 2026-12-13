@@ -165,13 +165,17 @@ Use `["pi"]` for the Pi worker.
 
 A worker started on your machine inherits your home directory. When that holds a
 `gh` or `glab` login, a `.netrc`, stored Git credentials or an SSH key, the worker
-reports them and takes no work under a completion policy for that code host (#703):
+reports them and takes no work under a completion policy for that code host (#703).
+The same holds for the operating system's keychain: on macOS a worker started from
+your own shell reaches your login keychain, whether or not it holds a code-host
+login, and is refused policy work for both code hosts. In each case
 such runs stay queued, and the Workers page and the team's Readiness card say what
 it found. This includes GitHub work that such a worker took before. Work without a
 completion policy is not affected.
 
 To run policy work locally, use the Compose or image workers, or start the host
-worker with a home directory that holds none of those (`HOME=<empty directory>`; a
+worker with a home directory that holds none of those (`HOME=<empty directory>`,
+which on macOS also has no keychain; a
 harness that keeps its own login in the home directory then needs it there). A worker
 with `ORBIT_WORKER_INSTANCES` takes no policy work either.
 
