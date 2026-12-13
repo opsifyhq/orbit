@@ -403,11 +403,11 @@ async fn decide_with(
 /// evaluator, with the evidence the control plane has for that code host, lowered to
 /// what the code host's adapter and the worker guarantee.
 ///
-/// For GitLab that evidence is small today. Write receipts, check receipts bound to
-/// the attempt and the read of the merge request arrive with #696 to #698, so no
-/// GitLab result is a verified completion yet, and the result says which guarantees
-/// are missing. What is known is used: how the run ended, whether an answer was
-/// stored, a reviewer's refusal, and an approved write that has no recorded result.
+/// The evidence is the run's version 2 write receipts, the stored comparison of
+/// those receipts with the code host (#698), and the check receipts of this attempt
+/// on the commit the code host confirmed (#696). No GitLab result is a verified
+/// completion yet: the result names the guarantees that are still missing, and
+/// every requirement shows what the records prove.
 async fn decide_bound(
     state: &AppState,
     run: &TeamRun,
@@ -453,9 +453,62 @@ async fn decide_bound(
         binding.goal,
         orbit_contracts::binding::Goal::TestedChange { .. }
     );
-    let facts = DeliveryEvidence {
+    let all = store.bound_write_receipts(run.id).await?;
+    let receipts = crate::gitlab_delivery::own_receipts(binding, &all);
+    // A worker from before version 2 receipts: a write was approved and handed to it,
+    // and nothing records what became of it.
+    let unrecorded = if all.is_empty() { approved_writes } else { 0 };
+    let verification = if tested {
+        settle_bound(state, run, binding).await?
+    } else {
+        None
+    };
+    // The one change request the code host shows for this attempt, when the read
+    // verified it.
+    let request_json = verification
+        .as_ref()
+        .filter(|v| v.status == DeliveryVerification::Verified.as_str())
+        .and_then(|v| {
+            let number = v.observed["pull"].as_u64()?;
+            v.observed["remote"]["requests"]
+                .as_array()?
+                .iter()
+                .find(|r| r["number"].as_u64() == Some(number))
+                .cloned()
+        });
+    // A write whose answer was lost, or that failed outright, leaves an intent without
+    // a confirmation. It stops being uncertain once the control plane has the answer
+    // from elsewhere: the code host shows the verified change request, the verified
+    // head is the commit that push named, or a later push of the branch was confirmed.
+    let settled = |at: usize| {
+        let intent = &receipts[at].intent;
+        let shown = |with_sha: bool| {
+            request_json.as_ref().is_some_and(|r| {
+                r["head"].as_str() == Some(intent.branch.as_str())
+                    && (!with_sha || r["sha"].as_str() == Some(intent.sha.as_str()))
+            })
+        };
+        if intent.opens_change_request() {
+            return shown(false);
+        }
+        receipts[at + 1..].iter().any(|r| {
+            r.confirmation.is_some()
+                && r.intent.capability == intent.capability
+                && r.intent.branch == intent.branch
+        }) || shown(true)
+    };
+    let open: Vec<usize> = (0..receipts.len())
+        .filter(|at| receipts[*at].confirmation.is_none())
+        .collect();
+    let unconfirmed = open.iter().filter(|at| !settled(**at)).count();
+    let confirmed = receipts.len() - open.len();
+    let mut facts = DeliveryEvidence {
         result_recorded: run.output.as_ref().is_some_and(|o| !o.is_null()),
-        uncertain_write: approved_writes > 0,
+        // A lost worker is part of how the run ended. Its intents were recorded before
+        // each write, so a later reconciliation judges the receipts as they stand.
+        writes_accounted_for: unconfirmed == 0 && unrecorded == 0 && !(lost && persist),
+        write_observed: confirmed > 0 || open.len() > unconfirmed || unrecorded > 0,
+        uncertain_write: unconfirmed > 0 || unrecorded > 0,
         required_rejected: tested && refused_write,
         optional_refused: standing.len() > usize::from(tested && refused_write),
         ..Default::default()
@@ -470,30 +523,44 @@ async fn decide_bound(
     .err()
     .map(|refusal| refusal.missing)
     .unwrap_or_default();
-    let mut assessment = orbit_domain::completion::cap(
-        orbit_domain::completion::evaluate_goal(
-            host,
-            binding.goal.as_ref(),
-            &repository.path,
-            binding.work.issue,
-            status,
-            &facts,
-        ),
-        &missing,
-    );
-    if let (ExecutionStatus::Failed, Some(error)) = (status, run.error.as_deref()) {
-        if assessment.delivery == Delivery::Incomplete {
-            assessment.reason = format!("The run failed: {error}");
-        }
+
+    // The authorized revision: the last push on the branch the verification looked at.
+    let branch = verification
+        .as_ref()
+        .and_then(|v| v.observed["branch"].as_str())
+        .map(str::to_owned);
+    let push = receipts.iter().rev().find(|r| {
+        r.intent.capability == "repo.push" && branch.as_deref().is_none_or(|b| b == r.intent.branch)
+    });
+    let mut evidence_push = json!({});
+    if let Some(push) = push {
+        facts.approved_head = Some(&push.intent.branch);
+        facts.approved_sha = Some(&push.intent.sha);
+        // Confirmed by the branch read after the push, or by the verified head when
+        // that read was lost.
+        facts.pushed_sha = match &push.confirmation {
+            Some(confirmation) => Some(confirmation.sha.as_str()),
+            None => request_json
+                .as_ref()
+                .filter(|r| {
+                    r["head"].as_str() == Some(push.intent.branch.as_str())
+                        && r["sha"].as_str() == Some(push.intent.sha.as_str())
+                })
+                .map(|_| push.intent.sha.as_str()),
+        };
+        evidence_push = json!({
+            "approvedHead": push.intent.branch,
+            "approvedSha": push.intent.sha,
+            "pushedSha": facts.pushed_sha,
+            "approvalId": push.intent.approval_id,
+        });
     }
-    // Check receipts of this attempt, as reported (#696). They are listed, not
-    // counted: a receipt proves a commit, and which commit the run delivered is not
-    // known from anything a worker says. Until the delivered revision is read from the
-    // code host (#698) no check is satisfied, whatever passed. It is never taken from
-    // the newest receipt or from the run's output.
+    // Check receipts of this attempt (#696). A receipt proves a commit. It counts
+    // only on the commit the code host confirmed as pushed, which is never taken from
+    // the newest receipt or from the run's output. All receipts are listed.
     let plan = orbit_contracts::checks::BoundCheckPlan::of(binding, false)
         .map_err(|e| anyhow::anyhow!("check plan: {e}"))?;
-    let receipts: Vec<_> = match &plan {
+    let check_receipts: Vec<_> = match &plan {
         Some(plan) => store
             .team_run_bound_checks(run.id)
             .await?
@@ -502,13 +569,112 @@ async fn decide_bound(
             .collect(),
         None => Vec::new(),
     };
-    // Not under `checks`: version 1 evidence has a list of counted results there.
-    let evidence = json!({
+    let mut counted = vec![];
+    if let (Some(plan), Some(sha)) = (&plan, facts.pushed_sha) {
+        // The newest final result of each check on the delivered commit counts,
+        // whichever step of the run reported it.
+        let mut seen: Vec<&str> = vec![];
+        for receipt in check_receipts.iter().rev() {
+            let report = &receipt.report;
+            if report.phase != Phase::Final
+                || !receipt.valid_for(plan)
+                || report.commit.as_deref() != Some(sha)
+                || seen.contains(&report.check.as_str())
+            {
+                continue;
+            }
+            seen.push(&report.check);
+            counted.push(json!({"id": report.check, "commit": sha, "result": report.result}));
+            match report.result {
+                ResultKind::Passed | ResultKind::Failed => facts.checks.push(CheckReceipt {
+                    id: &report.check,
+                    sha,
+                    passed: report.result == ResultKind::Passed,
+                }),
+                // Skipped, stale, timed out and the like prove nothing either way.
+                _ => {}
+            }
+        }
+    }
+    let closes = format!(
+        "{}#{}",
+        repository.id.unwrap_or_default(),
+        binding.work.issue
+    );
+    let mut evidence_remote = json!({});
+    let note;
+    if let Some(v) = &verification {
+        evidence_remote["verification"] =
+            json!({"status": v.status, "reason": v.reason, "checkedAt": v.checked_at});
+        if let Some(request) = &request_json {
+            let linked = request["closes"]
+                .as_array()
+                .is_some_and(|all| all.iter().any(|c| c.as_str() == Some(closes.as_str())));
+            // The verification compared project ids. The evaluator is told the path
+            // the run is bound to, for both sides.
+            facts.pull = Some(ConfirmedPull {
+                repository: &repository.path,
+                linked_issue: if linked { binding.work.issue } else { 0 },
+                base: request["base"].as_str().unwrap_or_default(),
+                head: request["head"].as_str().unwrap_or_default(),
+                sha: request["sha"].as_str().unwrap_or_default(),
+            });
+            evidence_remote["pull"] = json!({
+                "number": request["number"], "id": request["id"], "base": request["base"],
+                "head": request["head"], "sha": request["sha"],
+            });
+        } else {
+            note = v.reason.clone();
+            facts.pull_note = Some(&note);
+            let settling = v.status == DeliveryVerification::Mismatched.as_str()
+                && run
+                    .finished_at
+                    .is_some_and(|at| (Utc::now() - at).num_seconds() < SETTLE_SECS);
+            facts.remote_unread = settling
+                || (v.status == DeliveryVerification::Unreadable.as_str()
+                    && v.next_check_at.is_some());
+        }
+    }
+    // A reassessment asks what the evidence proves about the work, however the run
+    // itself ended, as for version 1.
+    let judged =
+        if !persist && matches!(status, ExecutionStatus::Failed | ExecutionStatus::Cancelled) {
+            ExecutionStatus::Succeeded
+        } else {
+            status
+        };
+    let mut assessment = orbit_domain::completion::cap(
+        orbit_domain::completion::evaluate_goal(
+            host,
+            binding.goal.as_ref(),
+            &repository.path,
+            binding.work.issue,
+            judged,
+            &facts,
+        ),
+        &missing,
+    );
+    // A read of the code host that is still due may settle a write whose answer was
+    // lost.
+    if assessment.delivery == Delivery::Uncertain && facts.remote_unread {
+        assessment.delivery = Delivery::Pending;
+        assessment.reason = format!(
+            "A {} write has no confirmed result yet. ORBIT reads the code host again before deciding.",
+            if host == orbit_domain::work::CodeHostKind::Gitlab { "GitLab" } else { "GitHub" }
+        );
+    }
+    if let (ExecutionStatus::Failed, Some(error)) = (status, run.error.as_deref()) {
+        if assessment.delivery == Delivery::Incomplete {
+            assessment.reason = format!("The run failed: {error}");
+        }
+    }
+    // Not under `checks` alone: version 1 evidence has only the counted results there.
+    let mut evidence = json!({
         "checkReceipts": {
             "required": plan.as_ref().map(|p| p.required.clone()).unwrap_or_default(),
             "kind": "local_worker_checks",
-            "deliveredRevision": Value::Null,
-            "receipts": receipts.iter().map(|r| json!({
+            "deliveredRevision": facts.pushed_sha,
+            "receipts": check_receipts.iter().map(|r| json!({
                 "check": r.report.check,
                 "phase": r.report.phase,
                 "commit": r.report.commit,
@@ -526,7 +692,11 @@ async fn decide_bound(
         "issue": binding.work.issue,
         "goal": if tested { "tested_change" } else { "read_only" },
         "attemptDigest": binding.attempt_digest(),
-        "writes": { "approvedWithoutRecord": approved_writes },
+        "writes": {
+            "recorded": receipts.len(), "confirmed": confirmed, "unconfirmed": unconfirmed,
+            "settledByCodeHost": open.len() - unconfirmed,
+            "approvedWithoutRecord": unrecorded,
+        },
         "refused": standing,
         "workerLost": lost,
         "missingGuarantees": missing
@@ -537,15 +707,52 @@ async fn decide_bound(
             }}))
             .collect::<Vec<_>>(),
     });
+    // Counted results exist only for a commit the code host confirmed.
+    if facts.pushed_sha.is_some() {
+        evidence["checks"] = json!(counted);
+    }
+    for extra in [evidence_push, evidence_remote] {
+        if let (Some(target), Some(source)) = (evidence.as_object_mut(), extra.as_object()) {
+            target.extend(source.clone());
+        }
+    }
     // Never started again on its own: nothing proves that no write reached the code
-    // host. With every guarantee present the ordinary rule would apply; it cannot
-    // today, and the change that completes the list (#698) wires it.
+    // host while a guarantee is missing. With every guarantee present the ordinary
+    // rule applies.
     let next = if missing.is_empty() {
         assessment.delivery.next_action(facts.write_observed)
     } else {
         assessment.delivery.next_action_unproven()
     };
-    save(state, run, assessment, evidence, false, next, None, persist).await
+    let pull = request_json.as_ref().and_then(|r| r["number"].as_u64());
+    save(state, run, assessment, evidence, false, next, pull, persist).await
+}
+
+/// The stored verification of a version 2 run, read again when a fresh mismatch may
+/// only be the code host catching up. The same pacing as [`settle`].
+async fn settle_bound(
+    state: &AppState,
+    run: &TeamRun,
+    binding: &DeliveryBinding,
+) -> anyhow::Result<Option<orbit_store::github_delivery::GithubDeliveryVerification>> {
+    let known = state
+        .store
+        .get_bound_delivery_verification(run.org_id, run.id)
+        .await?;
+    let Some(v) = known else {
+        return crate::gitlab_delivery::verify_run(state, run, binding).await;
+    };
+    let now = Utc::now();
+    let fresh = run
+        .finished_at
+        .is_some_and(|at| (now - at).num_seconds() < SETTLE_SECS);
+    if fresh
+        && v.status == DeliveryVerification::Mismatched.as_str()
+        && (now - v.checked_at).num_seconds() >= SETTLE_REREAD_SECS
+    {
+        return crate::gitlab_delivery::verify_run(state, run, binding).await;
+    }
+    Ok(Some(v))
 }
 
 /// Writes that are the task itself, on a code host whose runs carry a version 2

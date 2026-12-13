@@ -8436,18 +8436,32 @@ async fn gitlab_policy_is_frozen_evaluated_and_never_verified() {
     }
     gitlab.state.lock().unwrap().lookup_status = None;
 
-    // A version 2 run proposes no GitHub change: check plans and GitHub verification
-    // are version 1 records, and none is produced for it.
+    // A version 2 run proposes no GitHub change: a version 1 check plan is not
+    // produced for it, and its stored verification is the GitLab one (#698), never a
+    // GitHub record.
     assert_eq!(
         orbit_contracts::checks::CheckPlan::from_run(&input),
         Ok(None)
     );
-    let (status, _) = send(
+    let (status, verification) = send(
         &app.router,
         get(&format!("/api/v1/team-runs/{first}/delivery")),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::OK, "{verification}");
+    assert_eq!(
+        (
+            verification["observed"]["codeHost"].as_str(),
+            verification["status"].as_str()
+        ),
+        (Some("gitlab"), Some("missing")),
+        "{verification}"
+    );
+    assert!(store
+        .get_delivery_verification(org, first)
+        .await
+        .unwrap()
+        .is_none());
 }
 
 /// #695: rows stored before this change read back as they were. A GitLab run without

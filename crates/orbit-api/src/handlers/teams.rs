@@ -1082,7 +1082,8 @@ pub async fn cancel_run(
     Ok(Json(TeamRunDetail { run, steps }))
 }
 
-/// The stored comparison of this run's GitHub write receipts with the remote state.
+/// The stored comparison of this run's write receipts with the code host: GitHub
+/// for a run with a completion snapshot, GitLab for a run held to a delivery binding.
 #[utoipa::path(get, path = "/api/v1/team-runs/{run_id}/delivery", tag = "agent-teams", responses((status = 200, body = GithubDeliveryVerification), (status = 404, description = "nothing was verified for this run")))]
 pub async fn get_run_delivery(
     State(state): State<AppState>,
@@ -1092,15 +1093,27 @@ pub async fn get_run_delivery(
     auth.require(Permission::HarnessesRead)?;
     let run = state.store.get_team_run(auth.org_id, run_id).await?;
     require_team_view(&state, &auth, run.team_id).await?;
-    state
+    // A run has one contract: a version 1 result, or the result of its version 2
+    // binding (#698). Both have the same shape.
+    let stored = match state
         .store
         .get_delivery_verification(auth.org_id, run.id)
         .await?
+    {
+        Some(stored) => Some(stored),
+        None => {
+            state
+                .store
+                .get_bound_delivery_verification(auth.org_id, run.id)
+                .await?
+        }
+    };
+    stored
         .map(Json)
         .ok_or_else(|| ApiError::not_found("delivery verification"))
 }
 
-/// Read GitHub again and replace the stored result. Read-only: it never pushes,
+/// Read the code host again and replace the stored result. Read-only: it never pushes,
 /// creates, closes or merges anything, and it does not change the run or its issue.
 #[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/delivery/verify", tag = "agent-teams", responses((status = 200, body = GithubDeliveryVerification), (status = 404, description = "the run declares no pull request to verify"), (status = 409, description = "the run is still active")))]
 pub async fn verify_run_delivery(
@@ -1123,8 +1136,11 @@ pub async fn verify_run_delivery(
         team.owner_team_id,
         &team.visibility,
     )?;
-    let result = crate::github_delivery::verify_run(&state, &run)
-        .await
+    let result =
+        match orbit_contracts::binding::DeliveryBinding::from_run_input(run.id, &run.input) {
+            Ok(Some(binding)) => crate::gitlab_delivery::verify_run(&state, &run, &binding).await,
+            _ => crate::github_delivery::verify_run(&state, &run).await,
+        }
         .map_err(|error| ApiError::internal(error.to_string()))?
         .ok_or_else(|| ApiError::not_found("delivery verification"))?;
     crate::audit::record(
