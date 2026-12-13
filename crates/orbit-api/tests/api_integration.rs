@@ -30391,7 +30391,13 @@ async fn gitlab_proposals_are_bound_to_the_project_and_attempt_and_used_once() {
     // The policy is revoked after the approval: the last one is never spent.
     let last = bound("merge_requests.create");
     let last_id = id_of(&send(&app.router, submit(request(step, &last))).await.1);
-    store
+    let (status, body) = send(
+        &app.router,
+        approve(&last_id, &last.review_comment_for_test()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let stop = store
         .create_tool_policy(
             org,
             Some(agent.id),
@@ -30413,6 +30419,106 @@ async fn gitlab_proposals_are_bound_to_the_project_and_attempt_and_used_once() {
         .await
         .0,
         StatusCode::CONFLICT
+    );
+
+    // ---- The worker is lost while approvals wait (#697) ----
+    // The policy is back. One request is approved and not spent; another, for a later
+    // commit, waits for a person.
+    store.delete_tool_policy(org, stop.id).await.unwrap();
+    let mut later = bound("repo.push");
+    later.change.head = "5".repeat(40);
+    let (status, asked) = send(&app.router, submit(request(step, &later))).await;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    let waiting = id_of(&asked);
+    assert_eq!(
+        (
+            status_of(last_id.clone()).await,
+            status_of(waiting.clone()).await
+        ),
+        ("approved".to_owned(), "pending".to_owned())
+    );
+    // The worker never reported a heartbeat and its run started a minute ago.
+    sqlx::query("UPDATE executions SET started_at = now() - interval '1 minute' WHERE id = $1")
+        .bind(step)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let lost = store
+        .reap_orphaned_executions_for_org(org, 60)
+        .await
+        .unwrap();
+    assert_eq!(
+        lost.iter()
+            .map(|execution| (
+                execution.id,
+                execution.error.as_ref().unwrap()["code"].clone()
+            ))
+            .collect::<Vec<_>>(),
+        [(step, json!("worker_lost"))]
+    );
+    // The waiting request ended with the run: nobody can approve it any more.
+    assert_eq!(status_of(waiting.clone()).await, "expired");
+    let (status, body) = send(
+        &app.router,
+        approve(&waiting, &later.review_comment_for_test()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["message"], "approval expired");
+    // The approved one was never spent and cannot be, by the worker that held it or
+    // through a new request: its execution has ended.
+    for refused in [
+        consume_as(&token, step, &last_id, &last.digest()),
+        submit(request(step, &later)),
+    ] {
+        let (status, body) = send(&app.router, refused).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    }
+    let unspent = store
+        .get_approval(org, last_id.parse().unwrap())
+        .await
+        .unwrap();
+    assert!(unspent.requested_action.get("consumedAt").is_none());
+    // The run ends with the loss on record. No write was approved and spent, so the
+    // result is incomplete, for a person to look at: the item is closed, not held,
+    // and not started again.
+    let ended = store.get_team_run(org, run).await.unwrap();
+    orbit_api::team_runs::advance(&app.state, ended)
+        .await
+        .unwrap();
+    reconcile_all_outcomes(&app.state).await.unwrap();
+    let (status, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    let delivery = &shown["run"]["delivery"];
+    assert_eq!(
+        json!([
+            shown["run"]["status"],
+            delivery["result"],
+            delivery["retry"],
+            delivery["nextAction"],
+            delivery["evidence"]["workerLost"],
+            delivery["evidence"]["writes"]["recorded"],
+            delivery["evidence"]["writes"]["approvedWithoutRecord"]
+        ]),
+        json!(["failed", "incomplete", false, "inspect_remote", true, 0, 0]),
+        "{delivery}"
+    );
+    let items: Vec<(String, Option<String>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT status, recovery_hold, team_run_id FROM team_queue_items WHERE team_id = $1",
+    )
+    .bind(team)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(items, [("failed".to_owned(), None, Some(run))]);
+    // GitLab was told about the issue and nothing else: no commit, push or merge
+    // request was sent for any of these approvals.
+    let writes = gitlab.writes();
+    assert!(
+        writes
+            .iter()
+            .all(|(_, path, _)| path.ends_with("/issues/7")),
+        "{writes:?}"
     );
 }
 
