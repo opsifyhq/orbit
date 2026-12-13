@@ -8813,6 +8813,96 @@ async fn issue_sync_is_claimed_once_bounded_and_mirrored() {
 /// #663: a held item cannot be claimed, retried or requeued by any statement, the
 /// hold lifts only through one recorded resolution, and concurrent resolutions
 /// leave exactly one.
+/// The outcome pass places a run's hold again each time it applies the result. When
+/// an operator closes the attempt at the same moment, the closure stands: the hold is
+/// `operator_closed`, never the earlier kind with the item's resolution cleared.
+///
+/// Before the item was locked first, the pass could decide inside one statement that no
+/// resolution existed, wait for the closure's lock on the item, and then write over it.
+/// The test makes that order certain: it holds the item's row, lets the closure and
+/// then the hold queue up behind it, and lets go.
+#[tokio::test]
+async fn a_closure_is_not_overwritten_by_a_hold_placed_at_the_same_moment() {
+    use orbit_store::recovery::NewResolution;
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(org, "closure race", "", &json!({}), Some(user))
+        .await
+        .unwrap();
+    let pause = || tokio::time::sleep(std::time::Duration::from_millis(200));
+    for round in 0..3 {
+        let run = store
+            .create_team_run(org, team.id, &json!({}), Some(user))
+            .await
+            .unwrap();
+        let key = format!("acme/app#{round}");
+        let item = store
+            .try_enqueue_team_item(org, team.id, &key, Some("acme/app"), &json!({}), 3)
+            .await
+            .unwrap()
+            .unwrap();
+        sqlx::query(
+            "UPDATE team_queue_items SET status='failed', team_run_id=$2, attempts=1 WHERE id=$1",
+        )
+        .bind(item.id)
+        .bind(run.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        assert!(store
+            .hold_team_queue_item(run.id, "write_unconfirmed")
+            .await
+            .unwrap());
+
+        let mut gate = store.pool().begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM team_queue_items WHERE id = $1 FOR UPDATE")
+            .bind(item.id)
+            .execute(&mut *gate)
+            .await
+            .unwrap();
+        let closing = {
+            let store = store.clone();
+            let (run, item, team) = (run.id, item.id, team.id);
+            tokio::spawn(async move {
+                store
+                    .resolve_team_run(&NewResolution {
+                        org_id: org,
+                        team_id: team,
+                        team_run_id: run,
+                        queue_item_id: Some(item),
+                        kind: "closed",
+                        actor_user_id: user,
+                        reason: "dealt with by hand",
+                        verification: &json!({"status":"unreadable"}),
+                        outcome: &json!({}),
+                    })
+                    .await
+            })
+        };
+        pause().await;
+        let holding = {
+            let store = store.clone();
+            let run = run.id;
+            tokio::spawn(async move { store.hold_team_queue_item(run, "write_unconfirmed").await })
+        };
+        pause().await;
+        gate.commit().await.unwrap();
+        closing.await.unwrap().unwrap();
+        holding.await.unwrap().unwrap();
+
+        let kept = store.get_team_queue_item(org, item.id).await.unwrap();
+        assert_eq!(
+            (kept.recovery_hold.as_deref(), kept.resolution.as_deref()),
+            (Some("operator_closed"), Some("closed")),
+            "round {round}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn held_queue_items_start_nothing_until_resolved_once() {
     use orbit_store::recovery::NewResolution;
