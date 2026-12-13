@@ -12751,10 +12751,12 @@ async fn scan_time_budget(provider: &'static str) {
     };
 
     // The listing answers after the budget has passed: the page was read, and the
-    // claim that would follow is not started.
+    // claim that would follow is not started. The budget also has to cover what a
+    // poll does before it asks for the page (reading the connection and its
+    // credential); with 100 ms a loaded CI runner spent it there and read nothing.
     fixture.issue(40, &["ready"]);
-    fixture.delay_listing(Some(std::time::Duration::from_millis(400)));
-    within(100).await.unwrap();
+    fixture.delay_listing(Some(std::time::Duration::from_millis(1500)));
+    within(1000).await.unwrap();
     assert_eq!((fixture.reads(), fixture.writes().len()), (1, 0));
     assert!(queue_states(&app, team_id).await.is_empty());
     let (note, cursor) = after().await;
