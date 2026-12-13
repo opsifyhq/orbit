@@ -7168,11 +7168,10 @@ async fn github_write_receipts_and_delivery_verifications_are_durable_and_bounde
             None => assert!(saved.next_check_at.is_none(), "retries must run out"),
         }
     }
-    assert!(store
-        .claim_due_delivery_verifications(10)
-        .await
-        .unwrap()
-        .is_empty());
+    // The claim reads every organisation's rows. On a database other tests or an earlier
+    // run have used it returns theirs too, so only this run is looked for (#665).
+    let claimed = store.claim_due_delivery_verifications(1000).await.unwrap();
+    assert!(!claimed.contains(&(org, run.id)), "{claimed:?}");
     // A readable result is final and resets the count. A later outage starts over.
     let verified = save(Verified).await;
     assert_eq!(
@@ -7187,11 +7186,8 @@ async fn github_write_receipts_and_delivery_verifications_are_durable_and_bounde
     let again = save(Unreadable).await;
     assert_eq!(again.unreadable_attempts, 1);
     // Only a due row is claimed, and a claim hides it from a second replica.
-    assert!(store
-        .claim_due_delivery_verifications(10)
-        .await
-        .unwrap()
-        .is_empty());
+    let claimed = store.claim_due_delivery_verifications(1000).await.unwrap();
+    assert!(!claimed.contains(&(org, run.id)), "{claimed:?}");
     sqlx::query(
         "UPDATE github_delivery_verifications SET next_check_at=now() WHERE team_run_id=$1",
     )
@@ -7517,7 +7513,15 @@ async fn review_evidence_is_bound_to_the_dispatch_and_written_once() {
         .unwrap();
     let run = queued_execution(&store, org, user, &agent, &version).await;
     let token = store
-        .create_worker_token(org, None, "evidence", "pre", "hash-evidence", &[])
+        // The hash is unique in the table, so a fixed one fails on a reused database.
+        .create_worker_token(
+            org,
+            None,
+            "evidence",
+            "pre",
+            &format!("hash-evidence-{}", Uuid::now_v7()),
+            &[],
+        )
         .await
         .unwrap();
     store.claim_execution(run.id, "evidence").await.unwrap();
