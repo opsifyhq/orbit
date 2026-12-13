@@ -69,7 +69,8 @@ pub fn toolchain(id: &str) -> Option<&'static [&'static str]> {
 /// per check) and the Rust toolchain store. A check never fetches: its fixed command
 /// installs nothing, and its inputs come from the committed tree and the image. These
 /// settings are a second line for tools a test starts; they are not a guarantee (npm
-/// 11.21 still contacted its registry during `npm ci` with `npm_config_offline=true`).
+/// 11.21 failed `npm ci` with `ENOTCACHED` under `npm_config_offline=true`, but still
+/// made one lookup and one connection to its registry first).
 /// `RUSTUP_AUTO_INSTALL=0` does stop rustup from installing a toolchain (#709).
 pub const CHECK_OFFLINE_ENV: [(&str, &str); 6] = [
     ("CARGO_NET_OFFLINE", "true"),

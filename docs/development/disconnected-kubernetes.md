@@ -271,9 +271,10 @@ toolchain in the worker image.
   `CARGO_NET_OFFLINE`, `RUSTUP_AUTO_INSTALL=0`, `npm_config_offline`,
   `YARN_ENABLE_NETWORK=0`, `PIP_NO_INDEX` and `UV_OFFLINE`.
 
-The offline settings are a second line for tools a test starts, not a guarantee: npm
-11.21.3 in the Pi image still looked up and connected to `registry.npmjs.org` during
-`npm ci` with `npm_config_offline=true` (below). What keeps a check off the network is
+The offline settings are a second line for tools a test starts, not a guarantee: with
+`npm_config_offline=true`, npm 11.21.3 in the Pi image failed `npm ci` at once with
+`ENOTCACHED`, but still made one lookup and one connection to `registry.npmjs.org`
+first (below). What keeps a check off the network is
 that its fixed command installs nothing, and NetworkPolicy. `RUSTUP_AUTO_INSTALL=0` does
 stop rustup from installing a toolchain.
 
@@ -343,8 +344,8 @@ network from #708. They did not run through the worker binary.
 | `node --test`, `node_modules` in the tree | exit 0 | none |
 | `node --test`, no `node_modules` | exit 1 | none |
 | `python3 -I --version`, `cargo --version` | not found | none |
-| `npm ci` with the offline settings | timed out after 60 s | 8, all to `registry.npmjs.org` |
-| `npm ci` without them | network error | 8, all to `registry.npmjs.org` |
+| `npm ci` with the offline settings | `ENOTCACHED` at once | 1 lookup and 1 connection, to `registry.npmjs.org` |
+| `npm ci` without them | network error after retries | 8, all to `registry.npmjs.org` |
 
 **Not shown:**
 - a worker Job on a cluster, or T5's records;
@@ -354,7 +355,7 @@ network from #708. They did not run through the worker binary.
 **Packages an agent installs during a task (N10).** These are not checks. They run in
 the harness's environment, and nothing in the profile names an internal package source
 yet. As the `npm ci` rows show, a task that runs a package manager tries the public
-registry, and offline settings alone do not stop it. Until an internal source is set
+registry: the offline settings make it fail sooner, but do not stop every attempt. Until an internal source is set
 through a worker profile environment mapping, such a task fails, and NetworkPolicy is
 what refuses the attempt.
 
