@@ -11132,3 +11132,204 @@ async fn one_declared_instance_has_one_owner_whatever_address_reached_it() {
     let twin = format!("{org}:gitlab:declared:gitlab-twin.example.com:42#40");
     assert!(stored(&offer(outside, "twin.svc", 40, Some(twin)).await));
 }
+
+/// #700, decided by the maintainer on 13 December 2026: a run without a completion
+/// policy has no write receipts and no recovery path, so its cancelled item gives
+/// the issue up as it always did. Keeping it would strand the issue: nothing could
+/// resolve it. This path does not give the recovery guarantee of verified work.
+#[tokio::test]
+async fn a_run_without_a_policy_gives_its_issue_up_when_cancelled() {
+    use orbit_store::team_queue::SourceEnqueue;
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let mut teams = Vec::new();
+    for name in ["owner", "rival"] {
+        let team = store
+            .create_agent_team(org, name, "", &json!({}), Some(user))
+            .await
+            .unwrap();
+        teams.push(team.id);
+    }
+    let (owner, rival) = (teams[0], teams[1]);
+    let key = |issue: u32| format!("{org}:github:https://github.test:42#{issue}");
+    let offer = |team, issue: u32| {
+        let store = store.clone();
+        let owner_key = key(issue);
+        async move {
+            store
+                .enqueue_source_item(
+                    org,
+                    team,
+                    uuid::Uuid::now_v7(),
+                    &format!("acme/app#{issue}"),
+                    &owner_key,
+                    None,
+                    &json!({}),
+                    3,
+                )
+                .await
+                .unwrap()
+        }
+    };
+    // Claimed by the first team, with a run that has no policy: its input names
+    // neither a completion snapshot nor a delivery binding.
+    let started = |issue: u32| {
+        let store = store.clone();
+        let offered = offer(owner, issue);
+        async move {
+            let SourceEnqueue::Stored(item) = offered.await else {
+                panic!("stored");
+            };
+            assert!(store.confirm_source_claim(item.id).await.unwrap());
+            let run = store
+                .create_team_run(org, owner, &json!({"task": "no policy"}), Some(user))
+                .await
+                .unwrap();
+            sqlx::query("UPDATE team_queue_items SET status='running', attempts=1 WHERE id=$1")
+                .bind(item.id)
+                .execute(store.pool())
+                .await
+                .unwrap();
+            assert!(store
+                .attach_team_run_to_queue_item(org, item.id, run.id)
+                .await
+                .unwrap());
+            (item.id, run.id)
+        }
+    };
+    let state = |item| {
+        let store = store.clone();
+        async move {
+            sqlx::query_as::<_, (String, Option<String>, Option<String>, Option<String>)>(
+                "SELECT status, recovery_hold, release_state, release_error
+                 FROM team_queue_items WHERE id = $1",
+            )
+            .bind(item)
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+        }
+    };
+    let unfinished = |issue: u32| {
+        let store = store.clone();
+        let owner_key = key(issue);
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM team_queue_items WHERE owner_key = $1
+                 AND status IN ('pending', 'running', 'failed')",
+            )
+            .bind(owner_key)
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+        }
+    };
+    let free = ("cancelled".to_string(), None, None, None);
+
+    // 1. While the run works, the issue is the first team's.
+    let (item, run) = started(1).await;
+    assert!(matches!(
+        offer(rival, 1).await,
+        SourceEnqueue::OwnedElsewhere
+    ));
+    // Cancelled: not held, nothing kept, no label release scheduled (after a run the
+    // issue's labels are the run's), and the other team takes it.
+    store
+        .cancel_team_queue_item(org, item, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state(item).await, free);
+    assert!(store
+        .due_claim_releases(owner, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!store.source_work_is_held(&key(1)).await.unwrap());
+    let SourceEnqueue::Stored(taken) = offer(rival, 1).await else {
+        panic!("the issue was not given up");
+    };
+
+    // 2. A write of the cancelled run arrives late, after the other team took the
+    // issue. ORBIT records writes only under a policy: the notice holds nothing,
+    // the first team's item stays as it was and the other team's item is untouched.
+    store.hold_team_queue_item_for_write(run).await.unwrap();
+    assert_eq!(state(item).await, free);
+    assert_eq!(state(taken.id).await.0, "pending");
+    assert_eq!(state(taken.id).await.1, None);
+    assert_eq!(unfinished(1).await, 1);
+    // The same notice before anybody took the issue changes nothing either.
+    let (item, run) = started(2).await;
+    store
+        .cancel_team_queue_item(org, item, None)
+        .await
+        .unwrap()
+        .unwrap();
+    store.hold_team_queue_item_for_write(run).await.unwrap();
+    assert_eq!(state(item).await, free);
+    assert!(matches!(offer(rival, 2).await, SourceEnqueue::Stored(_)));
+    // And while the run still works: no hold, so a cancel afterwards frees the issue.
+    let (item, run) = started(3).await;
+    store.hold_team_queue_item_for_write(run).await.unwrap();
+    assert_eq!(state(item).await.1, None);
+    store
+        .cancel_team_queue_item(org, item, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state(item).await, free);
+    assert!(matches!(offer(rival, 3).await, SourceEnqueue::Stored(_)));
+
+    // 3. The cancel and the other team's poll at the same moment, twenty times. The
+    // poll either finds the issue still owned or stores its item after the cancel;
+    // the issue never has two unfinished items, and it is never lost: a poll that
+    // came too early gets it the next time.
+    for issue in 100..120 {
+        let (item, _) = started(issue).await;
+        let (cancelled, polled) = tokio::join!(
+            store.cancel_team_queue_item(org, item, None),
+            offer(rival, issue)
+        );
+        cancelled.unwrap().unwrap();
+        assert_eq!(state(item).await, free, "issue {issue}");
+        match polled {
+            SourceEnqueue::Stored(_) => {}
+            SourceEnqueue::OwnedElsewhere => {
+                assert_eq!(unfinished(issue).await, 0, "issue {issue}");
+                assert!(
+                    matches!(offer(rival, issue).await, SourceEnqueue::Stored(_)),
+                    "issue {issue} was lost"
+                );
+            }
+            other => panic!("issue {issue}: {other:?}"),
+        }
+        assert_eq!(unfinished(issue).await, 1, "issue {issue}");
+    }
+
+    // 4. The contrast, so the difference is on record: the same late write under a
+    // policy holds the cancelled item and keeps the issue.
+    let (item, run) = started(4).await;
+    sqlx::query("UPDATE team_runs SET input = '{\"deliveryBinding\":{}}' WHERE id=$1")
+        .bind(run)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    store
+        .cancel_team_queue_item(org, item, None)
+        .await
+        .unwrap()
+        .unwrap();
+    store.hold_team_queue_item_for_write(run).await.unwrap();
+    let held = state(item).await;
+    assert_eq!(
+        (held.1.as_deref(), held.2.as_deref()),
+        (Some("write_unconfirmed"), Some("kept"))
+    );
+    assert!(matches!(
+        offer(rival, 4).await,
+        SourceEnqueue::OwnedElsewhere
+    ));
+}
