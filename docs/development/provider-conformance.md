@@ -6,8 +6,9 @@ push, linkage, completion, issue synchronisation and recovery (#704).
 
 **A pass here is a fixture pass.** Every row runs against stand-ins of the two code
 hosts. It shows what ORBIT sends and decides. It does not show that GitHub or a GitLab
-instance accepts it, and it does not make a GitLab result verified: live support is
-shown by the release exercise (#679), not here.
+instance accepts it, and it does not make a GitLab result verified. Live support is
+shown in two later steps, not here: the live qualification of the GitLab adapter
+(#762), then the release exercise on a frozen candidate (#679).
 
 ## Run it
 
@@ -145,14 +146,14 @@ Each case names where it is tracked, or says that it is not.
 
 | Case | State | Tracked |
 | --- | --- | --- |
-| A GitLab result that is `completed` | Not produced. GitLab's adapter declares nothing until a run against a live instance shows what the stand-ins assume | #679 |
-| The completion note on GitLab (`note-lost`) | Skipped in the suite: no completion note is written while the result is capped. That ORBIT's own note is recognised and not posted twice is in `gitlab_issue_sync_is_reconciled_per_operation` | #679 |
-| Running a completed run again on GitLab (`run-again`, `run-again-unreviewed`) | Skipped: no GitLab run completes while its result is capped | #679 |
-| A renamed or transferred repository, end to end | Not in the suite: neither stand-in renames a repository. The rule is in the domain table, and `one_owner_across_connections` shows that the ownership key of a claim names the repository's id and no path on both code hosts. A GitHub delivery binding is version 1 and names its repository by path | #679 |
-| A fork as the source of a change request | Not modelled: both stand-ins serve one repository | Not tracked |
+| A GitLab result that is `completed` | Not produced. GitLab's adapter declares nothing until a run against a live instance shows what the stand-ins assume | #762 |
+| The completion note on GitLab (`note-lost`) | Skipped in the suite: no completion note is written while the result is capped. That ORBIT's own note is recognised and not posted twice is in `gitlab_issue_sync_is_reconciled_per_operation` | #762 |
+| Running a completed run again on GitLab (`run-again`, `run-again-unreviewed`) | Skipped: no GitLab run completes while its result is capped | #762 |
+| A renamed or transferred repository, end to end | Not in the suite: neither stand-in renames a repository. The rule is in the domain table, and `one_owner_across_connections` shows that the ownership key of a claim names the repository's id and no path on both code hosts. A GitHub delivery binding is version 1 and names its repository by path | #762 for project identity on a live instance, #679 for a release |
+| A fork as the source of a change request | Not modelled: both stand-ins serve one repository. Not supported until a live run shows it | #762 records the supported project settings |
 | Races beyond two starts of one item | In the API tests (competing pollers, interrupted claims) | #674 |
-| The count of push requests in `push-lost` | Not asserted. ORBIT recorded one push, which the row asserts. The stand-in received the request twice on macOS: Git's HTTP transport sends again when the connection drops. What Git does with the second one is not asserted; the row asserts that the branch is on the code host, that no change request is made and that nothing completes | Not tracked |
-| Malformed answers of the code host | A lost answer, a lost request and a 403 at the writes are in the suite; a scan that runs out of time is in the API tests. Other malformed bodies are not covered | Not tracked |
+| The count of push requests in `push-lost` | Not asserted. ORBIT recorded one push, which the row asserts. The stand-in received the request twice on macOS: Git's HTTP transport sends again when the connection drops. What Git does with the second one is not asserted; the row asserts that the branch is on the code host, that no change request is made and that nothing completes | #762 and #674 count the remote effects independently |
+| Malformed answers of the code host | A lost answer, a lost request and a 403 at the writes are in the suite; a scan that runs out of time is in the API tests. Other malformed bodies are not covered | #674 injects partial and lost answers |
 | Rate limits, secondary limits and pagination of large lists | Not covered by the suite. Source pagination has its own tests (#660) | #674 for limits under load |
 | Rows stored by earlier releases | Not in the suite, which starts from an empty database. In `stored_github_and_legacy_gitlab_runs_are_read_as_before` and the store tests named above. An upgrade of a real installation is not shown | #679 |
 | Web flows per row | The suite opens the run page of the delivered change at both widths. The other web flows are in the journeys named above | |
@@ -185,12 +186,17 @@ Version limits:
   GitHub Enterprise Server is not modelled apart from the base address.
 - The worker runs the scripted stand-in of the Claude Code adapter. No model runs.
 - The matrix above is from a run on macOS. `test.sh` is what the Review journey
-  workflow runs on `ubuntu-24.04`; a run of the suite there is not shown on this
-  page.
+  workflow runs on `ubuntu-24.04` for every pull request to `main`, the suite
+  last. It passed there on the pull request that added the suite (run
+  49113482866). The workflow does not run on a push to `main`; start it by hand
+  (`gh workflow run review.yml --ref main`) to check a merged state.
 
 What remains, and where it is tracked:
 
+- GitLab's adapter guarantees, on an authorized disposable project of a real
+  self-managed instance with a GitHub.com control: #762. Until it qualifies them,
+  every GitLab result stays capped at `unverified`.
 - Live GitHub and a disconnected self-managed GitLab, fresh installs and upgrades,
-  and with them GitLab's adapter guarantees: #679.
+  on one frozen candidate: #679.
 - Load, contention, several API replicas and workers, and an interruption at each
   durable boundary under load: #674.
