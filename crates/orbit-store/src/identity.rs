@@ -174,6 +174,13 @@ impl Store {
 
         // If a matching email already exists (e.g. invited by an admin), link the identity.
         if let Some(existing) = self.get_user_by_email(org_id, &email).await? {
+            // A concurrent first login of this same identity created the row between
+            // the lookup by identity above and this one: it is this user, not a clash.
+            if existing.oidc_issuer.as_deref() == Some(issuer)
+                && existing.oidc_subject.as_deref() == Some(subject)
+            {
+                return Self::active_oidc_user(existing);
+            }
             if existing.oidc_subject.is_some() {
                 return Err(StoreError::Conflict(EMAIL_LINKED_ELSEWHERE.into()));
             }
