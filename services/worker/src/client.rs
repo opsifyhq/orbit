@@ -95,6 +95,9 @@ pub struct WorkerExecutionContext {
     pub env: Vec<WorkerEnv>,
     #[serde(default)]
     pub subagent_models: Vec<WorkerSubagentModel>,
+    /// Set for an attempt held to a completion policy (#703).
+    #[serde(default)]
+    pub broker_only: Option<orbit_contracts::BrokerOnly>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -151,6 +154,10 @@ pub struct HeartbeatRequest<'a> {
     #[serde(rename = "startedAt")]
     pub boot_started_at: chrono::DateTime<chrono::Utc>,
     pub active_execution_ids: &'a [Uuid],
+    /// What this worker guarantees per code host (ADR 0020, #703).
+    pub guarantees: &'a orbit_domain::guarantees::WorkerGuarantees,
+    /// Where it found a code-host credential its harness could reach.
+    pub isolation: &'a [orbit_contracts::IsolationFinding],
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -164,6 +171,8 @@ pub struct ClaimRequest<'a> {
     pub connectors: &'a [&'a str],
     /// Slugs of the command-line tools found at startup (ADR 0018).
     pub tools: &'a [String],
+    /// What this worker guarantees per code host (ADR 0020, #703).
+    pub guarantees: &'a orbit_domain::guarantees::WorkerGuarantees,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -344,9 +353,23 @@ impl WorkerClient {
         Ok(response.execution)
     }
 
+    /// The context of the one execution this worker was started for. Such a worker
+    /// sends no claim, so its guarantees travel here (#703).
     pub async fn context(&self, execution_id: Uuid) -> anyhow::Result<WorkerExecutionContext> {
-        self.get_json(&format!("/api/v1/worker/executions/{execution_id}/context"))
-            .await
+        let response = self
+            .http
+            .get(self.url(&format!("/api/v1/worker/executions/{execution_id}/context")))
+            .bearer_auth(&self.token)
+            .header(
+                orbit_contracts::WORKER_GUARANTEES_HEADER,
+                &crate::isolation::remembered().header,
+            )
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(Self::error(response).await);
+        }
+        Ok(response.json().await?)
     }
 
     pub async fn running(

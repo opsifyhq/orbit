@@ -127,6 +127,7 @@ pub async fn claim_and_dispatch(
                 version: Some(env!("CARGO_PKG_VERSION")),
                 connectors: orbit_contracts::BROKER_CONNECTORS,
                 tools: &tools,
+                guarantees: &crate::isolation::remembered().declaration,
             })
             .await
         {
@@ -566,6 +567,31 @@ async fn run_execution_inner(
         }
     }
 
+    // The same guide for GitLab (#703). Like GitHub's it runs on the mock harness only:
+    // the worker makes one real read and no model is involved.
+    let mut gitlab_issue = None;
+    if let (HarnessKind::Mock, Some(target)) =
+        (harness_kind, input.payload.get("gitlabIssueLookup"))
+    {
+        match crate::issue_lookup::read_gitlab(
+            &state.client,
+            execution_id,
+            &spec,
+            &context.grants,
+            &context.tool_policies,
+            target,
+        )
+        .await
+        {
+            Ok(issue) => {
+                append_event(&state,&execution,ExecutionEventKind::ToolCall,LogLevel::Info,
+                    "Read GitLab issue",serde_json::json!({"connector":"gitlab","capability":"issues.get","decision":"allow","arguments":target})).await;
+                gitlab_issue = Some(issue);
+            }
+            Err(err) => return fail_execution(&state, &execution, err).await,
+        }
+    }
+
     // Read-only connector hydration (MVP: X recent search). External content is added
     // as untrusted payload; trusted instructions remain separate.
     match crate::connectors::hydrate(
@@ -965,6 +991,25 @@ async fn run_execution_inner(
     for item in &context.env {
         extra_env.insert(item.env_var.clone(), item.value.clone());
     }
+    // A run under a completion policy (#703): its harness gets no variable that is a
+    // credential for its code host, and Git configuration that holds no helper.
+    if let Some(name) = crate::isolation::refused_variable(context.broker_only, extra_env.keys()) {
+        let message = format!(
+            "This run is held to a completion policy, so its harness gets no code-host \
+             credential, and {name} would be one. Remove it from the worker profile or \
+             the team's environment mappings."
+        );
+        return fail_execution(
+            &state,
+            &execution,
+            HarnessError::new(HarnessErrorKind::ExecutionFailed, message),
+        )
+        .await;
+    }
+    extra_env.extend(crate::isolation::harness_env(
+        context.broker_only,
+        crate::isolation::remembered().git_config.as_deref(),
+    ));
     let checks = crate::checks::Checks {
         state: &state,
         execution: &execution,
@@ -1077,6 +1122,11 @@ async fn run_execution_inner(
         outcome.output = Some(serde_json::json!({"summary":format!("{} #{} · {}",
             issue["repository"].as_str().unwrap_or_default(),issue["number"],
             issue["title"].as_str().unwrap_or_default()),"githubIssue":issue}));
+    }
+    if let (ExecutionStatus::Succeeded, Some(issue)) = (outcome.status, gitlab_issue) {
+        outcome.output = Some(serde_json::json!({"summary":format!("{} #{} · {}",
+            issue["project"].as_str().unwrap_or_default(),issue["number"],
+            issue["title"].as_str().unwrap_or_default()),"gitlabIssue":issue}));
     }
 
     // The run is over: stop polling for cancellation.
@@ -1732,6 +1782,7 @@ mod tests {
             tool_policies: Vec::new(),
             env: Vec::new(),
             subagent_models: Vec::new(),
+            broker_only: None,
         };
 
         run_execution(state, context, tokio_util::sync::CancellationToken::new())
@@ -1813,6 +1864,7 @@ mod tests {
             tool_policies: Vec::new(),
             env: Vec::new(),
             subagent_models: Vec::new(),
+            broker_only: None,
         };
 
         run_execution(state, context, tokio_util::sync::CancellationToken::new())
@@ -1911,6 +1963,7 @@ mod cleanup_tests {
             tool_policies: Vec::new(),
             env: Vec::new(),
             subagent_models: Vec::new(),
+            broker_only: None,
         }
     }
 

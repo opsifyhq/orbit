@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  brokerOnlyHosts,
+  decisionView,
+  findingLabel,
+  guaranteeLabel,
+  guaranteeWait,
+  permissionView,
+  problemText,
+  profileLabel,
+  readinessState,
+  workerReason,
+  type ProviderReadiness,
+  type WorkerReadiness,
+} from "./readiness.ts";
+
+const view: ProviderReadiness = {
+  codeHost: "gitlab",
+  host: "https://gitlab.example",
+  hostConfigured: true,
+  target: "group/app",
+  scope: [],
+  profile: "supervised_change",
+  verifiable: true,
+  missingGuarantees: [],
+  permission: { status: "sufficient", detail: "" },
+  capabilities: [],
+  checks: [],
+  workers: [],
+  problems: [],
+  ready: true,
+};
+
+const worker: WorkerReadiness = {
+  workerId: "w",
+  live: true,
+  eligible: false,
+  missingGuarantees: [],
+  missingTools: [],
+  isolation: [],
+  profileHandsOutToken: false,
+};
+
+const current = {
+  version: 1,
+  codeHosts: {
+    github: ["check_receipts", "exact_review", "write_receipts", "broker_only_writes"],
+    gitlab: ["check_receipts", "exact_review", "write_receipts"],
+  },
+};
+
+test("ready is said only of work that can start and be verified", () => {
+  assert.equal(readinessState(view).label, "Ready");
+  assert.equal(readinessState(view).tone, "success");
+  const unverifiable = readinessState({ ...view, verifiable: false });
+  assert.equal(unverifiable.label, "Starts, not verified");
+  assert.notEqual(unverifiable.tone, "success");
+  assert.match(unverifiable.summary, /below verified/);
+  const unbound = readinessState({ ...view, profile: null, verifiable: false });
+  assert.equal(unbound.label, "Not verified");
+  assert.match(unbound.summary, /any worker/);
+  const blocked = readinessState({
+    ...view,
+    ready: false,
+    problems: [
+      { code: "no_worker", blocking: true, message: "" },
+      { code: "public_host", blocking: false, message: "" },
+    ],
+  });
+  assert.equal(blocked.label, "Setup needed");
+  assert.match(blocked.summary, /^One thing keeps GitLab work from starting/);
+  // A viewer who may not see the connection is not told the work is ready.
+  const hidden = readinessState({
+    ...view,
+    problems: [{ code: "connection_hidden", blocking: false, message: "" }],
+  });
+  assert.equal(hidden.label, "Partly checked");
+  assert.notEqual(hidden.tone, "success");
+});
+
+test("profiles, permissions and decisions have words, and unknown values stay visible", () => {
+  assert.match(profileLabel("issue_read")!.detail, /reads only/);
+  assert.match(profileLabel("supervised_change")!.detail, /broker/);
+  assert.equal(profileLabel(null), null);
+  for (const status of ["sufficient", "insufficient", "refused", "unreadable", "unknown", "not_checked"]) {
+    assert.ok(permissionView(status).label, status);
+  }
+  assert.equal(permissionView("sufficient").tone, "success");
+  // A status this build does not know is never shown as sufficient.
+  assert.equal(permissionView("something_new").label, "Unknown");
+  assert.equal(decisionView("deny").label, "Denied");
+  assert.equal(decisionView("require_approval").tone, "warning");
+  assert.equal(decisionView("other").label, "other");
+  assert.match(guaranteeLabel("broker_only_writes"), /no code-host credential/);
+  assert.equal(guaranteeLabel("something_new"), "something new");
+});
+
+test("a worker that may not take the work says why and what to change", () => {
+  assert.equal(workerReason({ ...worker, eligible: true }, "github"), "");
+  assert.match(workerReason({ ...worker, profileHandsOutToken: true }, "gitlab"), /gives the agent a GitLab token/);
+  const found = workerReason(
+    {
+      ...worker,
+      missingGuarantees: ["broker_only_writes"],
+      isolation: [
+        { kind: "netrc", codeHosts: ["github"], location: "~/.netrc" },
+        { kind: "ssh_key", codeHosts: ["github"], location: "~/.ssh/id_ed25519" },
+      ],
+    },
+    "github",
+  );
+  assert.match(found, /a netrc file \(~\/\.netrc\) and an SSH key \(~\/\.ssh\/id_ed25519\)/);
+  assert.match(found, /home directory without it/);
+  assert.match(
+    workerReason({ ...worker, missingGuarantees: ["broker_only_writes"] }, "github"),
+    /does not declare no code-host credential within the agent's reach\. Upgrade/,
+  );
+  assert.match(
+    workerReason(
+      { ...worker, missingGuarantees: ["check_receipts", "exact_review", "write_receipts", "broker_only_writes"] },
+      "github",
+    ),
+    /declares none of what this work needs/,
+  );
+  // A worker that keeps harness instances says that, not that it found a credential.
+  const instances = workerReason(
+    {
+      ...worker,
+      missingGuarantees: ["broker_only_writes"],
+      isolation: [{ kind: "harness_instances", codeHosts: ["github", "gitlab"], location: "ORBIT_WORKER_INSTANCES" }],
+    },
+    "github",
+  );
+  assert.match(instances, /keeps long-running harness instances/);
+  assert.doesNotMatch(instances, /It found/);
+  const stale = workerReason({ ...worker, live: false, missingTools: ["cargo", "node"] }, "github");
+  assert.match(stale, /heartbeat stopped/);
+  assert.match(stale, /lacks cargo and node/);
+  assert.equal(findingLabel({ kind: "new_kind", codeHosts: [], location: "X" }), "new_kind (X)");
+});
+
+test("problems are shown without internal names where the card has the detail", () => {
+  const waiting = { code: "no_worker", blocking: true, message: "w does not guarantee broker_only_writes." };
+  assert.doesNotMatch(problemText(waiting, { ...view, workers: [worker] }), /broker_only_writes/);
+  assert.match(problemText(waiting, { ...view, workers: [worker] }), /Each worker below/);
+  // With nobody online the API's sentence stands.
+  const nobody = { code: "no_worker", blocking: true, message: "No worker is online. Launch one from Workers." };
+  assert.equal(problemText(nobody, view), nobody.message);
+  assert.equal(problemText(nobody, { ...view, workers: [{ ...worker, live: false }] }), nobody.message);
+  const short = { code: "adapter_guarantees", blocking: false, message: "does not yet guarantee frozen_policy" };
+  const owed = [
+    { guarantee: "frozen_policy", owedBy: "adapter" },
+    { guarantee: "stable_identity", owedBy: "adapter" },
+    { guarantee: "broker_only_writes", owedBy: "worker" },
+  ];
+  const text = problemText(short, { ...view, missingGuarantees: owed });
+  assert.match(text, /2 things a verified GitLab result needs/);
+  assert.doesNotMatch(text, /frozen_policy/);
+  assert.equal(problemText({ code: "permission", message: "As sent." }, view), "As sent.");
+});
+
+test("a worker's declaration is read per code host", () => {
+  assert.deepEqual(brokerOnlyHosts({ live: true, guarantees: current }), ["github"]);
+  assert.deepEqual(brokerOnlyHosts({ live: true }), []);
+  assert.deepEqual(brokerOnlyHosts({ live: true, guarantees: { ...current, version: 2 } }), []);
+  assert.deepEqual(brokerOnlyHosts({ live: true, guarantees: { version: 1, codeHosts: { github: "all" } } }), []);
+});
+
+test("a queued run under a policy says what it waits for", () => {
+  assert.equal(guaranteeWait([], [{ live: true }]), null);
+  assert.equal(guaranteeWait(undefined, []), null);
+  const required = ["github:write_receipts", "github:broker_only_writes"];
+  // Nobody online: the general hint about workers covers it.
+  assert.equal(guaranteeWait(required, [{ live: false, guarantees: current }])!.waiting, null);
+  assert.equal(guaranteeWait(required, [{ live: true, guarantees: current }])!.waiting, null);
+  const waiting = guaranteeWait(required, [{ live: true }, { live: false, guarantees: current }])!;
+  assert.match(waiting.need, /keeps GitHub credentials out of the agent's reach/);
+  assert.match(waiting.waiting!, /No online worker declares that/);
+  // The same worker does not cover GitLab work.
+  const gitlab = guaranteeWait(["gitlab:broker_only_writes"], [{ live: true, guarantees: current }])!;
+  assert.match(gitlab.waiting!, /no GitLab token/);
+});

@@ -285,7 +285,8 @@ completing is refused; recover its queue item first.
 - **Agent teams** lists teams with search, a status filter and bulk access, and has
   **Import** and **New agent team**. **Team runs** (`/agent-teams/runs`) lists runs; see
   [Executions](executions.md#team-runs).
-- A team page shows Agents, Goal, Latest run, Repository and work, Worker and limits and
+- A team page shows Agents, Goal, Latest run, Repository and work, Readiness (for a
+  GitHub or GitLab work source; see [Readiness](#readiness)), Worker and limits and
   skills shared with every agent, and an **In the queue** card.
 - In the queue, **Add to queue** takes one item per line: `key` or `key|repository`.
   Items with the same key are added once. A pending item has **Run**; **Run N pending**
@@ -296,6 +297,48 @@ completing is refused; recover its queue item first.
   to the team run of an item.
 - Team Studio (`/agent-teams/new`, `/agent-teams/<id>/edit`) asks before you leave with
   unsaved changes.
+
+## Readiness
+
+A team with a GitHub or GitLab work source shows a **Readiness** card. It answers,
+before any work starts, whether work can start and what to change when it cannot.
+It asks the code host one question with the connection's credential, reads only, and
+looks again every minute and when you choose **Check again**.
+
+| Line | What it says |
+| --- | --- |
+| Badge | **Ready**: work starts and its result can be verified. **Starts, not verified**: work starts, and this ORBIT version cannot verify the result on that code host yet (GitLab today). **Not verified**: no completion policy. **Setup needed**: something below keeps work from starting. |
+| Instance | The host the connection's `baseUrl` names. A GitLab completion policy is not started on a connection without one. |
+| Reads, Connection allows | The repository, project or group of the source, and the connection's allow-list. |
+| Access | What the code host reports for the credential, and whether that is enough: read access for a read-only policy, push (GitHub) or Developer (GitLab) for a change. **Refused** means the code host no longer accepts the token. |
+| Profile | **Issue read** for a read-only policy: the agent is offered reads only. **Supervised change** otherwise: writes go through the broker, under policy and approvals, and each is recorded. |
+| Required checks | Each check and the tool it starts on the worker. |
+| What the first agent may do | What the broker would decide for reading the issue, pushing and opening a change request. |
+| Workers | Each worker, whether it may take the work, and what to change when it may not. |
+
+Work under a completion policy is taken only by a worker that keeps the code host's
+credential out of the agent's reach. A worker says so itself, after looking for a
+token in its environment and for a netrc file, stored Git credentials, an SSH key or
+a `gh` or `glab` login in its home directory. A worker that found one, an older
+worker, a worker that keeps long-running harness instances
+(`ORBIT_WORKER_INSTANCES`), and a worker whose profile gives `gh` or `glab` a token
+do not take the work;
+it stays queued and the run says why. Workers started from the worker images with no
+extra credentials qualify. A worker run by hand from a developer's home directory
+usually does not.
+
+A team environment mapping that sets a token variable for the code host (`GH_TOKEN`,
+`GITHUB_TOKEN`, `GITLAB_TOKEN` and their variants), or any variable that carries the
+credential of a connection of that code host (the run's own or another one of the
+organization), refuses the run with the variable's name. Remove the
+variable or the completion policy.
+
+What this does not cover is in
+[ADR 0020](../decisions/0020-shared-delivery-contracts.md#broker-only-access-703): it
+is not a sandbox, and it has been exercised against stand-ins, not a live GitHub or
+GitLab.
+
+API: `GET /api/v1/agent-teams/{id}/readiness`.
 
 ## Completion policy on a GitLab work source
 

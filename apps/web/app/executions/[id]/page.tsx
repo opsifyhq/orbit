@@ -53,6 +53,7 @@ import { ApprovalDetails } from "@/components/approvals/approval-details";
 import { gitReview } from "@/lib/approval-arguments";
 import type { ExecutionEventRecord, ExecutionRecord } from "@/lib/types";
 import { joinTools, unmetRequirement, type ToolReport } from "@/lib/worker-tools";
+import { guaranteeWait } from "@/lib/readiness";
 
 /** Reasons the runtime stopped a worker container; the run's outcome is unknown. */
 const WORKER_TERMINATION_CODES = ["worker_oom", "worker_evicted", "worker_exited", "worker_lost"];
@@ -454,7 +455,21 @@ function ExecutionDetail() {
         </Callout>
       ) : null}
 
-      {execution.status === "queued" ? (
+      {execution.status === "queued" && guaranteeWait(execution.requiredGuarantees, workers.data ?? [])?.waiting ? (
+        // A run under a completion policy that no online worker may take (#703).
+        <Callout
+          tone="warning"
+          title="No worker may take this run"
+          action={
+            <Button asChild size="sm" variant="outline">
+              <Link href="/workers">Workers</Link>
+            </Button>
+          }
+        >
+          {guaranteeWait(execution.requiredGuarantees, workers.data ?? [])?.need}{" "}
+          {guaranteeWait(execution.requiredGuarantees, workers.data ?? [])?.waiting}
+        </Callout>
+      ) : execution.status === "queued" ? (
         <Callout
           tone={missingToolsFor(execution, workers.data ?? []) ? "warning" : "info"}
           title={missingToolsFor(execution, workers.data ?? []) ? "No worker has the tools this run needs" : "Waiting for a worker"}
@@ -464,7 +479,8 @@ function ExecutionDetail() {
             </Button>
           }
         >
-          {queuedHint(execution, workers.data ?? [], workers.isLoading)}
+          {queuedHint(execution, workers.data ?? [], workers.isLoading)}{" "}
+          {guaranteeWait(execution.requiredGuarantees, workers.data ?? [])?.need}
         </Callout>
       ) : null}
 

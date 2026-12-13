@@ -52,6 +52,12 @@ pub fn command(id: &str) -> Option<&'static [&'static str]> {
     }
 }
 
+/// The tool a check needs on the worker, by the slug workers report (#703): the
+/// program its command starts.
+pub fn runtime(id: &str) -> Option<&'static str> {
+    command(id).and_then(|argv| argv.first().copied())
+}
+
 /// How a worker sees whether the toolchain of a check is ready, before the check runs.
 /// It runs in the same environment as the check. If the probe cannot start or exits
 /// non-zero, the check reports [`ResultKind::Missing`]: an absent toolchain is never a

@@ -2799,11 +2799,27 @@ async fn expired_approval_cannot_be_decided_via_api() {
     );
 }
 
+/// What a current worker with nothing within its harness's reach declares (#703).
+fn current_guarantees() -> Value {
+    json!(orbit_domain::guarantees::WorkerGuarantees::of_this_build(
+        orbit_domain::work::CodeHostKind::ALL
+    ))
+}
+
+/// A request as a current worker sends it: fetching an execution's context carries
+/// its guarantees, as a worker started for that one execution does (#703). A test
+/// about a worker that declares less builds its request itself.
 fn worker_request(method: &str, path: &str, token: &str, body: Option<Value>) -> Request<Body> {
-    let builder = Request::builder()
+    let mut builder = Request::builder()
         .method(method)
         .uri(path)
         .header("authorization", format!("Bearer {token}"));
+    if method == "GET" && path.ends_with("/context") {
+        builder = builder.header(
+            orbit_contracts::WORKER_GUARANTEES_HEADER,
+            current_guarantees().to_string(),
+        );
+    }
     match body {
         Some(body) => builder
             .header("content-type", "application/json")
@@ -8031,12 +8047,17 @@ async fn gitlab_check_receipts_are_bound_to_the_attempt_and_never_promote() {
             ("final", LATER, "passed")
         ]
     );
+    // The worker that took the run declared its receipts (#703), so nothing is owed
+    // by a worker. What caps the result is what the GitLab adapter does not
+    // guarantee yet.
+    let missing = delivery["evidence"]["missingGuarantees"]
+        .as_array()
+        .unwrap();
     assert!(
-        delivery["evidence"]["missingGuarantees"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|m| m["guarantee"] == "check_receipts"),
+        missing.iter().all(|m| m["owedBy"] == "adapter")
+            && missing
+                .iter()
+                .any(|m| m["guarantee"] == "remote_verification"),
         "{delivery}"
     );
     // Provider CI was never asked: these are checks the worker ran.
@@ -10381,7 +10402,10 @@ async fn claim_as(app: &TestApp, token: &str, worker_id: &str) -> Option<Uuid> {
             "POST",
             "/api/v1/worker/claim",
             token,
-            Some(json!({ "workerId": worker_id, "harnesses": ["mock"], "target": "local" })),
+            Some(json!({
+                "workerId": worker_id, "harnesses": ["mock"], "target": "local",
+                "guarantees": current_guarantees(),
+            })),
         ),
     )
     .await;
@@ -33692,6 +33716,1193 @@ async fn gitlab_writes_hold_the_item_until_resolved_or_closed() {
         "only issue labels were written: {:?}",
         state.writes
     );
+}
+
+// --- #703: broker-only access and provider readiness -------------------------------
+
+/// A claim as a worker sends it, with the declaration given (or none).
+fn claim_declaring(token: &str, worker: &str, guarantees: Option<Value>) -> Request<Body> {
+    let mut body = json!({"workerId": worker, "harnesses": ["mock"], "target": "local"});
+    if let Some(guarantees) = guarantees {
+        body["guarantees"] = guarantees;
+    }
+    worker_request("POST", "/api/v1/worker/claim", token, Some(body))
+}
+
+/// The context of an execution as a worker started for it fetches it, declaring
+/// `guarantees` in the header, or nothing.
+fn context_declaring(token: &str, execution: Uuid, guarantees: Option<Value>) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/worker/executions/{execution}/context"))
+        .header("authorization", format!("Bearer {token}"));
+    if let Some(guarantees) = guarantees {
+        builder = builder.header(
+            orbit_contracts::WORKER_GUARANTEES_HEADER,
+            guarantees.to_string(),
+        );
+    }
+    builder.body(Body::empty()).unwrap()
+}
+
+/// A worker token of a profile, and the token's id.
+async fn profile_worker_token(app: &TestApp, profile: Option<Uuid>, name: &str) -> (String, Uuid) {
+    let issued = orbit_security::issue_worker_token();
+    let record = app
+        .store
+        .create_worker_token(
+            app.org_id,
+            profile,
+            name,
+            &issued.prefix,
+            &issued.hash,
+            &["mock".to_string()],
+        )
+        .await
+        .unwrap();
+    (issued.token, record.id)
+}
+
+/// A mock worker profile that gives `gh` and/or `glab` a token, with inline
+/// environment mappings.
+async fn cli_profile(app: &TestApp, name: &str, glab: bool, gh: bool, mappings: Value) -> Uuid {
+    app.store
+        .create_worker_profile(
+            app.org_id,
+            name,
+            "mock",
+            "local",
+            "process",
+            "orbit-worker",
+            "test",
+            "all",
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            &json!({}),
+            &mappings,
+            &json!({}),
+            false,
+            false,
+            glab,
+            gh,
+            &json!({}),
+        )
+        .await
+        .unwrap()
+        .id
+}
+
+/// Give a connection a credential.
+async fn give_credential(app: &TestApp, connection: Uuid, value: &str) {
+    let reference = orbit_security::new_secret_ref("connection");
+    app.store
+        .put_secret(
+            Some(app.org_id),
+            &reference,
+            &orbit_security::SecretValue::new(value),
+            "test",
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE connections SET credential_ref = $1 WHERE id = $2")
+        .bind(&reference)
+        .bind(connection)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+}
+
+const GITHUB_CHANGE: &str = r#"{"version":"v1","goal":{"kind":"tested_pull_request","baseBranch":"main","headPrefix":"orbit/","requiredChecks":["node-test-v1"]}}"#;
+
+/// A GitHub team with a tested-change policy and one queued item started: the team,
+/// its run and the run's one execution.
+async fn github_policy_run(app: &TestApp, key: &str) -> (Uuid, Uuid, Uuid) {
+    let (team, _) = github_outcome_fixture(app).await;
+    let mut source = app
+        .store
+        .get_agent_team(app.org_id, team)
+        .await
+        .unwrap()
+        .definition["workSource"]
+        .clone();
+    source["completionPolicy"] = serde_json::from_str(GITHUB_CHANGE).unwrap();
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/agent-teams/{team}"),
+            json!({"workSource": source}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (run, execution) = start_policy_item(app, team, key).await;
+    (team, run, execution)
+}
+
+async fn start_policy_item(app: &TestApp, team: Uuid, key: &str) -> (Uuid, Uuid) {
+    let (status, body, _) = run_queue_item(app, team, key, json!({})).await;
+    assert!(status.is_success(), "{body}");
+    let run: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let execution: Uuid = sqlx::query_scalar(
+        "SELECT id FROM executions WHERE team_run_id = $1 AND status = 'queued'",
+    )
+    .bind(run)
+    .fetch_one(&raw_pool().await)
+    .await
+    .unwrap();
+    (run, execution)
+}
+
+/// #703: work under a completion policy is handed only to a worker whose credited
+/// declaration covers what the policy asks. Any other worker leaves it queued, work
+/// without a policy is dispatched as before, and what the worker declared is kept on
+/// the execution it took.
+#[tokio::test]
+async fn policy_work_waits_for_a_worker_that_guarantees_broker_only_access() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let (_, run, execution) = github_policy_run(&app, "acme/app#12").await;
+    let needed = json!([
+        "github:check_receipts",
+        "github:exact_review",
+        "github:write_receipts",
+        "github:broker_only_writes"
+    ]);
+    // Frozen with the run, copied to its execution, and shown on it.
+    assert_eq!(
+        store.get_team_run(org, run).await.unwrap().input["workerRequirement"],
+        needed
+    );
+    let (status, shown) = send(&app.router, get(&format!("/api/v1/executions/{execution}"))).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(shown["requiredGuarantees"], needed);
+    assert!(shown.get("workerGuarantees").is_none(), "{shown}");
+
+    let claimed = |body: &Value| {
+        body["execution"]["execution"]["id"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let current = current_guarantees();
+    let token = worker_token(store, org, "undeclared").await;
+    // A worker from before the declaration, one from before #703, one that declares
+    // for another code host, one that claims an adapter's guarantee as well as an
+    // unknown version, and one whose home held a GitHub login.
+    let receipts_only = json!({"version": 1, "codeHosts": {
+        "github": ["check_receipts", "exact_review", "write_receipts"]}});
+    let gitlab_only = json!(orbit_domain::guarantees::WorkerGuarantees::of_this_build([
+        orbit_domain::work::CodeHostKind::Gitlab
+    ]));
+    let mut future = current.clone();
+    future["version"] = json!(9);
+    for (worker, declared) in [
+        ("old", None),
+        ("pre-703", Some(receipts_only.clone())),
+        ("gitlab-only", Some(gitlab_only)),
+        ("future", Some(future)),
+        ("found-a-login", Some(receipts_only.clone())),
+    ] {
+        let (status, body) = send(&app.router, claim_declaring(&token, worker, declared)).await;
+        assert_eq!(status, StatusCode::OK, "{worker}: {body}");
+        assert_eq!(claimed(&body), None, "{worker} took policy work: {body}");
+    }
+    // A worker that declares everything, under a profile that gives `gh` a token:
+    // the control plane would hand the harness a GitHub credential, so it does not
+    // credit the worker's word. The same for a profile whose environment mapping sets
+    // a variable `gh` reads.
+    let gh = cli_profile(&app, "gives gh a token", false, true, json!([])).await;
+    let mapped = cli_profile(
+        &app,
+        "maps a token",
+        false,
+        false,
+        json!([{"envVar": "GITHUB_TOKEN", "value": "not-a-real-token"}]),
+    )
+    .await;
+    // And for a profile that maps a variable of any name to a GitHub connection: the
+    // work waits for another worker instead of being claimed and then refused.
+    let github = app
+        .store
+        .get_connector_by_slug(app.org_id, "github")
+        .await
+        .unwrap()
+        .unwrap();
+    let carried = app
+        .store
+        .create_connection(
+            app.org_id,
+            github.id,
+            &format!("carried-{}", Uuid::now_v7()),
+            &json!({}),
+            &[],
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .id;
+    let connected = cli_profile(
+        &app,
+        "maps a connection",
+        false,
+        false,
+        json!([{"envVar": "DEPLOY_KEY", "connectionId": carried}]),
+    )
+    .await;
+    for (profile, worker) in [
+        (gh, "gh-profile"),
+        (mapped, "mapping-profile"),
+        (connected, "connection-profile"),
+    ] {
+        let (profile_token, _) = profile_worker_token(&app, Some(profile), worker).await;
+        let (status, body) = send(
+            &app.router,
+            claim_declaring(&profile_token, worker, Some(current.clone())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(claimed(&body), None, "{worker} took policy work: {body}");
+    }
+    // A profile that gives `glab` a token is no obstacle for GitHub work.
+    let glab = cli_profile(&app, "gives glab a token", true, false, json!([])).await;
+    let (glab_token, _) = profile_worker_token(&app, Some(glab), "glab-profile").await;
+    let (status, body) = send(
+        &app.router,
+        claim_declaring(&glab_token, "glab-profile", Some(current.clone())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(claimed(&body), Some(execution.to_string()), "{body}");
+    // It is told how to run it, and what it was credited with is on the execution:
+    // all four for GitHub, and for GitLab not the one its profile rules out.
+    assert_eq!(
+        body["execution"]["brokerOnly"],
+        json!({"codeHost": "github", "profile": "supervised_change"})
+    );
+    let kept: Value = sqlx::query_scalar("SELECT worker_guarantees FROM executions WHERE id = $1")
+        .bind(execution)
+        .fetch_one(&raw_pool().await)
+        .await
+        .unwrap();
+    assert_eq!(kept["codeHosts"]["github"], current["codeHosts"]["github"]);
+    assert_eq!(
+        kept["codeHosts"]["gitlab"],
+        json!(["check_receipts", "exact_review", "write_receipts"])
+    );
+
+    // Work without a policy has no requirement: a worker that declares nothing
+    // takes it, as before. (The agent runs one execution at a time.)
+    sqlx::query("UPDATE executions SET status = 'succeeded', finished_at = now() WHERE id = $1")
+        .bind(execution)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    let plain = queue_execution(&app, "plain-703").await;
+    let (status, shown) = send(&app.router, get(&format!("/api/v1/executions/{plain}"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(shown["requiredGuarantees"], json!([]));
+    let (status, body) = send(&app.router, claim_declaring(&token, "old", None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(claimed(&body), Some(plain.to_string()), "{body}");
+    assert!(body["execution"].get("brokerOnly").is_none(), "{body}");
+}
+
+/// #703: a worker started for one execution never sends a claim. It declares when it
+/// fetches the execution's context, and one that does not cover the policy is handed
+/// nothing: the run ends with the reason before any credential or task leaves.
+#[tokio::test]
+async fn a_launched_worker_that_does_not_cover_the_policy_is_handed_nothing() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+
+    let pool = raw_pool().await;
+    let (team, _, first) = github_policy_run(&app, "acme/app#21").await;
+    let (token, token_id) = profile_worker_token(&app, None, "launched").await;
+    let receipts_only = json!({"version": 1, "codeHosts": {
+        "github": ["check_receipts", "exact_review", "write_receipts"]}});
+
+    for (execution, declared, lacks) in [
+        (
+            first,
+            None,
+            "check_receipts, exact_review, write_receipts and broker_only_writes",
+        ),
+        (
+            start_policy_item(&app, team, "acme/app#22").await.1,
+            Some(receipts_only),
+            "broker_only_writes",
+        ),
+    ] {
+        store
+            .claim_execution_for_launch(execution, "launched", token_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let (status, body) =
+            send(&app.router, context_declaring(&token, execution, declared)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains(&format!("does not guarantee {lacks}."))
+                && message.contains("Nothing was run"),
+            "{message}"
+        );
+        // Nothing of the execution was handed out with the refusal.
+        for key in ["spec", "env", "grants", "execution"] {
+            assert!(body.get(key).is_none(), "{body}");
+        }
+        let (state, error): (String, Value) =
+            sqlx::query_as("SELECT status, error FROM executions WHERE id = $1")
+                .bind(execution)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(state, "failed");
+        assert!(
+            error["message"].as_str().unwrap().contains(lacks),
+            "{error}"
+        );
+    }
+
+    // One that covers it gets the context, and its declaration is kept.
+    let (_, covered) = start_policy_item(&app, team, "acme/app#23").await;
+    store
+        .claim_execution_for_launch(covered, "launched", token_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        context_declaring(&token, covered, Some(current_guarantees())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["brokerOnly"]["profile"], "supervised_change");
+    assert_eq!(
+        body["execution"]["workerGuarantees"],
+        current_guarantees(),
+        "{body}"
+    );
+    let (status, body) = send(
+        &app.router,
+        context_declaring(&token, covered, Some(current_guarantees())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Every fetch declares. With the docker driver the worker that claimed is not the
+    // one whose harness runs: a container that declares nothing gets nothing, though
+    // a declaration is already on record, and the run ends with the reason.
+    let (status, body) = send(&app.router, context_declaring(&token, covered, None)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.get("spec").is_none() && body.get("env").is_none(),
+        "{body}"
+    );
+    let state: String = sqlx::query_scalar("SELECT status FROM executions WHERE id = $1")
+        .bind(covered)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "failed");
+}
+
+/// #703: a run under a completion policy is given no credential for its code host.
+/// A team variable that `gh` reads, or one of any name mapped to a GitHub
+/// connection, refuses the start. A variable whose value is the credential of a
+/// GitHub connection, the run's own or another, refuses the context. Each names
+/// the variable and none repeats a value.
+#[tokio::test]
+async fn a_policy_run_is_refused_a_code_host_credential_in_its_environment() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let pool = raw_pool().await;
+    const SECRET: &str = "ghp-not-a-real-credential-703";
+    let (team, _) = github_outcome_fixture(&app).await;
+    let mut definition = store.get_agent_team(org, team).await.unwrap().definition;
+    let connection: Uuid = definition["workSource"]["connectionId"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    give_credential(&app, connection, SECRET).await;
+    definition["workSource"]["completionPolicy"] = serde_json::from_str(GITHUB_CHANGE).unwrap();
+    let by_name = store
+        .create_env_mapping(
+            org,
+            "cli token",
+            "",
+            &json!([{"envVar": "GH_TOKEN", "value": "anything"}]),
+        )
+        .await
+        .unwrap();
+    // A second GitHub connection of the organization, with its own credential: a
+    // token for the same code host, whichever connection the run is bound to.
+    const OTHER: &str = "ghp-not-a-real-credential-703-other";
+    let github = store
+        .get_connector_by_slug(org, "github")
+        .await
+        .unwrap()
+        .unwrap();
+    let other = store
+        .create_connection(
+            org,
+            github.id,
+            &format!("second-{}", Uuid::now_v7()),
+            &json!({}),
+            &[],
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .id;
+    give_credential(&app, other, OTHER).await;
+    let by_connection = store
+        .create_env_mapping(
+            org,
+            "deploy key",
+            "",
+            &json!([{"envVar": "DEPLOY_KEY", "connectionId": other}]),
+        )
+        .await
+        .unwrap();
+    let by_value = store
+        .create_env_mapping(
+            org,
+            "pasted key",
+            "",
+            &json!([{"envVar": "PASTED_KEY", "value": OTHER}]),
+        )
+        .await
+        .unwrap();
+    let set_mappings = |ids: Value| {
+        let mut definition = definition.clone();
+        definition["envMappingIds"] = ids;
+        let pool = pool.clone();
+        async move {
+            sqlx::query("UPDATE agent_teams SET definition = $1 WHERE id = $2")
+                .bind(&definition)
+                .bind(team)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+
+    // By name: refused at the start, with the fix. No run and no execution exist.
+    set_mappings(json!([by_name.id])).await;
+    let (status, body, item) = run_queue_item(&app, team, "acme/app#31", json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("An environment mapping of the team sets GH_TOKEN")
+            && message.contains("gets no GitHub credential")
+            && message.contains("Remove that variable"),
+        "{message}"
+    );
+    let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM team_runs WHERE team_id = $1")
+        .bind(team)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(runs, 0);
+    let (state, reason): (String, Option<String>) =
+        sqlx::query_as("SELECT status, error FROM team_queue_items WHERE id = $1")
+            .bind(item)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(state, "failed", "{reason:?}");
+    assert!(reason.unwrap().contains("GH_TOKEN"));
+
+    // By what it is mapped to: a variable of any name that carries the credential
+    // of a GitHub connection, here not even the run's own. Refused at the start.
+    set_mappings(json!([by_connection.id])).await;
+    let (status, body, _) = run_queue_item(&app, team, "acme/app#34", json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(
+            "An environment mapping of the team sets DEPLOY_KEY to the credential of a GitHub \
+             connection"
+        ),
+        "{message}"
+    );
+    let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM team_runs WHERE team_id = $1")
+        .bind(team)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(runs, 0);
+
+    // By value: a credential pasted as a literal. Neither the name nor the mapping
+    // says anything, so the start passes. The context is refused and the run fails
+    // with the reason; the worker is handed nothing.
+    set_mappings(json!([by_value.id])).await;
+    let (_, execution) = start_policy_item(&app, team, "acme/app#32").await;
+    let token = worker_token(store, org, "value-worker").await;
+    let (status, body) = send(
+        &app.router,
+        claim_declaring(&token, "value-worker", Some(current_guarantees())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("sets PASTED_KEY to the credential of a GitHub connection"),
+        "{message}"
+    );
+    assert!(
+        !body.to_string().contains(SECRET) && !body.to_string().contains(OTHER),
+        "{body}"
+    );
+    let (state, error): (String, Value) =
+        sqlx::query_as("SELECT status, error FROM executions WHERE id = $1")
+            .bind(execution)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(state, "failed");
+    assert!(error.to_string().contains("PASTED_KEY") && !error.to_string().contains(OTHER));
+    let events: Vec<Value> =
+        sqlx::query_scalar("SELECT data FROM execution_events WHERE execution_id = $1")
+            .bind(execution)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(!json!(events).to_string().contains(OTHER));
+
+    // The same team without a policy runs as before: the variable is handed over.
+    let mut plain = definition.clone();
+    plain["workSource"]
+        .as_object_mut()
+        .unwrap()
+        .remove("completionPolicy");
+    plain["envMappingIds"] = json!([by_name.id]);
+    sqlx::query("UPDATE agent_teams SET definition = $1 WHERE id = $2")
+        .bind(&plain)
+        .bind(team)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, unbound) = start_policy_item(&app, team, "acme/app#33").await;
+    let (status, body) = send(&app.router, claim_declaring(&token, "value-worker", None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["execution"]["execution"]["id"],
+        json!(unbound.to_string())
+    );
+    assert_eq!(
+        body["execution"]["env"],
+        json!([{"envVar": "GH_TOKEN", "value": "anything"}])
+    );
+}
+
+/// One heartbeat of a worker, with what it declares and found.
+async fn heartbeat_declaring(
+    app: &TestApp,
+    token: &str,
+    worker: &str,
+    tools: &[&str],
+    guarantees: Option<Value>,
+    isolation: Value,
+) {
+    let mut body = json!({
+        "workerId": worker, "harnesses": ["mock"], "target": "local", "version": "9.9.9",
+        "tools": tools.iter().map(|slug| json!({"slug": slug})).collect::<Vec<_>>(),
+        "isolation": isolation,
+    });
+    if let Some(guarantees) = guarantees {
+        body["guarantees"] = guarantees;
+    }
+    let (status, body) = send(
+        &app.router,
+        worker_request("POST", "/api/v1/worker/heartbeat", token, Some(body)),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+}
+
+fn problem_codes(readiness: &Value) -> Vec<(String, bool)> {
+    readiness["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|problem| {
+            (
+                problem["code"].as_str().unwrap().to_owned(),
+                problem["blocking"].as_bool().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// #703: an issue-only read is offered no write to its code host, and readiness says
+/// before start what stands in the way: the instance, what the credential may do
+/// there, which check needs which runtime and which worker may take the work. It
+/// reads and never writes, and it does not repeat the credential.
+#[tokio::test]
+async fn gitlab_readiness_and_the_issue_only_profile() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let pool = raw_pool().await;
+    const SECRET: &str = "glpat-not-a-real-credential-703";
+    let gitlab = GitlabIntentFixture::start().await;
+    let project = GitlabIntentFixture::PROJECT;
+    let read = json!({"version":"v1","goal":{"kind":"read_only"}});
+    let change = json!({"version":"v1","goal":{"kind":"tested_pull_request","baseBranch":"main",
+        "headPrefix":"orbit/","requiredChecks":["cargo-test-v1"]}});
+    let (team, connection) = gitlab.team(&app, Some(&read)).await;
+    give_credential(&app, connection, SECRET).await;
+    // The connection offers reads and writes, and the team hands it to its agents.
+    sqlx::query("UPDATE connections SET scopes = $1 WHERE id = $2")
+        .bind(vec![
+            "issues.get",
+            "issues.comment",
+            "repo.checkout",
+            "repo.push",
+            "merge_requests.create",
+        ])
+        .bind(connection)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut definition = store.get_agent_team(org, team).await.unwrap().definition;
+    definition["connectionIds"] = json!([connection]);
+    let save = |definition: Value| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query("UPDATE agent_teams SET definition = $1 WHERE id = $2")
+                .bind(&definition)
+                .bind(team)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    save(definition.clone()).await;
+    let level = |level: u64| {
+        gitlab.state.lock().unwrap().project_extra = Some(json!({"permissions": {
+            "project_access": {"access_level": level}, "group_access": null}}));
+    };
+    let readiness = || async {
+        let (status, body) = send(
+            &app.router,
+            get(&format!("/api/v1/agent-teams/{team}/readiness")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(!body.to_string().contains(SECRET), "{body}");
+        body
+    };
+
+    // No worker yet, a Reporter token, a read-only policy.
+    level(20);
+    let view = readiness().await;
+    assert_eq!(view["codeHost"], "gitlab");
+    assert_eq!(view["host"], json!(gitlab.origin()));
+    assert_eq!(view["hostConfigured"], true);
+    assert_eq!(view["target"], project);
+    assert_eq!(view["profile"], "issue_read");
+    assert_eq!(view["permission"]["status"], "sufficient", "{view}");
+    assert_eq!(view["permission"]["access"], "Reporter (20)");
+    // The GitLab adapter guarantees nothing yet: said, with who owes what.
+    assert_eq!(view["verifiable"], false);
+    let owed = view["missingGuarantees"].as_array().unwrap();
+    assert!(
+        !owed.is_empty() && owed.iter().all(|m| m["owedBy"] == "adapter"),
+        "{view}"
+    );
+    assert_eq!(view["checks"], json!([]));
+    // An issue-only read is shown no write, whatever the agent's autonomy allows.
+    let decisions: Vec<(&str, &str)> = view["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["capability"].as_str().unwrap(),
+                c["decision"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(decisions.len(), 3);
+    assert_eq!(decisions[1], ("repo.push", "deny"));
+    assert_eq!(decisions[2], ("merge_requests.create", "deny"));
+    assert_eq!(view["workers"], json!([]));
+    let codes = problem_codes(&view);
+    assert!(codes.contains(&("no_worker".into(), true)), "{view}");
+    assert!(
+        // The adapter's gap does not stop the work: it bounds the result.
+        codes.contains(&("adapter_guarantees".into(), false)),
+        "{view}"
+    );
+    assert_eq!(view["ready"], false);
+    // Reading it wrote nothing to GitLab.
+    assert!(gitlab.writes().is_empty());
+
+    // Two workers: one clean, one whose home holds a netrc and a gh login. The
+    // report is bounded: an unknown kind and an unknown code host are dropped.
+    // Worker ids are unique across the shared test database.
+    let run = Uuid::now_v7().simple().to_string();
+    let (clean_id, reachable_id) = (format!("clean-{run}"), format!("reachable-{run}"));
+    let token = worker_token(store, org, "ready-worker").await;
+    let other = worker_token(store, org, "reachable-worker").await;
+    heartbeat_declaring(
+        &app,
+        &token,
+        clean_id.as_str(),
+        &["git", "node"],
+        Some(current_guarantees()),
+        json!([]),
+    )
+    .await;
+    let reachable = json!({"version": 1, "codeHosts": {
+        "github": ["check_receipts", "exact_review", "write_receipts"],
+        "gitlab": ["check_receipts", "exact_review", "write_receipts"]}});
+    heartbeat_declaring(
+        &app,
+        &other,
+        reachable_id.as_str(),
+        &["git", "node", "cargo"],
+        Some(reachable),
+        json!([
+            {"kind": "netrc", "codeHosts": ["github", "gitlab"], "location": "~/.netrc"},
+            {"kind": "gh_login", "codeHosts": ["github"], "location": "~/.config/gh/hosts.yml"},
+            {"kind": "keychain", "codeHosts": ["gitlab"], "location": "login"},
+            {"kind": "ssh_key", "codeHosts": ["forgejo"], "location": "~/.ssh/id"}
+        ]),
+    )
+    .await;
+    let view = readiness().await;
+    let workers = view["workers"].as_array().unwrap();
+    assert_eq!(workers.len(), 2, "{view}");
+    assert_eq!(workers[0]["workerId"], clean_id.as_str());
+    assert_eq!(workers[0]["eligible"], true, "{view}");
+    assert_eq!(workers[0]["version"], "9.9.9");
+    assert_eq!(workers[1]["workerId"], reachable_id.as_str());
+    assert_eq!(workers[1]["eligible"], false);
+    assert_eq!(
+        workers[1]["missingGuarantees"],
+        json!(["broker_only_writes"])
+    );
+    // Only what reaches this code host is listed for it.
+    assert_eq!(
+        workers[1]["isolation"],
+        json!([{"kind": "netrc", "codeHosts": ["github", "gitlab"], "location": "~/.netrc"}])
+    );
+    assert!(
+        !problem_codes(&view)
+            .iter()
+            .any(|(code, _)| code == "no_worker"),
+        "{view}"
+    );
+    // Nothing blocks any more: the work can start, and it cannot end verified.
+    assert_eq!(view["ready"], true, "{view}");
+    assert_eq!(view["verifiable"], false);
+    // The workers list shows the same declaration and the bounded findings.
+    let (status, listed) = send(&app.router, get("/api/v1/workers")).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let reachable_view = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|worker| worker["workerId"] == reachable_id.as_str())
+        .unwrap();
+    assert_eq!(
+        reachable_view["isolation"].as_array().unwrap().len(),
+        2,
+        "{listed}"
+    );
+    assert_eq!(
+        reachable_view["guarantees"]["codeHosts"]["gitlab"],
+        json!(["check_receipts", "exact_review", "write_receipts"])
+    );
+
+    // The run: the clean worker takes it, and its harness is offered the read only.
+    let (_, execution) = start_policy_item(&app, team, &format!("{project}#7")).await;
+    let (status, body) = send(
+        &app.router,
+        claim_declaring(
+            &other,
+            reachable_id.as_str(),
+            Some(json!({"version": 1, "codeHosts": {
+            "gitlab": ["check_receipts", "exact_review", "write_receipts"]}})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["execution"].is_null(), "{body}");
+    let (status, body) = send(
+        &app.router,
+        claim_declaring(&token, clean_id.as_str(), Some(current_guarantees())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let context = &body["execution"];
+    assert_eq!(context["execution"]["id"], json!(execution.to_string()));
+    assert_eq!(
+        context["brokerOnly"],
+        json!({"codeHost": "gitlab", "profile": "issue_read"})
+    );
+    let binding = context["spec"]["connectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|binding| binding["connector"] == "gitlab")
+        .unwrap();
+    assert_eq!(
+        binding["capabilities"],
+        json!(["issues.get", "repo.checkout"])
+    );
+    let granted: Vec<&str> = context["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|grant| grant["connector"] == "gitlab")
+        .map(|grant| grant["capability"].as_str().unwrap())
+        .collect();
+    assert_eq!(granted, ["issues.get", "repo.checkout"]);
+    assert!(!body.to_string().contains(SECRET), "{body}");
+    sqlx::query("UPDATE executions SET status = 'succeeded', finished_at = now() WHERE id = $1")
+        .bind(execution)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // A supervised change: the same token is short of Developer, the check needs
+    // cargo, and the clean worker does not have it.
+    definition["workSource"]["completionPolicy"] = change.clone();
+    save(definition.clone()).await;
+    let view = readiness().await;
+    assert_eq!(view["profile"], "supervised_change");
+    assert_eq!(
+        view["checks"],
+        json!([{"id": "cargo-test-v1", "runtime": "cargo"}])
+    );
+    assert_eq!(view["permission"]["status"], "insufficient");
+    assert!(
+        view["permission"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("Reporter access to acme/platform/api; this work needs Developer"),
+        "{view}"
+    );
+    let clean = &view["workers"].as_array().unwrap()[0];
+    assert_eq!(clean["workerId"], clean_id.as_str());
+    assert_eq!(clean["missingTools"], json!(["cargo"]));
+    assert_eq!(clean["eligible"], false);
+    let codes = problem_codes(&view);
+    assert!(codes.contains(&("permission".into(), true)), "{view}");
+    assert!(codes.contains(&("no_worker".into(), true)), "{view}");
+    // With Developer access the permission is no longer a problem, and the writes
+    // are decided by the agent's autonomy again.
+    level(30);
+    let view = readiness().await;
+    assert_eq!(view["permission"]["status"], "sufficient");
+    assert_eq!(view["permission"]["access"], "Developer (30)");
+    // The same binding keeps its writes for a supervised change.
+    let (_, execution) = start_policy_item(&app, team, &format!("{project}#8")).await;
+    heartbeat_declaring(
+        &app,
+        &token,
+        clean_id.as_str(),
+        &["git", "node", "cargo"],
+        Some(current_guarantees()),
+        json!([]),
+    )
+    .await;
+    let (_, body) = send(
+        &app.router,
+        claim_declaring(&token, clean_id.as_str(), Some(current_guarantees())),
+    )
+    .await;
+    assert_eq!(
+        body["execution"]["execution"]["id"],
+        json!(execution.to_string()),
+        "{body}"
+    );
+    assert_eq!(
+        body["execution"]["brokerOnly"]["profile"],
+        "supervised_change"
+    );
+    let binding = body["execution"]["spec"]["connectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|binding| binding["connector"] == "gitlab")
+        .unwrap();
+    assert_eq!(
+        binding["capabilities"].as_array().unwrap().len(),
+        5,
+        "{body}"
+    );
+
+    // A revoked grant: GitLab refuses the token. Readiness says so and what to do.
+    gitlab.state.lock().unwrap().lookup_status = Some(401);
+    let view = readiness().await;
+    assert_eq!(view["permission"]["status"], "refused");
+    assert!(
+        view["permission"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("refused the credential (401)"),
+        "{view}"
+    );
+    gitlab.state.lock().unwrap().lookup_status = Some(404);
+    let view = readiness().await;
+    assert!(
+        view["permission"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("cannot see acme/platform/api on GitLab (404)"),
+        "{view}"
+    );
+    gitlab.state.lock().unwrap().lookup_status = None;
+
+    // A connection that names no host: nothing is resolved or sent anywhere, the
+    // readiness says what to set, and an item is not started.
+    let lookups = gitlab.state.lock().unwrap().lookups;
+    sqlx::query("UPDATE connections SET config = '{}'::jsonb WHERE id = $1")
+        .bind(connection)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let view = readiness().await;
+    assert_eq!(view["hostConfigured"], false);
+    assert_eq!(view["host"], Value::Null);
+    assert_eq!(view["permission"]["status"], "not_checked");
+    assert!(
+        problem_codes(&view).contains(&("host_default".into(), true)),
+        "{view}"
+    );
+    let (status, body, _) = run_queue_item(&app, team, &format!("{project}#9"), json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("the GitLab connection sets no baseUrl"),
+        "{body}"
+    );
+    assert_eq!(gitlab.state.lock().unwrap().lookups, lookups);
+    assert!(gitlab.writes().is_empty());
+
+    // A team without a code-host source has nothing to be ready for.
+    let bare = make_team(&app, vec![app.agent_id], json!({})).await;
+    let (status, view) = send(
+        &app.router,
+        get(&format!("/api/v1/agent-teams/{bare}/readiness")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["codeHost"], Value::Null);
+    assert_eq!(problem_codes(&view), [("no_work_source".to_owned(), true)]);
+}
+
+/// #703: the same readiness for GitHub, with GitHub's own words for access, and the
+/// repository check of the connection kept.
+#[tokio::test]
+async fn github_readiness_reports_repository_access_and_scope() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    const SECRET: &str = "ghp-not-a-real-credential-703b";
+    let access = Arc::new(std::sync::Mutex::new(json!({"pull": true, "push": false})));
+    let seen: Arc<std::sync::Mutex<Vec<(String, String, bool)>>> = Arc::default();
+    let revoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (shared, record, gone) = (access.clone(), seen.clone(), revoked.clone());
+    let mock = axum::Router::new().fallback(move |request: axum::extract::Request| {
+        let (shared, record, gone) = (shared.clone(), record.clone(), gone.clone());
+        async move {
+            let authorized = request
+                .headers()
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                == Some(&format!("Bearer {SECRET}"));
+            record.lock().unwrap().push((
+                request.method().to_string(),
+                request.uri().path().to_owned(),
+                authorized,
+            ));
+            if gone.load(std::sync::atomic::Ordering::SeqCst) {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(json!({"message": "Bad credentials"})),
+                );
+            }
+            (
+                StatusCode::OK,
+                axum::Json(
+                    json!({"full_name": "acme/app", "permissions": *shared.lock().unwrap()}),
+                ),
+            )
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let github = store
+        .get_connector_by_slug(org, "github")
+        .await
+        .unwrap()
+        .unwrap();
+    let connection = store
+        .create_connection(
+            org,
+            github.id,
+            &format!("readiness-{}", Uuid::now_v7()),
+            &json!({"baseUrl": format!("http://{addr}"), "allowedRepositories": ["acme/app"]}),
+            &[],
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .id;
+    let team = make_team(
+        &app,
+        vec![app.agent_id],
+        json!({ "workSource": {
+            "provider": "github", "enabled": true, "connectionId": connection,
+            "repository": "acme/app", "pollSeconds": 3600,
+            "completionPolicy": serde_json::from_str::<Value>(GITHUB_CHANGE).unwrap()
+        } }),
+    )
+    .await;
+    let readiness = || async {
+        let (status, body) = send(
+            &app.router,
+            get(&format!("/api/v1/agent-teams/{team}/readiness")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(!body.to_string().contains(SECRET), "{body}");
+        body
+    };
+
+    // No credential: nothing is asked of GitHub, and the gap is named.
+    let view = readiness().await;
+    assert_eq!(view["codeHost"], "github");
+    assert_eq!(view["host"], json!(format!("http://{addr}")));
+    assert_eq!(view["scope"], json!(["acme/app"]));
+    assert_eq!(view["profile"], "supervised_change");
+    assert_eq!(view["permission"]["status"], "not_checked");
+    assert!(
+        problem_codes(&view).contains(&("no_credential".into(), true)),
+        "{view}"
+    );
+    assert!(seen.lock().unwrap().is_empty());
+    // GitHub's adapter covers a version 1 policy: with a worker that declares its
+    // part, nothing is missing.
+    assert_eq!(view["verifiable"], true, "{view}");
+    assert_eq!(view["missingGuarantees"], json!([]));
+    assert_eq!(
+        view["checks"],
+        json!([{"id": "node-test-v1", "runtime": "node"}])
+    );
+
+    give_credential(&app, connection, SECRET).await;
+    let view = readiness().await;
+    assert_eq!(view["permission"]["status"], "insufficient", "{view}");
+    assert_eq!(view["permission"]["access"], "pull");
+    assert!(
+        view["permission"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("this work needs push"),
+        "{view}"
+    );
+    *access.lock().unwrap() = json!({"pull": true, "push": true});
+    let view = readiness().await;
+    assert_eq!(view["permission"]["status"], "sufficient");
+    assert_eq!(view["permission"]["access"], "push");
+    // A credential GitHub reports nothing for is unknown, never assumed sufficient.
+    *access.lock().unwrap() = Value::Null;
+    let view = readiness().await;
+    assert_eq!(view["permission"]["status"], "unknown");
+    // A grant GitHub no longer accepts is named as refused, with what to do.
+    revoked.store(true, std::sync::atomic::Ordering::SeqCst);
+    let view = readiness().await;
+    assert_eq!(view["permission"]["status"], "refused", "{view}");
+    assert!(
+        view["permission"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("revoked or expired"),
+        "{view}"
+    );
+    assert_eq!(view["ready"], false, "{view}");
+    // Seeing the team does not show its connection: someone who may not see the
+    // connection is told nothing of it, and GitHub is not asked on their behalf.
+    store
+        .set_resource_visibility(org, "connections", connection, "private", None)
+        .await
+        .unwrap();
+    let viewer = operator(&app, &format!("readiness-{}@test.local", Uuid::now_v7())).await;
+    let viewer_token = token_for(store, org, viewer.id, "readiness-viewer").await;
+    let asked = seen.lock().unwrap().len();
+    let (status, hidden) = send(
+        &app.router,
+        auth_get(
+            &format!("/api/v1/agent-teams/{team}/readiness"),
+            &viewer_token,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{hidden}");
+    assert_eq!(hidden["host"], Value::Null, "{hidden}");
+    assert_eq!(hidden["scope"], json!([]), "{hidden}");
+    assert_eq!(hidden["permission"]["status"], "not_checked", "{hidden}");
+    assert!(
+        problem_codes(&hidden).contains(&("connection_hidden".into(), false)),
+        "{hidden}"
+    );
+    assert!(!hidden.to_string().contains(&addr.to_string()), "{hidden}");
+    assert_eq!(seen.lock().unwrap().len(), asked);
+    // Every request was one read of the repository, with the connection's credential.
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 4);
+    assert!(seen.iter().all(|(method, path, authorized)| method == "GET"
+        && path == "/repos/acme/app"
+        && *authorized));
+
+    // The preview answers for GitLab as for GitHub, and refuses another name.
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/github-preview",
+            json!({"agentId": app.agent_id, "codeHost": "gitlab"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body[0]["createPr"], "deny");
+    let (status, _) = send(
+        &app.router,
+        post(
+            "/api/v1/github-preview",
+            json!({"agentId": app.agent_id, "codeHost": "forgejo"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 /// #706: a worker profile pinned by digest keeps it. The tag field takes

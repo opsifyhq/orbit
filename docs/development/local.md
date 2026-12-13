@@ -161,6 +161,20 @@ export ORBIT_WORKER_TOKEN=$(curl -sf -X POST http://localhost:8080/api/v1/worker
 
 Use `["pi"]` for the Pi worker.
 
+## Host workers and work under a completion policy
+
+A worker started on your machine inherits your home directory. When that holds a
+`gh` or `glab` login, a `.netrc`, stored Git credentials or an SSH key, the worker
+reports them and takes no work under a completion policy for that code host (#703):
+such runs stay queued, and the Workers page and the team's Readiness card say what
+it found. This includes GitHub work that such a worker took before. Work without a
+completion policy is not affected.
+
+To run policy work locally, use the Compose or image workers, or start the host
+worker with a home directory that holds none of those (`HOME=<empty directory>`; a
+harness that keeps its own login in the home directory then needs it there). A worker
+with `ORBIT_WORKER_INSTANCES` takes no policy work either.
+
 ## OpenCode + GitHub locally
 
 Keep the compose stack running (PostgreSQL, NATS, API, web, mock worker), then start a

@@ -103,6 +103,13 @@ actions.
 - Worker tokens are scoped to harness kinds and, optionally, to a worker profile.
 - Approval decisions are bound to the execution, expire with it and default to deny on
   timeout.
+- Work under a completion policy is given only to a worker that keeps the code host's
+  credential out of the agent's reach (`broker_only_writes`, #703): the worker reports
+  tokens in its environment and stored logins, Git credentials and SSH keys in its
+  home, and a worker that found one, or whose profile hands `gh` or `glab` a token,
+  does not get the work. A team variable that would carry the credential refuses the
+  run. A read-only policy is offered no write by the broker. See
+  [ADR 0020](../decisions/0020-shared-delivery-contracts.md#broker-only-access-703).
 
 ### 4. Data exfiltration via agent
 
@@ -334,6 +341,16 @@ These are known gaps. They are not mitigated by ORBIT today:
   such a comment. Give the work source's credential an account of its own. A
   credential whose account the code host does not reveal can write, but after a lost
   answer its comment cannot be attributed and waits for a person.
+- **Broker-only access is not a sandbox.** It covers what ORBIT hands a harness and
+  what is stored in the worker's home. It does not police the network, so an agent
+  that is given a credential another way (a prompt, a skill, a file in the repository)
+  can use it. It does not inspect operating system keychains, where `gh`, `glab` and
+  some Git helpers keep logins. A process running as the worker's user can read the
+  worker's environment and memory while it holds a credential. A worker that keeps
+  long-running harness instances takes no policy work. Run workers for policy work from the
+  container image, one execution per container where the work is sensitive. Work
+  without a completion policy is not covered at all: `allowGh`, `allowGlab` and
+  environment mappings hand it tokens as before.
 - **The in-memory event bus is not durable.** It is refused in production, where the
   NATS bus is required; PostgreSQL remains the source of truth.
 

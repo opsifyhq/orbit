@@ -18,6 +18,8 @@ pub enum CodeHostKind {
 }
 
 impl CodeHostKind {
+    pub const ALL: [Self; 2] = [Self::Github, Self::Gitlab];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Github => "github",

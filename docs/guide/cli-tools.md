@@ -14,6 +14,15 @@ or one bound on the agent itself (so single-agent runs get tokens too). The toke
 and bypasses broker capability allowlists, approvals and audit. Use a dedicated
 least-privilege token and a separate worker profile.
 
+## Work under a completion policy
+
+A run whose work source has a completion policy gets no credential for its code host:
+every write goes through the broker. A worker under a profile with `allowGh` takes no
+such work for GitHub, and one with `allowGlab` none for GitLab; the work waits for
+another worker and the team's **Readiness** card names the profile. Keep the CLI
+profiles for work without a policy. See
+[Agent teams](agent-teams.md#readiness).
+
 ## Usage
 
 ```bash

@@ -325,6 +325,18 @@ pub struct ExecutionRecord {
     #[sqlx(default)]
     #[serde(default)]
     pub required_tools: Vec<String>,
+    /// What a worker must have declared to claim this run, as `host:guarantee`
+    /// entries: the worker-owed part of the run's completion policy (ADR 0020, #703).
+    /// Empty for work without a policy.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub required_guarantees: Vec<String>,
+    /// The declaration of the worker that took the run, as the control plane credited
+    /// it at that moment. Absent until a worker takes it, and for older runs.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub worker_guarantees: Option<serde_json::Value>,
     pub output: Option<serde_json::Value>,
     pub error: Option<serde_json::Value>,
     pub usage: serde_json::Value,

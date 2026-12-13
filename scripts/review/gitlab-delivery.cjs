@@ -28,6 +28,10 @@ const PROJECT = "sample/platform/docs";
 const PROJECT_ID = 4711;
 const CHECK = "node-test-v1";
 const children = [];
+// Every process gets an empty home. A worker whose home holds a code-host login
+// (a netrc, an SSH key, a CLI login) takes no work under a completion policy (#703).
+const home = require("node:fs").mkdtempSync(require("node:os").tmpdir() + "/orbit-journey-home-");
+process.on("exit", () => require("node:fs").rmSync(home, { recursive: true, force: true }));
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 const db = docker("run", "--rm", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=fixture", "postgres:17-alpine");
 const sql = (query) => docker("exec", db, "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-c", query);
@@ -190,7 +194,7 @@ function start(bin, args, env) {
     stdio: "ignore",
     env: {
       PATH: process.cwd() + "/scripts/review:" + process.env.PATH,
-      HOME: process.env.HOME,
+      HOME: home,
       ORBIT_OUTBOUND_ALLOWED_HOSTS: "127.0.0.1",
       ...env,
     },

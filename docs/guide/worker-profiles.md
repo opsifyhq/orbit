@@ -226,12 +226,16 @@ profile can add more from a small catalog of pinned, checksum-verified tools
 - **Changing tools** marks running launches for relaunch.
 
 Live workers list the tools each worker found, so you can check that a launch has them.
+They also say for which code hosts a worker takes work under a completion policy, and
+list what it found where an agent could read it (a token variable, a netrc file, stored
+Git credentials, an SSH key, a `gh` or `glab` login), by name or path, never a value.
+See [Readiness](agent-teams.md#readiness).
 
 ### Required tools
 
 Agents (`spec.requiredTools`) and skills (`requiredTools`) can name the tools they need,
 from the tools workers report: `git`, `curl`, `gh`, `glab`, `rg`, `jq`, `yq`, `nc`,
-`kubectl`, `helm`, `tofu`, `python3` and `node`.
+`kubectl`, `helm`, `tofu`, `python3`, `node` and `cargo`.
 
 - **The run keeps a copy.** When a run is created it stores the agent version's tools and
   those of every skill on the agent version or the run (`requiredTools` on the

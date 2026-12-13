@@ -1059,6 +1059,8 @@ mod tests {
             input: serde_json::json!({}),
             skills: Vec::new(),
             required_tools: Vec::new(),
+            required_guarantees: Vec::new(),
+            worker_guarantees: None,
             output: None,
             error: None,
             usage: serde_json::json!({}),

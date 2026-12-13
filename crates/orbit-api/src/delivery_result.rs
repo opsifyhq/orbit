@@ -72,7 +72,9 @@ pub(crate) fn verifiable(binding: &DeliveryBinding) -> bool {
         &adapter_guarantees(host),
         None,
     )
-    .is_ok()
+    // Only the adapter is asked here: what a worker owes is settled per attempt,
+    // at dispatch (#703).
+    .map_or_else(|refusal| refusal.another_worker_may_do(), |()| true)
 }
 
 /// The result the evidence gives now, computed again and not stored (#663). The
@@ -530,8 +532,9 @@ async fn decide_bound(
         host,
         &required(ContractVersion::V2, binding.goal.kind()),
         &adapter_guarantees(host),
-        // Workers declare their guarantees from #703 on. Until then none is declared.
-        None,
+        // What every worker that took part was credited with when it took its
+        // execution (#703). A run from before that has none on record.
+        crate::broker_only::of_run(&store.team_run_worker_guarantees(run.id).await?).as_ref(),
     )
     .err()
     .map(|refusal| refusal.missing)

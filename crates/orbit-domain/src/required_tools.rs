@@ -7,7 +7,7 @@
 /// Slugs a requirement may name: the tools workers detect and report.
 pub const WORKER_TOOL_SLUGS: &[&str] = &[
     "git", "curl", "gh", "glab", "rg", "jq", "yq", "nc", "kubectl", "helm", "tofu", "python3",
-    "node",
+    "node", "cargo",
 ];
 
 /// Most tools one agent or skill may require.

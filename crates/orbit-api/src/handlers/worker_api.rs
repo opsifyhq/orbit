@@ -105,6 +105,11 @@ pub struct WorkerExecutionContext {
     /// Environment values from team-level environment mappings.
     #[serde(default)]
     pub env: Vec<ResolvedEnv>,
+    /// Set for an attempt held to a completion policy (#703): the code host it is
+    /// bound to and how it may touch it. The worker gives such a harness no credential
+    /// for that host and isolates its Git configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broker_only: Option<orbit_contracts::BrokerOnly>,
 }
 
 #[derive(Debug, Serialize)]
@@ -149,6 +154,13 @@ pub struct HeartbeatRequest {
     /// Executions this worker is still actively reporting on in this heartbeat.
     #[serde(default)]
     pub active_execution_ids: Vec<Uuid>,
+    /// What the worker guarantees per code host (ADR 0020). Absent on older workers,
+    /// which then guarantee nothing.
+    #[serde(default)]
+    pub guarantees: Option<orbit_domain::guarantees::WorkerGuarantees>,
+    /// Where the worker found a code-host credential its harness could reach (#703).
+    #[serde(default)]
+    pub isolation: Vec<orbit_contracts::IsolationFinding>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -168,6 +180,89 @@ pub struct ClaimRequest {
     /// executions that require no tools (ADR 0018).
     #[serde(default)]
     pub tools: Vec<String>,
+    /// What the worker guarantees per code host (ADR 0020). A worker that sends none
+    /// claims only work without a completion policy (#703).
+    #[serde(default)]
+    pub guarantees: Option<orbit_domain::guarantees::WorkerGuarantees>,
+}
+
+/// The code hosts for which the control plane would itself hand a harness of this
+/// profile's workers a credential: the profile gives `gh` or `glab` a token, or one of
+/// its environment mappings sets a variable those tools read (#703).
+async fn profile_hands_out(
+    state: &AppState,
+    profile: Option<&WorkerProfile>,
+) -> Result<Vec<orbit_domain::work::CodeHostKind>, ApiError> {
+    use orbit_domain::work::CodeHostKind;
+    let Some(profile) = profile else {
+        return Ok(Vec::new());
+    };
+    // By name (a variable `gh`, `glab` or Git reads) and by what it is mapped to (a
+    // variable of any name that carries the credential of a connection of that
+    // code host). Either way the harness would be handed a credential, so a worker
+    // under such a profile is not credited and the work waits for another one,
+    // rather than being claimed and then refused.
+    let mappings = profile_env_mappings(state, profile).await?;
+    let mut carried: Vec<String> = Vec::new();
+    for mapping in &mappings {
+        let Some(connection_id) = mapping.connection_id else {
+            continue;
+        };
+        match state
+            .store
+            .get_connection_with_connector(profile.org_id, connection_id)
+            .await
+        {
+            Ok(row) => carried.push(row.connector_slug),
+            Err(StoreError::NotFound(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(CodeHostKind::ALL
+        .into_iter()
+        .filter(|host| {
+            let cli = match host {
+                CodeHostKind::Github => profile.allow_gh,
+                CodeHostKind::Gitlab => profile.allow_glab,
+            };
+            cli || carried.iter().any(|slug| slug == host.as_str())
+                || mappings.iter().any(|mapping| {
+                    orbit_domain::guarantees::is_ambient_credential_name(*host, &mapping.env_var)
+                })
+        })
+        .collect())
+}
+
+/// A profile's reusable mappings first, then its inline ones (inline wins on duplicates).
+async fn profile_env_mappings(
+    state: &AppState,
+    profile: &WorkerProfile,
+) -> Result<Vec<EnvMapping>, ApiError> {
+    let mut mappings: Vec<EnvMapping> = Vec::new();
+    for mapping in state
+        .store
+        .list_worker_profile_env_mappings(profile.id)
+        .await?
+    {
+        mappings.extend(parse_env_mappings(&mapping.name, mapping.mappings)?);
+    }
+    mappings.extend(parse_env_mappings(
+        &profile.name,
+        profile.env_mappings.clone(),
+    )?);
+    Ok(mappings)
+}
+
+/// What the control plane credits of a declaration made under this profile.
+pub(crate) async fn credited_declaration(
+    state: &AppState,
+    profile: Option<&WorkerProfile>,
+    declared: Option<&orbit_domain::guarantees::WorkerGuarantees>,
+) -> Result<Option<orbit_domain::guarantees::WorkerGuarantees>, ApiError> {
+    let hands_out = profile_hands_out(state, profile).await?;
+    Ok(crate::broker_only::credited(declared, |host| {
+        hands_out.contains(&host)
+    }))
 }
 
 /// Keep only slugs a requirement can name, once each.
@@ -421,6 +516,20 @@ pub async fn heartbeat(
             "worker id is already registered by another worker token",
         ));
     }
+    // What the worker says of itself (#703): shown to operators, never trusted beyond
+    // what the claim credits. Stored as parsed, so an unknown name is already gone.
+    state
+        .store
+        .set_worker_declaration(
+            &body.worker_id,
+            auth.token_id,
+            body.guarantees
+                .as_ref()
+                .map(|declared| serde_json::json!(declared))
+                .as_ref(),
+            &serde_json::json!(orbit_contracts::sanitize_isolation(&body.isolation)),
+        )
+        .await?;
     // The lease is refreshed on every heartbeat, independently of the boot change. A
     // worker that stops reporting an execution lets the reaper end it as unresponsive.
     let _ = state
@@ -466,42 +575,31 @@ pub async fn claim(
         .map(profile_agent_ids)
         .unwrap_or(body.agent_ids);
     let tools = claim_tools(&body.tools);
-    let claimed = match &profile {
-        Some(profile) => {
-            state
-                .store
-                .claim_next_queued_for_profile_with_capabilities(
-                    auth.org_id,
-                    &body.worker_id,
-                    &harnesses,
-                    &body.target,
-                    &agent_ids,
-                    profile.owner_team_id,
-                    Some(auth.token_id),
-                    &body.connectors,
-                    body.version.as_deref(),
-                    &tools,
-                )
-                .await?
-        }
-        None => {
-            state
-                .store
-                .claim_next_queued_with_capabilities(
-                    auth.org_id,
-                    &body.worker_id,
-                    &harnesses,
-                    &body.target,
-                    &agent_ids,
-                    None,
-                    Some(auth.token_id),
-                    &body.connectors,
-                    body.version.as_deref(),
-                    &tools,
-                )
-                .await?
-        }
-    };
+    // Work under a completion policy goes only to a worker whose credited declaration
+    // covers what the policy asks of it; any other worker leaves it queued (#703).
+    let credited = credited_declaration(&state, profile.as_ref(), body.guarantees.as_ref()).await?;
+    let guarantees = orbit_domain::guarantees::WorkerGuarantees::entries(credited.as_ref());
+    let declaration = credited
+        .as_ref()
+        .map(|credited| serde_json::json!(credited));
+    let claimed = state
+        .store
+        .claim_next_queued_declared(orbit_store::executions::WorkerClaim {
+            org_id: auth.org_id,
+            worker_id: &body.worker_id,
+            harnesses: &harnesses,
+            target: &body.target,
+            agent_ids: &agent_ids,
+            profile_scoped: profile.is_some(),
+            team_id: profile.as_ref().and_then(|profile| profile.owner_team_id),
+            token_id: Some(auth.token_id),
+            connectors: &body.connectors,
+            version: body.version.as_deref(),
+            tools: &tools,
+            guarantees: &guarantees,
+            declaration: declaration.as_ref(),
+        })
+        .await?;
     let execution = match claimed {
         Some(execution) => execution,
         None => {
@@ -548,9 +646,38 @@ pub async fn context(
     State(state): State<AppState>,
     auth: WorkerAuth,
     Path(execution_id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<WorkerExecutionContext>, ApiError> {
-    let execution = ensure_execution(&state, &auth, execution_id).await?;
+    let mut execution = ensure_execution(&state, &auth, execution_id).await?;
     let profile = active_profile(&state, &auth).await?;
+    // Whoever fetches the context of a run under a policy declares, each time (#703).
+    // A worker started for this one execution never sent a claim, so the claim's
+    // filter never saw it; with the docker driver the worker that claimed is not the
+    // one whose harness runs. One that does not cover the policy gets nothing and
+    // the run ends with the reason.
+    let declared = headers
+        .get(orbit_contracts::WORKER_GUARANTEES_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| {
+            serde_json::from_str::<orbit_domain::guarantees::WorkerGuarantees>(value).ok()
+        });
+    let credited = credited_declaration(&state, profile.as_ref(), declared.as_ref()).await?;
+    let missing = crate::broker_only::missing(&execution.required_guarantees, credited.as_ref());
+    if !missing.is_empty() {
+        let message = crate::broker_only::launch_refusal(&missing);
+        fail_claimed(&state, &execution, &message).await;
+        return Err(ApiError::conflict(message));
+    }
+    if execution.worker_guarantees.is_none() {
+        if let Some(credited) = credited {
+            let credited = serde_json::json!(credited);
+            state
+                .store
+                .record_worker_guarantees(execution.id, &credited)
+                .await?;
+            execution.worker_guarantees = Some(credited);
+        }
+    }
     Ok(Json(
         build_context(&state, auth.org_id, profile.as_ref(), &execution).await?,
     ))
@@ -571,6 +698,16 @@ async fn build_context(
     // A queued execution may have been accepted by an earlier release.
     crate::preflight::require_supported_limits(&spec)?;
     merge_team_connections(state, org_id, execution, &mut spec).await;
+    // Enforced for executions that carry the requirement (#703). One queued before
+    // that existed runs as it would have.
+    let policy = if execution.required_guarantees.is_empty() {
+        None
+    } else {
+        run_policy(state, execution).await?
+    };
+    if let Some(policy) = policy.filter(|policy| !policy.profile().may_write()) {
+        keep_code_host_reads(state, org_id, &policy, &mut spec).await?;
+    }
     omit_fields_workers_ignore(&mut spec);
     if let Some(record) = state
         .store
@@ -701,6 +838,9 @@ async fn build_context(
         access.as_ref(),
     )
     .await?;
+    if let Some(policy) = &policy {
+        refuse_code_host_credentials(state, org_id, policy, profile, &env).await?;
+    }
     let tool_policies = require_loaded_policies(
         execution.id,
         state
@@ -723,11 +863,137 @@ async fn build_context(
         skills,
         tool_policies,
         env,
+        broker_only: policy.map(|policy| policy.broker_only()),
     };
     let snapshot = manifest::project(&context, profile, subagents)
         .map_err(|_| ApiError::internal("could not fingerprint dispatch"))?;
     state.store.record_dispatch(execution, &snapshot).await?;
     Ok(context)
+}
+
+/// The frozen policy of the run an execution belongs to (#703).
+async fn run_policy(
+    state: &AppState,
+    execution: &ExecutionRecord,
+) -> Result<Option<crate::broker_only::RunPolicy>, ApiError> {
+    let Some(run_id) = execution.team_run_id else {
+        return Ok(None);
+    };
+    let run = state.store.get_team_run(execution.org_id, run_id).await?;
+    crate::broker_only::RunPolicy::of_run_input(run.id, &run.input).map_err(ApiError::conflict)
+}
+
+/// An issue-only read: the bindings of the run's code host keep their read
+/// capabilities and lose every other one, so the broker offers the harness no write
+/// to that host at all (#703). A capability the catalog does not know is dropped.
+async fn keep_code_host_reads(
+    state: &AppState,
+    org_id: Uuid,
+    policy: &crate::broker_only::RunPolicy,
+    spec: &mut AgentSpec,
+) -> Result<(), ApiError> {
+    let slug = policy.host.as_str();
+    if !spec
+        .connectors
+        .iter()
+        .any(|binding| binding.connector == slug)
+    {
+        return Ok(());
+    }
+    let catalog = state
+        .store
+        .get_connector_by_slug(org_id, slug)
+        .await?
+        .map(|connector| connector.capabilities)
+        .unwrap_or_default();
+    for binding in spec
+        .connectors
+        .iter_mut()
+        .filter(|binding| binding.connector == slug)
+    {
+        binding.capabilities.retain(|capability| {
+            capability_effect(&catalog, capability) == Some(CapabilityEffect::Read)
+        });
+    }
+    Ok(())
+}
+
+/// A run under a completion policy is given no credential for its code host: not by
+/// a variable its command-line tools read, and not under another name either (#703).
+/// Refused with the cause, never dropped silently: a run that expected the variable
+/// would otherwise fail later in a way nobody could explain.
+async fn refuse_code_host_credentials(
+    state: &AppState,
+    org_id: Uuid,
+    policy: &crate::broker_only::RunPolicy,
+    profile: Option<&WorkerProfile>,
+    env: &[ResolvedEnv],
+) -> Result<(), ApiError> {
+    use crate::broker_only::{refuse_names, refuse_values};
+    const RUN: &str = "The worker profile or an environment mapping of the team";
+    const PROFILE: &str = "The worker profile";
+    refuse_names(policy, env.iter().map(|item| item.env_var.as_str()), RUN)?;
+    let profile_env = match profile {
+        Some(profile) => {
+            let mappings = profile_env_mappings(state, profile).await?;
+            refuse_names(
+                policy,
+                mappings.iter().map(|mapping| mapping.env_var.as_str()),
+                PROFILE,
+            )?;
+            let mut resolved = Vec::new();
+            for mapping in mappings {
+                let value = resolve_mapped_value(&state.store, org_id, &mapping).await?;
+                resolved.push((mapping.env_var, value));
+            }
+            resolved
+        }
+        None => Vec::new(),
+    };
+    // Every credential of that code host in the organization, not only the run's
+    // own connection: a token of a second GitHub or GitLab connection writes to the
+    // same host just as well.
+    let mut credentials = Vec::new();
+    for row in state.store.list_connections(org_id, None).await? {
+        if row.connector_slug != policy.host.as_str() {
+            continue;
+        }
+        let Some(reference) = row.connection.credential_ref else {
+            continue;
+        };
+        match state
+            .store
+            .get_secret_value_for_org(org_id, &reference)
+            .await
+        {
+            Ok(Some(secret)) => credentials.push(secret.expose().to_string()),
+            Ok(None) => {}
+            // The run's own connection must be readable: its credential is the one
+            // most likely to be carried. A secret of another connection that cannot
+            // be read cannot be handed out either, and must not fail this run.
+            Err(error) if row.connection.id == policy.connection_id => return Err(error.into()),
+            Err(error) => tracing::warn!(
+                connection_id = %row.connection.id,
+                error = %error,
+                "could not read a connection's credential while checking a policy run's environment"
+            ),
+        }
+    }
+    refuse_values(
+        policy,
+        env.iter()
+            .map(|item| (item.env_var.as_str(), item.value.as_str())),
+        &credentials,
+        RUN,
+    )?;
+    refuse_values(
+        policy,
+        profile_env
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str())),
+        &credentials,
+        PROFILE,
+    )
 }
 
 fn team_ids(execution: &ExecutionRecord, key: &str) -> Vec<Uuid> {
@@ -2335,21 +2601,10 @@ pub async fn resolve_env(
         },
         None => None,
     };
-    let mut mappings: Vec<EnvMapping> = Vec::new();
-    if let Some(profile) = &profile {
-        // Reusable mappings first, then inline mappings (inline wins on duplicates).
-        for mapping in state
-            .store
-            .list_worker_profile_env_mappings(profile.id)
-            .await?
-        {
-            mappings.extend(parse_env_mappings(&mapping.name, mapping.mappings)?);
-        }
-        mappings.extend(parse_env_mappings(
-            &profile.name,
-            profile.env_mappings.clone(),
-        )?);
-    }
+    let mappings = match &profile {
+        Some(profile) => profile_env_mappings(&state, profile).await?,
+        None => Vec::new(),
+    };
 
     let mut resolved = Vec::new();
     for mapping in mappings {
@@ -2360,6 +2615,61 @@ pub async fn resolve_env(
         });
     }
     Ok(Json(resolved))
+}
+
+/// The variable names a team's environment mappings set, for the check at start (#703).
+pub(crate) async fn team_env_names(
+    state: &AppState,
+    org_id: Uuid,
+    mapping_ids: &[Uuid],
+) -> Result<Vec<String>, ApiError> {
+    let mut names = Vec::new();
+    for id in mapping_ids {
+        let mapping = match state.store.get_env_mapping(org_id, *id).await {
+            Ok(mapping) => mapping,
+            // A mapping that is gone is reported when the run's context is built.
+            Err(StoreError::NotFound(_)) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        names.extend(
+            parse_env_mappings(&mapping.name, mapping.mappings)?
+                .into_iter()
+                .map(|item| item.env_var),
+        );
+    }
+    Ok(names)
+}
+
+/// The first variable of a team's mappings that is mapped to a connection of the
+/// given connector, so that it would carry that connection's credential.
+pub(crate) async fn team_env_connection_variable(
+    state: &AppState,
+    org_id: Uuid,
+    mapping_ids: &[Uuid],
+    connector: &str,
+) -> Result<Option<String>, ApiError> {
+    for id in mapping_ids {
+        let mapping = match state.store.get_env_mapping(org_id, *id).await {
+            Ok(mapping) => mapping,
+            Err(StoreError::NotFound(_)) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        for item in parse_env_mappings(&mapping.name, mapping.mappings)? {
+            let Some(connection_id) = item.connection_id else {
+                continue;
+            };
+            match state
+                .store
+                .get_connection_with_connector(org_id, connection_id)
+                .await
+            {
+                Ok(row) if row.connector_slug == connector => return Ok(Some(item.env_var)),
+                Ok(_) | Err(StoreError::NotFound(_)) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn parse_env_mappings(owner: &str, value: serde_json::Value) -> Result<Vec<EnvMapping>, ApiError> {

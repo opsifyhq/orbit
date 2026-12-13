@@ -204,6 +204,9 @@ actions. `kubectl` in a worker is the escape hatch.
 1. Core tools in the harness images, and workers reporting their tools (shown on Live
    workers, no claim filtering). Implemented: `orbit_contracts::KNOWN_WORKER_TOOLS`, the
    heartbeat's `tools` field and `worker_heartbeats.tools`.
+   Since #703 `cargo` is a reported tool as well: the fixed `cargo-test-v1` check
+   starts it, and a team's readiness says which worker has it. A worker reports it
+   when its image holds it; no ORBIT worker image ships a Rust toolchain.
 2. The catalog, the tools image, launcher delivery, the profile field and the editor's
    tool picker. Implemented: `orbit_contracts::WORKER_TOOL_CATALOG` and
    `WorkerToolPolicy`, `versions.json` `workerTools` (amd64 and arm64 checksums),

@@ -698,7 +698,7 @@ mod tests {
     fn the_same_evidence_is_judged_the_same_on_either_code_host() {
         use crate::guarantees::{
             adapter_guarantees, negotiate, required, ContractVersion, GoalKind, Guarantee,
-            GuaranteeSet, WorkerGuarantees, WORKER_GUARANTEES_VERSION,
+            GuaranteeSet, WorkerGuarantees,
         };
         use crate::work::CodeHostKind::{Github, Gitlab};
         let checks = vec!["unit".to_string(), "build".to_string()];
@@ -758,18 +758,7 @@ mod tests {
         );
 
         // The cap. A current worker for the code host, and what each adapter declares.
-        let worker = |host: crate::work::CodeHostKind| WorkerGuarantees {
-            version: WORKER_GUARANTEES_VERSION,
-            code_hosts: [(
-                host.as_str().to_owned(),
-                GuaranteeSet::of([
-                    Guarantee::CheckReceipts,
-                    Guarantee::ExactReview,
-                    Guarantee::WriteReceipts,
-                ]),
-            )]
-            .into(),
-        };
+        let worker = |host: crate::work::CodeHostKind| WorkerGuarantees::of_this_build([host]);
         let missing = |host, version, provided: &GuaranteeSet| {
             negotiate(
                 host,

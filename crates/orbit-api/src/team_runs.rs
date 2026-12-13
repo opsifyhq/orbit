@@ -1347,6 +1347,41 @@ pub(crate) async fn start_queue_item(
                 input["deliveryBinding"] = serde_json::json!(binding);
             }
         }
+        // What the frozen policy asks of the worker that runs it (#703). Every
+        // execution of the run copies it, and only a worker that declared it may
+        // take one. The harness of such a run is given no code-host credential.
+        if let Some(policy) = crate::broker_only::RunPolicy::of_run_input(run_id, &input)
+            .map_err(ApiError::bad_request)?
+        {
+            input[crate::broker_only::WORKER_REQUIREMENT] = serde_json::json!(policy.requirement());
+            let names = crate::handlers::worker_api::team_env_names(
+                state,
+                auth.org_id,
+                &definition.env_mapping_ids,
+            )
+            .await?;
+            crate::broker_only::refuse_names(
+                &policy,
+                names.iter().map(String::as_str),
+                "An environment mapping of the team",
+            )?;
+            // By what it is mapped to as well: a variable of any name that carries
+            // the credential of a connection of that code host.
+            if let Some(name) = crate::handlers::worker_api::team_env_connection_variable(
+                state,
+                auth.org_id,
+                &definition.env_mapping_ids,
+                policy.host.as_str(),
+            )
+            .await?
+            {
+                return Err(crate::broker_only::connection_variable(
+                    &policy,
+                    &name,
+                    "An environment mapping of the team",
+                ));
+            }
+        }
         let access = crate::access::AccessScope::load(state, auth).await?;
         let step_agent_ids: Vec<Uuid> = definition.steps.iter().map(|step| step.agent_id).collect();
         crate::preflight::authorize_team_run(

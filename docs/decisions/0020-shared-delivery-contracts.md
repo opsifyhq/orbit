@@ -134,16 +134,20 @@ version 2, as a new versioned type. The version 1 types are not edited.
 | `issue_sync` | Adapter | #662 / #690 |
 | `write_recovery` | Adapter | #663 / #691 |
 | `stable_identity` | Adapter | Nobody yet. Version 2 only |
+| `broker_only_writes` | Worker | #703, for GitHub and GitLab. See [Broker-only access](#broker-only-access-703) |
 
 - `adapter_guarantees(github)` is every adapter guarantee except
   `stable_identity`. `adapter_guarantees(gitlab)` is empty. A guarantee is
   added for GitLab by the change that proves it (#695 to #702), never before
   (rule 6 of AGENTS.md).
 - A read-only goal requires `frozen_policy`, `source_pagination`,
-  `claim_recovery` and `issue_sync`. A tested change requires all version 1
-  guarantees. Version 2 also requires `stable_identity`.
+  `claim_recovery`, `issue_sync` and, since #703, `broker_only_writes`. A tested
+  change requires all version 1 guarantees. Version 2 also requires
+  `stable_identity`. Until #703 a read-only goal needed nothing from the worker;
+  it now needs a worker that keeps the code host's credential away from the
+  agent, because "it wrote nothing" is only known when it could not.
 - A worker declares its guarantees per code host:
-  `{"version": 1, "codeHosts": {"github": ["check_receipts", "exact_review", "write_receipts"]}}`.
+  `{"version": 1, "codeHosts": {"github": ["check_receipts", "exact_review", "write_receipts", "broker_only_writes"]}}`.
   The wire names say `codeHost`, not `provider`: "provider" already means a
   model provider in the API.
   The declaration is optional on the wire. Absent, of an unknown version, or
@@ -153,7 +157,152 @@ version 2, as a new versioned type. The version 1 types are not edited.
 - `negotiate` returns the missing guarantees with the party that owes each.
   When only the worker is short, another worker may do and the work waits, as
   work that needs a tool waits for a worker that has it (ADR 0018). When the
-  adapter is short the work is refused before dispatch, with the list.
+  adapter is short `negotiate` refuses with the list; since #695 the run still
+  starts and its result is capped at `unverified`, so a missing adapter
+  guarantee bounds the result and never blocks dispatch.
+
+## Broker-only access (#703)
+
+Decisions in this section were taken on the maintainer's behalf.
+
+`broker_only_writes` means: the harness is handed no credential for the code
+host, and none is stored where its command-line tools look by default. A
+credentialed write can then only pass the broker, where policy and approvals
+apply and the write is recorded. It is the worker's to guarantee, per code
+host. It is not a sandbox; the limits are listed below.
+
+**The ways a harness could reach the code host**, and what covers each:
+
+| Way | Covered by |
+| --- | --- |
+| CLI tokens handed out by ORBIT (`allowGh`, `allowGlab`, environment mappings) | The control plane does not credit such a profile; a team mapping refuses the run; a variable carrying the connection's credential refuses the context |
+| Inherited environment | The harness environment is an allowlist (`PATH`, `HOME`, locale, CA bundles, `XDG_*`) plus what the run sets; the worker's token and API address never reach it. A code-host token in the worker's own environment is still a finding |
+| Git credential helpers and stored logins | The worker's inventory of its home (below); the harness's Git runs without system and global configuration |
+| Mounts | The worker's home directory is inspected. A credential mounted elsewhere is not found. Not covered |
+| Harness tools | Connector tools come from the broker, narrowed to reads for `issue_read`. A native shell stays under tool policy and approvals, and has nothing to authenticate with |
+| Network | Not policed. Not covered |
+
+**What the worker inspects.** At startup, once, for GitHub and GitLab:
+
+| Finding (`kind`) | Where |
+| --- | --- |
+| `environment` | The worker's own environment: `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`; `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN`, `OAUTH_TOKEN`, `CI_JOB_TOKEN` |
+| `netrc` | `~/.netrc`, `~/_netrc` |
+| `git_credentials` | `~/.git-credentials`, `$XDG_CONFIG_HOME/git/credentials` |
+| `ssh_key` | A private key in `~/.ssh` |
+| `gh_login` | `gh`'s `hosts.yml` |
+| `glab_login` | `glab`'s `config.yml` with a token |
+| `harness_instances` | The worker keeps long-running harness instances (`ORBIT_WORKER_INSTANCES`): a harness is started once for many executions and is not given a run's Git settings |
+
+A finding carries its kind, the code hosts it reaches and a variable name or a
+path written with `~`. Never a value. At most 32 are reported.
+
+**What the worker declares.** All four worker guarantees for both code hosts,
+minus `broker_only_writes` for a code host a finding reaches. It sends the
+declaration and the findings with each heartbeat, the declaration with each
+claim, and in the `x-orbit-worker-guarantees` header each time it fetches an
+execution's context. The header is what covers a worker that was started for
+one execution and never claims, and the container of the Docker driver, whose
+harness runs elsewhere than the worker that claimed.
+
+**What the control plane credits.** Less than declared when it would itself
+hand the harness a credential: a worker profile with `allowGh` or `allowGlab`,
+with an environment mapping that sets one of the variables above, or with one
+that maps a variable of any name to a connection of that code host, is not
+credited with `broker_only_writes` for that code host, whatever the worker
+says. The work then waits for another worker; it is not claimed and refused.
+
+**Dispatch.** When a run under a completion policy starts, what it asks of a
+worker is frozen with it as `host:guarantee` entries (`workerRequirement` in
+the run input), copied to each of its executions (`requiredGuarantees`), and a
+claim takes an execution only when the worker's credited declaration covers
+all of them. The credited declaration is stored on the execution it takes
+(`workerGuarantees`), and the evaluator uses the intersection over the run's
+executions. A worker that fetches the context of an execution and does not
+cover its requirement is handed nothing: the execution fails with the missing
+guarantees before a task, a grant or a credential leaves the API.
+
+Only the worker's side is a dispatch filter. A worker that lacks a guarantee
+is replaceable, so the work waits. The adapter's side is the same for every
+worker, so waiting would never end; it caps the result instead.
+
+**Environment.** A team environment mapping that sets one of the variables
+above, or that maps a variable of any name to a connection of the run's code
+host, refuses the start of a policy run, and the build of the execution
+context refuses it again. A variable of any name whose value equals the
+credential of a connection of that code host, the run's own or any other of
+the organization, refuses the context. Each names the variable and what to
+change; nothing is stripped in silence, and no value is repeated.
+
+**Profiles of a run.** From the goal: `issue_read` for a read-only goal,
+`supervised_change` otherwise (`brokerOnly` in the execution context). Under
+`issue_read` the bindings of the run's code host are narrowed to capabilities
+with a read effect before the context is built, so the broker offers no write,
+whatever the agent and the connection allow.
+
+**Git for the harness.** For a policy run the worker starts the harness with
+`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL` pointing at a file with an
+identity only (or `/dev/null`) and `GIT_TERMINAL_PROMPT=0`, and fails the run
+when a variable it was told to set is one of those above. The worker's own Git
+commands get the connection's credential through `GIT_ASKPASS`, as before; it
+is not in the remote URL or in the checkout.
+
+**Readiness.** `GET /api/v1/agent-teams/{id}/readiness` reports, before any
+work starts: the instance the connection names and whether it names one; the
+connection's allow-list; the profile; whether a result can be verified and
+which guarantees are missing, with who owes each; what the code host says the
+credential may do, read with one request (`sufficient`, `insufficient`,
+`refused`, `unreadable`, `unknown`, `not_checked`); what the broker would
+decide for the first agent's reads and writes; each required check with the
+tool it starts; each worker with what keeps it from the work; and a list of
+problems, each blocking or not, with what to do. It reads and never writes,
+and it does not repeat a credential. Someone who may see the team and not its
+connection is shown nothing of the connection, and the code host is not asked
+on their behalf.
+
+A GitLab completion policy is not started on a connection without a
+`baseUrl`: the public default would be sent the credential of what is far more
+often a self-managed instance nobody named. GitHub keeps GitHub.com as its
+documented default and readiness says when it is in use. The GitLab issue
+guide follows the same rule, in the page and in the worker, and recognises
+the issue it asked for by the project's own reference (`group/project#7`),
+which does not depend on the address the instance is reached at.
+
+**Existing work.** Enforcement applies to executions with a non-empty
+`requiredGuarantees`. Executions queued before the upgrade have none and run
+as before. A GitHub version 1 run is evaluated as before; what it needs of a
+worker is now also a condition for being claimed.
+
+**Limits.**
+
+- The inventory covers files and variables. A login kept in an operating
+  system keychain (`gh`, `glab` and Git's `osxkeychain` or `manager` helpers
+  store theirs there) is not inspected. The harness's Git is kept from system
+  and global configuration, which is where those helpers are configured, but
+  `gh` and `glab` read the keychain themselves. Run workers for policy work
+  from the container image or as a user without such logins.
+- It is not a sandbox. Network egress is not policed: an agent that brings its
+  own credential (in a prompt, a skill, a repository file) can use it. A
+  process that reads the worker's memory or environment (`/proc/<pid>/environ`
+  of the same user) can find what the worker holds while it holds it.
+- A long-running harness instance (`ORBIT_WORKER_INSTANCES`) is started once
+  and is not given the per-run Git environment. A worker that keeps instances
+  therefore does not declare `broker_only_writes` and takes no policy work.
+- A credential mounted outside the worker's home, and the operating system's
+  keychain, are not inspected.
+- The inventory runs at worker start. A credential placed in the home later is
+  found at the next start.
+- Check runtimes are reported in readiness. They are not a claim filter:
+  a check whose tool is missing ends as not run, as before.
+- The permission read uses each provider's documented fields
+  (`permissions.pull/push`; `permissions.project_access` and `group_access`).
+  The shapes were read from documentation and exercised against stand-ins, not
+  against a live instance. A group source is not checked.
+- Other callers still fall back to the public host when a connection names
+  none: the worker's GitHub and GitLab clients and Git remotes, the
+  dispatcher's source scans, issue synchronization and delivery reads. The
+  offline profile (#706 to #711) is where that fallback is removed or made
+  explicit.
 
 ## Version 1 records
 
@@ -222,12 +371,18 @@ and the changes after it.
 - **Order.** Upgrade the API first, then the workers. The claim request does
   not refuse unknown fields, so an older API ignores a declaration and a newer
   API reads a missing one as empty.
-- **Old workers.** Once enforcement is on (#703), policy work that needs
-  worker guarantees is not handed to a worker that declares none. It waits for
-  one that does. This is a behaviour change: today such work is dispatched and
-  ends unverified. Work without a policy is dispatched as before. During the
-  upgrade window policy work waits until at least one upgraded worker claims
-  for the team's target.
+- **Old workers.** Since #703, policy work is not handed to a worker that
+  declares none of what it needs. It waits for one that does, and the queued
+  run and the team's readiness say so. This is a behaviour change: before,
+  such work was dispatched and ended unverified. It includes read-only
+  policies and GitHub version 1 policies, which now need `broker_only_writes`.
+  Work without a policy is dispatched as before, and so is every execution
+  queued before the upgrade. During the upgrade window policy work waits until
+  at least one upgraded worker with nothing in reach claims for the team's
+  target.
+- **Workers with a login in reach.** A worker run from a developer's home
+  directory, or under a profile that gives `gh` or `glab` a token, no longer
+  takes policy work for that code host. Workers shows what each one found.
 - **Enforcement** lands with the worker declaration in the same release and
   after it in code order: #703 adds the declaration to the claim and the
   filter to dispatch together, so no release has the filter without workers
@@ -315,8 +470,10 @@ and the changes after it.
   evidence, and `stable_identity` for both providers is declared with them.
 - #700 uses `ownership_key`: one owner per issue across connections, label
   changes by name, and the release of a cancelled claim.
-- #703 sends the worker declaration, enforces `negotiate` at claim and
-  dispatch, and shows the result as provider readiness.
+- #703 sends the worker declaration, enforces the worker's side of
+  `negotiate` at claim and at the launch path, adds `broker_only_writes` and
+  shows the result as provider readiness. Done; see
+  [Broker-only access](#broker-only-access-703).
 - #704 runs one conformance suite over both adapters, starting from the tests
   above.
 
@@ -333,4 +490,5 @@ and the changes after it.
   accepts more than this today. Since #695 a queue start on such a connection
   is refused with the reason when a policy is set; saving the team is not.
 - A version 1 record whose connection was deleted has no known instance.
+- Broker-only access has the limits listed in its section.
 - Nothing here was run against a live GitHub or GitLab.
