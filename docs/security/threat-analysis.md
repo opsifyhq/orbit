@@ -344,8 +344,12 @@ These are known gaps. They are not mitigated by ORBIT today:
 - **Broker-only access is not a sandbox.** It covers what ORBIT hands a harness and
   what is stored in the worker's home. It does not police the network, so an agent
   that is given a credential another way (a prompt, a skill, a file in the repository)
-  can use it. It does not inspect operating system keychains, where `gh`, `glab` and
-  some Git helpers keep logins. A process running as the worker's user can read the
+  can use it, and it does not look for credentials outside the worker's home; work
+  under a policy is not refused for either (decided 13 December 2026, #703, see
+  [ADR 0020](../decisions/0020-shared-delivery-contracts.md)). It tests whether the
+  operating system's keychain, where `gh`, `glab` and some Git helpers keep logins,
+  is in reach, and refuses policy work when it is; it does not read what the
+  keychain holds. A process running as the worker's user can read the
   worker's environment and memory while it holds a credential. A worker that keeps
   long-running harness instances takes no policy work. Run workers for policy work from the
   container image, one execution per container where the work is sensitive. Work

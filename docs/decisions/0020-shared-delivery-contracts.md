@@ -307,11 +307,18 @@ worker is now also a condition for being claimed.
 - A long-running harness instance (`ORBIT_WORKER_INSTANCES`) is started once
   and is not given the per-run Git environment. A worker that keeps instances
   therefore does not declare `broker_only_writes` and takes no policy work.
-- A credential mounted outside the worker's home is not inspected. The worker
-  cannot list what a harness with a shell could find on the machine. Neither this
-  nor the network is ruled out by anything the worker observes; whether work under
-  a policy should be refused for that reason on every worker is an open decision
-  (#703).
+- **The network and credentials mounted outside the worker's home are not ruled
+  out, and work under a policy is not refused for that reason** (decided by the
+  maintainer on 13 December 2026, #703). A worker cannot list what a harness with a
+  shell could find on the machine or reach over the network, so a refusal on these
+  grounds would refuse every worker, the shipped container included. They are
+  limits of `broker_only_writes`, not findings:
+  - the guarantee covers the worker's home, its environment and the operating
+    system's keychain, as tested above;
+  - whoever runs a worker keeps code-host credentials out of every other path its
+    account can read, and decides what it can reach over the network. The container
+    image and a network policy are the means for that
+    ([disconnected Kubernetes](../development/disconnected-kubernetes.md)).
 - The inventory runs at worker start. A credential placed in the home later is
   found at the next start.
 - Check runtimes are reported in readiness. They are not a claim filter:
