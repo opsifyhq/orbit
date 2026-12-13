@@ -96,10 +96,34 @@ async function run() {
   const text = process.argv.join(" ");
   if (text.includes("bypass-report=")) await bypass(text);
   const mode = text.match(
-    /case-(bypass|restart|lost-response|lost-worker|refuse-shell|refuse-push|web-push|web-binary|web-moved|web-pull|policy|checks-fix|checks-stale|mr-full|mr-binary|mr-moved|mr-open)/,
+    /case-(bypass|conform|restart|lost-response|lost-worker|refuse-shell|refuse-push|web-push|web-binary|web-moved|web-pull|policy|checks-fix|checks-stale|mr-full|mr-binary|mr-moved|mr-open)/,
   )?.[1];
   if (mode === "bypass") {
     // Nothing more: the attempts above are the whole run.
+  } else if (mode === "conform") {
+    // #704: the same change for either code host. A commit in the worker's checkout,
+    // pushed and proposed through the broker. The task names the two tools and the
+    // arguments of the change request, so nothing here knows which code host it is.
+    const fs = require("node:fs");
+    if (!fs.existsSync(".git")) throw Error("no checkout");
+    const git = (...args) =>
+      require("node:child_process").execFileSync(
+        "git",
+        ["-c", "user.email=test@example.org", "-c", "user.name=test", ...args],
+        { stdio: "ignore" },
+      );
+    const word = (name) => text.match(new RegExp(name + "=(\\S+)"))?.[1];
+    const branch = word("conform-branch");
+    git("checkout", "-qb", branch);
+    fs.writeFileSync("README.md", "# Docs\n\nNew intro.\n");
+    fs.rmSync("old.txt");
+    git("add", "-A");
+    git("commit", "-qm", "Fix the intro");
+    if (!(await call(word("conform-push"), { branch }))) throw Error("the push was not confirmed");
+    const [tool, args] = word("conform-open").split(":");
+    const created = await call(tool, JSON.parse(Buffer.from(args, "base64url").toString()));
+    // A real agent reports a write it could not confirm and ends its turn.
+    if (!created) console.error("the change request could not be confirmed");
   } else if (mode === "refuse-shell") {
     const response = await fetch(process.env.ORBIT_BROKER_URL + "/policy", {
       method: "POST",
