@@ -160,6 +160,8 @@ enum Admitted {
     Stored { changed: i64, opened: i64 },
     /// The lease is somebody else's by now. Nothing was written.
     Fenced,
+    /// A delivery that was admitted before. Nothing was written.
+    Duplicate,
 }
 
 impl Observer {
@@ -222,6 +224,19 @@ impl Observer {
     ///   one stored, and no work is open for it. Healthy observations open nothing.
     /// - `checkpoint` moves forward only. `None` leaves it (push has no position).
     async fn admit(&self, batch: &[Change], checkpoint: Option<i64>) -> Admitted {
+        self.admit_delivery(batch, checkpoint, None).await
+    }
+
+    /// `admit`, for a batch that arrived as a delivery with an id. The id is stored
+    /// in the same transaction as what the delivery carried: a delivery is marked as
+    /// seen only if its observations are stored, so one that was refused or cut off
+    /// can be sent again and is admitted then.
+    async fn admit_delivery(
+        &self,
+        batch: &[Change],
+        checkpoint: Option<i64>,
+        delivery_id: Option<&str>,
+    ) -> Admitted {
         let mut tx = self.pool.begin().await.unwrap();
         let held = sqlx::query(
             "UPDATE observation_poc.sources
@@ -237,6 +252,21 @@ impl Observer {
         if held.rows_affected() == 0 {
             tx.rollback().await.unwrap();
             return Admitted::Fenced;
+        }
+        if let Some(delivery_id) = delivery_id {
+            let new = sqlx::query(
+                "INSERT INTO observation_poc.deliveries (source_id, delivery_id) VALUES ($1, $2)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(self.source)
+            .bind(delivery_id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            if new.rows_affected() == 0 {
+                tx.rollback().await.unwrap();
+                return Admitted::Duplicate;
+            }
         }
         if batch.is_empty() {
             tx.commit().await.unwrap();
@@ -284,22 +314,9 @@ impl Observer {
 
     /// Push intake: a delivery with an id, at least once. A delivery seen before is
     /// acknowledged and changes nothing.
-    async fn deliver(&self, delivery_id: &str, change: &Change) -> bool {
-        let new = sqlx::query(
-            "INSERT INTO observation_poc.deliveries (source_id, delivery_id) VALUES ($1, $2)
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(self.source)
-        .bind(delivery_id)
-        .execute(&self.pool)
-        .await
-        .unwrap()
-        .rows_affected()
-            == 1;
-        if new {
-            self.admit(std::slice::from_ref(change), None).await;
-        }
-        new
+    async fn deliver(&self, delivery_id: &str, change: &Change) -> Admitted {
+        self.admit_delivery(std::slice::from_ref(change), None, Some(delivery_id))
+            .await
     }
 
     /// A watch from the stored checkpoint. When the source no longer has the changes
@@ -568,11 +585,12 @@ async fn observation_without_idle_model_calls() {
         apply(&mut world);
         if !away(tick) {
             for change in world.log.clone().iter().filter(|c| c.version > before) {
-                assert!(
+                assert!(matches!(
                     pushed
                         .deliver(&format!("d-{}", change.version), change)
-                        .await
-                );
+                        .await,
+                    Admitted::Stored { .. }
+                ));
             }
         }
     }
@@ -633,10 +651,11 @@ async fn observation_without_idle_model_calls() {
         .iter()
         .filter(|c| (201..=203).contains(&c.version))
     {
-        assert!(
-            !pushed
+        assert_eq!(
+            pushed
                 .deliver(&format!("d-{}", change.version), change)
-                .await
+                .await,
+            Admitted::Duplicate
         );
     }
     assert_eq!(pushed.count("work").await, work);
@@ -683,7 +702,21 @@ async fn observation_without_idle_model_calls() {
         "a stale state was stored"
     );
     assert_eq!(second.count("work").await, 1);
-    println!("4. Lease loss: the stalled holder's write is refused; 1 work item for 1 incident, checkpoint intact");
+    // A delivery that reaches the stalled holder is refused whole: its id is not
+    // marked as seen, so the sender's second attempt, which reaches the new holder,
+    // is admitted and opens the work. Marking the id first would have lost it.
+    let late = world.change("ns-1/pod-0007", UNHEALTHY);
+    assert_eq!(first.deliver("d-late", &late).await, Admitted::Fenced);
+    assert_eq!(
+        second.deliver("d-late", &late).await,
+        Admitted::Stored {
+            changed: 1,
+            opened: 1
+        }
+    );
+    assert_eq!(second.deliver("d-late", &late).await, Admitted::Duplicate);
+    assert_eq!(second.count("work").await, 2);
+    println!("4. Lease loss: the stalled holder's write is refused; 1 work item per incident, checkpoint intact; a delivery it refused is admitted when sent again");
 
     // ---- 5. A burst of 10,000 observations. ---------------------------------------
     // Fifty resources flap two hundred times each. The watch admits them in batches
