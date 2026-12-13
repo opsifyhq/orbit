@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "profiles": {
+    "github": {
+      "forge": "GitHub.com repository fixture",
+      "connectivity": "connected",
+      "model": "The hosted provider and immutable model ID named on the run card.",
+      "changeId": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$",
+      "prerequisites": [
+        "A private fixture repository per pair under an organization used only for the benchmark, holding the materialized base and nothing else.",
+        "A fine-grained token or GitHub App installation scoped to that repository: contents, issues and pull requests. No workflow, admin or organization scope.",
+        "Branch protection that requires review on the default branch, so neither arm can merge without the independent reviewer.",
+        "The run card names the GitHub API host. No other outbound host is needed except the model provider and the package registries the base uses."
+      ],
+      "linkage": [
+        "The pull request is opened from a branch of the fixture repository against the materialized default branch.",
+        "Its body or the issue links the two. The issue is the one created for this pair.",
+        "The reviewed head SHA, the head reported by the API and checksSha are the same commit.",
+        "The change ID is owner/repository#number of that pull request and is used by one row only."
+      ]
+    },
+    "gitlab": {
+      "forge": "Self-managed GitLab running in the disconnected Kubernetes cluster",
+      "connectivity": "disconnected",
+      "model": "The internal OpenAI-compatible endpoint named on the run card, served inside the cluster. No public model host.",
+      "changeId": "^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+![0-9]+$",
+      "prerequisites": [
+        "The cluster runs the offline reference profile of docs/development/disconnected-kubernetes.md, with the allowlist-only NetworkPolicy and no route to a public host.",
+        "A private fixture project per pair on the internal GitLab, holding the materialized base and nothing else, with a project access token scoped to api on that project.",
+        "Merge request approval required on the default branch, so neither arm can merge without the independent reviewer.",
+        "Every image, including the worker, harness and toolchain images the checks need, is pulled by digest from the internal registry.",
+        "Package inputs for the task's checks are in the internal mirrors before the pair starts (see taskPrerequisites). A missing input blocks both arms and the task stays in the denominator.",
+        "The manual implementer works from the same network: internal GitLab, mirrors and offline references only, with no public web search."
+      ],
+      "linkage": [
+        "The merge request is opened from a branch of the fixture project against the materialized default branch.",
+        "The project is identified by instance and numeric project ID, not by path alone, and the issue is the one created for this pair.",
+        "The reviewed head SHA, the merge request's head reported by the API and checksSha are the same commit.",
+        "The change ID is group/project!iid of that merge request and is used by one row only."
+      ]
+    }
+  },
+  "assignments": {
+    "D1": "github", "D2": "gitlab", "D3": "github", "D4": "gitlab", "D5": "github", "D6": "gitlab",
+    "U1": "gitlab", "U2": "github", "U3": "github", "U4": "gitlab", "U5": "gitlab", "U6": "github",
+    "T1": "github", "T2": "gitlab", "T3": "github", "T4": "gitlab", "T5": "github", "T6": "gitlab",
+    "R1": "gitlab", "R2": "github", "R3": "gitlab", "R4": "github", "R5": "gitlab", "R6": "github",
+    "A1": "github", "A2": "gitlab", "A3": "github", "A4": "gitlab", "A5": "github", "A6": "gitlab"
+  },
+  "mirrors": ["D3", "U1", "T5", "R2", "A4"],
+  "controls": { "C1": "github", "C2": "gitlab", "K1": "none" },
+  "taskPrerequisites": {
+    "web": "An npm mirror holding every package in the base lockfile, and pnpm from the toolchain image.",
+    "legacyWeb": "An npm mirror holding every package in the base lockfile, and pnpm from the toolchain image.",
+    "guideWeb": "An npm mirror holding every package in the base lockfile, and pnpm from the toolchain image.",
+    "guide": "Node from the toolchain image. The docs checker needs no network.",
+    "legacyGuide": "git from the toolchain image only.",
+    "helm": "helm from the toolchain image and the chart's dependencies vendored in the base.",
+    "store": "A crates mirror or vendored sources for the base Cargo.lock, the Rust toolchain the base pins, and a fresh PostgreSQL 17 from the internal registry.",
+    "exchange": "A crates mirror or vendored sources for the base Cargo.lock and the Rust toolchain the base pins.",
+    "worker": "A crates mirror or vendored sources for the base Cargo.lock and the Rust toolchain the base pins.",
+    "api": "A crates mirror or vendored sources for the base Cargo.lock, the Rust toolchain the base pins, and a fresh PostgreSQL 17 from the internal registry.",
+    "domain": "A crates mirror or vendored sources for the base Cargo.lock and the Rust toolchain the base pins.",
+    "harness": "A crates mirror or vendored sources for the base Cargo.lock and the Rust toolchain the base pins.",
+    "security": "A crates mirror or vendored sources for the base Cargo.lock and the Rust toolchain the base pins.",
+    "apiStore": "A crates mirror or vendored sources for the base Cargo.lock, the Rust toolchain the base pins, and a fresh PostgreSQL 17 from the internal registry.",
+    "schema": "A crates mirror or vendored sources for the base Cargo.lock, the Rust toolchain the base pins, an npm mirror for the base lockfile, and a fresh PostgreSQL 17 from the internal registry."
+  },
+  "upgradeInputs": "For U tasks on either profile, the target version named in the brief and every new transitive package it pulls in must be resolvable before the pair starts. On the gitlab profile that means present in the internal mirror; preparing them is part of the run card, not of either arm's work."
+}

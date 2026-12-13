@@ -242,6 +242,8 @@ jobs:
         run: |
           node scripts/delegation-benchmark.mjs verify
           node --test scripts/delegation-benchmark.test.mjs
+          node scripts/delegation-benchmark.mjs score benchmarks/delegation/v1/sample.json > /dev/null
+          node scripts/delegation-benchmark.mjs score-operations benchmarks/delegation/v1/operations-sample.json > /dev/null
 
       - name: Unit tests
         run: pnpm --filter @orbit/web test

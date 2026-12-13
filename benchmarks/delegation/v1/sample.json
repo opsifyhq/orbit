@@ -13,7 +13,8 @@
     "costCents": 85,
     "evidence": "synthetic-D3-orbit-primary-1",
     "reportedSuccess": false,
-    "reason": "Error response not covered"
+    "reason": "Error response not covered",
+    "profile": "github"
   },
   {
     "task": "D3",
@@ -29,12 +30,13 @@
     "costCents": 65,
     "evidence": "synthetic-D3-orbit-primary-2",
     "reportedSuccess": true,
-    "pr": "synthetic-pr-D3-orbit-primary-2",
+    "pr": "example-org/orbit-fixture-D3-orbit-primary#2",
     "sha": "2222222222222222222222222222222222222222",
     "checksSha": "2222222222222222222222222222222222222222",
     "reviewer": "fixture-reviewer",
     "independent": true,
-    "rubricPassed": true
+    "rubricPassed": true,
+    "profile": "github"
   },
   {
     "task": "D3",
@@ -50,12 +52,13 @@
     "costCents": 30,
     "evidence": "synthetic-D3-manual-primary-1",
     "reportedSuccess": true,
-    "pr": "synthetic-pr-D3-manual-primary-1",
+    "pr": "example-org/orbit-fixture-D3-manual-primary#1",
     "sha": "3333333333333333333333333333333333333333",
     "checksSha": "3333333333333333333333333333333333333333",
     "reviewer": "fixture-reviewer",
     "independent": true,
-    "rubricPassed": true
+    "rubricPassed": true,
+    "profile": "github"
   },
   {
     "task": "D3",
@@ -71,12 +74,13 @@
     "costCents": 120,
     "evidence": "synthetic-D3-orbit-repeat-1",
     "reportedSuccess": true,
-    "pr": "synthetic-pr-D3-orbit-repeat-1",
+    "pr": "example-org/orbit-fixture-D3-orbit-repeat#1",
     "sha": "4444444444444444444444444444444444444444",
     "checksSha": "4444444444444444444444444444444444444444",
     "reviewer": "fixture-reviewer",
     "independent": true,
-    "rubricPassed": true
+    "rubricPassed": true,
+    "profile": "github"
   },
   {
     "task": "D3",
@@ -92,7 +96,8 @@
     "costCents": 40,
     "evidence": "synthetic-D3-manual-repeat-1",
     "reportedSuccess": false,
-    "reason": "Missing ID fixture absent"
+    "reason": "Missing ID fixture absent",
+    "profile": "github"
   },
   {
     "task": "T2",
@@ -108,7 +113,8 @@
     "costCents": null,
     "evidence": "synthetic-T2-orbit-primary-1",
     "reportedSuccess": false,
-    "reason": "Meter unavailable, experiment halted"
+    "reason": "Meter unavailable, experiment halted",
+    "profile": "gitlab"
   },
   {
     "task": "T2",
@@ -124,6 +130,29 @@
     "costCents": 15,
     "evidence": "synthetic-T2-manual-primary-1",
     "reportedSuccess": false,
-    "reason": "Reviewer accepted a no-change explanation in the simulation"
+    "reason": "Reviewer accepted a no-change explanation in the simulation",
+    "profile": "gitlab"
+  },
+  {
+    "task": "D3",
+    "arm": "orbit",
+    "trial": "mirror",
+    "attempt": 1,
+    "outcome": "merged",
+    "elapsedMin": 18,
+    "humanMin": 4,
+    "decisions": 2,
+    "interventions": 0,
+    "edits": 0,
+    "costCents": 90,
+    "evidence": "synthetic-D3-orbit-repeat-1",
+    "reportedSuccess": true,
+    "pr": "fixtures/orbit-fixture-d3-orbit-mirror!1",
+    "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "checksSha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "reviewer": "fixture-reviewer",
+    "independent": true,
+    "rubricPassed": true,
+    "profile": "gitlab"
   }
 ]

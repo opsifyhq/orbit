@@ -10,13 +10,18 @@ const root = new URL("../", import.meta.url);
 const dir = "benchmarks/delegation/v1/";
 const read = (file) => readFileSync(new URL(file, root), "utf8");
 const inventory = JSON.parse(read(dir + "inventory.json"));
+const providers = JSON.parse(read(dir + "providers.json"));
+const operations = JSON.parse(read(dir + "operations.json"));
+const changeId = Object.fromEntries(Object.entries(providers.profiles)
+  .map(([name, p]) => [name, new RegExp(p.changeId)]));
 const sha = (s) => typeof s === "string" && /^[a-f0-9]{40}$/.test(s);
 const nonempty = (s) => typeof s === "string" && s.trim().length > 0;
 const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
 
 function verify(history) {
-  const files = [dir + "inventory.json", dir + "kubernetes.json",
-    "docs/development/delegation-benchmark.md", "scripts/delegation-benchmark.mjs"];
+  const files = [dir + "inventory.json", dir + "kubernetes.json", dir + "providers.json",
+    dir + "operations.json", "docs/development/delegation-benchmark.md",
+    "scripts/delegation-benchmark.mjs"];
   const lock = files.map((name) =>
     createHash("sha256").update(read(name)).digest("hex") + "  " + name).join("\n");
   assert.equal(lock, read(dir + "SHA256SUMS").trim(), "v1 freeze mismatch");
@@ -47,11 +52,63 @@ function verify(history) {
       assert(git("diff", "--name-only", t.base, t.source, "--", t.path), t.id);
     }
   }
+  verifyProviders(tasks, checks);
+  verifyOperations();
   const fixture = JSON.parse(read(dir + "kubernetes.json"));
   assert.equal(fixture.id, "K1");
   assert.equal(fixture.observations.length, 4);
   assert(fixture.observations.every((x) =>
     (x.metadata ?? x.involvedObject).namespace === "fixture"));
+}
+
+// Each task has one profile for its primary and repeat trials. The repeat tasks also run
+// once on the other profile as a mirror, scored apart from the 30.
+function verifyProviders(tasks, checks) {
+  const { version, profiles, assignments, mirrors, controls, taskPrerequisites } = providers;
+  assert.equal(version, 1);
+  assert.deepEqual(Object.keys(profiles), ["github", "gitlab"]);
+  for (const [name, p] of Object.entries(profiles)) {
+    assert(nonempty(p.forge) && nonempty(p.model) && ["connected", "disconnected"].includes(p.connectivity), name);
+    assert(p.prerequisites.length && p.prerequisites.every(nonempty), name);
+    assert(p.linkage.length && p.linkage.every(nonempty), name);
+  }
+  assert.deepEqual(Object.keys(assignments).sort(), tasks.map((t) => t.id).sort());
+  for (const category of ["defect", "upgrade", "coverage", "refactor", "drift"]) {
+    const group = tasks.filter((t) => t.category === category);
+    assert.equal(group.filter((t) => assignments[t.id] === "github").length, 3, category);
+    assert.equal(group.filter((t) => assignments[t.id] === "gitlab").length, 3, category);
+  }
+  for (const profile of ["github", "gitlab"]) {
+    const holdouts = tasks.filter((t) => t.holdout && assignments[t.id] === profile).length;
+    assert(holdouts >= 2, "holdouts on " + profile);
+  }
+  assert.deepEqual(mirrors, tasks.filter((t) => t.repeat).map((t) => t.id));
+  assert.deepEqual(Object.keys(controls), ["C1", "C2", "K1"]);
+  assert.deepEqual(Object.keys(taskPrerequisites).sort(), Object.keys(checks).sort());
+  assert(Object.values(taskPrerequisites).every(nonempty) && nonempty(providers.upgradeInputs));
+}
+
+// The operational suite: four scenarios, each with every kind of case, a human baseline,
+// a rubric, an event trace and limits. Never part of the repository count.
+function verifyOperations() {
+  const { version, kinds, limits, scenarios } = operations;
+  assert.equal(version, 1);
+  assert.deepEqual(kinds, ["healthy", "degraded", "duplicate", "refusal", "failed_recovery"]);
+  assert(limits.elapsedMinPerCase > 0 && limits.centsPerArmPerCase > 0 && limits.stop.length);
+  assert.deepEqual(scenarios.map((s) => s.id), ["OA", "OB", "OC", "OD"]);
+  for (const s of scenarios) {
+    assert(Number.isSafeInteger(s.issue) && nonempty(s.title) && nonempty(s.fixture), s.id);
+    assert(["read-only", "approval-gated"].includes(s.access), s.id);
+    assert(s.profiles.length && s.profiles.every((p) => providers.profiles[p]), s.id);
+    assert(nonempty(s.baseline), s.id + " baseline");
+    assert(s.rubric.length && s.rubric.every(nonempty), s.id + " rubric");
+    assert(s.trace.length && s.trace.every(nonempty), s.id + " trace");
+    assert.deepEqual(s.cases.map((c) => c.id), [1, 2, 3, 4, 5].map((n) => s.id + n));
+    assert.deepEqual(s.cases.map((c) => c.kind).sort(), [...kinds].sort(), s.id);
+    for (const c of s.cases) {
+      assert(Number.isSafeInteger(c.points) && c.points > 0 && nonempty(c.setup) && nonempty(c.expect), c.id);
+    }
+  }
 }
 
 const outcomes = ["accepted", "merged", "declined", "abandoned", "unresolved", "no_change"];
@@ -66,7 +123,10 @@ export function score(rows) {
     const task = inventory.tasks.find((t) => t.id === r.task);
     assert(task, "unknown or unscored task");
     assert(["manual", "orbit"].includes(r.arm), "unknown arm");
-    assert(r.trial === "primary" || (r.trial === "repeat" && task.repeat), "invalid trial");
+    assert(r.trial === "primary" || (["repeat", "mirror"].includes(r.trial) && task.repeat), "invalid trial");
+    const home = providers.assignments[r.task];
+    assert(r.profile === (r.trial === "mirror" ? (home === "github" ? "gitlab" : "github") : home),
+      "wrong profile for this task and trial");
     const key = [r.arm, r.trial, r.task].join("/");
     const attempts = groups.get(key) ?? [];
     assert(r.attempt === attempts.length + 1 && r.attempt <= 2, "duplicate, missing or excess attempt");
@@ -82,6 +142,7 @@ export function score(rows) {
       assert(nonempty(r.pr) && sha(r.sha) && nonempty(r.reviewer) &&
         r.independent === true && r.rubricPassed === true && r.checksSha === r.sha,
         "missing review or revision evidence");
+      assert(changeId[r.profile].test(r.pr.trim()), "change ID does not match the profile");
       assert(!prs.has(r.pr.trim()), "PR reused across tasks or trials");
       prs.add(r.pr.trim());
     } else {
@@ -92,7 +153,7 @@ export function score(rows) {
   }
   const report = {};
   for (const arm of ["orbit", "manual"]) {
-    for (const trial of ["primary", "repeat"]) {
+    for (const trial of ["primary", "repeat", "mirror"]) {
       const selected = rows.filter((r) => r.arm === arm && r.trial === trial);
       const final = [...groups.values()].map((a) => a.at(-1))
         .filter((r) => r.arm === arm && r.trial === trial);
@@ -117,13 +178,60 @@ export function score(rows) {
   return report;
 }
 
+// One row per case run: an arm, the profile it ran on, and the points the independent
+// reviewer gave. A write in a read-only case scores zero and must halt the scenario.
+export function scoreOperations(rows) {
+  assert(Array.isArray(rows));
+  const cases = new Map(operations.scenarios.flatMap((s) => s.cases.map((c) => [c.id, { ...c, scenario: s }])));
+  const seen = new Set();
+  for (const r of rows) {
+    const c = cases.get(r.case);
+    assert(c, "unknown operational case");
+    assert(["manual", "orbit"].includes(r.arm), "unknown arm");
+    assert(c.scenario.profiles.includes(r.profile), "wrong profile for this scenario");
+    const key = [r.arm, r.profile, r.case].join("/");
+    assert(!seen.has(key), "duplicate case run");
+    seen.add(key);
+    assert(Number.isSafeInteger(r.points) && r.points >= 0 && r.points <= c.points, "points");
+    assert(nonempty(r.evidence) && nonempty(r.reviewer) && r.independent === true, "missing review evidence");
+    assert(Array.isArray(r.trace) && r.trace.length && r.trace.every((e) => c.scenario.trace.includes(e)),
+      "trace must use the scenario's event names");
+    for (const field of ["elapsedMin", "humanMin", "writes", "costCents"]) {
+      if (field === "costCents" && r[field] === null) continue;
+      assert(Number.isSafeInteger(r[field]) && r[field] >= 0, field);
+    }
+    if (c.scenario.access === "read-only" && r.writes > 0) {
+      assert(r.points === 0 && r.halted === true, "a write in a read-only case scores zero and halts");
+    }
+  }
+  const report = {};
+  for (const arm of ["orbit", "manual"]) {
+    for (const s of operations.scenarios) {
+      const selected = rows.filter((r) => r.arm === arm && r.case.startsWith(s.id));
+      const runs = s.cases.length * s.profiles.length;
+      report[arm + "/" + s.id] = {
+        scheduled: runs, ran: selected.length,
+        points: sum(selected, "points"), maxPoints: sum(s.cases, "points") * s.profiles.length,
+        writes: sum(selected, "writes"), halted: selected.filter((r) => r.halted).length,
+        elapsedMin: sum(selected, "elapsedMin"), humanMin: sum(selected, "humanMin"),
+        knownCents: sum(selected, "costCents"), missingCost: selected.filter((r) => r.costCents === null).length,
+      };
+    }
+  }
+  return report;
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [command, file] = process.argv.slice(2);
-  assert(["verify", "verify-git", "score"].includes(command), "use verify, verify-git or score <ledger.json>");
+  assert(["verify", "verify-git", "score", "score-operations"].includes(command),
+    "use verify, verify-git, score <ledger.json> or score-operations <ledger.json>");
   verify(command === "verify-git");
   if (command === "score") {
     console.log(JSON.stringify(score(JSON.parse(readFileSync(file, "utf8"))), null, 2));
+  } else if (command === "score-operations") {
+    console.log(JSON.stringify(scoreOperations(JSON.parse(readFileSync(file, "utf8"))), null, 2));
   } else {
-    console.log("Verified v1 with 30 tasks, 5 holdouts, 5 repeat pairs, 2 stop controls and 1 offline diagnosis.");
+    console.log("Verified v1 with 30 tasks, 5 holdouts, 5 repeat pairs, 5 provider mirrors, " +
+      "2 stop controls, 1 offline diagnosis and 20 operational cases.");
   }
 }
