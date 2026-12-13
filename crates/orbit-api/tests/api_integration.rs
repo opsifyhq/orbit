@@ -24864,6 +24864,38 @@ async fn claims_and_releases_keep_other_labels(provider: &'static str) {
     assert_eq!(cancelled["releaseState"], "released", "{cancelled}");
     assert_eq!(fixture.removals().len(), before + 1);
     assert_eq!(fixture.labels(30), ["keep", "triage", "urgent"]);
+
+    // A release that is still waiting when another team takes the issue: the label on
+    // the issue is then the new owner's, and the old item's release leaves it alone.
+    fixture.issue(31, &["ready"]);
+    assert_eq!(poll_source(&app, org, first).await, None);
+    let key = fixture.key(31);
+    let old = source_item(&app, org, first, &key).await.unwrap();
+    fixture.fail_reads(Some(503));
+    let cancelled = cancel_source_item(&app, first, old.id).await;
+    assert_eq!(cancelled["releaseState"], "pending", "{cancelled}");
+    fixture.fail_reads(None);
+    let owner: String = sqlx::query_scalar("SELECT owner_key FROM team_queue_items WHERE id = $1")
+        .bind(old.id)
+        .fetch_one(&raw_pool().await)
+        .await
+        .unwrap();
+    let orbit_store::team_queue::SourceEnqueue::Stored(new) = app
+        .store
+        .enqueue_source_item(org, second, b, &key, &owner, None, &json!({}), 1)
+        .await
+        .unwrap()
+    else {
+        panic!("the issue is free once its owner is cancelled");
+    };
+    assert!(app.store.confirm_source_claim(new.id).await.unwrap());
+    let before = fixture.write_requests().len();
+    make_claims_due(first).await;
+    poll_source(&app, org, first).await;
+    let old = source_item(&app, org, first, &key).await.unwrap();
+    assert_eq!(old.release_state.as_deref(), Some("released"));
+    assert_eq!(fixture.write_requests().len(), before, "nothing is removed");
+    assert_eq!(fixture.labels(31), ["agent-in-progress"]);
     assert_eq!(started_runs(first).await + started_runs(second).await, 0);
 }
 
@@ -27016,16 +27048,8 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
                     labels.retain(|label| Some(label.as_str()) != parts.get(7).copied());
                     json!([])
                 }
-                // The whole-set update that runs without a completion policy still use.
-                ("PATCH", None) => {
-                    *labels = body["labels"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|l| l.as_str().unwrap().to_owned())
-                        .collect();
-                    json!({})
-                }
+                // No whole-set update: runs without a completion policy change labels
+                // by name too (#700), so a `PATCH` of the issue is an unexpected request.
                 ("GET", None) => json!({"number": 1, "labels": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()}),
                 other => panic!("unexpected request {other:?} {path}"),
             };
