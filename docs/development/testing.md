@@ -45,50 +45,81 @@ and a new test has an obvious home (#665):
 
 | Area | File | Tests | Command |
 |---|---|---:|---|
-| Team queues, work sources and claims, completion policies, delivery results, issue synchronisation, recovery holds | `api_integration/queue_delivery.rs` | 61 | `cargo test -p orbit-api --test api_integration queue_delivery::` |
+| Team queues, work sources and claims, completion policies, delivery results, issue synchronisation, recovery holds | `api_integration/queue_delivery.rs` | 63 | `cargo test -p orbit-api --test api_integration queue_delivery::` |
 | Worker API, profiles and launches, runtimes, approvals with their proposals and reviews | `api_integration/worker_approvals.rs` | 58 | `cargo test -p orbit-api --test api_integration worker_approvals::` |
 | Providers, connections, skills, visibility, roles, tokens, settings, environment mappings | `api_integration/catalog_permissions.rs` | 73 | `cargo test -p orbit-api --test api_integration catalog_permissions::` |
-| Output delivery | `output_delivery` in `api_integration.rs` | 13 | `cargo test -p orbit-api --test api_integration output_delivery::` |
-| Not sorted yet: agents, executions, teams and workflows, licence limits, metrics, docs, envelopes | `api_integration.rs` | 96 | by test name |
+| Teams: validation, runs and their steps, schedules, A2A team tasks, workflows | `api_integration/teams_workflows.rs` | 26 | `cargo test -p orbit-api --test api_integration teams_workflows::` |
+| Agents and executions: CRUD and versions, starting and rerunning, idempotency, concurrency, placement, harness selection, schedule occurrences | `api_integration/agents_executions.rs` | 23 | `cargo test -p orbit-api --test api_integration agents_executions::` |
+| The HTTP surface: public routes, authentication, docs, error envelope, paging, request ids, audit log | `api_integration/http_surface.rs` | 20 | `cargo test -p orbit-api --test api_integration http_surface::` |
+| Licence phases, premium features and the limits on agents, workers and executions | `api_integration/licence_limits.rs` | 18 | `cargo test -p orbit-api --test api_integration licence_limits::` |
+| Output delivery | `api_integration/output_delivery.rs` | 15 | `cargo test -p orbit-api --test api_integration output_delivery::` |
+| The metrics endpoint | `api_integration/metrics.rs` | 5 | `cargo test -p orbit-api --test api_integration metrics::` |
 
 All 301 run with `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-api --test
-api_integration`, and with the workspace command above. None is ignored. A test keeps
-its name; the module is a prefix, so a filter by name (`… api_integration
-delivery_result`) works as before.
+api_integration`, and with the workspace command above. None is ignored, and
+`api_integration.rs` itself holds no test: it declares the modules and the imports
+they share. A test keeps its name; the module is a prefix, so a filter by name (`…
+api_integration delivery_result`) works as before. A new area gets a module, not a
+test binary of its own.
 
 - **A delivery regression** goes into `queue_delivery.rs`, next to the test of the
   same code host: GitHub cases are named `github_…`, GitLab ones `gitlab_…`, and a
   case that runs on both is one function called by two tests.
-- **Fixtures** are in `api_integration.rs` and reach every module through `use
-  super::*`: the app (`test_app`, `test_app_allowing_loopback`), a worker token
-  (`worker_token`), PostgreSQL (`raw_pool`), and the stand-ins of the code hosts.
-  GitHub and GitLab have separate ones (`github_outcome_fixture`, `ClaimFixture`,
-  `IssueHost`; `GitlabIntentFixture`, `GitlabSource`). Scenarios that must hold for
-  both code hosts against running processes are in
-  [the conformance suite](provider-conformance.md).
+- **Fixtures** are in `api_integration/fixtures/`, one file per thing a test stands
+  on, and reach every module through `use super::*`:
+
+  | File | What it holds |
+  |---|---|
+  | `app.rs` | The app and its state (`test_app`, `test_app_allowing_loopback`, `test_app_with_license`), and the locks for settings and counts that span the installation |
+  | `http.rs` | Requests against the router and their tokens (`send`, `auth_get`, `token_for`, `token_with_scopes`) |
+  | `postgres.rs` | Rows read or written directly (`raw_pool`, `new_execution`, `seed_execution`, sharing and roles) |
+  | `github.rs` | A controlled GitHub (`github_outcome_fixture`, `private_github_connection`) |
+  | `gitlab.rs` | A controlled GitLab (`GitlabIntentFixture`) |
+  | `work.rs` | Agents, providers, teams, queue items and workers created through the API (`make_team`, `start_queue_run`, `worker_token`, `worker_request`) |
+
+  A fixture only one area uses is in that area's file: `ClaimFixture`, `IssueHost`
+  and `GitlabSource` are in `queue_delivery.rs`. GitHub and GitLab keep separate
+  stand-ins throughout. Scenarios that must hold for both code hosts against
+  running processes are in [the conformance suite](provider-conformance.md).
 - **Journeys that cross areas** are not in this suite. They run the built API, a
   worker, the web app and stand-ins for the code hosts in a browser, from
   `scripts/review/` (`./scripts/review/test.sh [board|gitlab|conformance]`); the
   [conformance page](provider-conformance.md) lists them.
 - **An operator's check writes nothing.** `github_delivery_is_verified_against_the_remote_before_it_counts`
-  asserts that `delivery/verify` sends GitHub one read and no write. It holds
-  `OUTCOME_PASS` for reading, because another test's outcome pass would settle its
-  run and write the labels in between.
+  asserts that `delivery/verify` sends GitHub one read and no write. No other test
+  writes for its run in between: the passes that write to a code host (outcomes,
+  delivery re-checks, issue synchronisation) are run per organization by every
+  test. The execution reaper (`reconcile_startup`, one test) and runtime ticks are
+  still installation-wide; neither writes to a code host.
 - **Passes that span organizations** see other tests' rows, because the tests share
   one database. A test either runs the pass for its own organization
   (`dispatch_tick_in`, `refresh_active_launches_in`, `issue_sync::run_due_in`,
-  `github_delivery::retry_unreadable_in`, `gitlab_delivery::retry_unreadable_in`), or
-  takes the lock of that pass: `reconcile_all_outcomes` and `OUTCOME_PASS` for the
-  outcome reconciler, `approvals_without_four_eyes` for a test that decides an approval while another
-  turns four-eyes on, and the locks named in `api_integration.rs` for runtime ticks
-  and installation-wide counts.
+  `github_delivery::retry_unreadable_in`, `gitlab_delivery::retry_unreadable_in`,
+  `team_runs::reconcile_team_outcomes_in` through the fixture `reconcile_own_outcomes`),
+  or takes a lock where the thing itself spans the installation:
+  `approvals_without_four_eyes` for a test that decides an approval while another
+  turns four-eyes on, and the locks in `fixtures/app.rs` for runtime ticks and
+  installation-wide counts. The outcome pass had a lock until every caller was
+  scoped. The lock kept other passes away from two tests only; any other test
+  that replayed its own run could find the replay taken by the pass of a test
+  beside it. In the order the tests had before they were sorted that did not show
+  (12 of 12 runs on an empty database passed); in the new order two tests failed in
+  2 of 7 runs, and with the scoped pass 10 of 10 passed.
 - **A reused database** is fine for a few dozen runs. Some tests assert that a
   bounded pass (200 rows) reaches their own row; after about 40 runs of the suite on
   one database, rows left by earlier runs fill that bound and those tests fail. Use
   a new database then. CI starts from an empty one.
+- **One run of the suite per PostgreSQL server.** The tests of one run are parallel
+  and independent of their order. Two runs at the same time against one server are
+  not supported: each test opens its own pools, and two runs together exceed the
+  server's 100 connections, so 25 to 55 tests of each run fail with `PoolTimedOut`
+  (three rounds, both on one empty database). The locks for runtime ticks,
+  installation-wide counts and the approval policy are also per process. In CI
+  every job that needs PostgreSQL starts its own service.
 
 The database-backed step of the Rust job takes about three minutes in CI and the
-job about eight; the API suite itself runs in 15 to 50 seconds.
+job about eight; the API suite itself runs in 15 to 50 seconds (11 to 15 on an
+M-series Mac).
 
 ### Query plans at execution scale
 

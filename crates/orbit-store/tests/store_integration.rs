@@ -531,6 +531,7 @@ async fn team_loop_queries_use_partial_indexes() {
          JOIN team_queue_items q ON q.team_run_id = r.id \
          WHERE q.status = 'running' \
            AND r.status IN ('succeeded', 'failed', 'cancelled') \
+           AND (NULL::uuid IS NULL OR r.org_id = NULL::uuid) \
          ORDER BY r.updated_at ASC LIMIT 50",
     )
     .await;
@@ -541,10 +542,120 @@ async fn team_loop_queries_use_partial_indexes() {
         &store,
         "EXPLAIN UPDATE team_queue_items SET status = 'pending', updated_at = now() \
          WHERE status = 'running' AND team_run_id IS NULL \
-           AND updated_at < now() - interval '600 seconds'",
+           AND updated_at < now() - interval '600 seconds' \
+           AND (NULL::uuid IS NULL OR org_id = NULL::uuid)",
     )
     .await;
     assert!(reads_only_running_items(&plan), "{plan}");
+}
+
+/// The outcome pass can be run for one organization (#665): it then sees that
+/// organization's runs and items only, and without one it sees every organization's.
+#[tokio::test]
+async fn the_outcome_pass_can_be_scoped_to_one_organization() {
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let pool = store.pool().clone();
+    let mut seeded = Vec::new();
+    for _ in 0..2 {
+        let (org, user) = seed_org(&store).await;
+        let team = store
+            .create_agent_team(org, "scoped", "", &json!({}), Some(user))
+            .await
+            .unwrap();
+        // A finished run whose item is still running: its outcome is pending.
+        let run = store
+            .create_team_run(org, team.id, &json!({}), Some(user))
+            .await
+            .unwrap();
+        let item = store
+            .try_enqueue_team_item(org, team.id, "acme/app#1", Some("acme/app"), &json!({}), 3)
+            .await
+            .unwrap()
+            .unwrap();
+        sqlx::query("UPDATE team_queue_items SET status='running', team_run_id=$2 WHERE id=$1")
+            .bind(item.id)
+            .bind(run.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // A finished run without an open item, whose delivery result is pending.
+        let direct = store
+            .create_team_run(org, team.id, &json!({}), Some(user))
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE team_runs SET status='succeeded', \
+             delivery=CASE WHEN id=$2 THEN '{\"result\":\"pending\"}'::jsonb ELSE delivery END \
+             WHERE id IN ($1,$2)",
+        )
+        .bind(run.id)
+        .bind(direct.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        // An item claimed long ago that never got a run.
+        let stale = store
+            .try_enqueue_team_item(org, team.id, "acme/app#2", Some("acme/app"), &json!({}), 3)
+            .await
+            .unwrap()
+            .unwrap();
+        sqlx::query(
+            "UPDATE team_queue_items SET status='running', updated_at=now() - interval '1 hour' \
+             WHERE id=$1",
+        )
+        .bind(stale.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        seeded.push((org, run.id, direct.id, stale.id));
+    }
+    let (mine, my_run, my_direct, my_stale) = seeded[0];
+    let (theirs, their_run, their_direct, their_stale) = seeded[1];
+    let ids =
+        |runs: Vec<orbit_store::TeamRun>| runs.into_iter().map(|run| run.id).collect::<Vec<_>>();
+
+    let outcome = ids(store
+        .list_team_runs_pending_outcome(500, Some(mine))
+        .await
+        .unwrap());
+    assert_eq!(outcome, vec![my_run]);
+    let delivery = ids(store
+        .list_team_runs_pending_delivery(500, Some(mine))
+        .await
+        .unwrap());
+    assert_eq!(delivery, vec![my_direct]);
+    assert_eq!(
+        store
+            .release_stale_team_queue_claims(600, Some(mine))
+            .await
+            .unwrap(),
+        1
+    );
+    let status = |org, item| {
+        let store = &store;
+        async move { store.get_team_queue_item(org, item).await.unwrap().status }
+    };
+    assert_eq!(status(mine, my_stale).await, "pending");
+    assert_eq!(
+        status(theirs, their_stale).await,
+        "running",
+        "another organization's claim is not released by a scoped pass"
+    );
+
+    // Without an organization, as the service runs it, both are seen.
+    let outcome = ids(store
+        .list_team_runs_pending_outcome(500, None)
+        .await
+        .unwrap());
+    assert!(outcome.contains(&my_run) && outcome.contains(&their_run));
+    let delivery = ids(store
+        .list_team_runs_pending_delivery(500, None)
+        .await
+        .unwrap());
+    assert!(delivery.contains(&my_direct) && delivery.contains(&their_direct));
 }
 
 #[tokio::test]

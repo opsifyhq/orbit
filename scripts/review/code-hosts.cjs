@@ -28,6 +28,9 @@
 //                             answer is a success that is not a change request
 //   revoke(), restore()       the credential stops being accepted (401 to every
 //                             request that carries it), and is accepted again
+//   rename(path)              what an owner does: the repository gets another name and
+//                             keeps its id; without an argument it gets its first name
+//                             back. The address ORBIT was given keeps answering
 //   offer(issue)              list the issue to the work source's poll
 //   link(branch, issue)       what a person does: make the change request close the issue
 //   remove(branch)            what a person does: delete the branch
@@ -182,6 +185,8 @@ exports.github = () => {
   const TOKEN = "conformance-github-credential";
   const PATH = "sample/docs";
   const { state, issue, fate, api } = common("github", "GitHub", "pull request", PATH, TOKEN);
+  // What the repository is called now. A renamed repository keeps answering at the
+  // address ORBIT was given, as GitHub's redirects do, and reports its new name.
   const repository = { nameWithOwner: PATH };
   const server = createServer(async (req, res) => {
     const input = await read(req);
@@ -205,6 +210,7 @@ exports.github = () => {
     }
     const pushed = push ? fate("push") : null;
     if (pushed === "refuse") return res.writeHead(403).end();
+    if (pushed === "before") return req.socket.destroy();
     if (pushed === "after") {
       // The repository takes the push; the answer never leaves.
       state.repo.serve(req, { setHeader() {}, end() {} }, url, input);
@@ -215,7 +221,7 @@ exports.github = () => {
     const base = "/repos/" + PATH;
     if (req.method === "GET" && url.pathname === "/user") return json(res, 200, { id: WRITER, login: "fixture" });
     if (req.method === "GET" && url.pathname === base)
-      return json(res, 200, { id: 1, full_name: PATH, default_branch: "main", permissions: { pull: true, push: true } });
+      return json(res, 200, { id: 1, full_name: repository.nameWithOwner, default_branch: "main", permissions: { pull: true, push: true } });
     if (req.method === "POST" && url.pathname === "/graphql") {
       const { branch } = body.variables;
       const head = state.repo.head(branch);
@@ -283,9 +289,9 @@ exports.github = () => {
         number: request.number,
         id: request.id,
         state: "open",
-        html_url: "https://github.example/" + PATH + "/pull/" + request.number,
-        head: { ref: request.branch, sha: state.repo.head(request.branch), repo: { full_name: PATH } },
-        base: { ref: "main", sha: state.repo.head("main"), repo: { full_name: PATH } },
+        html_url: "https://github.example/" + repository.nameWithOwner + "/pull/" + request.number,
+        head: { ref: request.branch, sha: state.repo.head(request.branch), repo: { full_name: repository.nameWithOwner } },
+        base: { ref: "main", sha: state.repo.head("main"), repo: { full_name: repository.nameWithOwner } },
       };
     }
     // The poll of the work source: open issues with the label it asks for.
@@ -301,7 +307,7 @@ exports.github = () => {
         state: "open",
         title: "Fixture issue " + number,
         body: "",
-        html_url: "https://github.example/" + PATH + "/issues/" + number,
+        html_url: "https://github.example/" + repository.nameWithOwner + "/issues/" + number,
         labels: issue(number).labels.map((label) => ({ name: label })),
       };
     }
@@ -357,6 +363,7 @@ exports.github = () => {
     capabilities: ["repo.checkout", "repo.push", "pulls.create"],
     source: (connectionId) => ({ provider: "github", connectionId, repository: PATH }),
     key: (number) => PATH + "#" + number,
+    rename: (to) => void (repository.nameWithOwner = to ?? PATH),
     direct: (number) => ({ remote: state.origin + "/" + PATH + ".git", api: state.origin + "/repos/" + PATH + "/issues/" + number + "/comments" }),
     // What the scripted agent calls through the broker.
     push: "github_repo_push",
@@ -374,6 +381,9 @@ exports.gitlab = (site = "gitlab.example") => {
   const PATH = "sample/platform/docs";
   const ID = 4242;
   const { state, issue, fate, api } = common("gitlab", "GitLab", "merge request", PATH, TOKEN);
+  // What the project is called now. Its id stays; the address ORBIT was given keeps
+  // answering, as GitLab's redirects do.
+  const now = { path: PATH };
   const server = createServer(async (req, res) => {
     const input = await read(req);
     const url = new URL(req.url, "http://localhost");
@@ -394,6 +404,7 @@ exports.gitlab = (site = "gitlab.example") => {
     }
     const pushed = push ? fate("push") : null;
     if (pushed === "refuse") return res.writeHead(403).end();
+    if (pushed === "before") return req.socket.destroy();
     if (pushed === "after") {
       // The repository takes the push; the answer never leaves.
       state.repo.serve(req, { setHeader() {}, end() {} }, url, input);
@@ -408,7 +419,7 @@ exports.gitlab = (site = "gitlab.example") => {
     if (req.method === "GET" && [byPath, byId].includes(url.pathname))
       return json(res, 200, {
         id: ID,
-        path_with_namespace: PATH,
+        path_with_namespace: now.path,
         default_branch: "main",
         autoclose_referenced_issues: true,
         permissions: { project_access: { access_level: 30 }, group_access: null },
@@ -434,7 +445,7 @@ exports.gitlab = (site = "gitlab.example") => {
       target_branch: "main",
       sha: state.repo.head(request.branch),
       diff_refs: null,
-      web_url: "https://" + site + "/" + PATH + "/-/merge_requests/" + request.number,
+      web_url: "https://" + site + "/" + now.path + "/-/merge_requests/" + request.number,
     });
     const all = byId + "/merge_requests";
     if (req.method === "POST" && pathname === all) {
@@ -475,8 +486,8 @@ exports.gitlab = (site = "gitlab.example") => {
       description: "",
       state: "opened",
       labels: [...issue(number).labels],
-      references: { short: "#" + number, relative: "#" + number, full: PATH + "#" + number },
-      web_url: "https://" + site + "/" + PATH + "/-/issues/" + number,
+      references: { short: "#" + number, relative: "#" + number, full: now.path + "#" + number },
+      web_url: "https://" + site + "/" + now.path + "/-/issues/" + number,
     });
     const issues = byId + "/issues";
     if (req.method === "GET" && pathname === issues) {
@@ -534,6 +545,7 @@ exports.gitlab = (site = "gitlab.example") => {
     capabilities: ["repo.checkout", "repo.push", "merge_requests.create"],
     source: (connectionId) => ({ provider: "gitlab", connectionId, project: PATH, labels: ["ready"] }),
     key: (number) => PATH + "#" + number,
+    rename: (to) => void (now.path = to ?? PATH),
     direct: (number) => ({ remote: state.origin + "/" + PATH + ".git", api: state.origin + "/api/v4/projects/" + ID + "/issues/" + number + "/notes" }),
     push: "gitlab_repo_push",
     open: (branch, closes) => [
