@@ -17780,7 +17780,7 @@ async fn work_source_connections_require_use_by_the_team_owner() {
         .assign_resource_owner(app.org_id, "agent_teams", team, fx.mallory.id)
         .await
         .unwrap();
-    let _ = orbit_api::dispatcher::dispatch_tick(&app.state).await;
+    let _ = orbit_api::dispatcher::dispatch_tick_in(&app.state, Some(app.org_id)).await;
     let stored = app.store.get_agent_team(app.org_id, team).await.unwrap();
     let error = stored.last_poll_error.unwrap_or_default();
     assert!(error.contains("can no longer use"), "poll error: {error}");
@@ -29176,7 +29176,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
                 .await
                 .unwrap()
                 .is_none());
-            let _ = orbit_api::dispatcher::dispatch_tick(&app.state).await;
+            let _ = orbit_api::dispatcher::dispatch_tick_in(&app.state, Some(app.org_id)).await;
             let runs_after: i64 =
                 sqlx::query_scalar("SELECT count(*) FROM team_runs WHERE team_id=$1")
                     .bind(change_team)
@@ -34951,7 +34951,7 @@ async fn github_readiness_reports_repository_access_and_scope() {
     assert_eq!(seen.lock().unwrap().len(), asked);
     // Every request was one read of the repository, with the connection's credential.
     let seen = seen.lock().unwrap().clone();
-    assert_eq!(seen.len(), 4);
+    assert_eq!(seen.len(), 4, "{seen:?}");
     assert!(seen.iter().all(|(method, path, authorized)| method == "GET"
         && path == "/repos/acme/app"
         && *authorized));
