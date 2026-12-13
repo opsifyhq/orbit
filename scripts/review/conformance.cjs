@@ -361,6 +361,7 @@ const table = [
       const seen = await observed(t, await ended(t));
       seen.starts = t.starts;
       seen.runs = Number(sql("select count(*) from team_runs where input->>'queueItemId'='" + t.item + "'"));
+      p.unreviewed = t;
       return seen;
     },
   },
@@ -386,9 +387,9 @@ const table = [
       const delivery = await ended(t);
       const seen = await observed(t, delivery);
       // The worker runs one push. Git's HTTP transport may send the request again
-      // when the connection drops; the second is refused, as the branch exists. So
-      // the count of requests is Git's, and the row judges what the code host holds
-      // and how many writes ORBIT recorded.
+      // when the connection drops, and what Git does with the second one is not
+      // asserted. So the count of requests is Git's, and the row judges what the code
+      // host holds and how many writes ORBIT recorded.
       seen.pushes = seen.pushes >= 1 ? "arrived" : "none";
       const writes = delivery.evidence?.writes ?? {};
       seen.writesRecorded = [writes.recorded, writes.unconfirmed];
@@ -515,6 +516,34 @@ const table = [
       seen.labels = p.f.labels(t.issue).filter((label) => label.startsWith("agent-"));
       seen.item = (await row(t)).status;
       seen.runsOfItem = Number(sql("select count(*) from team_runs where input->>'queueItemId'='" + t.item + "'"));
+      return seen;
+    },
+  },
+  {
+    id: "run-again-unreviewed",
+    area: "recovery",
+    title: "A person runs a completed run again on a team that approves its own writes: the new attempt sends one push, which changes nothing, and the issue and the item stay completed",
+    skip: { gitlab: "No GitLab run completes while its result is capped." },
+    async run(p) {
+      const t = p.unreviewed;
+      const before = written(p.f);
+      const head = p.f.head(t.branch);
+      const mark = p.f.log.length;
+      const again = await request("team-runs/" + t.run + "/rerun", {});
+      const seen = { status: again.status };
+      if (again.status >= 300) return seen;
+      const next = { ...t, run: again.body.run?.id ?? again.body.id, before };
+      const delivery = await ended(next);
+      await settled(next);
+      seen.result = delivery.result;
+      seen.writeRequests = p.f.log.slice(mark).filter((entry) => entry.kind).map((entry) => entry.kind);
+      seen.branchHead = p.f.head(t.branch) === head ? "unchanged" : "moved";
+      seen.changeRequests = p.f.changes(t.branch).length;
+      seen.labels = p.f.labels(t.issue).filter((label) => label.startsWith("agent-"));
+      seen.notes = p.f.notes(t.issue).length;
+      const item = await row(t);
+      seen.item = [item.status, item.recoveryHold?.kind ?? item.recoveryHold ?? null];
+      seen.requirements = Object.fromEntries(delivery.requirements.map((requirement) => [requirement.id, requirement.state]));
       return seen;
     },
   },
@@ -697,6 +726,20 @@ const EXPECT = {
     labels: ["agent-done"],
     item: "succeeded",
     runsOfItem: 2,
+  }),
+  // Without a reviewer the new attempt writes. Its push is a second commit for a
+  // branch that exists, which Git refuses; the attempt ends uncertain, and what was
+  // completed is untouched. A finding of the suite: see the page.
+  "run-again-unreviewed": () => ({
+    status: 201,
+    result: "uncertain",
+    writeRequests: ["push"],
+    branchHead: "unchanged",
+    changeRequests: 1,
+    labels: ["agent-done"],
+    notes: 1,
+    item: ["succeeded", null],
+    requirements: { write_accounting: "failed" },
   }),
   "twin-claim": () => ({
     rival: [],

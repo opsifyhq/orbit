@@ -84,6 +84,7 @@ delivery result of the row.
 | `sync-fault` | sync, write boundary | The code host refuses the outcome label once: it is not applied, and one repair applies it once | Pass (`rejected`) | Pass (`rejected`) |
 | `claim` | claims | A poll claims an offered issue once, a later poll claims nothing again, and cancelling gives the claim up | Pass | Pass |
 | `run-again` | recovery | A person runs a completed run again: the new attempt asks for its own review, and rejected it writes nothing and leaves the completed work as it was | Pass (`rejected`) | Skipped: No GitLab run completes while its result is capped. |
+| `run-again-unreviewed` | recovery | A person runs a completed run again on a team that approves its own writes: the new attempt sends one push, which changes nothing, and the issue and the item stay completed | Pass (`uncertain`) | Skipped: No GitLab run completes while its result is capped. |
 | `twin-claim` | identity, claims | An issue one team owns is not claimed through a second connection to the same instance, and is claimed on a second instance under the same path, id and number | Pass | Pass |
 | `twin` | identity | Work on a second instance under the same repository path and issue number writes only there | Pass (`completed`) | Pass (`unverified`) |
 | `web` | web | The run page of the delivered change at 1280 and 360 px speaks of its own code host only and does not scroll sideways | Pass | Pass |
@@ -146,7 +147,7 @@ Each case names where it is tracked, or says that it is not.
 | --- | --- | --- |
 | A GitLab result that is `completed` | Not produced. GitLab's adapter declares nothing until a run against a live instance shows what the stand-ins assume | #679 |
 | The completion note on GitLab (`note-lost`) | Skipped in the suite: no completion note is written while the result is capped. That ORBIT's own note is recognised and not posted twice is in `gitlab_issue_sync_is_reconciled_per_operation` | #679 |
-| Running a completed run again on GitLab (`run-again`) | Skipped: no GitLab run completes while its result is capped | #679 |
+| Running a completed run again on GitLab (`run-again`, `run-again-unreviewed`) | Skipped: no GitLab run completes while its result is capped | #679 |
 | A renamed or transferred repository, end to end | Not in the suite: neither stand-in renames a repository. The rule is in the domain table, and `one_owner_across_connections` shows that the ownership key of a claim names the repository's id and no path on both code hosts. A GitHub delivery binding is version 1 and names its repository by path | #679 |
 | A fork as the source of a change request | Not modelled: both stand-ins serve one repository | Not tracked |
 | Races beyond two starts of one item | In the API tests (competing pollers, interrupted claims) | #674 |
@@ -157,13 +158,23 @@ Each case names where it is tracked, or says that it is not.
 | Web flows per row | The suite opens the run page of the delivered change at both widths. The other web flows are in the journeys named above | |
 
 One thing the suite found and did not change: a completed run is not held, so
-`POST /api/v1/team-runs/{id}/rerun` starts a new attempt for its queue item, while
-the queue's own run, retry and requeue refuse a finished item. With a team whose
-writes a person reviews, the new attempt asks for its own review and writes
-nothing before it (`run-again`). With a team that approves its own writes, an
-earlier observation of this suite saw the new attempt push again. Whether a
-finished item should be startable this way is a product decision; it is the same
-on both code hosts as far as the code goes, and shown here on GitHub only.
+`POST /api/v1/team-runs/{id}/rerun` starts a second run for its queue item, while
+the queue's own run, retry and requeue refuse a finished item.
+
+- With a team whose writes a person reviews, the new attempt asks for its own
+  review and writes nothing before it. Rejected, it leaves everything as it was
+  (`run-again`).
+- With a team that approves its own writes, the new attempt writes. In the suite
+  it sends one push; the scripted agent commits again for a branch that exists,
+  so the branch does not move, and no second change request is made. The new run
+  ends `uncertain`. The issue keeps its done label and one note, and the item
+  stays succeeded and is not held (`run-again-unreviewed`). An agent that picked
+  another branch name could open a second change request; the suite does not
+  show that.
+
+Whether a finished item should be startable this way is a product decision. The
+code path is the same for both code hosts; it is shown on GitHub only, because
+no GitLab run completes.
 
 Version limits:
 
