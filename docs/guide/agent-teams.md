@@ -280,8 +280,9 @@ what was found, and `GET /api/v1/team-runs/<id>/delivery` returns the comparison
 - The issue counts as linked only if GitLab lists it for the merge request
   (`Closes #<n>` in the description or a commit), the merge request targets the project's
   default branch and the project closes referenced issues automatically.
-- An answer ORBIT cannot read (no access, an outage, a merge in progress) is not treated
-  as an absence. ORBIT reads again a few times and then waits for you.
+- An answer ORBIT cannot read (no access, no credential on the connection, an outage, a
+  merge in progress) is not treated as an absence. The result shows **Pending** while ORBIT
+  reads again a few times; after that the run is decided on what is known.
 - A write whose answer was lost stays "unconfirmed" and the run writes nothing more.
   ORBIT then looks for the merge request it left on GitLab.
 

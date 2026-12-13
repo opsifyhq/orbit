@@ -71,14 +71,11 @@ struct Answer {
     body: Value,
 }
 
-async fn get(client: &reqwest::Client, url: &str, token: Option<&str>) -> Result<Answer, String> {
-    let mut request = client
+async fn get(client: &reqwest::Client, url: &str, token: &str) -> Result<Answer, String> {
+    let response = client
         .get(url)
-        .header(reqwest::header::USER_AGENT, "orbit-agent-platform");
-    if let Some(token) = token {
-        request = request.header("PRIVATE-TOKEN", token);
-    }
-    let response = request
+        .header("PRIVATE-TOKEN", token)
+        .header(reqwest::header::USER_AGENT, "orbit-agent-platform")
         .send()
         .await
         .map_err(|_| "GitLab did not answer in time.".to_owned())?;
@@ -189,14 +186,14 @@ async fn read(
     }
     let token = match &connection.credential_ref {
         Some(reference) => match state.store.get_secret_value(reference).await {
-            Ok(Some(secret)) => Some(secret.expose().to_string()),
-            _ => return unreadable("The connection's credential is unavailable."),
+            Ok(Some(secret)) => secret.expose().to_string(),
+            _ => return unreadable("The connection has no usable credential."),
         },
-        // As for every other GitLab read: without a credential only what the instance
-        // shows to anyone is readable, and anything else answers as unreadable.
-        None => None,
+        // Never read anonymously: an instance that hides merge requests from the
+        // public would answer with an empty list, which reads as an absence.
+        None => return unreadable("The connection has no usable credential."),
     };
-    let token = token.as_deref();
+    let token = token.as_str();
     if orbit_security::check_outbound_url(&base, &state.outbound)
         .await
         .is_err()
@@ -615,6 +612,26 @@ pub(crate) async fn verify_run(
     }
     observed["pull"] = json!(pull);
     save(status, reason, observed).await
+}
+
+/// How a run's delivery is read back. One classifier for every caller, the one the
+/// delivery decision uses: a run whose version 2 binding does not parse is not read
+/// as a version 1 run.
+pub(crate) enum Reader {
+    Bound(Box<DeliveryBinding>),
+    /// A version 1 snapshot, or no contract: the GitHub path, as before #698.
+    Github,
+    /// A delivery binding that cannot be read. Nothing is compared.
+    Invalid(&'static str),
+}
+
+pub(crate) fn reader(run: &TeamRun) -> Reader {
+    use orbit_contracts::binding::RunContract;
+    match RunContract::of_run(run.id, &run.input) {
+        Ok(RunContract::V2(binding)) => Reader::Bound(binding),
+        Err(reason) if run.input.get("deliveryBinding").is_some() => Reader::Invalid(reason),
+        _ => Reader::Github,
+    }
 }
 
 /// First verification of a finished run held to a GitLab binding. Later reads belong

@@ -162,11 +162,15 @@ async fn apply_outcome_once(
 ) -> anyhow::Result<()> {
     // One read of the code host, stored. The delivery result below uses it. A run
     // held to a version 2 binding is read by its own adapter (#698).
-    match orbit_contracts::binding::DeliveryBinding::from_run_input(run.id, &run.input) {
-        Ok(Some(binding)) => {
+    match crate::gitlab_delivery::reader(run) {
+        crate::gitlab_delivery::Reader::Bound(binding) => {
             crate::gitlab_delivery::verify_finished_run(state, run, &binding).await
         }
-        _ => crate::github_delivery::verify_finished_run(state, run).await,
+        crate::gitlab_delivery::Reader::Github => {
+            crate::github_delivery::verify_finished_run(state, run).await
+        }
+        // The decision below reports the binding as invalid. Nothing is read.
+        crate::gitlab_delivery::Reader::Invalid(_) => {}
     }
     let item = state.store.get_team_queue_item_by_run(run.id).await?;
     // Decided and stored before the work source is even resolved, so a connector

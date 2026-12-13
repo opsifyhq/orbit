@@ -1115,7 +1115,7 @@ pub async fn get_run_delivery(
 
 /// Read the code host again and replace the stored result. Read-only: it never pushes,
 /// creates, closes or merges anything, and it does not change the run or its issue.
-#[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/delivery/verify", tag = "agent-teams", responses((status = 200, body = GithubDeliveryVerification), (status = 404, description = "the run declares no pull request to verify"), (status = 409, description = "the run is still active")))]
+#[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/delivery/verify", tag = "agent-teams", responses((status = 200, body = GithubDeliveryVerification), (status = 404, description = "the run declares no pull request to verify"), (status = 409, description = "the run is still active, or its delivery binding cannot be read")))]
 pub async fn verify_run_delivery(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -1136,13 +1136,21 @@ pub async fn verify_run_delivery(
         team.owner_team_id,
         &team.visibility,
     )?;
-    let result =
-        match orbit_contracts::binding::DeliveryBinding::from_run_input(run.id, &run.input) {
-            Ok(Some(binding)) => crate::gitlab_delivery::verify_run(&state, &run, &binding).await,
-            _ => crate::github_delivery::verify_run(&state, &run).await,
+    let result = match crate::gitlab_delivery::reader(&run) {
+        crate::gitlab_delivery::Reader::Bound(binding) => {
+            crate::gitlab_delivery::verify_run(&state, &run, &binding).await
         }
-        .map_err(|error| ApiError::internal(error.to_string()))?
-        .ok_or_else(|| ApiError::not_found("delivery verification"))?;
+        crate::gitlab_delivery::Reader::Github => {
+            crate::github_delivery::verify_run(&state, &run).await
+        }
+        crate::gitlab_delivery::Reader::Invalid(reason) => {
+            return Err(ApiError::conflict(format!(
+                "the run's delivery binding cannot be read: {reason}"
+            )))
+        }
+    }
+    .map_err(|error| ApiError::internal(error.to_string()))?
+    .ok_or_else(|| ApiError::not_found("delivery verification"))?;
     crate::audit::record(
         &state,
         &auth,

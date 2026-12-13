@@ -7029,6 +7029,9 @@ struct GitlabIntentState {
     page_size: usize,
     /// A read whose path ends with the text answers with this status.
     fail: Option<(String, u16)>,
+    /// When set, the token every read must carry; reads without it are listed.
+    token: Option<String>,
+    untokened: Vec<String>,
 }
 
 impl GitlabIntentFixture {
@@ -7051,6 +7054,11 @@ impl GitlabIntentFixture {
                 let method = request.method().clone();
                 let path = request.uri().path().to_string();
                 let query = request.uri().query().unwrap_or_default().to_string();
+                let sent = request
+                    .headers()
+                    .get("private-token")
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned);
                 let body = axum::body::to_bytes(request.into_body(), 1 << 20)
                     .await
                     .unwrap_or_default();
@@ -7075,6 +7083,9 @@ impl GitlabIntentFixture {
                         .push((method.to_string(), path.clone(), body.clone()));
                 } else {
                     state.reads.push(path.clone());
+                    if state.token.is_some() && state.token != sent {
+                        state.untokened.push(path.clone());
+                    }
                     if let Some((_, status)) =
                         state.fail.as_ref().filter(|(end, _)| path.ends_with(end))
                     {
@@ -27754,6 +27765,32 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
     let policy = json!({"version":"v1","goal":{"kind":"tested_pull_request","baseBranch":"main",
         "headPrefix":"orbit/","requiredChecks":[CHECK]}});
     let (team, connection) = gitlab.team(&app, Some(&policy)).await;
+    // The connection's credential: every read of the instance carries it, and it is
+    // never part of a stored result.
+    const TOKEN: &str = "fixture-read-token";
+    let secret = format!("secret://connection/{}", Uuid::now_v7());
+    store
+        .put_secret(
+            Some(org),
+            &secret,
+            &orbit_security::SecretValue::new(TOKEN),
+            "gitlab fixture",
+        )
+        .await
+        .unwrap();
+    let credential = |reference: Option<String>| {
+        let pool = &pool;
+        async move {
+            sqlx::query("UPDATE connections SET credential_ref=$2 WHERE id=$1")
+                .bind(connection)
+                .bind(reference)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+    };
+    credential(Some(secret.clone())).await;
+    gitlab.state.lock().unwrap().token = Some(TOKEN.into());
     let issued = orbit_security::issue_worker_token();
     let worker = store
         .create_worker_token(
@@ -28125,9 +28162,9 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
     // ---- What GitLab may answer, and what each answer means ----
     // From here on only verification talks to the instance. It must never write, and
     // it must address the project by its id only.
-    let (writes_before, reads_before) = {
+    let (writes_before, reads_before, untokened_before) = {
         let state = gitlab.state.lock().unwrap();
-        (state.writes.len(), state.reads.len())
+        (state.writes.len(), state.reads.len(), state.untokened.len())
     };
     type Change = Box<dyn Fn(&mut GitlabIntentState)>;
     let long_ago = chrono::Utc::now() - chrono::Duration::days(30);
@@ -28382,6 +28419,7 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
         }
         let result = verify(run).await;
         assert_eq!(result["status"], *status, "{name}: {result}");
+        assert!(!result.to_string().contains(TOKEN), "{name}");
         assert!(
             result["reason"].as_str().unwrap().contains(reason),
             "{name}: {}",
@@ -28420,6 +28458,17 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
         .unwrap()
         .contains("another GitLab instance"));
     repoint(config).await;
+    // Without a credential nothing is asked: an instance that hides merge requests
+    // from the public would answer with an empty list.
+    credential(None).await;
+    let asked = gitlab.state.lock().unwrap().reads.len();
+    let anonymous = verify(run).await;
+    assert_eq!(
+        json!([anonymous["status"], anonymous["reason"]]),
+        json!(["unreadable", "The connection has no usable credential."])
+    );
+    assert_eq!(gitlab.state.lock().unwrap().reads.len(), asked);
+    credential(Some(secret.clone())).await;
 
     // An unreadable result is read again when it is due, and not before.
     gitlab.state.lock().unwrap().fail = Some(("/projects/4711".into(), 503));
@@ -28465,6 +28514,11 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
             writes_before,
             "{:?}",
             &state.writes[writes_before..]
+        );
+        assert_eq!(
+            state.untokened[untokened_before..],
+            [] as [String; 0],
+            "every read carries the connection's credential"
         );
         let by_id = format!("/api/v4/projects/{ID}");
         let reads = &state.reads[reads_before..];
@@ -28606,7 +28660,157 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
         json!(["uncertain", false, 1]),
         "{delivery}"
     );
-    // None of the four runs was started again: every item ran once and waits for a
+    // ---- Run E: GitLab cannot be read when the run ends ----
+    // The result waits. Nothing is concluded and the issue is left alone until the
+    // instance answers.
+    let delivered = |issue: u64| {
+        let (begin, post_as, token) = (&begin, &post_as, token.clone());
+        let (intent, confirmed, passed, listed, closing, gitlab) =
+            (&intent, &confirmed, &passed, &listed, &closing, &gitlab);
+        async move {
+            let branch = format!("orbit/issue-{issue}");
+            let (run, execution, dispatched, digest) = begin(issue).await;
+            let check = passed(&dispatched, &digest, SHA);
+            assert!(post_as(&token, execution, "bound-checks", check)
+                .await
+                .0
+                .is_success());
+            let push = intent(&dispatched, &digest, "repo.push", &branch, SHA);
+            let create = intent(&dispatched, &digest, "merge_requests.create", &branch, SHA);
+            for body in [
+                push.clone(),
+                confirmed(&push, None),
+                create.clone(),
+                confirmed(&create, Some((issue, 9000 + issue))),
+            ] {
+                let (status, answer) = post_as(&token, execution, "bound-writes", body).await;
+                assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+            }
+            let mut state = gitlab.state.lock().unwrap();
+            state.branches.insert(branch.clone(), SHA.into());
+            state
+                .merge_requests
+                .push(listed(issue, &branch, SHA, "opened", chrono::Utc::now()));
+            state.closes.insert(issue, closing(issue, ID));
+            (run, execution)
+        }
+    };
+    let due = |run: Uuid| {
+        let (app, pool) = (&app, &pool);
+        async move {
+            sqlx::query(
+                "UPDATE bound_delivery_verifications SET next_check_at=now() WHERE team_run_id=$1",
+            )
+            .bind(run)
+            .execute(pool)
+            .await
+            .unwrap();
+            orbit_api::gitlab_delivery::retry_unreadable(&app.state)
+                .await
+                .unwrap();
+            orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+                .await
+                .unwrap();
+        }
+    };
+    let written = || gitlab.state.lock().unwrap().writes.len();
+    let (late_run, late_execution) = delivered(11).await;
+    let untouched = written();
+    gitlab.state.lock().unwrap().fail = Some(("/projects/4711".into(), 503));
+    finish(late_run, late_execution).await;
+    let waiting = delivery_of(late_run).await;
+    assert_eq!(
+        json!([waiting["result"], waiting["nextAction"], waiting["retry"]]),
+        json!(["pending", "wait", false]),
+        "{waiting}"
+    );
+    assert_eq!(
+        written(),
+        untouched,
+        "nothing is written while the result waits"
+    );
+    // The instance answers again: the same run gets its result, once.
+    gitlab.state.lock().unwrap().fail = None;
+    due(late_run).await;
+    let settled = delivery_of(late_run).await;
+    assert_eq!(
+        json!([settled["result"], settled["evidence"]["pull"]["number"]]),
+        json!(["unverified", 11]),
+        "{settled}"
+    );
+    assert_eq!(
+        requirement(&settled, "pull_request"),
+        "satisfied",
+        "{settled}"
+    );
+    assert_eq!(
+        waiting["reason"],
+        "GitLab answered 503 for the project. ORBIT reads GitLab again before deciding."
+    );
+    assert!(
+        written() > untouched,
+        "the outcome is written once it is known"
+    );
+
+    // ---- Run F: GitLab stays unreadable ----
+    // The reads are bounded. When they run out the run is decided on what is known,
+    // for a person to look at.
+    let (down_run, down_execution) = delivered(12).await;
+    gitlab.state.lock().unwrap().fail = Some(("/projects/4711".into(), 503));
+    finish(down_run, down_execution).await;
+    assert_eq!(delivery_of(down_run).await["result"], "pending");
+    let budget = orbit_store::github_delivery::UNREADABLE_BACKOFF_MINUTES.len();
+    for read in 1..=budget {
+        due(down_run).await;
+        let (_, kept) = stored(down_run).await;
+        assert_eq!(kept["unreadableAttempts"], read as u64 + 1, "{kept}");
+        assert_eq!(
+            delivery_of(down_run).await["result"] == "pending",
+            read < budget,
+            "read {read}"
+        );
+    }
+    let given_up = delivery_of(down_run).await;
+    assert_eq!(
+        json!([
+            given_up["result"],
+            given_up["nextAction"],
+            given_up["retry"],
+            given_up["reason"]
+        ]),
+        json!(["partial", "inspect_remote", false,
+            "A branch was pushed, but no merge request was verified. GitLab answered 503 for the project."]),
+        "{given_up}"
+    );
+    assert_eq!(requirement(&given_up, "pull_request"), "missing");
+    // An operator reads again once the instance is back. The stored result stays
+    // the decision that was taken.
+    gitlab.state.lock().unwrap().fail = None;
+    assert_eq!(verify(down_run).await["status"], "verified");
+    assert_eq!(delivery_of(down_run).await["result"], "partial");
+
+    // A binding that cannot be read is an error. The run is not read as a GitHub run,
+    // and nothing is asked of any code host.
+    sqlx::query(
+        "UPDATE team_runs SET input = jsonb_set(input, '{deliveryBinding,version}', '99') WHERE id=$1",
+    )
+    .bind(down_run)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let asked = gitlab.state.lock().unwrap().reads.len();
+    let (status, refused) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/team-runs/{down_run}/delivery/verify"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(gitlab.state.lock().unwrap().reads.len(), asked);
+
+    // None of the six runs was started again: every item ran once and waits for a
     // person.
     let items: Vec<String> =
         sqlx::query_scalar("SELECT status FROM team_queue_items WHERE team_id=$1")
@@ -28614,7 +28818,7 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(items.len(), 4);
+    assert_eq!(items.len(), 6);
     assert!(
         !items
             .iter()
@@ -28626,5 +28830,5 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(runs, 4);
+    assert_eq!(runs, 6);
 }

@@ -1015,8 +1015,10 @@ id in every request:
   is still being prepared) are not answers. The result is `unreadable` and is
   read again.
 - **Unreadable is not missing.** 401, 403, 404, 5xx, a timeout, an incomplete
-  body, a connection that now points at another instance and an outbound
-  refusal are `unreadable`. A project the token cannot see answers 404 like
+  body, a connection that now points at another instance, a connection
+  without a usable credential and an outbound refusal are `unreadable`. ORBIT
+  never reads anonymously: an instance that hides merge requests from the
+  public would answer with an empty list, which reads as an absence. A project the token cannot see answers 404 like
   one that does not exist, so a 404 for the project says nothing. A branch
   404 means the branch is gone only because the project was read by id just
   before.
@@ -1034,7 +1036,9 @@ id in every request:
   The result is stored in `bound_delivery_verifications` with the same
   statuses and the same bounded re-read of `unreadable` results, served by
   the existing `GET /team-runs/{id}/delivery` and `POST …/delivery/verify`.
-  A run has one contract, so it has a row in one of the two tables.
+  A run has one contract, so it has a row in one of the two tables. A run
+  whose delivery binding does not parse is read by neither path:
+  `POST …/delivery/verify` answers 409 and nothing is asked of a code host.
 
 **Result.** `decide_bound` now reads these records instead of counting
 approvals:
@@ -1043,8 +1047,16 @@ approvals:
   merge request shows what became of it (a lost answer to a creation, or a
   push whose commit is the verified head).
 - An approved push or merge request that was spent, or that predates reviewed
-  proposals, and has no receipt is counted as a write nobody recorded (a
-  worker from before #698). The result is `uncertain`.
+  proposals, and has no receipt is counted as a write nobody recorded. That is
+  a worker from before #698, or an approval that was spent on an intent the
+  API then refused, so that nothing was sent. The two cannot be told apart
+  from the records, and the result is `uncertain`.
+- While the instance cannot be read, or a mismatch is younger than the settle
+  time of #658, the result is `pending` with next action `wait`: no label and
+  no comment is written. The bounded re-reads of an `unreadable` result then
+  decide it. When they run out, the run is decided on what is known (a pushed
+  branch and no verified merge request is `partial`, `inspect_remote`), and a
+  later manual read does not change the stored result.
 - The authorized and pushed commit come from the push receipt. A check
   receipt (#696) counts only on the commit the instance confirmed as pushed;
   every receipt is still listed.
@@ -1108,6 +1120,13 @@ Limits of #698:
 - No hold and no recovery for GitLab (#702): Retry and Requeue are not
   refused after a write. An unconfirmed write blocks further writes of the
   same run only.
+- Every GitLab push and merge request is recorded this way, also for an
+  execution without a completion policy. A write that failed for certain (a
+  push Git rejected, a 4xx answer to the creation) leaves an intent without a
+  confirmation like a lost answer does: the run cannot push or open a merge
+  request again and, under a policy, ends `uncertain`. GitHub writes are
+  guarded the same way (`GitHub write outcome unknown`). Telling a definite failure from an unknown one is
+  left for #702.
 - A write that needed no approval and came from a worker older than #698
   leaves no record.
 - Git addresses a project by path. The push goes to the path that resolved to
@@ -1115,8 +1134,8 @@ Limits of #698:
   moved in between is detected, not prevented.
 - A GitHub write by a run that is held to a GitLab binding is still recorded
   as a version 1 receipt and is not part of this comparison.
-- A connection without a credential is read anonymously, like every other
-  GitLab read; a private project then answers as unreadable.
+- A connection without a credential is never verified: the result waits for
+  the bounded re-reads and is then decided without a verified merge request.
 - The run page says "ORBIT cannot verify this on GitLab yet" above
   requirements that are met. The wording follows the cap and changes with it.
 

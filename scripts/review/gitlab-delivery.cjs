@@ -442,8 +442,8 @@ async function main() {
     [checked.status, checked.reason],
     ["mismatched", "GitLab does not list issue #" + third.issue + " as closed by this merge request."],
   );
-  assert.notEqual(state(delivery, "pull_request"), "satisfied");
-  assert.notEqual(delivery.result, "completed");
+  // GitLab may still be catching up this soon after the run, so the result waits.
+  assert.deepEqual([delivery.result, delivery.nextAction, state(delivery, "pull_request")], ["pending", "wait", "missing"]);
 
   // 4. The answer to the creation is lost. The write stays recorded without a result,
   // nothing is sent again, and the instance shows which merge request it left.
@@ -548,6 +548,19 @@ async function main() {
   // approval, a pipeline, a status or a change to a merge request.
   assert.deepEqual(merges.map((merge) => merge.source_branch), ["orbit/reviewed", "orbit/automatic", "orbit/unlinked", "orbit/lost"]);
   assert.ok(!requests.some((line) => /\/merge$|\/approve$|pipelines|statuses|^(PUT|DELETE) .*merge_requests/.test(line)));
+  // The unlinked merge request, once the settle time is over: decided, not completed,
+  // and never started again.
+  await until(async () => (await request("team-runs/" + third.run)).body.run.delivery.result !== "pending", "the settled result", 800);
+  delivery = (await request("team-runs/" + third.run)).body.run.delivery;
+  assert.deepEqual(
+    [delivery.result, delivery.nextAction, delivery.retry, delivery.reason],
+    [
+      "partial",
+      "inspect_remote",
+      false,
+      "A branch was pushed, but no merge request was verified. GitLab does not list issue #" + third.issue + " as closed by this merge request.",
+    ],
+  );
   console.log("writes recorded before I/O:", arrivals.length, "| verification requests after the runs:", after.length, "all GET");
 }
 
