@@ -67,6 +67,17 @@ async fn test_app(allow_anonymous: bool) -> Option<TestApp> {
 /// A test app whose outbound policy exempts 127.0.0.1, for tests that talk to a mock server
 /// on loopback. The policy lives in this app's state only, so other tests keep the
 /// default policy that refuses loopback (#445).
+/// The outcome pass replays every pending run in the database, not one test's. Tests
+/// that count writes on a run they leave pending hold `OUTCOME_PASS` for reading, so
+/// another test's pass never replays their run in between.
+static OUTCOME_PASS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+/// The global outcome pass, run while no test that opted out of it is running.
+async fn reconcile_all_outcomes(state: &orbit_api::AppState) -> anyhow::Result<()> {
+    let _pass = OUTCOME_PASS.write().await;
+    orbit_api::team_runs::reconcile_team_outcomes(state).await
+}
+
 async fn test_app_allowing_loopback() -> Option<TestApp> {
     let mut app = test_app(true).await?;
     app.state.outbound = orbit_security::OutboundPolicy::new(true, "127.0.0.1");
@@ -6834,9 +6845,7 @@ async fn terminal_run_with_unclosed_queue_item_is_reconciled() {
             .status,
         "running"
     );
-    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-        .await
-        .unwrap();
+    reconcile_all_outcomes(&app.state).await.unwrap();
     let stored = app
         .store
         .get_team_queue_item(app.org_id, item)
@@ -7049,9 +7058,7 @@ async fn outcome_writer_never_contacts_a_foreign_repository() {
             .await
             .unwrap()
             .unwrap();
-        orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-            .await
-            .unwrap();
+        reconcile_all_outcomes(&app.state).await.unwrap();
         let stored = app
             .store
             .get_team_queue_item(app.org_id, item.id)
@@ -7998,9 +8005,7 @@ async fn gitlab_check_receipts_are_bound_to_the_attempt_and_never_promote() {
             "checks": {CHECK: "passed"}, "verified": true}),
     )
     .await;
-    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-        .await
-        .unwrap();
+    reconcile_all_outcomes(&app.state).await.unwrap();
     let (status, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
     assert_eq!(status, StatusCode::OK, "{shown}");
     assert_eq!(shown["run"]["status"], "succeeded", "{shown}");
@@ -8298,9 +8303,7 @@ async fn gitlab_policy_is_frozen_evaluated_and_never_verified() {
         .await
         .unwrap()
         .unwrap();
-    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-        .await
-        .unwrap();
+    reconcile_all_outcomes(&app.state).await.unwrap();
     let (status, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{first}"))).await;
     assert_eq!(status, StatusCode::OK, "{shown}");
     let delivery = shown["run"]["delivery"].clone();
@@ -8467,9 +8470,7 @@ async fn gitlab_policy_is_frozen_evaluated_and_never_verified() {
     assert_eq!(status, StatusCode::CONFLICT);
 
     // Replay: the stored decision, word for word, and nothing written again.
-    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-        .await
-        .unwrap();
+    reconcile_all_outcomes(&app.state).await.unwrap();
     let (_, again) = send(&app.router, get(&format!("/api/v1/team-runs/{first}"))).await;
     assert_eq!(again["run"]["delivery"], delivery);
     assert_eq!(gitlab.writes().len(), label_writes.len());
@@ -8500,9 +8501,7 @@ async fn gitlab_policy_is_frozen_evaluated_and_never_verified() {
         .await
         .unwrap()
         .unwrap();
-    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-        .await
-        .unwrap();
+    reconcile_all_outcomes(&app.state).await.unwrap();
     let (_, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{second}"))).await;
     let delivery = &shown["run"]["delivery"];
     assert_eq!(
@@ -8562,9 +8561,7 @@ async fn gitlab_policy_is_frozen_evaluated_and_never_verified() {
         .await
         .unwrap()
         .unwrap();
-    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-        .await
-        .unwrap();
+    reconcile_all_outcomes(&app.state).await.unwrap();
     let (_, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{third}"))).await;
     let delivery = &shown["run"]["delivery"];
     assert_eq!(
@@ -8639,9 +8636,7 @@ async fn gitlab_policy_is_frozen_evaluated_and_never_verified() {
         .await
         .unwrap()
         .unwrap();
-    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-        .await
-        .unwrap();
+    reconcile_all_outcomes(&app.state).await.unwrap();
     let (_, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{refused}"))).await;
     let delivery = &shown["run"]["delivery"];
     assert_eq!(
@@ -8680,9 +8675,7 @@ async fn gitlab_policy_is_frozen_evaluated_and_never_verified() {
         .await
         .unwrap()
         .unwrap();
-    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-        .await
-        .unwrap();
+    reconcile_all_outcomes(&app.state).await.unwrap();
     let (_, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{broken}"))).await;
     let delivery = &shown["run"]["delivery"];
     assert_eq!(delivery["result"], json!("incomplete"), "{delivery}");
@@ -8924,9 +8917,7 @@ async fn stored_github_and_legacy_gitlab_runs_are_read_as_before() {
         .await
         .unwrap()
         .unwrap();
-    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-        .await
-        .unwrap();
+    reconcile_all_outcomes(&app.state).await.unwrap();
     let (_, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
     assert!(shown["run"]["delivery"].is_null(), "{shown}");
     let item = store.get_team_queue_item(org, item).await.unwrap();
@@ -8970,9 +8961,7 @@ async fn stored_github_and_legacy_gitlab_runs_are_read_as_before() {
         .await
         .unwrap()
         .unwrap();
-    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-        .await
-        .unwrap();
+    reconcile_all_outcomes(&app.state).await.unwrap();
     let stored = store.get_team_run(org, in_flight).await.unwrap();
     assert_eq!(
         RunContract::of_run(in_flight, &stored.input),
@@ -9020,9 +9009,7 @@ async fn stored_github_and_legacy_gitlab_runs_are_read_as_before() {
     assert_eq!(status, StatusCode::OK, "{shown}");
     assert_eq!(shown["run"]["delivery"], stored_delivery);
     // Deciding again returns the stored result and rewrites nothing.
-    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-        .await
-        .unwrap();
+    reconcile_all_outcomes(&app.state).await.unwrap();
     assert_eq!(
         store.get_team_run(org, old.id).await.unwrap().delivery,
         Some(stored_delivery)
@@ -9065,9 +9052,7 @@ async fn stored_github_and_legacy_gitlab_runs_are_read_as_before() {
         .await
         .unwrap()
         .unwrap();
-    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-        .await
-        .unwrap();
+    reconcile_all_outcomes(&app.state).await.unwrap();
     let (_, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{v1}"))).await;
     let delivery = &shown["run"]["delivery"];
     assert_eq!(delivery["result"], json!("completed"), "{delivery}");
@@ -9296,9 +9281,7 @@ async fn github_queue_replays_refusals_and_comments_only_confirmed_pulls() {
                 .unwrap();
         }
         for _ in 0..2 {
-            orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-                .await
-                .unwrap();
+            reconcile_all_outcomes(&app.state).await.unwrap();
         }
         let stored = store.get_team_queue_item(org, item.id).await.unwrap();
         let history = store.get_team_run(org, run_id).await.unwrap();
@@ -11735,9 +11718,7 @@ async fn the_outcome_reconciler_does_not_retry_a_lost_worker_run() {
         .unwrap();
     assert_eq!(queue_state(&app, item).await.0, "running");
 
-    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-        .await
-        .unwrap();
+    reconcile_all_outcomes(&app.state).await.unwrap();
     assert_eq!(
         queue_state(&app, item).await,
         ("failed".to_string(), 0, Some(run_id))
@@ -30598,9 +30579,7 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
             orbit_api::team_runs::advance(&app.state, run)
                 .await
                 .unwrap();
-            orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-                .await
-                .unwrap();
+            reconcile_all_outcomes(&app.state).await.unwrap();
         }
     };
     let now = chrono::Utc::now();
@@ -31449,9 +31428,7 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
             orbit_api::gitlab_delivery::retry_unreadable(&app.state)
                 .await
                 .unwrap();
-            orbit_api::team_runs::reconcile_team_outcomes(&app.state)
-                .await
-                .unwrap();
+            reconcile_all_outcomes(&app.state).await.unwrap();
         }
     };
     let written = || gitlab.state.lock().unwrap().writes.len();
@@ -32776,6 +32753,8 @@ async fn gitlab_issue_sync_is_reconciled_per_operation() {
 /// Its known limit is shown here as it is: the comment goes first, so a pass whose
 /// label update fails is repeated with its comment.
 async fn runs_without_a_policy_keep_the_single_pass(gitlab: bool) {
+    // This test counts comments while its run is pending; no global pass may replay it.
+    let _alone = OUTCOME_PASS.read().await;
     let Some(app) = test_app_allowing_loopback().await else {
         return;
     };

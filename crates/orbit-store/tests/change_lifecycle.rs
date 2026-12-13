@@ -144,7 +144,13 @@ async fn backfilled_versions_match_store_written_versions() {
     let migration = include_str!("../migrations/0074_change_lifecycle.sql");
     let start = migration.find("INSERT INTO skill_versions").unwrap();
     let end = start + migration[start..].find(';').unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(migration[start..end].to_string()))
+    // Replay it for this skill only. Over every skill in a shared database, another
+    // test's concurrent delete broke the insert with a foreign-key error.
+    let statement = &migration[start..end];
+    assert_eq!(statement.matches("FROM skills s\n").count(), 1);
+    let scoped = statement.replace("FROM skills s\n", "FROM skills s WHERE s.id = $1\n");
+    sqlx::query(sqlx::AssertSqlSafe(scoped))
+        .bind(skill.id)
         .execute(store.pool())
         .await
         .unwrap();
