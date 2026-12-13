@@ -14,6 +14,8 @@ use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 use crate::client::{WorkerClient, WorkerConnection};
+#[path = "git_review.rs"]
+pub(crate) mod review;
 
 /// Paths ORBIT writes into a workspace, or removes from a checkout before a run
 /// (`harness_files::REMOVED_PATHS`). `repo.commit` never stages them, so neither ORBIT's
@@ -186,7 +188,7 @@ fn is_git_inherited_name(name: &str) -> bool {
 /// are disabled, and hooks, fsmonitor, ssh command and external diff are overridden.
 /// Repository-local `filter.*` and similar drivers cannot be overridden by name ahead of
 /// time, so callers must run [`ensure_safe_repo_config`] before using a repository.
-fn git_command(workspace: &Path) -> Command {
+pub(crate) fn git_command(workspace: &Path) -> Command {
     let mut command = Command::new("git");
     command.env_clear();
     for (name, value) in std::env::vars_os() {
@@ -203,7 +205,37 @@ fn git_command(workspace: &Path) -> Command {
     for setting in GIT_HARDENING_CONFIG {
         command.arg("-c").arg(setting);
     }
+    if let Some(setting) = redirect_setting(&orbit_security::OutboundPolicy::from_env()) {
+        command.arg("-c").arg(setting);
+    }
     command
+}
+
+/// #707: git is not behind the HTTP guard, so in allowlist mode it follows no redirect
+/// at all; a listed Git host cannot send a clone or push to another one.
+fn redirect_setting(policy: &orbit_security::OutboundPolicy) -> Option<&'static str> {
+    policy
+        .is_allowlist_only()
+        .then_some("http.followRedirects=false")
+}
+
+/// The repository URL, checked against the outbound policy in allowlist mode before git
+/// runs (#707): a connection left on the public default, or naming a host that is not
+/// listed, is refused here instead of being tried. Open mode checks nothing, as before.
+/// The check resolves the name once and git resolves it again; NetworkPolicy is what
+/// holds between the two.
+async fn repository_url(
+    connection: &WorkerConnection,
+    repo: &str,
+    policy: &orbit_security::OutboundPolicy,
+) -> anyhow::Result<String> {
+    let url = unchecked_repository_url(connection, repo)?;
+    if policy.is_allowlist_only() {
+        orbit_security::check_outbound_url(&url, policy)
+            .await
+            .map_err(|error| anyhow::anyhow!("repository URL refused: {error}"))?;
+    }
+    Ok(url)
 }
 
 /// True when a config key can make git execute a program or load more config from a
@@ -245,7 +277,7 @@ fn is_dangerous_config_key(key: &str) -> bool {
 /// robust: it covers every driver kind (filter, textconv, merge, credential helper,
 /// includes) and cannot miss a name. System and global config are disabled, so any hit
 /// comes from the workspace itself; legitimate clones define none of these keys.
-async fn ensure_safe_repo_config(
+pub(crate) async fn ensure_safe_repo_config(
     workspace: &Path,
     cancel: &CancellationToken,
 ) -> anyhow::Result<()> {
@@ -288,33 +320,50 @@ fn commit_command(workspace: &Path, message: &str) -> Command {
 
 /// Push to an explicit URL. The workspace's `remote.*` config is agent-writable, so the
 /// push target must never be taken from it (#301).
-fn push_command(workspace: &Path, url: &str, branch: &str) -> Command {
+fn push_command(workspace: &Path, url: &str, branch: &str, source: &str) -> Command {
     let mut command = git_command(workspace);
     command.args([
         "push",
         "--no-verify",
         url,
-        &format!("HEAD:refs/heads/{branch}"),
+        &format!("{source}:refs/heads/{branch}"),
     ]);
     command
 }
 
-/// The HTTPS URL of `repo` on the connection's host, the same one the clone uses.
-fn repository_url(connection: &WorkerConnection, repo: &str) -> String {
-    let clone_base = connection
-        .connection
-        .config
-        .get("cloneBaseUrl")
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| {
-            if connection.connector.slug == "gitlab" {
-                "https://gitlab.com"
+/// The HTTPS URL of `repo` on the connection's host, before the policy check. Only
+/// [`repository_url`] may call this, so no git call can skip the check.
+///
+/// Without `cloneBaseUrl` the host is the instance the connection's API base names.
+/// The public host is used only when the connection names no instance at all, so a
+/// self-managed connection never clones from, pushes to, or offers its token to it.
+fn unchecked_repository_url(connection: &WorkerConnection, repo: &str) -> anyhow::Result<String> {
+    use orbit_domain::work::{CodeHost, CodeHostKind};
+    let config = &connection.connection.config;
+    let text = |key: &str| {
+        config
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let gitlab = connection.connector.slug == "gitlab";
+    let clone_base = match (text("cloneBaseUrl"), text("baseUrl")) {
+        (Some(base), _) => base.to_owned(),
+        (None, Some(api)) => {
+            let kind = if gitlab {
+                CodeHostKind::Gitlab
             } else {
-                "https://github.com"
-            }
-        })
-        .trim_end_matches('/');
-    format!("{clone_base}/{repo}.git")
+                CodeHostKind::Github
+            };
+            CodeHost::from_api_base(kind, api)
+                .map_err(|_| anyhow::anyhow!("the connection's base URL names no Git host"))?
+                .origin
+        }
+        (None, None) if gitlab => "https://gitlab.com".to_owned(),
+        (None, None) => "https://github.com".to_owned(),
+    };
+    Ok(format!("{}/{repo}.git", clone_base.trim_end_matches('/')))
 }
 
 fn write_askpass() -> anyhow::Result<TempPath> {
@@ -366,6 +415,18 @@ async fn stage_workspace_changes(
     }
 
     let mut command = git_command(workspace);
+    add_workspace_args(&mut command);
+    let add = run_git(command, cancel, GIT_LOCAL_TIMEOUT, "add").await?;
+    if !add.status.success() {
+        anyhow::bail!(
+            "git add failed: {}",
+            String::from_utf8_lossy(&add.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn add_workspace_args(command: &mut Command) {
     command.args(["add", "-A", "--", "."]);
     for path in ORBIT_GENERATED_PATHS {
         // Git treats even literal exclusions as explicitly requested ignored
@@ -375,14 +436,6 @@ async fn stage_workspace_changes(
         let pattern = format!(":(top,exclude,glob)[{first}]{rest}");
         command.arg(&pattern).arg(format!("{pattern}/**"));
     }
-    let add = run_git(command, cancel, GIT_LOCAL_TIMEOUT, "add").await?;
-    if !add.status.success() {
-        anyhow::bail!(
-            "git add failed: {}",
-            String::from_utf8_lossy(&add.stderr).trim()
-        );
-    }
-    Ok(())
 }
 
 fn apply_git_auth(command: &mut Command, askpass: &Path, username: &str) {
@@ -408,7 +461,7 @@ fn git_username(connection: &WorkerConnection) -> String {
         })
 }
 
-fn input_string(input: &Value, key: &str) -> Option<String> {
+pub(crate) fn input_string(input: &Value, key: &str) -> Option<String> {
     input
         .get(key)
         .and_then(Value::as_str)
@@ -434,21 +487,34 @@ fn repo_name(connection: &WorkerConnection, input: &Value) -> Option<String> {
     })
 }
 
+/// Whether `repo` is a repository name this worker puts in a clone or push URL.
+///
+/// GitHub names are `owner/repo`. A GitLab project is named by its full path, and a
+/// project in a subgroup has more than two segments (`group/subgroup/project`), which
+/// is the usual layout on a self-managed instance (#696). Each segment is a plain
+/// name: nothing that could leave the instance's path or read as an option.
+fn valid_repository_name(connector: &str, repo: &str) -> bool {
+    let segments: Vec<&str> = repo.split('/').collect();
+    let plain = |segment: &&str| {
+        !segment.is_empty()
+            && !matches!(*segment, "." | "..")
+            && segment
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    let depth_ok = if connector == "gitlab" {
+        segments.len() >= 2
+    } else {
+        segments.len() == 2
+    };
+    depth_ok && segments.iter().all(plain) && !repo.starts_with('-')
+}
+
 fn validate_repo(connection: &WorkerConnection, repo: &str) -> anyhow::Result<()> {
-    let ok = repo
-        .split_once('/')
-        .map(|(owner, name)| {
-            !owner.is_empty()
-                && !name.is_empty()
-                && owner
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-                && name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        })
-        .unwrap_or(false);
-    if !ok {
+    if !valid_repository_name(&connection.connector.slug, repo) {
+        if connection.connector.slug == "gitlab" {
+            anyhow::bail!("repository must be a project path such as group/project");
+        }
         anyhow::bail!("repository must be owner/repo");
     }
     if let Some(allowed) = connection
@@ -602,7 +668,13 @@ async fn checkout_repository(
     if let Some(branch) = branch.filter(|branch| !branch.is_empty()) {
         command.args(["--branch", branch]);
     }
-    command.arg(repository_url(&connection, repo)).arg(".");
+    let url = repository_url(
+        &connection,
+        repo,
+        &orbit_security::OutboundPolicy::from_env(),
+    )
+    .await?;
+    command.arg(url).arg(".");
     if let Some(token) = &token {
         command.env("ORBIT_GIT_TOKEN", token);
     }
@@ -697,6 +769,9 @@ pub async fn push(
     input: &Value,
     workspace: &Path,
     branch: &str,
+    // Commit recorded in the write receipt. Without it HEAD is resolved here, once.
+    pinned: Option<&str>,
+    approved: Option<(&orbit_contracts::proposal::Proposal, &Value)>,
     cancel: &CancellationToken,
 ) -> anyhow::Result<Value> {
     if branch.is_empty()
@@ -713,6 +788,41 @@ pub async fn push(
         .or_else(|| repo_name(&connection, input))
         .ok_or_else(|| anyhow::anyhow!("no repository is configured for this workspace"))?;
     validate_repo(&connection, &repo)?;
+    let source = if let Some((reviewed, config)) = approved {
+        use orbit_contracts::proposal::Proposal;
+        let proposal = reviewed.git();
+        // A GitLab proposal carries the path as the instance spells it; the checkout
+        // was made under the name the run was given.
+        let same_repository = match reviewed {
+            Proposal::V1(_) => repo == proposal.repository,
+            Proposal::V2(_) => repo.eq_ignore_ascii_case(&proposal.repository),
+        };
+        anyhow::ensure!(
+            proposal.operation == "repo.push"
+                && proposal.connection_id == connection_id
+                && connection.connector.slug == reviewed.connector()
+                && connection.connection.is_usable()
+                && connection.connection.config == *config
+                && same_repository
+                && branch == proposal.branch,
+            "push destination changed"
+        );
+        review::recheck(workspace, reviewed, cancel).await?;
+        anyhow::ensure!(
+            pinned.is_none_or(|sha| sha == proposal.head),
+            "push commit changed"
+        );
+        proposal.head.clone()
+    } else {
+        // Push one named object, never a ref that can move while git runs.
+        match pinned {
+            Some(sha) => {
+                anyhow::ensure!(orbit_contracts::proposal::valid_oid(sha), "invalid commit");
+                sha.to_owned()
+            }
+            None => head_sha(workspace, cancel).await?,
+        }
+    };
     let username = git_username(&connection);
     let token = connection
         .credential
@@ -720,8 +830,15 @@ pub async fn push(
         .map(|secret| secret.value.clone())
         .ok_or_else(|| anyhow::anyhow!("connection has no token"))?;
     ensure_safe_repo_config(workspace, cancel).await?;
+    let url = repository_url(
+        &connection,
+        &repo,
+        &orbit_security::OutboundPolicy::from_env(),
+    )
+    .await?;
     let askpass = write_askpass()?;
-    let mut command = push_command(workspace, &repository_url(&connection, &repo), branch);
+    let mut command = push_command(workspace, &url, branch, &source);
+    command.env("GIT_NO_REPLACE_OBJECTS", "1");
     command.env("ORBIT_GIT_TOKEN", &token);
     apply_git_auth(&mut command, askpass.as_ref(), &username);
     let output = run_git(command, cancel, GIT_PUSH_TIMEOUT, "push").await?;
@@ -731,7 +848,22 @@ pub async fn push(
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    Ok(serde_json::json!({ "status": "pushed", "repository": repo, "branch": branch }))
+    Ok(
+        serde_json::json!({ "status": "pushed", "repository": repo, "branch": branch, "sha": source }),
+    )
+}
+
+/// The full commit id of the workspace HEAD.
+pub async fn head_sha(workspace: &Path, cancel: &CancellationToken) -> anyhow::Result<String> {
+    let mut command = git_command(workspace);
+    command.args(["rev-parse", "--verify", "HEAD^{commit}"]);
+    let output = run_git(command, cancel, GIT_LOCAL_TIMEOUT, "rev-parse").await?;
+    let sha = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    anyhow::ensure!(
+        output.status.success() && orbit_contracts::proposal::valid_oid(&sha),
+        "the workspace has no commit to push"
+    );
+    Ok(sha)
 }
 
 #[cfg(test)]
@@ -739,7 +871,153 @@ mod tests {
     use super::*;
     use std::process::Command as StdCommand;
 
-    fn git(workspace: &Path, args: &[&str]) -> std::process::Output {
+    /// #696: a GitLab project in a subgroup is a repository; GitHub stays owner/repo.
+    #[test]
+    fn repository_names_follow_the_code_host() {
+        for (connector, repo, ok) in [
+            ("github", "acme/app", true),
+            ("github", "acme/platform/app", false),
+            ("github", "acme", false),
+            ("gitlab", "acme/app", true),
+            ("gitlab", "acme/platform/app", true),
+            ("gitlab", "acme/platform/team/app.v2", true),
+            ("gitlab", "acme", false),
+            ("gitlab", "acme//app", false),
+            ("gitlab", "acme/../app", false),
+            ("gitlab", "acme/./app", false),
+            ("gitlab", "/acme/app", false),
+            ("gitlab", "acme/app/", false),
+            ("gitlab", "-acme/app", false),
+            ("gitlab", "acme/app?x=1", false),
+            ("gitlab", "acme/app name", false),
+            ("gitlab", "https://evil.example/acme/app", false),
+        ] {
+            assert_eq!(
+                valid_repository_name(connector, repo),
+                ok,
+                "{connector} {repo}"
+            );
+        }
+    }
+
+    /// #697: without a clone URL the remote is the connection's own instance. A
+    /// self-managed connection never clones from, pushes to, or offers its token to
+    /// the public host.
+    #[test]
+    fn the_git_remote_is_the_connections_own_instance() {
+        let connection = |slug: &str, config: Value| -> WorkerConnection {
+            let now = chrono::Utc::now();
+            serde_json::from_value(serde_json::json!({
+                "connection": orbit_store::Connection {
+                    id: uuid::Uuid::now_v7(),
+                    org_id: uuid::Uuid::now_v7(),
+                    owner_user_id: None,
+                    owner_team_id: None,
+                    visibility: "org".into(),
+                    connector_id: uuid::Uuid::now_v7(),
+                    name: slug.into(),
+                    status: "active".into(),
+                    credential_ref: None,
+                    config,
+                    scopes: vec![],
+                    created_by: None,
+                    last_checked_at: None,
+                    last_check_message: None,
+                    created_at: now,
+                    updated_at: now,
+                },
+                "connector": orbit_store::ConnectorRecord {
+                    id: uuid::Uuid::now_v7(),
+                    org_id: None,
+                    slug: slug.into(),
+                    name: slug.into(),
+                    version: "1".into(),
+                    description: String::new(),
+                    auth: serde_json::json!({}),
+                    capabilities: serde_json::json!([]),
+                    config_schema: serde_json::json!({}),
+                    webhooks: false,
+                    builtin: true,
+                    docs_url: None,
+                    created_at: now,
+                },
+                "credential": null,
+            }))
+            .unwrap()
+        };
+        let json = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        for (slug, config, repo, expected) in [
+            // A self-managed GitLab, also under a relative URL, with only its API base.
+            (
+                "gitlab",
+                r#"{"baseUrl":"https://gitlab.internal.example/api/v4"}"#,
+                "acme/platform/app",
+                Some("https://gitlab.internal.example/acme/platform/app.git"),
+            ),
+            (
+                "gitlab",
+                r#"{"baseUrl":"https://host.internal.example:8443/gitlab/api/v4/"}"#,
+                "acme/app",
+                Some("https://host.internal.example:8443/gitlab/acme/app.git"),
+            ),
+            // The clone URL, when given, decides.
+            (
+                "gitlab",
+                r#"{"baseUrl":"https://gitlab.internal.example/api/v4","cloneBaseUrl":"https://git.internal.example/"}"#,
+                "acme/app",
+                Some("https://git.internal.example/acme/app.git"),
+            ),
+            (
+                "gitlab",
+                r#"{"cloneBaseUrl":" ","baseUrl":"https://gitlab.internal.example/api/v4"}"#,
+                "acme/app",
+                Some("https://gitlab.internal.example/acme/app.git"),
+            ),
+            // No instance named at all: the documented default of the connector.
+            (
+                "gitlab",
+                "{}",
+                "acme/app",
+                Some("https://gitlab.com/acme/app.git"),
+            ),
+            (
+                "github",
+                "{}",
+                "acme/app",
+                Some("https://github.com/acme/app.git"),
+            ),
+            (
+                "github",
+                r#"{"baseUrl":"https://api.github.com"}"#,
+                "acme/app",
+                Some("https://github.com/acme/app.git"),
+            ),
+            (
+                "github",
+                r#"{"baseUrl":"https://github.internal.example/api/v3"}"#,
+                "acme/app",
+                Some("https://github.internal.example/acme/app.git"),
+            ),
+            // A base that names no host is refused, not replaced by the public host.
+            (
+                "gitlab",
+                r#"{"baseUrl":"gitlab.internal.example"}"#,
+                "acme/app",
+                None,
+            ),
+            (
+                "gitlab",
+                r#"{"baseUrl":"https://user:secret@gitlab.internal.example/api/v4"}"#,
+                "acme/app",
+                None,
+            ),
+        ] {
+            let url = unchecked_repository_url(&connection(slug, json(config)), repo).ok();
+            assert_eq!(url.as_deref(), expected, "{slug} {config}");
+        }
+    }
+
+    pub(super) fn git(workspace: &Path, args: &[&str]) -> std::process::Output {
         let output = StdCommand::new("git")
             .current_dir(workspace)
             .args(args)
@@ -767,6 +1045,91 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::write(path, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn test_connection(slug: &str, config: serde_json::Value) -> WorkerConnection {
+        let now = chrono::Utc::now();
+        serde_json::from_value(serde_json::json!({
+            "connection": orbit_store::Connection {
+                id: uuid::Uuid::now_v7(),
+                org_id: uuid::Uuid::now_v7(),
+                owner_user_id: None,
+                owner_team_id: None,
+                visibility: "org".into(),
+                connector_id: uuid::Uuid::now_v7(),
+                name: slug.into(),
+                status: "active".into(),
+                credential_ref: None,
+                config,
+                scopes: vec![],
+                created_by: None,
+                last_checked_at: None,
+                last_check_message: None,
+                created_at: now,
+                updated_at: now,
+            },
+            "connector": orbit_store::ConnectorRecord {
+                id: uuid::Uuid::now_v7(),
+                org_id: None,
+                slug: slug.into(),
+                name: slug.into(),
+                version: "1".into(),
+                description: String::new(),
+                auth: serde_json::json!({}),
+                capabilities: serde_json::json!([]),
+                config_schema: serde_json::json!({}),
+                webhooks: false,
+                builtin: true,
+                docs_url: None,
+                created_at: now,
+            },
+            "credential": null,
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn allowlist_mode_refuses_a_repository_off_the_list_before_git_runs() {
+        let listed = orbit_security::OutboundPolicy::new(true, "192.0.2.10").allowlist_only();
+        // Left on the default, GitLab and GitHub both go to a public host: refused.
+        for slug in ["gitlab", "github"] {
+            let error = repository_url(
+                &test_connection(slug, serde_json::json!({})),
+                "acme/app",
+                &listed,
+            )
+            .await
+            .unwrap_err();
+            assert!(error.to_string().contains("not listed"), "{error}");
+        }
+        // A listed internal host on a subpath passes and keeps the path.
+        let internal = test_connection(
+            "gitlab",
+            serde_json::json!({ "cloneBaseUrl": "https://192.0.2.10/git/" }),
+        );
+        assert_eq!(
+            repository_url(&internal, "group/app", &listed)
+                .await
+                .unwrap(),
+            "https://192.0.2.10/git/group/app.git"
+        );
+        // Open mode checks nothing, as before.
+        let open = orbit_security::OutboundPolicy::default();
+        assert_eq!(
+            repository_url(
+                &test_connection("github", serde_json::json!({})),
+                "acme/app",
+                &open
+            )
+            .await
+            .unwrap(),
+            "https://github.com/acme/app.git"
+        );
+        assert_eq!(
+            redirect_setting(&listed),
+            Some("http.followRedirects=false")
+        );
+        assert_eq!(redirect_setting(&open), None);
     }
 
     #[test]
@@ -908,7 +1271,8 @@ mod tests {
     /// A local HTTP listener that answers every request with a Basic 401 and records
     /// whether the request carried an `Authorization` header.
     #[cfg(unix)]
-    async fn recording_git_host() -> (String, std::sync::Arc<std::sync::Mutex<Vec<bool>>>) {
+    pub(super) async fn recording_git_host() -> (String, std::sync::Arc<std::sync::Mutex<Vec<bool>>>)
+    {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -941,7 +1305,7 @@ mod tests {
 
     /// A fake worker API that serves one connection with a dummy token.
     #[cfg(unix)]
-    async fn fake_connection_api(clone_base: &str) -> (WorkerClient, uuid::Uuid) {
+    pub(super) async fn fake_connection_api(clone_base: &str) -> (WorkerClient, uuid::Uuid) {
         use axum::routing::get;
         let connection_id = uuid::Uuid::now_v7();
         let now = chrono::Utc::now();
@@ -1001,7 +1365,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn committed_repo(name: &str) -> std::path::PathBuf {
+    pub(super) fn committed_repo(name: &str) -> std::path::PathBuf {
         let workspace = init_repo(name);
         git(
             &workspace,
@@ -1042,6 +1406,8 @@ mod tests {
             &serde_json::json!({}),
             &workspace,
             "orbit/test",
+            None,
+            None,
             &CancellationToken::new(),
         )
         .await;
@@ -1082,6 +1448,8 @@ mod tests {
             &serde_json::json!({}),
             &workspace,
             "orbit/test",
+            None,
+            None,
             &CancellationToken::new(),
         )
         .await
@@ -1099,6 +1467,8 @@ mod tests {
             &serde_json::json!({}),
             &workspace,
             "orbit/test",
+            None,
+            None,
             &CancellationToken::new(),
         )
         .await
@@ -1476,5 +1846,51 @@ mod cleanup_tests {
             .await
             .unwrap_err();
         assert_eq!(error.downcast_ref::<GitAbort>(), Some(&GitAbort::Cancelled));
+    }
+
+    /// The push names one object as its source, so a ref that moves cannot change it.
+    #[test]
+    fn push_sends_the_named_commit_to_the_branch() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let command = push_command(
+            Path::new("."),
+            "https://example.test/a/b.git",
+            "orbit/x",
+            sha,
+        );
+        let args: Vec<_> = command
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args.last().unwrap(), &format!("{sha}:refs/heads/orbit/x"));
+    }
+
+    #[tokio::test]
+    async fn head_sha_names_the_commit_and_rejects_an_empty_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = CancellationToken::new();
+        use tests::git;
+        git(dir.path(), &["init", "-q"]);
+        assert!(head_sha(dir.path(), &cancel).await.is_err());
+        std::fs::write(dir.path().join("a"), "a").unwrap();
+        git(dir.path(), &["add", "a"]);
+        git(
+            dir.path(),
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.test",
+                "commit",
+                "-qm",
+                "a",
+            ],
+        );
+        let expected = String::from_utf8(git(dir.path(), &["rev-parse", "HEAD"]).stdout).unwrap();
+        assert_eq!(
+            head_sha(dir.path(), &cancel).await.unwrap(),
+            expected.trim()
+        );
     }
 }

@@ -44,6 +44,12 @@ pub struct WorkSourceDefinition {
     pub connection_id: Option<Uuid>,
 
     // GitHub target.
+    /// Expected result captured on GitHub queue starts. Declaration only. Does not gate success or labels yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_policy: Option<orbit_domain::completion::GithubCompletionPolicy>,
+    /// Also run required GitHub checks on the initial checkout, before the harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_baseline: Option<bool>,
     #[serde(default)]
     pub repository: Option<String>,
     #[serde(default)]
@@ -77,6 +83,8 @@ impl Default for WorkSourceDefinition {
         Self {
             provider: "github".into(),
             enabled: false,
+            completion_policy: None,
+            check_baseline: None,
             connection_id: None,
             repository: None,
             labels: vec![],
@@ -107,6 +115,21 @@ pub struct RepositorySpec {
     pub branch: Option<String>,
 }
 
+/// Why this source cannot be polled as configured, when the listing would cover more
+/// than the operator selected. Checked when the team is saved and again before every
+/// poll, so a definition stored before the check existed is not polled either.
+pub fn unsupported_selection(source: &WorkSourceDefinition) -> Option<&'static str> {
+    // Only GitLab has boards. A GitHub source never read the field, so a value left
+    // behind by switching providers in the form must not stop a working team.
+    if source.provider == "gitlab" && source.board_id.is_some() {
+        return Some(
+            "boardId is not supported: the issue listing is not narrowed to a board, so \
+             issues outside it would be claimed. Remove boardId and select issues with labels",
+        );
+    }
+    None
+}
+
 pub fn validate_work_source(source: &WorkSourceDefinition) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
     if !matches!(source.provider.as_str(), "github" | "gitlab") {
@@ -114,6 +137,11 @@ pub fn validate_work_source(source: &WorkSourceDefinition) -> Vec<ValidationIssu
             "workSource.provider",
             "provider must be github or gitlab",
         ));
+    }
+    if let Some(policy) = &source.completion_policy {
+        if let Err(message) = policy.validate() {
+            issues.push(ValidationIssue::new("workSource.completionPolicy", message));
+        }
     }
     if !source.enabled {
         return issues;
@@ -123,6 +151,9 @@ pub fn validate_work_source(source: &WorkSourceDefinition) -> Vec<ValidationIssu
             "workSource.connectionId",
             "an enabled work source requires a connection",
         ));
+    }
+    if let Some(reason) = unsupported_selection(source) {
+        issues.push(ValidationIssue::new("workSource.boardId", reason));
     }
     match source.provider.as_str() {
         "github" => {
@@ -234,11 +265,30 @@ pub struct ExternalIssue {
     pub title: String,
     pub labels: Vec<String>,
     pub url: Option<String>,
+    /// The issue is closed at the source. Listings only return open issues.
+    pub closed: bool,
+    /// The provider's stable id of the repository the issue belongs to, when the
+    /// record carries it: GitLab's `project_id`. GitHub's issue records do not, so the
+    /// dispatcher reads the repository once per poll (#700).
+    pub repository_id: Option<u64>,
 }
+
+/// The provider received the request and refused it (a 4xx answer): nothing was
+/// changed. Any other failure of a write leaves its outcome unknown (#661).
+#[derive(Debug)]
+pub struct ProviderRefusal(pub String);
+
+impl std::fmt::Display for ProviderRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ProviderRefusal {}
 
 /// `owner/repo`: two non-empty segments with no whitespace and none of the characters
 /// that would end the path of a request URL (`?`, `#`) or add a segment (`/`).
-fn github_repo_segments(repository: &str) -> anyhow::Result<(&str, &str)> {
+pub(crate) fn github_repo_segments(repository: &str) -> anyhow::Result<(&str, &str)> {
     let invalid = || anyhow::anyhow!("repository must be owner/repo");
     let (owner, repo) = repository.split_once('/').ok_or_else(invalid)?;
     let segment_ok = |segment: &str| {
@@ -256,7 +306,11 @@ fn github_repo_segments(repository: &str) -> anyhow::Result<(&str, &str)> {
 
 /// The GitHub request that lists a source's open issues. Every part is percent-encoded,
 /// so a label such as `c#` or `c++` is sent as written (#438).
-fn github_issues_url(base_url: &str, source: &WorkSourceDefinition) -> anyhow::Result<String> {
+fn github_issues_url(
+    base_url: &str,
+    source: &WorkSourceDefinition,
+    page: u32,
+) -> anyhow::Result<String> {
     let repository = source
         .repository
         .as_deref()
@@ -264,11 +318,12 @@ fn github_issues_url(base_url: &str, source: &WorkSourceDefinition) -> anyhow::R
         .ok_or_else(|| anyhow::anyhow!("GitHub work source has no repository"))?;
     let (owner, repo) = github_repo_segments(repository)?;
     let mut url = format!(
-        "{}/repos/{}/{}/issues?state=open&per_page={}",
+        "{}/repos/{}/{}/issues?state=open&sort=created&direction=asc&per_page={}&page={}",
         base_url.trim_end_matches('/'),
         encode_gitlab_segment(owner),
         encode_gitlab_segment(repo),
-        source.max_items.clamp(1, 100)
+        SCAN_PAGE_SIZE,
+        page.max(1)
     );
     if !source.labels.is_empty() {
         url.push_str("&labels=");
@@ -286,6 +341,10 @@ fn github_issues_url(base_url: &str, source: &WorkSourceDefinition) -> anyhow::R
 
 /// Percent-encode everything but RFC 3986 unreserved characters (one path segment or
 /// one query value). Used for GitLab and GitHub requests alike.
+pub(crate) fn encode_segment(value: &str) -> String {
+    encode_gitlab_segment(value)
+}
+
 fn encode_gitlab_segment(value: &str) -> String {
     value
         .bytes()
@@ -340,7 +399,12 @@ async fn http_json(
             .or_else(|| payload.get("error"))
             .and_then(serde_json::Value::as_str)
             .unwrap_or("connector API error");
-        anyhow::bail!("connector returned {status}: {message}");
+        let text = format!("connector returned {status}: {message}");
+        // 408 and 429 say nothing about whether a write was applied.
+        if status.is_client_error() && !matches!(status.as_u16(), 408 | 429) {
+            return Err(anyhow::Error::new(ProviderRefusal(text)));
+        }
+        anyhow::bail!(text);
     }
     Ok(payload)
 }
@@ -499,150 +563,275 @@ pub(crate) async fn work_source_connection(
     Ok(connection)
 }
 
-pub async fn list_github_issues(
-    client: &reqwest::Client,
-    base_url: &str,
-    token: Option<&str>,
-    source: &WorkSourceDefinition,
-) -> anyhow::Result<Vec<ExternalIssue>> {
-    let url = github_issues_url(base_url, source)?;
-    let repository = source.repository.as_deref().unwrap_or_default().trim();
+/// Records requested per page while scanning a source. Independent of `maxItems`,
+/// which only limits how many issues one poll dispatches (#660).
+pub const SCAN_PAGE_SIZE: usize = 50;
 
-    let payload = http_json(client, reqwest::Method::GET, &url, token, None, "github").await?;
-    let items = payload
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|item| item.get("pull_request").is_none())
-        .filter_map(|item| {
-            let number = item.get("number").and_then(serde_json::Value::as_u64)?;
-            Some(ExternalIssue {
-                key: format!("{repository}#{number}"),
-                repository: Some(repository.to_string()),
-                project: None,
-                number,
-                title: item
-                    .get("title")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                labels: item
-                    .get("labels")
-                    .and_then(serde_json::Value::as_array)
-                    .map(|labels| {
-                        labels
-                            .iter()
-                            .filter_map(|label| {
-                                label
-                                    .get("name")
-                                    .and_then(serde_json::Value::as_str)
-                                    .map(str::to_string)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                url: item
-                    .get("html_url")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string),
-            })
-        })
-        .collect();
-    Ok(items)
+/// One page of a source's open issues, oldest first.
+#[derive(Debug, Default)]
+pub struct IssuePage {
+    /// Issues on this page. Pull requests are inspected but never returned.
+    pub issues: Vec<ExternalIssue>,
+    /// Every record on the page, pull requests included, to detect a repeated page.
+    pub records: Vec<String>,
+    /// Fewer records than requested: the source has no further page.
+    pub last: bool,
+    /// Records that do not say which project they belong to. They are never queued:
+    /// an issue number alone would be shared by every project of a group.
+    pub unidentified: usize,
 }
 
-pub async fn list_gitlab_issues(
+/// Why a page could not be read. Neither case is retried within the same poll.
+#[derive(Debug)]
+pub enum PageError {
+    /// The provider asked to slow down (429, or a rate limit answered as 403), with
+    /// the seconds it asked to wait when it said so.
+    Throttled(Option<u64>),
+    Failed(String),
+}
+
+impl std::fmt::Display for PageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Throttled(Some(seconds)) => {
+                write!(
+                    f,
+                    "throttled by the provider: retry after {seconds} seconds"
+                )
+            }
+            Self::Throttled(None) => f.write_str("throttled by the provider"),
+            Self::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+async fn fetch_page(
+    client: &reqwest::Client,
+    url: &str,
+    token: Option<&str>,
+    provider: &str,
+) -> Result<Vec<serde_json::Value>, PageError> {
+    let mut request = client.get(url);
+    if let Some(token) = token {
+        request = if provider == "gitlab" {
+            request.header("PRIVATE-TOKEN", token)
+        } else {
+            request
+                .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(reqwest::header::USER_AGENT, "orbit-agent-platform")
+                .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        };
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|error| PageError::Failed(format!("connector request failed: {error}")))?;
+    let status = response.status();
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    let retry_after = header("retry-after");
+    let exhausted = header("x-ratelimit-remaining").or_else(|| header("ratelimit-remaining"));
+    let throttled = status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || (status == reqwest::StatusCode::FORBIDDEN
+            && (retry_after.is_some() || exhausted.as_deref() == Some("0")));
+    let payload: serde_json::Value = response.json().await.unwrap_or(serde_json::Value::Null);
+    if throttled {
+        return Err(PageError::Throttled(
+            retry_after.and_then(|seconds| seconds.trim().parse().ok()),
+        ));
+    }
+    if !status.is_success() {
+        let message = payload
+            .get("message")
+            .or_else(|| payload.get("error"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("connector API error");
+        return Err(PageError::Failed(format!(
+            "connector returned {status}: {message}"
+        )));
+    }
+    payload
+        .as_array()
+        .cloned()
+        .ok_or_else(|| PageError::Failed("connector returned an unexpected answer".into()))
+}
+
+/// Page `page` (from 1) of the source's open issues carrying its labels, oldest first.
+pub async fn github_issue_page(
     client: &reqwest::Client,
     base_url: &str,
     token: Option<&str>,
     source: &WorkSourceDefinition,
-) -> anyhow::Result<Vec<ExternalIssue>> {
+    page: u32,
+) -> Result<IssuePage, PageError> {
+    let url = github_issues_url(base_url, source, page)
+        .map_err(|error| PageError::Failed(error.to_string()))?;
+    let repository = source.repository.as_deref().unwrap_or_default().trim();
+    let items = fetch_page(client, &url, token, "github").await?;
+    let mut result = IssuePage {
+        last: items.len() < SCAN_PAGE_SIZE,
+        ..Default::default()
+    };
+    for item in items {
+        let Some(number) = item.get("number").and_then(serde_json::Value::as_u64) else {
+            continue;
+        };
+        let key = format!("{repository}#{number}");
+        result.records.push(key.clone());
+        // The issues endpoint also returns pull requests that carry the labels.
+        if item.get("pull_request").is_some() {
+            continue;
+        }
+        result.issues.push(ExternalIssue {
+            key,
+            repository: Some(repository.to_string()),
+            project: None,
+            number,
+            title: item
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            labels: item
+                .get("labels")
+                .and_then(serde_json::Value::as_array)
+                .map(|labels| {
+                    labels
+                        .iter()
+                        .filter_map(|label| {
+                            label
+                                .get("name")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_string)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            url: item
+                .get("html_url")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
+            closed: false,
+            repository_id: None,
+        });
+    }
+    Ok(result)
+}
+
+fn gitlab_issues_url(
+    base_url: &str,
+    source: &WorkSourceDefinition,
+    page: u32,
+) -> anyhow::Result<(String, Option<String>)> {
     let base = base_url.trim_end_matches('/');
-    let per_page = source.max_items.clamp(1, 100);
     let labels = labels_to_string(&source.labels);
-    let (url, default_project) = if let Some(project) = source
+    let query = format!(
+        "issues?state=opened&order_by=created_at&sort=asc&per_page={SCAN_PAGE_SIZE}&page={}{}",
+        page.max(1),
+        if labels.is_empty() {
+            String::new()
+        } else {
+            format!("&labels={}", encode_gitlab_segment(&labels))
+        }
+    );
+    if let Some(project) = source
         .project
         .as_deref()
         .map(str::trim)
         .filter(|v| !v.is_empty())
     {
-        (
-            format!(
-                "{base}/projects/{}/issues?state=opened&per_page={per_page}{}",
-                encode_gitlab_segment(project),
-                if labels.is_empty() {
-                    String::new()
-                } else {
-                    format!("&labels={}", encode_gitlab_segment(&labels))
-                }
-            ),
+        return Ok((
+            format!("{base}/projects/{}/{query}", encode_gitlab_segment(project)),
             Some(project.to_string()),
-        )
-    } else {
-        let group = source
-            .group_id
-            .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("GitLab work source has no groupId or project"))?;
-        (
-            format!(
-                "{base}/groups/{}/issues?state=opened&per_page={per_page}{}",
-                encode_gitlab_segment(group),
-                if labels.is_empty() {
-                    String::new()
-                } else {
-                    format!("&labels={}", encode_gitlab_segment(&labels))
-                }
-            ),
-            None,
-        )
-    };
+        ));
+    }
+    let group = source
+        .group_id
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("GitLab work source has no groupId or project"))?;
+    Ok((
+        format!("{base}/groups/{}/{query}", encode_gitlab_segment(group)),
+        None,
+    ))
+}
 
-    let payload = http_json(client, reqwest::Method::GET, &url, token, None, "gitlab").await?;
-    let items = payload
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|item| {
-            let iid = item.get("iid").and_then(serde_json::Value::as_u64)?;
-            let project = default_project.clone().or_else(|| {
-                item.get("references")
-                    .and_then(|references| references.get("full"))
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(|reference| reference.split('#').next())
-                    .map(str::to_string)
-            });
-            let key = format!("{}#{iid}", project.as_deref().unwrap_or("gitlab-issue"));
-            Some(ExternalIssue {
-                key,
-                repository: project.clone(),
-                project,
-                number: iid,
-                title: item
-                    .get("title")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                labels: item
-                    .get("labels")
-                    .and_then(serde_json::Value::as_array)
-                    .map(|labels| {
-                        labels
-                            .iter()
-                            .filter_map(serde_json::Value::as_str)
-                            .map(str::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                url: item
-                    .get("web_url")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string),
-            })
-        })
-        .collect();
-    Ok(items)
+/// Page `page` (from 1) of the source's opened issues carrying its labels, oldest first.
+pub async fn gitlab_issue_page(
+    client: &reqwest::Client,
+    base_url: &str,
+    token: Option<&str>,
+    source: &WorkSourceDefinition,
+    page: u32,
+) -> Result<IssuePage, PageError> {
+    let (url, default_project) = gitlab_issues_url(base_url, source, page)
+        .map_err(|error| PageError::Failed(error.to_string()))?;
+    let items = fetch_page(client, &url, token, "gitlab").await?;
+    let mut result = IssuePage {
+        last: items.len() < SCAN_PAGE_SIZE,
+        ..Default::default()
+    };
+    for item in items {
+        let Some(iid) = item.get("iid").and_then(serde_json::Value::as_u64) else {
+            continue;
+        };
+        let project = default_project.clone().or_else(|| {
+            item.get("references")
+                .and_then(|references| references.get("full"))
+                .and_then(serde_json::Value::as_str)
+                .and_then(|reference| reference.split('#').next())
+                .map(str::trim)
+                .filter(|project| !project.is_empty())
+                .map(str::to_string)
+        });
+        let Some(project) = project else {
+            // A group listing without the project reference: the IID alone repeats in
+            // every project, so this record cannot be owned. Count it for the
+            // repeated-page check under its global id and leave it out.
+            let id = item.get("id").and_then(serde_json::Value::as_u64);
+            result
+                .records
+                .push(format!("?{}#{iid}", id.unwrap_or_default()));
+            result.unidentified += 1;
+            continue;
+        };
+        let project = Some(project);
+        let key = format!("{}#{iid}", project.as_deref().unwrap_or_default());
+        result.records.push(key.clone());
+        result.issues.push(ExternalIssue {
+            key,
+            repository: project.clone(),
+            project,
+            number: iid,
+            title: item
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            labels: item
+                .get("labels")
+                .and_then(serde_json::Value::as_array)
+                .map(|labels| {
+                    labels
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            url: item
+                .get("web_url")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
+            closed: false,
+            repository_id: item.get("project_id").and_then(serde_json::Value::as_u64),
+        });
+    }
+    Ok(result)
 }
 
 pub async fn get_github_issue(
@@ -687,7 +876,36 @@ pub async fn get_github_issue(
             .get("html_url")
             .and_then(serde_json::Value::as_str)
             .map(str::to_string),
+        closed: item
+            .get("state")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|state| state == "closed"),
+        repository_id: None,
     })
+}
+
+/// A GitLab project as the instance knows it now: its id, which survives a rename or
+/// a transfer, and its full path. `project` is a path or an id.
+pub async fn get_gitlab_project(
+    client: &reqwest::Client,
+    base_url: &str,
+    token: Option<&str>,
+    project: &str,
+) -> anyhow::Result<(u64, String)> {
+    let url = format!(
+        "{}/projects/{}",
+        base_url.trim_end_matches('/'),
+        encode_gitlab_segment(project)
+    );
+    let item = http_json(client, reqwest::Method::GET, &url, token, None, "gitlab").await?;
+    let id = item.get("id").and_then(serde_json::Value::as_u64);
+    let path = item
+        .get("path_with_namespace")
+        .and_then(serde_json::Value::as_str);
+    match (id, path) {
+        (Some(id), Some(path)) if id > 0 && !path.is_empty() => Ok((id, path.to_string())),
+        _ => anyhow::bail!("the project record has no id or no path"),
+    }
 }
 
 pub async fn get_gitlab_issue(
@@ -728,31 +946,110 @@ pub async fn get_gitlab_issue(
             .get("web_url")
             .and_then(serde_json::Value::as_str)
             .map(str::to_string),
+        closed: item
+            .get("state")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|state| state == "closed"),
+        repository_id: item.get("project_id").and_then(serde_json::Value::as_u64),
     })
 }
 
-pub async fn update_github_labels(
+/// GitHub's database id of a repository. It survives a rename and a transfer, and a
+/// repository recreated under the same name gets another one.
+pub async fn get_github_repository_id(
+    client: &reqwest::Client,
+    base_url: &str,
+    token: Option<&str>,
+    repository: &str,
+) -> anyhow::Result<u64> {
+    let (owner, repo) = github_repo_segments(repository)?;
+    let url = format!("{}/repos/{owner}/{repo}", base_url.trim_end_matches('/'));
+    let item = http_json(client, reqwest::Method::GET, &url, token, None, "github").await?;
+    item.get("id")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|id| *id > 0)
+        .ok_or_else(|| anyhow::anyhow!("GitHub did not return the repository's id"))
+}
+
+/// The key one owner of an issue is recorded under (#700), whatever connection or
+/// credential reached it: organization, instance, the repository's stable id and the
+/// issue. `Err` says why the work cannot be named that firmly.
+pub fn owner_key(
+    org_id: uuid::Uuid,
+    provider: &str,
+    base_url: &str,
+    repository_id: Option<u64>,
+    issue: u64,
+) -> Result<String, String> {
+    use orbit_domain::work::{ownership_key, CodeHost, CodeHostKind};
+    let kind = CodeHostKind::parse(provider).ok_or("the provider is not a code host")?;
+    let id = repository_id
+        .filter(|id| *id > 0)
+        .ok_or("the source did not say which repository id the issue belongs to")?;
+    if issue == 0 {
+        return Err("an issue number starts at 1".into());
+    }
+    let instance = CodeHost::from_api_base(kind, base_url)?;
+    Ok(ownership_key(org_id, &instance, id, issue))
+}
+
+/// Add and remove labels of a GitHub issue by name (#700). The list is never written
+/// as a whole, so a label somebody adds between ORBIT's read and its write stays.
+///
+/// Labels are added first. A refusal of that first request means nothing changed and
+/// is returned as a [`ProviderRefusal`]. Once a request succeeded, a later failure is
+/// returned as an unknown outcome even when GitHub refused it: the issue is then
+/// partly changed, and only a read says how. A label that is already gone (404 on its
+/// removal) counts as removed.
+pub async fn change_github_labels(
     client: &reqwest::Client,
     base_url: &str,
     token: Option<&str>,
     repository: &str,
     number: u64,
-    labels: &[String],
+    change: &orbit_contracts::source_claim::LabelChange,
 ) -> anyhow::Result<()> {
     let (owner, repo) = github_repo_segments(repository)?;
-    let url = format!(
-        "{}/repos/{owner}/{repo}/issues/{number}",
+    let issue = format!(
+        "{}/repos/{owner}/{repo}/issues/{number}/labels",
         base_url.trim_end_matches('/')
     );
-    http_json(
-        client,
-        reqwest::Method::PATCH,
-        &url,
-        token,
-        Some(serde_json::json!({ "labels": labels })),
-        "github",
-    )
-    .await?;
+    let mut changed = false;
+    if !change.add.is_empty() {
+        http_json(
+            client,
+            reqwest::Method::POST,
+            &issue,
+            token,
+            Some(serde_json::json!({ "labels": change.add })),
+            "github",
+        )
+        .await?;
+        changed = true;
+    }
+    for label in &change.remove {
+        let url = format!("{issue}/{}", encode_segment(label));
+        let mut request = client.delete(&url);
+        if let Some(token) = token {
+            request = request
+                .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(reqwest::header::USER_AGENT, "orbit-agent-platform")
+                .header(reqwest::header::ACCEPT, "application/vnd.github+json");
+        }
+        let status = match request.send().await {
+            Ok(response) => response.status(),
+            Err(error) => anyhow::bail!("connector request failed: {error}"),
+        };
+        if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
+            changed |= status.is_success();
+            continue;
+        }
+        let text = format!("connector returned {status} for the removal of a label");
+        if !changed && status.is_client_error() && !matches!(status.as_u16(), 408 | 429) {
+            return Err(anyhow::Error::new(ProviderRefusal(text)));
+        }
+        anyhow::bail!(text);
+    }
     Ok(())
 }
 
@@ -862,9 +1159,24 @@ mod tests {
             ..WorkSourceDefinition::default()
         };
         assert_eq!(
-            github_issues_url("https://api.github.com/", &source).unwrap(),
-            "https://api.github.com/repos/acme/app/issues?state=open&per_page=10\
-             &labels=c%23,good%20first%20issue,c%2B%2B"
+            github_issues_url("https://api.github.com/", &source, 3).unwrap(),
+            "https://api.github.com/repos/acme/app/issues?state=open&sort=created\
+             &direction=asc&per_page=50&page=3&labels=c%23,good%20first%20issue,c%2B%2B"
+        );
+        // The page size does not follow `maxItems`, and GitLab is listed the same way.
+        let gitlab = WorkSourceDefinition {
+            provider: "gitlab".into(),
+            project: Some("acme/app".into()),
+            labels: vec!["ready".into()],
+            max_items: 1,
+            ..WorkSourceDefinition::default()
+        };
+        assert_eq!(
+            gitlab_issues_url("https://gitlab.com/api/v4", &gitlab, 0)
+                .unwrap()
+                .0,
+            "https://gitlab.com/api/v4/projects/acme%2Fapp/issues?state=opened\
+             &order_by=created_at&sort=asc&per_page=50&page=1&labels=ready"
         );
     }
 
@@ -911,6 +1223,41 @@ mod tests {
         source.connection_id = Some(Uuid::now_v7());
         source.repository = Some("acme/orbit".into());
         assert!(validate_work_source(&source).is_empty());
+    }
+
+    #[test]
+    fn a_board_selection_is_refused_while_the_source_is_enabled() {
+        let mut source = WorkSourceDefinition {
+            provider: "gitlab".into(),
+            enabled: true,
+            connection_id: Some(Uuid::now_v7()),
+            project: Some("acme/platform/api".into()),
+            board_id: Some(3),
+            ..Default::default()
+        };
+        let issues = validate_work_source(&source);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].path, "workSource.boardId");
+        assert!(unsupported_selection(&source).is_some());
+        // A source that is switched off is not polled, so it may keep the value until
+        // its owner removes it.
+        source.enabled = false;
+        assert!(validate_work_source(&source).is_empty());
+        source.enabled = true;
+        source.board_id = None;
+        assert!(validate_work_source(&source).is_empty());
+        assert!(unsupported_selection(&source).is_none());
+        // GitHub has no boards and never read the field: a stale value changes nothing.
+        let github = WorkSourceDefinition {
+            provider: "github".into(),
+            enabled: true,
+            connection_id: Some(Uuid::now_v7()),
+            repository: Some("acme/app".into()),
+            board_id: Some(3),
+            ..Default::default()
+        };
+        assert!(validate_work_source(&github).is_empty());
+        assert!(unsupported_selection(&github).is_none());
     }
 
     #[test]

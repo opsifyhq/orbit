@@ -6,6 +6,8 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Play } from "lucide-react";
 
+import { DeliveryBadge } from "@/components/teams/delivery-result";
+import { resultCodeHost } from "@/lib/delivery-result";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -97,6 +99,14 @@ export default function TeamRunsPage() {
                           {run.finishedAt ? `Took ${formatDuration(run.createdAt, run.finishedAt)}` : "Not finished"}
                         </p>
                       )}
+                      {/* A run can end well without delivering: say so next to its status. */}
+                      {run.delivery && run.delivery.result !== "completed" ? (
+                        <DeliveryBadge
+                          result={run.delivery.result}
+                          codeHost={resultCodeHost(run.delivery)}
+                          className="mt-1"
+                        />
+                      ) : null}
                       <p className="mt-1.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground [@container(min-width:60rem)]:hidden">
                         <span>{team}</span>
                         <span>{relativeTime(run.createdAt)}</span>

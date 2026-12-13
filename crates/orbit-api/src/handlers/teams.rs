@@ -12,6 +12,7 @@ use orbit_domain::{
     WORKFLOW_MODE,
 };
 use orbit_security::{AuthContext, Permission};
+use orbit_store::github_delivery::GithubDeliveryVerification;
 use orbit_store::{AgentTeam, TeamRun};
 
 use crate::dto::{TeamRunListQuery, TeamRunPage, TeamScopedRunListQuery};
@@ -1081,6 +1082,135 @@ pub async fn cancel_run(
     Ok(Json(TeamRunDetail { run, steps }))
 }
 
+/// The stored comparison of this run's write receipts with the code host: GitHub
+/// for a run with a completion snapshot, GitLab for a run held to a delivery binding.
+#[utoipa::path(get, path = "/api/v1/team-runs/{run_id}/delivery", tag = "agent-teams", responses((status = 200, body = GithubDeliveryVerification), (status = 404, description = "nothing was verified for this run")))]
+pub async fn get_run_delivery(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(run_id): Path<Uuid>,
+) -> Result<Json<GithubDeliveryVerification>, ApiError> {
+    auth.require(Permission::HarnessesRead)?;
+    let run = state.store.get_team_run(auth.org_id, run_id).await?;
+    require_team_view(&state, &auth, run.team_id).await?;
+    // A run has one contract: a version 1 result, or the result of its version 2
+    // binding (#698). Both have the same shape.
+    let stored = match state
+        .store
+        .get_delivery_verification(auth.org_id, run.id)
+        .await?
+    {
+        Some(stored) => Some(stored),
+        None => {
+            state
+                .store
+                .get_bound_delivery_verification(auth.org_id, run.id)
+                .await?
+        }
+    };
+    stored
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("delivery verification"))
+}
+
+/// Read the code host again and replace the stored result. Read-only: it never pushes,
+/// creates, closes or merges anything, and it does not change the run or its issue.
+#[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/delivery/verify", tag = "agent-teams", responses((status = 200, body = GithubDeliveryVerification), (status = 404, description = "the run declares no pull request to verify"), (status = 409, description = "the run is still active, or its delivery binding cannot be read")))]
+pub async fn verify_run_delivery(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(run_id): Path<Uuid>,
+) -> Result<Json<GithubDeliveryVerification>, ApiError> {
+    auth.require(Permission::ExecutionsCreate)?;
+    let run = state.store.get_team_run(auth.org_id, run_id).await?;
+    if !matches!(run.status.as_str(), "succeeded" | "failed" | "cancelled") {
+        return Err(ApiError::conflict(
+            "only terminal team runs can be verified",
+        ));
+    }
+    let team = state.store.get_agent_team(auth.org_id, run.team_id).await?;
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    access.require_use(
+        "agent team",
+        team.owner_user_id,
+        team.owner_team_id,
+        &team.visibility,
+    )?;
+    let result = match crate::gitlab_delivery::reader(&run) {
+        crate::gitlab_delivery::Reader::Bound(binding) => {
+            crate::gitlab_delivery::verify_run(&state, &run, &binding).await
+        }
+        crate::gitlab_delivery::Reader::Github => {
+            crate::github_delivery::verify_run(&state, &run).await
+        }
+        crate::gitlab_delivery::Reader::Invalid(reason) => {
+            return Err(ApiError::conflict(format!(
+                "the run's delivery binding cannot be read: {reason}"
+            )))
+        }
+    }
+    .map_err(|error| ApiError::internal(error.to_string()))?
+    .ok_or_else(|| ApiError::not_found("delivery verification"))?;
+    crate::audit::record(
+        &state,
+        &auth,
+        "team_run.delivery_verified",
+        Some("team_run"),
+        Some(run_id),
+        serde_json::json!({ "status": result.status }),
+    )
+    .await;
+    Ok(Json(result))
+}
+
+/// Whether the run's source issue shows its outcome: one entry per operation (#662).
+/// Empty when the run has no source issue to update.
+#[utoipa::path(get, path = "/api/v1/team-runs/{run_id}/issue-sync", tag = "agent-teams", responses((status = 200, body = Vec<orbit_contracts::issue_sync::IssueSync>)))]
+pub async fn get_run_issue_sync(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(run_id): Path<Uuid>,
+) -> Result<Json<Vec<orbit_contracts::issue_sync::IssueSync>>, ApiError> {
+    auth.require(Permission::HarnessesRead)?;
+    let run = state.store.get_team_run(auth.org_id, run_id).await?;
+    require_team_view(&state, &auth, run.team_id).await?;
+    Ok(Json(state.store.issue_sync(auth.org_id, run.id).await?))
+}
+
+/// Try the outstanding comment and label operations again, now. It only writes to the
+/// issue: no execution starts, no branch is pushed and no pull request is created.
+#[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/issue-sync/retry", tag = "agent-teams", responses((status = 200, body = Vec<orbit_contracts::issue_sync::IssueSync>), (status = 409, description = "nothing is outstanding")))]
+pub async fn retry_run_issue_sync(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(run_id): Path<Uuid>,
+) -> Result<Json<Vec<orbit_contracts::issue_sync::IssueSync>>, ApiError> {
+    auth.require(Permission::ExecutionsCreate)?;
+    let run = state.store.get_team_run(auth.org_id, run_id).await?;
+    require_team_use(&state, &auth, run.team_id).await?;
+    let operations = state.store.retry_issue_sync(auth.org_id, run.id).await?;
+    if operations.is_empty() {
+        return Err(ApiError::conflict(
+            "no issue synchronization is outstanding for this run",
+        ));
+    }
+    crate::issue_sync::run_now(&state, run.id).await;
+    let result = state.store.issue_sync(auth.org_id, run.id).await?;
+    crate::audit::record(
+        &state,
+        &auth,
+        "team_run.issue_sync_retried",
+        Some("team_run"),
+        Some(run_id),
+        serde_json::json!({
+            "operations": operations,
+            "states": result.iter().map(|op| op.state.as_str()).collect::<Vec<_>>(),
+        }),
+    )
+    .await;
+    Ok(Json(result))
+}
+
 /// Start a fresh team run from a terminal run's input and definition snapshot.
 #[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/rerun", tag = "agent-teams", responses((status = 201, body = TeamRunDetail), (status = 409, description = "the run is still active")))]
 pub async fn rerun_run(
@@ -1096,11 +1226,50 @@ pub async fn rerun_run(
     ) {
         return Err(ApiError::conflict("only terminal team runs can be rerun"));
     }
+    // A run that wrote to its code host without completing is not repeated blindly
+    // (#663, #702).
+    // A queue item's attempt is restarted from the queue, where the item's hold
+    // applies. Any other run (a rerun of an earlier one) needs a recorded absence,
+    // which allows exactly one rerun.
+    let hold = crate::recovery::run_hold(&state, &original)
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    let recovered = match hold {
+        None => false,
+        Some(hold) => {
+            let refusal = hold.refusal(crate::recovery::host_of(&original));
+            if state.store.team_run_is_queue_attempt(original.id).await? {
+                return Err(ApiError::conflict(format!(
+                    "{refusal}; this run belongs to a queue item and is restarted from the queue"
+                )));
+            }
+            if !state.store.consume_absence_resolution(original.id).await? {
+                return Err(ApiError::conflict(refusal));
+            }
+            true
+        }
+    };
+    let started = rerun_checked(&state, &auth, original.clone(), recovered).await;
+    if started.is_err() && recovered {
+        // The start did not happen: the resolution still allows one.
+        if let Err(error) = state.store.restore_absence_resolution(original.id).await {
+            tracing::warn!(%error, run_id = %original.id, "could not restore an unused resolution");
+        }
+    }
+    started
+}
+
+async fn rerun_checked(
+    state: &AppState,
+    auth: &AuthContext,
+    original: orbit_store::TeamRun,
+    recovered: bool,
+) -> Result<(StatusCode, Json<TeamRunDetail>), ApiError> {
     let team = state
         .store
         .get_agent_team(auth.org_id, original.team_id)
         .await?;
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    let access = crate::access::AccessScope::load(state, auth).await?;
     access.require_use(
         "agent team",
         team.owner_user_id,
@@ -1111,7 +1280,7 @@ pub async fn rerun_run(
         .ok_or_else(|| ApiError::conflict("the original run has no definition snapshot"))?;
     let step_agent_ids: Vec<Uuid> = definition.steps.iter().map(|step| step.agent_id).collect();
     crate::preflight::authorize_team_run(
-        &state,
+        state,
         auth.org_id,
         &access,
         &team,
@@ -1121,8 +1290,9 @@ pub async fn rerun_run(
     .await?;
 
     let mut input = original.input.clone();
-    // Auto-approval is a privilege, not a property of the old run.
-    if !auth.can(Permission::ApprovalsDecide) {
+    // Auto-approval is a privilege, not a property of the old run. After a recovery it
+    // is never carried over: the new attempt's writes get their own decisions.
+    if recovered || !auth.can(Permission::ApprovalsDecide) {
         if let Some(object) = input.as_object_mut() {
             object.insert("autoApprove".into(), serde_json::json!(false));
         }
@@ -1130,21 +1300,38 @@ pub async fn rerun_run(
     if let Some(object) = input.as_object_mut() {
         object.insert("rerunOf".into(), serde_json::json!(original.id));
     }
+    // A rerun is another attempt on the same frozen work (ADR 0020): the binding of a
+    // version 2 run is carried over for the new run's id, so evidence of the first
+    // attempt is not evidence of the second. A contract that does not read back is
+    // refused; it is never rerun as work without a policy.
+    let run_id = orbit_domain::new_id();
+    if original.input.get("deliveryBinding").is_some() {
+        let binding =
+            orbit_contracts::binding::DeliveryBinding::from_run_input(original.id, &original.input)
+                .and_then(|binding| binding.ok_or("missing delivery binding"))
+                .map_err(|reason| {
+                    ApiError::conflict(format!(
+                        "the original run's delivery binding cannot be read: {reason}"
+                    ))
+                })?;
+        input["deliveryBinding"] = serde_json::json!(binding.for_attempt(run_id));
+    }
     let idempotency_key = format!("rerun:{}:{}", original.id, Uuid::now_v7());
     let run = state
         .store
-        .create_team_run_with_key(
+        .create_team_run_as(
             auth.org_id,
             original.team_id,
+            run_id,
             &input,
             Some(auth.user_id),
             Some(&idempotency_key),
         )
         .await?;
     let started = async {
-        let first = start_first_steps(&state, &run, &definition).await?;
+        let first = start_first_steps(state, &run, &definition).await?;
         for step in &first.started {
-            auto_launch_step(&state, &run, &definition, step, Some(&auth)).await?;
+            auto_launch_step(state, &run, &definition, step, Some(auth)).await?;
         }
         Ok::<_, ApiError>(first)
     }
@@ -1157,7 +1344,7 @@ pub async fn rerun_run(
                 .request_team_run_cancel(run.org_id, run.id)
                 .await
             {
-                announce_cancel(&state, run.org_id, &cancelled).await;
+                announce_cancel(state, run.org_id, &cancelled).await;
             }
             let _ = state
                 .store
@@ -1167,8 +1354,8 @@ pub async fn rerun_run(
         }
     };
     crate::audit::record(
-        &state,
-        &auth,
+        state,
+        auth,
         "team_run.rerun",
         Some("team_run"),
         Some(run.id),

@@ -173,15 +173,21 @@ A team can discover its own work. Set `workSource` on the team definition:
 }
 ```
 
-GitLab uses the same shape with `project`/`groupId` (and optional `boardId`) instead of
-`repository`.
+GitLab uses the same shape with `project` or `groupId` instead of `repository`. A
+`boardId` is refused while the source is enabled (see below).
 
 The API dispatcher (`dispatcher.rs`) runs every 15s:
 
-1. Takes a per-team Postgres advisory lock (replicas never double-dispatch).
-2. Lists matching open issues, skipping keys already in the queue.
-3. Claims each issue by swapping the ready label for the claim label.
-4. Inserts a `team_queue_item` (unique per `team_id, external_key`).
+1. Takes a per-team Postgres advisory lock (replicas never double-dispatch). A scheduled
+   pass skips a team whose lock is held; a poll asked for now waits for it. Holding the
+   lock, it reads the team again and decides from that row whether the team is due.
+2. Scans matching open issues oldest first, page by page, skipping keys already in
+   the queue (see [Scanning order and bounds](#scanning-order-and-bounds)).
+3. Stores a `team_queue_item` (unique per `team_id, external_key`) with its claim open,
+   under the key that names the issue for the whole organization (see
+   [Source claims](#source-claims)).
+4. Claims the issue by adding the claim label and removing the ready labels, by name,
+   then records the claim as confirmed.
 5. If `autoRun`, starts pending items via the same queue-item runner the UI uses.
 
 Auto-run acts as the **team owner**: the shared preflight checks the owner's access to the
@@ -192,9 +198,175 @@ preflight refuses a claimed item, the item becomes `failed` with the reason (ret
 the access is fixed). Later steps of an `autoLaunch` team launch as the run's requester, or
 as the team owner when the requester no longer exists.
 
-Claim failures skip the item without enqueueing. `lastPollAt` / `lastPollError` are
+A claim the source refuses withdraws the item. `lastPollAt` / `lastPollError` are
 visible in the UI. An issue whose repository or project is outside the connection's
 `allowedRepositories` / `allowedProjects` is not claimed; the poll error names it.
+
+### Scanning order and bounds
+
+`maxItems` is how many issues one poll may dispatch. It is not how many records a
+poll inspects (#660). The provider's listing also returns records that cannot be
+dispatched: pull requests carrying the labels (GitHub), and issues the team already
+queued or completed that still carry them. A poll reads past those.
+
+- **Order.** Issues are listed by creation time, oldest first, and dispatched in that
+  order. A new issue waits behind older eligible ones.
+- **Pages.** A poll requests pages of 50 records until it has dispatched `maxItems`
+  issues or the listing ends. It requests at most 5 pages (250 records) and scans for
+  at most 30 seconds.
+- **Across polls.** The team keeps the page the next poll starts at. A poll that
+  dispatched its budget stays on the same page, because claimed issues leave the
+  listing and the rest moves up. A poll that ran out of pages or time continues on
+  the next page. At the end of the listing the scan covers the pages before its
+  starting point once and then starts over at page 1. Every matching issue is
+  therefore reached within a bounded number of polls, also when the listing changes
+  between polls. An issue that regains its label on an earlier page waits until the
+  scan starts over.
+- **Deduplication** is unchanged: `(team_id, external_key)` is unique, so an issue is
+  queued at most once per team, across restarts and replicas. Two teams on the same
+  source each keep their own queue and cursor; the claim removes the source label, so
+  the second team normally no longer sees the issue.
+- **Failures.** A throttled answer (429, or 403 with `Retry-After` or an exhausted rate
+  limit) or a failed page stops the scan for this poll. Nothing is retried before the
+  next poll, which resumes at the same page. After a throttled answer the team is not
+  polled again before the delay the provider named has passed (60 seconds when it
+  named none, at most one hour), whatever `pollSeconds` says. `lastPollError` names the page and the
+  reason. It also says when a poll inspected its 250 records without filling the
+  budget and where the scan continues.
+- **Other teams.** Two teams are polled at the same time. A poll checks its time
+  before every claim and every auto-run start (30 seconds for the scan, 60 in total),
+  so the hard cutoff at 90 seconds only ends a request that hangs.
+
+GitLab is listed and paged the same way (`order_by=created_at&sort=asc`), per project
+or per group with its nested groups, and goes through the same dispatcher. The tests
+run the claim, recovery, paging, time budget and throttling cases for both code hosts
+against counting stand-ins (#699). None of this has been run against a live GitLab,
+so it is evidence about ORBIT's dispatcher, not about a GitLab instance.
+
+- **Boards.** The issue listing is not narrowed to a board. An enabled source with a
+  `boardId` fails validation (`workSource.boardId`), and a definition stored before
+  that rule is not polled: the dispatcher records the reason in `lastPollError`
+  without sending a request.
+- **Item identity.** A GitLab item is keyed `{project}#{iid}`: the configured
+  `project` for a project source, `references.full` for a group source. A record of a
+  group listing that carries no project reference is skipped and counted in
+  `lastPollError`, because its IID alone is shared by every project of the group. A
+  project configured by numeric id is keyed by that id, so the same issue seen through
+  a group source has another queue key. Its owner is the same under both: ownership
+  is recorded by the project's id, not by this key (#700).
+- **Throttling.** `429`, or `403` with a spent limit, stops the poll after one request.
+  `Retry-After` is honoured; without it the default wait applies.
+
+The per-team advisory lock is derived from the whole team id. Only its first half was
+used before, which is the creation time of a version 7 id, so two teams created in the
+same millisecond shared a lock and one was skipped while the other was polled (#699).
+
+### Source claims
+
+An item taken from a work source is stored before the source is touched, so a stored
+item alone does not prove the issue was claimed (#661). Each such item carries a
+`claimState`:
+
+| `claimState` | Meaning | Can start |
+|---|---|---|
+| absent | No source claim: a manual item, or one stored before this state existed | yes |
+| `claiming` | The label write is not confirmed | no |
+| `claimed` | The source confirmed the claim | yes |
+| `ambiguous` | The source does not say whose the issue is; an operator decides | no |
+
+The start is refused in the database, for the Run button, the API and auto-run alike.
+
+- **Interruptions.** A stop between storing the item and the label write, and a label
+  write whose answer is lost (timeout, connection error, 5xx, 408, 429), both leave
+  the item `claiming`. Only a 4xx refusal of the first request proves nothing changed
+  at the source; it withdraws the item and the next poll starts over. A GitHub claim
+  is two requests (add the claim label, remove the ready label). When it stops after
+  the first, the item stays `claiming`, also when the second request is refused: the
+  claim label is on the issue, so the item is never dropped from under it.
+- **Reconciliation.** Each poll first reads the issue of up to 10 due `claiming` items,
+  under the team lock:
+  - it still has a source label: what is missing of the claim is written, from the
+    labels just read. A claim label that is already there is not added again;
+  - the claim label is there and the source labels are gone: the claim is confirmed
+    without a write;
+  - it is closed, or has neither label: `ambiguous`. Nothing is written or dropped.
+
+  A claim is only settled through the connection it was made with. If the work source
+  now names another connection, the item becomes `ambiguous`.
+- **Bounds.** A failed read or write is tried again after 1, 5, 30 and 120 minutes,
+  with one read per check. The next failure makes the item `ambiguous`.
+- **Ownership.** One team of an organization at a time can hold an unfinished source
+  item (`pending`, `running` or `failed`) for an issue, whatever connection or
+  credential reaches it (#700). The item carries an owner key made of the
+  organization, the code host instance, the repository's stable id and the issue
+  number (`orbit_domain::work::ownership_key`), and a unique index over that key
+  decides. The first team to store its item owns the issue; another team neither
+  queues it nor writes labels, also when the ready label reappears. Replicas of one
+  team are serialized by the team lock.
+  - The id comes from the source: `project_id` of a GitLab issue record, and one read
+    of the repository per poll on GitHub, made only when an issue is about to be
+    claimed. A path is never used in its place, because a path cannot tell a renamed
+    repository from another one. An issue whose repository id is unknown is not
+    claimed, and `lastPollError` names it.
+  - Organizations do not share ownership, and neither do separate ORBIT
+    installations: each sees only its own queue. Between them the claim label is the
+    only signal. An issue that is listed with the claim label already on it, and that
+    no team of this organization holds, is not claimed and not written to;
+    `lastPollError` says so without naming anyone. Two organizations or installations
+    that read the same issue in the same moment can still both claim it. Use
+    different claim labels, or one organization per repository, where that matters.
+  - The instance in the key is the origin of the connection's `baseUrl`. Connections
+    that reach one instance under two addresses that ORBIT does not know to be the
+    same (an in-cluster service name next to the ingress host, for example) get two
+    keys, and then only the claim label keeps their teams apart. Give every
+    connection to one instance the same `baseUrl`.
+  - Items stored by a release before #700 have no owner key. They keep the earlier
+    rule (one owner per connection and issue), and their claim label keeps other
+    teams away as described above.
+- **Release.** Cancelling an item that never ran gives its claim up at the source
+  (#700). The issue is read, and the claim label is removed only when it is still
+  that item's: the dispatcher confirmed writing it, or an operator confirmed the
+  claim, and neither a run nor an earlier release has taken the label over since.
+  The request names that one label; no other label changes, and the ready labels are
+  not put back. The item records the result as `releaseState`:
+
+  | `releaseState` | Meaning |
+  |---|---|
+  | absent | Nothing to give up: a manual item, an item that has had a run (its labels follow the run's outcome), a claim that was released before, or an item claimed before the upgrade to this release |
+  | `pending` | Not settled yet; tried again when the team's work source is polled, after 1, 5, 30 and 120 minutes |
+  | `released` | The claim label is off the issue, or was not on it |
+  | `kept` | The label stays; `releaseError` says why |
+
+  The label is kept when the claim was never confirmed (it may be another
+  installation's), when the source refuses the removal or the read, when the work
+  source now uses another connection, or when the attempts run out. It is left alone
+  without an error when another team took the issue in the meantime. The cancellation
+  does not depend on the source: it waits at most five seconds for the release, and
+  whatever is not settled by then stays `pending`. A pending release is taken up by
+  the team's polls only, so it waits while the work source is disabled. A claim that
+  is confirmed after its item was cancelled is released at the next poll. Retrying or
+  requeueing the item forgets the release and does not claim the issue again.
+  A pending item that already had a run keeps its label when it is cancelled, as
+  before.
+- **Operator.** `claimState`, `claimAttempts`, `claimNextAt` and `claimError` are on
+  every queue item, the queue shows them, and `lastPollError` counts the items that
+  wait for a decision. `POST …/queue/{itemId}/claim` with `{"action": "recheck"}`
+  starts the checks over; `{"action": "confirm"}` records that the issue is the team's.
+  Cancelling the item gives it up; see Release above for what happens to the label.
+  Retry and requeue of a cancelled item are refused (409) while another team holds
+  the issue.
+- **Source off or unusable.** With the work source disabled, or its connection or
+  credential gone, nothing is read or written. Open claims stay blocked and visible and
+  settle at the first poll after the source is back. The state is in PostgreSQL only;
+  no event is involved.
+
+Labels are changed by name on both code hosts (#700): GitLab with `add_labels` and
+`remove_labels` in one request, GitHub by adding to and deleting from the issue's
+labels, one request each. The list as a whole is never written, so a label somebody
+adds while a claim, a release or an outcome is being written stays. The same holds
+for the outcome labels of a GitHub run without a delivery policy, which were written
+as a list before. This was run against stand-ins that record every request, not
+against GitHub.com or a GitLab instance.
 
 ### Repository scope of queue items
 
@@ -213,6 +385,60 @@ team's own repositories, the same rule as `POST …/runs` (#384):
   repository or project (or a project of its group), and only when the connection's
   `allowedRepositories` / `allowedProjects` (if set) includes it. Otherwise it skips the
   side effects and closes the item.
+
+### Declaring the expected result
+
+An enabled GitHub or GitLab work source can record an optional
+`completionPolicy` for each new queue run.
+[ADR 0019](../decisions/0019-github-completion.md) gives both supported goals
+and their evidence requirements. Required check IDs select worker checks. The
+policy does not change permissions or how the run itself ends.
+
+A GitHub run stores the policy as a version 1 `completionSnapshot`. A GitLab
+run stores a version 2 `deliveryBinding` with the project id and path GitLab
+returned at start ([ADR 0020](../decisions/0020-shared-delivery-contracts.md)),
+and its start is refused when the project cannot be resolved. The same
+evaluator decides both. GitLab guarantees none of the evidence yet, so a
+finished GitLab policy run has the result `unverified`, never `completed`: see
+[GitLab policy runs](../decisions/0019-github-completion.md#gitlab-policy-runs-695).
+Its worker check receipts are bound to the attempt, the instance and the
+project id (#696) and are listed in the result; they count once the delivered
+commit is read from GitLab (#698).
+
+With a policy, the run gets a **delivery result** next to its status:
+`completed`, `incomplete`, `partial`, `validation_failed`, `rejected`,
+`cancelled`, `uncertain`, `pending` or, on a code host whose delivery cannot be
+verified yet, `unverified`. It is decided once from control-plane
+records (write receipts, check receipts, reviewer decisions and the comparison
+with GitHub at `GET /api/v1/team-runs/{id}/delivery`) and stored in the run's
+`delivery` field with a reason, the evidence for each requirement and a next
+action. The queue item shows the same `delivery` and `nextAction`.
+
+Only `completed` writes the done label and the completion comment. A run that
+ended `succeeded` without the required pull request closes its item as
+`failed`. Only work that never attempted a write is retried automatically. A
+rejected required step, a cancelled run and a write without a confirmed result
+wait for an operator. See the delivery result section of the ADR for the table.
+
+With a policy, the labels and the comment are recorded operations of their own
+(#662), on GitHub and on GitLab (#701). The queue item closes on the delivery
+result. ORBIT then reads the issue, posts the comment unless its own comment
+with the hidden marker exists, and adds and removes only the work source's own
+labels. Each operation is `pending`, `synchronized`, `failed` or
+`needs_review` at `GET /api/v1/team-runs/{id}/issue-sync`, and the queue item
+shows the worst as `syncState`. Attempts repeat after 1, 5, 30 and 120 minutes
+and then stop. `POST /api/v1/team-runs/{id}/issue-sync/retry` writes what is
+outstanding and starts no run.
+
+A comment that carries the marker counts as ORBIT's only when an account the
+comment was sent as wrote it. A copy by somebody else, a duplicate, or a
+marked comment that cannot be attributed sets `hold` on the operation and
+waits for a person; it is never answered with a second comment. An operation
+is tied to the code host and the instance it was planned for. On GitLab only
+the labels operation is planned today, because no GitLab result is `completed`
+yet. A team without a policy has no such operations: its issue is updated in
+one pass when the run ends. See "Issue synchronization" and "Issue
+synchronization on both code hosts" in the ADR.
 
 ## Closing the loop
 
@@ -299,6 +525,17 @@ bounded:
   without a definition snapshot, is refused with 409. It needs `executions:create` and use
   access to the team, and the same preflight as a new run; `autoApprove` is dropped unless
   the caller holds `approvals:decide`.
+- **Recovery hold.** A queue item whose attempt wrote to GitHub or GitLab under a
+  completion policy and did not complete is held (`team_queue_items.recovery_hold`), from
+  the first write the worker records. The statements that claim, retry or requeue an item
+  refuse a held one, and so does the rerun of that run. The hold lifts only through one
+  recorded resolution per attempt, made after a fresh read of the code host: the existing
+  pull request is accepted as the delivery (GitHub only; no GitLab delivery can be
+  verified yet), or its absence is confirmed. A person with manage access can also close
+  an attempt without a verification; the item then stays held and starts nothing unless
+  an absence is confirmed later. See ADR 0019:
+  [recovery](../decisions/0019-github-completion.md#recovery-after-a-github-write-663) and
+  [both code hosts](../decisions/0019-github-completion.md#holds-and-recovery-on-both-code-hosts-702).
 
 ## Current limitations
 

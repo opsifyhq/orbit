@@ -2917,6 +2917,128 @@ async fn terminal_launch_cannot_regress_and_error_is_kept() {
 }
 
 #[tokio::test]
+async fn git_approval_never_survives_rejection_expiry_or_cancellation() {
+    use orbit_contracts::proposal::GitProposal;
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("review"))
+        .await
+        .unwrap();
+    let execution = queued_execution(&store, org, user, &agent, &version).await;
+    let issued = orbit_security::issue_worker_token();
+    let worker = store
+        .create_worker_token(org, None, "review", &issued.prefix, &issued.hash, &[])
+        .await
+        .unwrap();
+    store.claim_execution(execution.id, "review").await.unwrap();
+    store
+        .bind_execution_worker_token(execution.id, worker.id)
+        .await
+        .unwrap();
+    let running = store
+        .mark_execution_running(execution.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let args = json!({"branch":"orbit/12"});
+    let proposal = GitProposal {
+        version: 1,
+        operation: "repo.push".into(),
+        connection_id: uuid::Uuid::now_v7(),
+        repository: "acme/app".into(),
+        base: "main".into(),
+        branch: "orbit/12".into(),
+        head: "a".repeat(40),
+        tree: "b".repeat(40),
+        base_sha: "c".repeat(40),
+        paths: vec![],
+        dispatched_at: running.started_at.unwrap(),
+        arguments_hash: orbit_domain::canonical_checksum(&args),
+        policy_hash: "d".repeat(64),
+    };
+    let action = json!({"capability":"repo.push","connector":"github","connectionId":proposal.connection_id,
+        "arguments":args,"argumentsTruncated":false,"proposal":proposal,"proposalDigest":proposal.digest()});
+    let legacy = store
+        .create_approval(
+            org,
+            execution.id,
+            json!({"capability":"repo.push","connector":"github"}),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(store
+        .decide_approval(org, legacy.id, "approved", user, None)
+        .await
+        .is_err());
+    store
+        .decide_approval(org, legacy.id, "rejected", user, None)
+        .await
+        .unwrap();
+    for reason in ["rejected", "expired", "cancelled"] {
+        let pending = store
+            .create_approval(
+                org,
+                execution.id,
+                action.clone(),
+                Some(chrono::Utc::now() + chrono::Duration::minutes(1)),
+            )
+            .await
+            .unwrap();
+        let reconnect = test_store().await.unwrap();
+        let resumed = reconnect
+            .create_approval(
+                org,
+                execution.id,
+                action.clone(),
+                Some(chrono::Utc::now() + chrono::Duration::minutes(2)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resumed.id, pending.id);
+        let decision = if reason == "rejected" {
+            "rejected"
+        } else {
+            "approved"
+        };
+        let decided = store
+            .decide_approval(
+                org,
+                pending.id,
+                decision,
+                user,
+                Some(&proposal.review_comment()),
+            )
+            .await
+            .unwrap();
+        if reason == "expired" {
+            sqlx::query("UPDATE approvals SET expires_at=now()-interval '1 second' WHERE id=$1")
+                .bind(pending.id)
+                .execute(store.pool())
+                .await
+                .unwrap();
+        }
+        if reason == "cancelled" {
+            store
+                .request_execution_cancel(org, execution.id)
+                .await
+                .unwrap();
+        }
+        assert!(
+            store
+                .consume_git_approval(&decided, worker.id, &proposal.digest())
+                .await
+                .is_err(),
+            "{reason}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn expired_approvals_cannot_be_decided() {
     let Some(store) = test_store().await else {
         return;
@@ -6333,6 +6455,37 @@ async fn team_run_idempotency_keys_are_unique_per_org() {
             .unwrap();
         assert!(run.idempotency_key.is_none());
     }
+
+    // #695: the caller may choose the id, so the input can name its own run. The id
+    // is stored as given, the key rules are the same, and an id is used once.
+    let chosen = uuid::Uuid::now_v7();
+    let input = serde_json::json!({"deliveryBinding": {"attempt": chosen}});
+    let named = store
+        .create_team_run_as(org, team.id, chosen, &input, Some(user), Some("k-2"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (named.id, &named.input, named.status.as_str()),
+        (chosen, &input, "running")
+    );
+    assert_eq!(store.get_team_run(org, chosen).await.unwrap().input, input);
+    let same_key = store
+        .create_team_run_as(
+            org,
+            team.id,
+            uuid::Uuid::now_v7(),
+            &input,
+            Some(user),
+            Some("k-2"),
+        )
+        .await
+        .unwrap_err();
+    assert!(same_key.is_unique_violation(), "{same_key}");
+    let same_id = store
+        .create_team_run_as(org, team.id, chosen, &input, Some(user), None)
+        .await
+        .unwrap_err();
+    assert!(same_id.is_unique_violation(), "{same_id}");
 }
 
 #[tokio::test]
@@ -6829,4 +6982,3031 @@ async fn github_write_requires_a_matching_receipt_before_another_start() {
         store.github_write_uncertain(run.id).await.unwrap(),
         Some(true)
     );
+}
+
+/// #657: receipts are bound to the claiming worker and its dispatch, a
+/// confirmation answers one intent, and unreadable verifications stop retrying.
+#[tokio::test]
+async fn github_write_receipts_and_delivery_verifications_are_durable_and_bounded() {
+    use orbit_contracts::delivery::{
+        DeliveryVerification, GithubWriteConfirmation, GithubWriteIntent, GithubWriteReceipt,
+    };
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("delivery"))
+        .await
+        .unwrap();
+    let team = store
+        .create_agent_team(org, "delivery", "", &json!({}), Some(user))
+        .await
+        .unwrap();
+    let run = store
+        .create_team_run(org, team.id, &json!({}), Some(user))
+        .await
+        .unwrap();
+    let execution = queued_execution(&store, org, user, &agent, &version).await;
+    sqlx::query("UPDATE executions SET team_run_id=$2 WHERE id=$1")
+        .bind(execution.id)
+        .bind(run.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let token = |name: &'static str| {
+        let store = &store;
+        async move {
+            let issued = orbit_security::issue_worker_token();
+            store
+                .create_worker_token(org, None, name, &issued.prefix, &issued.hash, &[])
+                .await
+                .unwrap()
+                .id
+        }
+    };
+    let (worker, other) = (token("delivery").await, token("delivery-other").await);
+    store
+        .claim_execution(execution.id, "delivery")
+        .await
+        .unwrap();
+    store
+        .bind_execution_worker_token(execution.id, worker)
+        .await
+        .unwrap();
+    let running = store
+        .mark_execution_running(execution.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let sha = "a".repeat(40);
+    let push = GithubWriteIntent {
+        version: 1,
+        write_id: uuid::Uuid::now_v7(),
+        capability: "repo.push".into(),
+        dispatched_at: running.started_at.unwrap(),
+        connection_id: uuid::Uuid::now_v7(),
+        repository: "acme/app".into(),
+        branch: "orbit/12".into(),
+        base: None,
+        sha: Some(sha.clone()),
+        approval_id: None,
+        proposal_digest: None,
+    };
+    let pushed = GithubWriteConfirmation {
+        write_id: push.write_id,
+        capability: "repo.push".into(),
+        repository: "acme/app".into(),
+        branch: "orbit/12".into(),
+        sha: sha.clone(),
+        pull: None,
+    };
+    let record = |token: uuid::Uuid, receipt: GithubWriteReceipt| {
+        let (store, running) = (&store, &running);
+        async move { store.record_github_write(running, token, &receipt).await }
+    };
+    let intent = GithubWriteReceipt::Intent;
+    let confirmation = GithubWriteReceipt::Confirmation;
+
+    // Not this worker, not this dispatch, not a valid identity, no intent yet.
+    assert!(record(other, intent(push.clone())).await.is_err());
+    let mut stale = push.clone();
+    stale.dispatched_at -= chrono::Duration::seconds(1);
+    assert!(record(worker, intent(stale)).await.is_err());
+    let mut text = push.clone();
+    text.repository = "https://github.com/acme/app".into();
+    assert!(record(worker, intent(text)).await.is_err());
+    assert!(record(worker, confirmation(pushed.clone())).await.is_err());
+    // An approval that was never consumed for this proposal covers nothing.
+    let mut claimed = push.clone();
+    claimed.approval_id = Some(uuid::Uuid::now_v7());
+    claimed.proposal_digest = Some("d".repeat(64));
+    assert!(record(worker, intent(claimed)).await.is_err());
+    assert!(store
+        .github_write_receipts(run.id)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Replays are no-ops. A different intent or confirmation for the same write is refused.
+    for _ in 0..2 {
+        record(worker, intent(push.clone())).await.unwrap();
+    }
+    let mut changed = push.clone();
+    changed.sha = Some("b".repeat(40));
+    assert!(record(worker, intent(changed)).await.is_err());
+    assert!(record(other, confirmation(pushed.clone())).await.is_err());
+    let mut moved = pushed.clone();
+    moved.sha = "b".repeat(40);
+    assert!(record(worker, confirmation(moved.clone())).await.is_err());
+    for _ in 0..2 {
+        record(worker, confirmation(pushed.clone())).await.unwrap();
+    }
+    // Once confirmed, the intent cannot be replayed into an unconfirmed state.
+    assert!(record(worker, intent(push.clone())).await.is_err());
+
+    // A cancelled execution reserves no new write but may still confirm a finished one.
+    let late = GithubWriteIntent {
+        write_id: uuid::Uuid::now_v7(),
+        ..push.clone()
+    };
+    record(worker, intent(late.clone())).await.unwrap();
+    store
+        .request_execution_cancel(org, execution.id)
+        .await
+        .unwrap();
+    let after_cancel = GithubWriteIntent {
+        write_id: uuid::Uuid::now_v7(),
+        ..push.clone()
+    };
+    assert!(record(worker, intent(after_cancel)).await.is_err());
+    record(
+        worker,
+        confirmation(GithubWriteConfirmation {
+            write_id: late.write_id,
+            ..pushed.clone()
+        }),
+    )
+    .await
+    .unwrap();
+    let rows = store.github_write_receipts(run.id).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].intent.0, push);
+    assert_eq!(rows[0].confirmation.as_ref().unwrap().0, pushed);
+    assert!(rows.iter().all(|row| row.confirmed_at.is_some()));
+
+    // Unreadable results schedule four more reads, then wait for an operator.
+    use DeliveryVerification::*;
+    let save = |status| {
+        let store = &store;
+        async move {
+            store
+                .save_delivery_verification(org, run.id, status, "reason", &json!({"pull": 7}))
+                .await
+                .unwrap()
+        }
+    };
+    assert!(store
+        .save_delivery_verification(uuid::Uuid::now_v7(), run.id, Verified, "x", &json!({}))
+        .await
+        .is_err());
+    let backoff = orbit_store::github_delivery::UNREADABLE_BACKOFF_MINUTES;
+    for attempt in 1..=backoff.len() + 1 {
+        let saved = save(Unreadable).await;
+        assert_eq!(saved.unreadable_attempts as usize, attempt);
+        match backoff.get(attempt - 1) {
+            Some(minutes) => {
+                let wait = saved.next_check_at.unwrap() - saved.checked_at;
+                // The two timestamps are taken a moment apart.
+                assert_eq!(
+                    (wait.num_seconds() + 30) / 60,
+                    *minutes,
+                    "attempt {attempt}"
+                );
+            }
+            None => assert!(saved.next_check_at.is_none(), "retries must run out"),
+        }
+    }
+    assert!(store
+        .claim_due_delivery_verifications(10)
+        .await
+        .unwrap()
+        .is_empty());
+    // A readable result is final and resets the count. A later outage starts over.
+    let verified = save(Verified).await;
+    assert_eq!(
+        (
+            verified.status.as_str(),
+            verified.unreadable_attempts,
+            verified.next_check_at
+        ),
+        ("verified", 0, None)
+    );
+    assert_eq!(verified.observed, json!({"pull": 7}));
+    let again = save(Unreadable).await;
+    assert_eq!(again.unreadable_attempts, 1);
+    // Only a due row is claimed, and a claim hides it from a second replica.
+    assert!(store
+        .claim_due_delivery_verifications(10)
+        .await
+        .unwrap()
+        .is_empty());
+    sqlx::query(
+        "UPDATE github_delivery_verifications SET next_check_at=now() WHERE team_run_id=$1",
+    )
+    .bind(run.id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let due = store.claim_due_delivery_verifications(1000).await.unwrap();
+    assert!(due.contains(&(org, run.id)), "{due:?}");
+    let second = store.claim_due_delivery_verifications(1000).await.unwrap();
+    assert!(!second.contains(&(org, run.id)));
+    assert_eq!(
+        store
+            .get_delivery_verification(org, run.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "unreadable"
+    );
+    assert!(store
+        .get_delivery_verification(uuid::Uuid::now_v7(), run.id)
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn check_history_survives_reconnect_and_separates_dispatches() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Receipts"))
+        .await
+        .unwrap();
+    let execution = queued_execution(&store, org, user, &agent, &version).await;
+    assert!(store.check_plan(&execution).await.unwrap().is_none());
+    for day in [1, 2] {
+        let at = chrono::DateTime::from_timestamp(day * 86400, 0).unwrap();
+        let data = serde_json::json!({"check":"node-test-v1","phase":"final","dispatchedAt":at,
+            "startedAt":at,"finishedAt":at,"result":"cancelled"});
+        sqlx::query("INSERT INTO execution_checks (execution_id,dispatched_at,repository,report) VALUES ($1,$2,'acme/app',$3)")
+            .bind(execution.id).bind(at).bind(data).execute(store.pool()).await.unwrap();
+    }
+    drop(store);
+    let reopened = test_store().await.unwrap();
+    let rows = reopened.execution_checks(org, execution.id).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].1.dispatched_at < rows[1].1.dispatched_at);
+    assert_eq!(
+        rows[1].1.result,
+        orbit_contracts::checks::ResultKind::Cancelled
+    );
+}
+
+/// #696: a version 2 check receipt is stored for the attempt the run's own binding
+/// gives, with the project by its id on its instance; it is written once per
+/// dispatch, check and phase; a run without a binding takes none; and rows written
+/// before the migration keep their NULL binding and still read as version 1.
+#[tokio::test]
+async fn bound_check_receipts_are_stored_for_the_runs_own_attempt() {
+    use orbit_contracts::binding::DeliveryBinding;
+    use orbit_contracts::checks::{BoundCheckReport, CheckReport, Phase, ResultKind};
+    use orbit_domain::work::{CodeHost, CodeHostKind, RepositoryRef};
+    use orbit_store::StoreError;
+    use uuid::Uuid;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Bound receipts"))
+        .await
+        .unwrap();
+    let team = store
+        .create_agent_team(
+            org,
+            "Bound receipts",
+            "",
+            &serde_json::json!({}),
+            Some(user),
+        )
+        .await
+        .unwrap();
+    let host =
+        CodeHost::from_api_base(CodeHostKind::Gitlab, "https://gitlab.example.com/api/v4").unwrap();
+    let connection = Uuid::now_v7();
+    let policy = serde_json::json!({"version":"v1","goal":{"kind":"tested_pull_request",
+        "baseBranch":"main","headPrefix":"orbit/","requiredChecks":["node-test-v1"]}});
+    let binding = |attempt: Uuid, project: u64| {
+        DeliveryBinding::freeze(
+            org,
+            RepositoryRef::new(host.clone(), Some(project), "acme/platform/api").unwrap(),
+            "acme/platform/api#7",
+            None,
+            None,
+            &serde_json::from_value(policy.clone()).unwrap(),
+            attempt,
+            connection,
+        )
+        .unwrap()
+    };
+    let token = store
+        .create_worker_token(
+            org,
+            None,
+            "bound-checks",
+            "pre",
+            &format!("hash-{}", Uuid::now_v7()),
+            &[],
+        )
+        .await
+        .unwrap();
+    // A run with a binding (or without one), and its dispatched execution.
+    let dispatched = |input: serde_json::Value, id: Uuid| {
+        let (store, agent, version) = (&store, &agent, &version);
+        async move {
+            let run = store
+                .create_team_run_as(org, team.id, id, &input, Some(user), None)
+                .await
+                .unwrap();
+            let execution = store
+                .create_execution(NewExecution {
+                    org_id: org,
+                    agent_id: agent.id,
+                    agent_version_id: version.id,
+                    agent_name: &agent.name,
+                    harness_kind: HarnessKind::Mock,
+                    trigger_source: TriggerSource::Manual,
+                    placement: "auto",
+                    trigger_id: None,
+                    input: serde_json::json!({"task": "x", "payload": {},
+                        "provenance": {"source": "test", "trusted": true, "receivedAt": chrono::Utc::now()}}),
+                    session_ref: None,
+                    skills: &[],
+                    timeout_seconds: 30,
+                    requested_by: Some(user),
+                    idempotency_key: None,
+                    team_run_id: Some(run.id),
+                    team_step_index: Some(0),
+                })
+                .await
+                .unwrap();
+            store
+                .claim_execution(execution.id, "bound-checks")
+                .await
+                .unwrap();
+            store
+                .bind_execution_worker_token(execution.id, token.id)
+                .await
+                .unwrap();
+            store
+                .mark_execution_running(execution.id, None)
+                .await
+                .unwrap();
+            store.get_execution(org, execution.id).await.unwrap()
+        }
+    };
+    let input = |binding: &DeliveryBinding| {
+        serde_json::json!({"deliveryBinding": binding, "externalKey": "acme/platform/api#7",
+            "definition": {"workSource": {"checkBaseline": true, "completionPolicy": policy}}})
+    };
+    let (first_id, second_id) = (Uuid::now_v7(), Uuid::now_v7());
+    let (first_binding, second_binding) = (binding(first_id, 4711), binding(second_id, 4712));
+    let first = dispatched(input(&first_binding), first_id).await;
+    let second = dispatched(input(&second_binding), second_id).await;
+    let legacy = dispatched(serde_json::json!({}), Uuid::now_v7()).await;
+
+    let plan = store.bound_check_plan(&first).await.unwrap().unwrap();
+    assert_eq!(
+        (
+            plan.attempt_digest.as_str(),
+            plan.repository_id,
+            plan.baseline
+        ),
+        (first_binding.attempt_digest().as_str(), 4711, true)
+    );
+    assert!(store.check_plan(&first).await.unwrap().is_none());
+    assert!(store.bound_check_plan(&legacy).await.unwrap().is_none());
+    // A binding that names another run is an error, not "no plan".
+    let stray = dispatched(input(&first_binding), Uuid::now_v7()).await;
+    assert!(matches!(
+        store.bound_check_plan(&stray).await,
+        Err(StoreError::Invalid(_))
+    ));
+
+    let report = |execution: &orbit_store::ExecutionRecord, phase, result, exit| CheckReport {
+        dispatched_at: execution.started_at.unwrap(),
+        check: "node-test-v1".into(),
+        phase,
+        started_at: chrono::Utc::now(),
+        finished_at: chrono::Utc::now(),
+        commit: Some("c".repeat(40)),
+        tree: Some("d".repeat(40)),
+        exit_code: exit,
+        result,
+    };
+    let passed = BoundCheckReport::new(
+        &plan,
+        report(&first, Phase::Final, ResultKind::Passed, Some(0)),
+    );
+    // Another worker, another dispatch, another run's digest, a run without a binding.
+    assert!(matches!(
+        store
+            .record_bound_check(&first, Uuid::now_v7(), &passed)
+            .await,
+        Err(StoreError::Conflict(_))
+    ));
+    let mut earlier = passed.clone();
+    earlier.report.dispatched_at -= chrono::Duration::seconds(5);
+    assert!(matches!(
+        store.record_bound_check(&first, token.id, &earlier).await,
+        Err(StoreError::Conflict(_))
+    ));
+    let mut foreign = passed.clone();
+    foreign.report.dispatched_at = second.started_at.unwrap();
+    for (execution, receipt) in [(&second, &foreign), (&legacy, &passed), (&stray, &passed)] {
+        assert!(matches!(
+            store.record_bound_check(execution, token.id, receipt).await,
+            Err(StoreError::Invalid(_))
+        ));
+    }
+    // And the version 1 call does not take a bound run's report.
+    assert!(matches!(
+        store.record_check(&first, token.id, &passed.report).await,
+        Err(StoreError::Invalid(_))
+    ));
+    // Written once; the same receipt again is accepted; another result is a conflict.
+    for _ in 0..2 {
+        store
+            .record_bound_check(&first, token.id, &passed)
+            .await
+            .unwrap();
+    }
+    let mut changed = passed.clone();
+    changed.report.result = ResultKind::Failed;
+    changed.report.exit_code = Some(1);
+    assert!(matches!(
+        store.record_bound_check(&first, token.id, &changed).await,
+        Err(StoreError::Conflict(_))
+    ));
+    let other_plan = store.bound_check_plan(&second).await.unwrap().unwrap();
+    let other = BoundCheckReport::new(
+        &other_plan,
+        report(&second, Phase::Final, ResultKind::Passed, Some(0)),
+    );
+    store
+        .record_bound_check(&second, token.id, &other)
+        .await
+        .unwrap();
+
+    // Read back per run, with the digest each was stored under.
+    assert_eq!(
+        store.team_run_bound_checks(first_id).await.unwrap(),
+        std::slice::from_ref(&passed)
+    );
+    assert_eq!(
+        store.team_run_bound_checks(second_id).await.unwrap(),
+        [other]
+    );
+    let stored: (String, i64, String, String) = sqlx::query_as(
+        "SELECT attempt_digest, repository_id, instance, repository FROM execution_checks WHERE execution_id=$1",
+    )
+    .bind(first.id)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        stored,
+        (
+            first_binding.attempt_digest(),
+            4711,
+            "https://gitlab.example.com".to_string(),
+            "acme/platform/api".to_string()
+        )
+    );
+    // The report column keeps the version 1 shape: the reader used by approval
+    // review, and by an API replica from before the migration, still decodes it.
+    let rows = store.execution_checks(org, first.id).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1 .0, passed.report);
+
+    // A version 1 row has no binding and is not a version 2 receipt. A row may not
+    // carry half a binding.
+    let at = legacy.started_at.unwrap();
+    let data = serde_json::json!({"check":"node-test-v1","phase":"final","dispatchedAt":at,
+        "startedAt":at,"finishedAt":at,"result":"cancelled"});
+    sqlx::query("INSERT INTO execution_checks (execution_id,dispatched_at,repository,report) VALUES ($1,$2,'acme/app',$3)")
+        .bind(legacy.id).bind(at).bind(&data).execute(store.pool()).await.unwrap();
+    assert!(store
+        .team_run_bound_checks(legacy.team_run_id.unwrap())
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        store.execution_checks(org, legacy.id).await.unwrap().len(),
+        1
+    );
+    let half = sqlx::query("UPDATE execution_checks SET attempt_digest=$2 WHERE execution_id=$1")
+        .bind(legacy.id)
+        .bind("e".repeat(64))
+        .execute(store.pool())
+        .await;
+    assert!(half.is_err(), "a digest without a project was stored");
+}
+
+/// #659: review evidence is written once, by the worker holding the dispatch, for the
+/// proposal it describes, and read only inside its organisation.
+#[tokio::test]
+async fn review_evidence_is_bound_to_the_dispatch_and_written_once() {
+    use orbit_contracts::proposal::GitProposal;
+    use orbit_contracts::review::{ReviewEvidence, ReviewUpload};
+    use uuid::Uuid;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Evidence"))
+        .await
+        .unwrap();
+    let run = queued_execution(&store, org, user, &agent, &version).await;
+    let token = store
+        .create_worker_token(org, None, "evidence", "pre", "hash-evidence", &[])
+        .await
+        .unwrap();
+    store.claim_execution(run.id, "evidence").await.unwrap();
+    store
+        .bind_execution_worker_token(run.id, token.id)
+        .await
+        .unwrap();
+    store.mark_execution_running(run.id, None).await.unwrap();
+    let execution = store.get_execution(org, run.id).await.unwrap();
+    let proposal = GitProposal {
+        version: 1,
+        operation: "repo.push".into(),
+        connection_id: Uuid::now_v7(),
+        repository: "acme/app".into(),
+        base: "main".into(),
+        base_sha: "1".repeat(40),
+        branch: "orbit/1".into(),
+        head: "2".repeat(40),
+        tree: "3".repeat(40),
+        paths: vec!["a.txt".into()],
+        arguments_hash: "a".repeat(64),
+        policy_hash: "b".repeat(64),
+        dispatched_at: execution.started_at.unwrap(),
+    };
+    let evidence = |patch: &str| -> ReviewEvidence {
+        serde_json::from_value(serde_json::json!({"version":1,"digest":proposal.digest(),
+            "base":proposal.base_sha,"target":proposal.head,"filesOmitted":0,"files":[
+            {"path":"a.txt","change":"added","kind":"text","oldMode":null,"newMode":"100644","oldId":null,
+             "newId":"4".repeat(40),"oldBytes":null,"newBytes":2,"additions":1,"deletions":0,
+             "sameContentAs":null,"patch":patch,"withheld":null,"redacted":false}]}))
+        .unwrap()
+    };
+    let upload = |patch: &str| ReviewUpload {
+        proposal: proposal.clone(),
+        evidence: evidence(patch),
+    };
+    let first = upload("@@ -0,0 +1 @@\n+a\n");
+    // Another worker's token and another dispatch are refused.
+    assert!(matches!(
+        store
+            .record_review_evidence(&execution, Uuid::now_v7(), &first)
+            .await,
+        Err(orbit_store::StoreError::Conflict(_))
+    ));
+    let mut earlier = first.clone();
+    earlier.proposal.dispatched_at -= chrono::Duration::seconds(5);
+    earlier.evidence.digest = earlier.proposal.digest();
+    assert!(matches!(
+        store
+            .record_review_evidence(&execution, token.id, &earlier)
+            .await,
+        Err(orbit_store::StoreError::Conflict(_))
+    ));
+    // Evidence that does not describe its proposal never reaches the table.
+    let mut wrong = first.clone();
+    wrong.evidence.files.clear();
+    assert!(matches!(
+        store
+            .record_review_evidence(&execution, token.id, &wrong)
+            .await,
+        Err(orbit_store::StoreError::Invalid(_))
+    ));
+    for _ in 0..2 {
+        store
+            .record_review_evidence(&execution, token.id, &first)
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        store
+            .record_review_evidence(&execution, token.id, &upload("@@ -0,0 +1 @@\n+b\n"))
+            .await,
+        Err(orbit_store::StoreError::Conflict(_))
+    ));
+    let digest = proposal.digest();
+    let saved = store
+        .review_evidence(org, run.id, &digest)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved, first.evidence);
+    assert!(saved.valid_for(&proposal));
+    assert!(store
+        .review_evidence(Uuid::now_v7(), run.id, &digest)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store
+        .review_evidence(org, run.id, &"0".repeat(64))
+        .await
+        .unwrap()
+        .is_none());
+
+    // A reviewer's note is kept with the decision, beside the comment.
+    let approval = store
+        .create_approval(org, run.id, serde_json::json!({"capability":"bash"}), None)
+        .await
+        .unwrap();
+    let decided = store
+        .decide_approval_noted(org, approval.id, "rejected", user, None, Some("not today"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (decided.comment.as_deref(), decided.review_note.as_deref()),
+        (None, Some("not today"))
+    );
+    assert_eq!(
+        store
+            .get_approval(org, approval.id)
+            .await
+            .unwrap()
+            .review_note
+            .as_deref(),
+        Some("not today")
+    );
+    assert!(store
+        .approval_superseded_by(&decided)
+        .await
+        .unwrap()
+        .is_none());
+}
+/// #660: the scan cursor is stored with the poll status and never drops below page 1.
+#[tokio::test]
+async fn team_scan_progress_keeps_the_next_page_with_the_poll_status() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(org, "scan", "", &serde_json::json!({}), Some(user))
+        .await
+        .unwrap();
+    assert_eq!((team.work_source_page, team.last_poll_at), (1, None));
+    let saved = store
+        .set_team_scan_progress(
+            org,
+            team.id,
+            Some("page 6 next"),
+            6,
+            Some(chrono::Utc::now()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved.work_source_page, 6);
+    assert_eq!(saved.last_poll_error.as_deref(), Some("page 6 next"));
+    assert!(saved.last_poll_at.is_some());
+    // The plain poll status keeps the cursor.
+    let status = store
+        .set_team_poll_status(org, team.id, None)
+        .await
+        .unwrap();
+    assert_eq!((status.work_source_page, status.last_poll_error), (6, None));
+    assert!(status.work_source_not_before.is_some());
+    let reset = store
+        .set_team_scan_progress(org, team.id, None, 0, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        (reset.work_source_page, reset.work_source_not_before),
+        (1, None)
+    );
+    assert_eq!(
+        store
+            .get_agent_team(org, team.id)
+            .await
+            .unwrap()
+            .work_source_page,
+        1
+    );
+    assert!(store
+        .set_team_scan_progress(uuid::Uuid::now_v7(), team.id, None, 2, None)
+        .await
+        .is_err());
+}
+/// #700: one unfinished source item per owner key, whatever connection stored it, and
+/// the release of a cancelled item's claim is recorded and bounded.
+#[tokio::test]
+async fn work_has_one_owner_across_connections_and_releases_are_recorded() {
+    use orbit_store::team_queue::{SourceEnqueue, RELEASE_BACKOFF_MINUTES};
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let mut teams = Vec::new();
+    for name in ["a", "b"] {
+        let team = store
+            .create_agent_team(org, name, "", &serde_json::json!({}), Some(user))
+            .await
+            .unwrap();
+        teams.push(team.id);
+    }
+    let (first, second) = (teams[0], teams[1]);
+    let payload = serde_json::json!({});
+    // The same issue, reached through two connections and under two paths.
+    let owner = format!("{org}:gitlab:https://gitlab.test:42#7");
+    let enqueue = |team, key: &'static str, owner: String| {
+        let (store, payload) = (store.clone(), payload.clone());
+        async move {
+            store
+                .enqueue_source_item(
+                    org,
+                    team,
+                    uuid::Uuid::now_v7(),
+                    key,
+                    &owner,
+                    None,
+                    &payload,
+                    3,
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let SourceEnqueue::Stored(item) = enqueue(first, "old/path#7", owner.clone()).await else {
+        panic!("stored");
+    };
+    assert!(matches!(
+        enqueue(second, "new/path#7", owner.clone()).await,
+        SourceEnqueue::OwnedElsewhere
+    ));
+    assert!(store.source_work_is_held(&owner).await.unwrap());
+    // Another organization's key is another key, even for the same repository id.
+    assert!(!store
+        .source_work_is_held(&format!(
+            "{}:gitlab:https://gitlab.test:42#7",
+            uuid::Uuid::now_v7()
+        ))
+        .await
+        .unwrap());
+
+    // Cancelled while its claim is confirmed: the release is due at once.
+    assert!(store.confirm_source_claim(item.id).await.unwrap());
+    let cancelled = store
+        .cancel_team_queue_item(org, item.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cancelled.release_state.as_deref(), Some("pending"));
+    assert_eq!(store.due_claim_releases(first, 10).await.unwrap().len(), 1);
+    assert!(!store.source_work_is_held(&owner).await.unwrap());
+    // Each failed attempt waits longer. After the last wait the label is kept.
+    for (attempt, minutes) in RELEASE_BACKOFF_MINUTES.iter().enumerate() {
+        assert!(store
+            .defer_claim_release(item.id, "unreachable")
+            .await
+            .unwrap());
+        let (state, attempts, wait): (String, i32, Option<f64>) = sqlx::query_as(
+            "SELECT release_state, release_attempts,
+                    extract(epoch FROM release_next_at - now())::float8
+             FROM team_queue_items WHERE id = $1",
+        )
+        .bind(item.id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!((state.as_str(), attempts), ("pending", attempt as i32 + 1));
+        let expected = f64::from(*minutes) * 60.0;
+        assert!((wait.unwrap() - expected).abs() <= 5.0, "{wait:?}");
+        assert!(store
+            .due_claim_releases(first, 10)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+    assert!(store
+        .defer_claim_release(item.id, "still unreachable")
+        .await
+        .unwrap());
+    let kept = store.get_team_queue_item(org, item.id).await.unwrap();
+    assert_eq!(
+        (kept.release_state.as_deref(), kept.release_error.as_deref()),
+        (Some("kept"), Some("still unreachable"))
+    );
+    // A decided release does not change again.
+    assert!(!store.defer_claim_release(item.id, "x").await.unwrap());
+    assert!(!store
+        .finish_claim_release(item.id, true, None)
+        .await
+        .unwrap());
+
+    // The other team takes the issue. The former owner's label is then the new
+    // owner's, and its item cannot come back.
+    let SourceEnqueue::Stored(taken) = enqueue(second, "new/path#7", owner.clone()).await else {
+        panic!("the issue is free once its owner is cancelled");
+    };
+    assert!(store.source_work_passed_on(item.id).await.unwrap());
+    assert!(!store.source_work_passed_on(taken.id).await.unwrap());
+    assert!(store
+        .requeue_team_queue_item(org, item.id)
+        .await
+        .unwrap_err()
+        .is_unique_violation());
+
+    // Requeueing forgets the release. A manual item never has one.
+    store
+        .cancel_team_queue_item(org, taken.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(store
+        .finish_claim_release(taken.id, true, None)
+        .await
+        .unwrap());
+    let again = store
+        .requeue_team_queue_item(org, item.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (again.status.as_str(), again.release_state),
+        ("pending", None)
+    );
+    let manual = store
+        .try_enqueue_team_item(org, first, "manual", None, &payload, 3)
+        .await
+        .unwrap()
+        .unwrap();
+    let manual = store
+        .cancel_team_queue_item(org, manual.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(manual.release_state, None);
+    // The requeued item still holds its label (the release above ended `kept`), so a
+    // second cancellation tries again. Once a release took the label off, the label
+    // is no longer the item's: a third cancellation has nothing to give up.
+    let cancelled = store
+        .cancel_team_queue_item(org, item.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cancelled.release_state.as_deref(), Some("pending"));
+    assert!(store
+        .finish_claim_release(item.id, true, None)
+        .await
+        .unwrap());
+    store
+        .requeue_team_queue_item(org, item.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let cancelled = store
+        .cancel_team_queue_item(org, item.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (cancelled.claim_state.as_deref(), cancelled.release_state),
+        (Some("claimed"), None)
+    );
+    // A run takes the labels over: after it, a retried item has nothing to give up.
+    let SourceEnqueue::Stored(ran) = enqueue(
+        first,
+        "old/path#9",
+        format!("{org}:gitlab:https://gitlab.test:42#9"),
+    )
+    .await
+    else {
+        panic!("stored");
+    };
+    assert!(store.confirm_source_claim(ran.id).await.unwrap());
+    store
+        .claim_team_queue_item(org, ran.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let run = store
+        .create_team_run(org, first, &payload, Some(user))
+        .await
+        .unwrap();
+    assert!(store
+        .attach_team_run_to_queue_item(org, ran.id, run.id)
+        .await
+        .unwrap());
+    store
+        .close_team_queue_item_by_run(run.id, "failed", Some("step failed"))
+        .await
+        .unwrap();
+    let retried = store
+        .retry_team_queue_item(org, ran.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (retried.status.as_str(), retried.claim_state.as_deref()),
+        ("pending", Some("claimed"))
+    );
+    let cancelled = store
+        .cancel_team_queue_item(org, ran.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cancelled.release_state, None);
+    // An operator's confirmation counts like the dispatcher's.
+    let SourceEnqueue::Stored(vouched) = enqueue(
+        first,
+        "old/path#10",
+        format!("{org}:gitlab:https://gitlab.test:42#10"),
+    )
+    .await
+    else {
+        panic!("stored");
+    };
+    store
+        .resolve_source_claim(org, vouched.id, true)
+        .await
+        .unwrap()
+        .unwrap();
+    let cancelled = store
+        .cancel_team_queue_item(org, vouched.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cancelled.release_state.as_deref(), Some("pending"));
+    assert!(cancelled.claim_held);
+    assert!(store
+        .finish_claim_release(vouched.id, true, None)
+        .await
+        .unwrap());
+
+    // A claim that lands after the cancellation is given up at the next poll.
+    let SourceEnqueue::Stored(late) = enqueue(
+        second,
+        "new/path#8",
+        format!("{org}:gitlab:https://gitlab.test:42#8"),
+    )
+    .await
+    else {
+        panic!("stored");
+    };
+    store
+        .cancel_team_queue_item(org, late.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(store
+        .finish_claim_release(late.id, true, None)
+        .await
+        .unwrap());
+    assert!(store
+        .due_claim_releases(second, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(store.confirm_source_claim(late.id).await.unwrap());
+    let due = store.due_claim_releases(second, 10).await.unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].id, late.id);
+}
+
+/// #661: source claims gate the start, belong to one team, and back off in bounds.
+#[tokio::test]
+async fn source_claims_gate_starts_and_have_one_owner() {
+    use orbit_store::team_queue::SourceEnqueue;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let mut teams = Vec::new();
+    for name in ["a", "b", "c"] {
+        let team = store
+            .create_agent_team(org, name, "", &serde_json::json!({}), Some(user))
+            .await
+            .unwrap();
+        teams.push(team.id);
+    }
+    let (first, second) = (teams[0], teams[1]);
+    let connection = uuid::Uuid::now_v7();
+    let payload = serde_json::json!({});
+    let enqueue = |team, connection, key: &'static str| {
+        let (store, payload) = (store.clone(), payload.clone());
+        async move {
+            store
+                .enqueue_source_item(
+                    org,
+                    team,
+                    connection,
+                    key,
+                    // The key the dispatcher would derive: here one per connection, so
+                    // the rule of #661 is what this part of the test exercises.
+                    &format!("{org}:{connection}:{key}"),
+                    None,
+                    &payload,
+                    3,
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let SourceEnqueue::Stored(item) = enqueue(first, connection, "r#1").await else {
+        panic!("stored");
+    };
+    assert_eq!(item.claim_state.as_deref(), Some("claiming"));
+    assert!(matches!(
+        enqueue(first, connection, "r#1").await,
+        SourceEnqueue::AlreadyQueued
+    ));
+    assert!(matches!(
+        enqueue(second, connection, "r#1").await,
+        SourceEnqueue::OwnedElsewhere
+    ));
+    // Another connection is another source; a manual item with the same key is separate.
+    assert!(matches!(
+        enqueue(teams[2], uuid::Uuid::now_v7(), "r#1").await,
+        SourceEnqueue::Stored(_)
+    ));
+    let manual = store
+        .try_enqueue_team_item(org, first, "manual", None, &payload, 3)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(manual.claim_state, None);
+
+    // Not startable and not offered to auto-run until confirmed.
+    assert!(store
+        .claim_team_queue_item(org, item.id)
+        .await
+        .unwrap()
+        .is_none());
+    let pending = store.list_pending_team_queue(org, first, 10).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, manual.id);
+    assert_eq!(store.due_source_claims(first, 10).await.unwrap().len(), 1);
+
+    // Four waits, then the operator.
+    for (attempt, minutes) in orbit_store::team_queue::CLAIM_BACKOFF_MINUTES
+        .iter()
+        .enumerate()
+    {
+        let deferred = store
+            .defer_source_claim(item.id, "unreachable")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(deferred.claim_attempts, attempt as i32 + 1);
+        assert_eq!(deferred.claim_state.as_deref(), Some("claiming"));
+        let wait = (deferred.claim_next_at.unwrap() - chrono::Utc::now()).num_seconds();
+        assert!((wait - i64::from(*minutes) * 60).abs() <= 5, "{wait}");
+        assert!(store.due_source_claims(first, 10).await.unwrap().is_empty());
+    }
+    let last = store
+        .defer_source_claim(item.id, "unreachable")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (last.claim_state.as_deref(), last.claim_next_at),
+        (Some("ambiguous"), None)
+    );
+    assert_eq!(store.count_ambiguous_source_claims(first).await.unwrap(), 1);
+    assert!(store
+        .defer_source_claim(item.id, "x")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(!store.confirm_source_claim(item.id).await.unwrap());
+
+    // Recheck starts over; confirm makes it startable. Another organization cannot decide.
+    assert!(store
+        .resolve_source_claim(uuid::Uuid::now_v7(), item.id, true)
+        .await
+        .unwrap()
+        .is_none());
+    let rechecked = store
+        .resolve_source_claim(org, item.id, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (rechecked.claim_state.as_deref(), rechecked.claim_attempts),
+        (Some("claiming"), 0)
+    );
+    assert!(store
+        .mark_source_claim_ambiguous(item.id, "closed")
+        .await
+        .unwrap());
+    let confirmed = store
+        .resolve_source_claim(org, item.id, true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (confirmed.claim_state.as_deref(), confirmed.claim_error),
+        (Some("claimed"), None)
+    );
+    assert!(store
+        .resolve_source_claim(org, item.id, true)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store
+        .claim_team_queue_item(org, item.id)
+        .await
+        .unwrap()
+        .is_some());
+
+    // The owner keeps the issue while its item is unfinished, and frees it when done.
+    assert!(matches!(
+        enqueue(second, connection, "r#1").await,
+        SourceEnqueue::OwnedElsewhere
+    ));
+    store
+        .cancel_team_queue_item(org, item.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        enqueue(second, connection, "r#1").await,
+        SourceEnqueue::Stored(_)
+    ));
+}
+
+/// #658: a final delivery result is written once; only a pending one is replaced.
+/// #695: a claimed item whose start could not be prepared goes back to the queue with
+/// the reason and one attempt used, and is closed on its last attempt. An item with a
+/// run, and an item that is not claimed, are left alone.
+#[tokio::test]
+async fn an_unstarted_claim_is_requeued_within_its_attempts() {
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(org, "requeue", "", &json!({}), Some(user))
+        .await
+        .unwrap();
+    let item = store
+        .try_enqueue_team_item(org, team.id, "k#1", None, &json!({}), 2)
+        .await
+        .unwrap()
+        .unwrap();
+    // Not claimed: nothing to requeue.
+    assert!(!store
+        .requeue_unstarted_team_queue_item(org, item.id, "early")
+        .await
+        .unwrap());
+    for (status, attempts) in [("pending", 1), ("failed", 2)] {
+        assert!(store
+            .claim_team_queue_item(org, item.id)
+            .await
+            .unwrap()
+            .is_some());
+        // Another organization cannot touch it.
+        assert!(!store
+            .requeue_unstarted_team_queue_item(uuid::Uuid::now_v7(), item.id, "no answer")
+            .await
+            .unwrap());
+        assert!(store
+            .requeue_unstarted_team_queue_item(org, item.id, "no answer")
+            .await
+            .unwrap());
+        let stored = store.get_team_queue_item(org, item.id).await.unwrap();
+        assert_eq!(
+            (
+                stored.status.as_str(),
+                stored.attempts,
+                stored.error.as_deref(),
+                stored.team_run_id
+            ),
+            (status, attempts, Some("no answer"), None)
+        );
+    }
+    // An item whose run exists is the run's to close.
+    let started = store
+        .try_enqueue_team_item(org, team.id, "k#2", None, &json!({}), 2)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .claim_team_queue_item(org, started.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let run = store
+        .create_team_run(org, team.id, &json!({}), Some(user))
+        .await
+        .unwrap();
+    assert!(store
+        .attach_team_run_to_queue_item(org, started.id, run.id)
+        .await
+        .unwrap());
+    assert!(!store
+        .requeue_unstarted_team_queue_item(org, started.id, "no answer")
+        .await
+        .unwrap());
+    assert_eq!(
+        store
+            .get_team_queue_item(org, started.id)
+            .await
+            .unwrap()
+            .status,
+        "running"
+    );
+}
+
+#[tokio::test]
+async fn delivery_result_is_stored_once_and_mirrored_to_the_queue_item() {
+    use orbit_contracts::delivery::DeliveryResult;
+    use orbit_domain::completion::{Delivery, NextAction};
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(org, "result", "", &json!({}), Some(user))
+        .await
+        .unwrap();
+    let run = store
+        .create_team_run(org, team.id, &json!({}), Some(user))
+        .await
+        .unwrap();
+    assert!(run.delivery.is_none());
+    let result = |result, reason: &str| DeliveryResult {
+        version: DeliveryResult::VERSION,
+        result,
+        reason: reason.into(),
+        next_action: NextAction::Wait,
+        retry: false,
+        execution_status: "succeeded".into(),
+        requirements: vec![],
+        evidence: json!({}),
+        decided_at: chrono::Utc::now(),
+    };
+    let save = |value: DeliveryResult| {
+        let store = &store;
+        async move { store.save_team_run_delivery(run.id, &value).await.unwrap() }
+    };
+    assert_eq!(
+        save(result(Delivery::Pending, "first")).await.reason,
+        "first"
+    );
+    assert_eq!(
+        save(result(Delivery::Pending, "second")).await.reason,
+        "second"
+    );
+    assert_eq!(
+        save(result(Delivery::Partial, "final")).await.result,
+        Delivery::Partial
+    );
+    // Neither a better nor a pending result replaces a final one.
+    for later in [Delivery::Completed, Delivery::Pending] {
+        let kept = save(result(later, "later")).await;
+        assert_eq!(
+            (kept.result, kept.reason.as_str()),
+            (Delivery::Partial, "final")
+        );
+    }
+    let stored = store.get_team_run(org, run.id).await.unwrap();
+    assert_eq!(stored.delivery.unwrap()["result"], "partial");
+    assert!(store
+        .save_team_run_delivery(uuid::Uuid::now_v7(), &result(Delivery::Pending, "x"))
+        .await
+        .is_err());
+
+    let item = store
+        .try_enqueue_team_item(org, team.id, "acme/app#1", Some("acme/app"), &json!({}), 3)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(item.delivery.is_none() && item.next_action.is_none());
+    sqlx::query("UPDATE team_queue_items SET status='running', team_run_id=$2 WHERE id=$1")
+        .bind(item.id)
+        .bind(run.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    store
+        .set_team_queue_delivery(run.id, "partial", "inspect_remote")
+        .await
+        .unwrap();
+    assert!(store
+        .release_team_queue_item_for_retry(run.id, Some("again"))
+        .await
+        .unwrap());
+    // The result of the last attempt stays on the item after it is released.
+    let listed = store.list_team_queue(org, team.id, 10, None).await.unwrap();
+    assert_eq!(listed[0].delivery.as_deref(), Some("partial"));
+    assert_eq!(listed[0].next_action.as_deref(), Some("inspect_remote"));
+    assert_eq!(store.team_run_decisions(run.id).await.unwrap().len(), 0);
+    assert!(store.team_run_checks(run.id).await.unwrap().is_empty());
+}
+
+/// #662: issue synchronization is recorded per run and operation, claimed by one
+/// caller at a time, retried on a bounded schedule and ends as `failed` or, when a
+/// write may have landed, `needs_review`. The queue item mirrors the worst state.
+#[tokio::test]
+async fn issue_sync_is_claimed_once_bounded_and_mirrored() {
+    use orbit_contracts::issue_sync::{SyncOperation, SyncState, SYNC_BACKOFF_MINUTES};
+    use orbit_store::issue_sync::{NewIssueSync, SyncAttempt};
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(org, "sync", "", &json!({}), Some(user))
+        .await
+        .unwrap();
+    let run = store
+        .create_team_run(org, team.id, &json!({}), Some(user))
+        .await
+        .unwrap();
+    let item = store
+        .try_enqueue_team_item(org, team.id, "acme/app#9", Some("acme/app"), &json!({}), 3)
+        .await
+        .unwrap()
+        .unwrap();
+    let pool = store.pool().clone();
+    sqlx::query("UPDATE team_queue_items SET status='running', team_run_id=$2 WHERE id=$1")
+        .bind(item.id)
+        .bind(run.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.queue_item_current_run(item.id).await.unwrap(),
+        Some(run.id)
+    );
+    let marker = uuid::Uuid::new_v4();
+    let (add, remove) = (vec!["done".to_string()], vec!["claim".to_string()]);
+    let plan = |body: &'static str| {
+        let (store, add, remove) = (&store, &add, &remove);
+        async move {
+            store
+                .plan_issue_sync(
+                    &orbit_store::issue_sync::IssueSyncTarget {
+                        org_id: org,
+                        team_id: team.id,
+                        team_run_id: run.id,
+                        queue_item_id: item.id,
+                        provider: "gitlab",
+                        instance: Some("https://gitlab.example.test"),
+                        repository_id: Some(4711),
+                        repository: "acme/app",
+                        issue: 9,
+                        replace: false,
+                    },
+                    &[
+                        NewIssueSync {
+                            operation: SyncOperation::Comment,
+                            outcome: "done",
+                            marker,
+                            body: Some(body),
+                            add_labels: &[],
+                            remove_labels: &[],
+                        },
+                        NewIssueSync {
+                            operation: SyncOperation::Labels,
+                            outcome: "done",
+                            marker,
+                            body: None,
+                            add_labels: add,
+                            remove_labels: remove,
+                        },
+                    ],
+                )
+                .await
+                .unwrap()
+        }
+    };
+    plan("first").await;
+    // Planning again keeps the first plan: the marker and body never change.
+    plan("second").await;
+    let mirrored = || {
+        let pool = &pool;
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT sync_state FROM team_queue_items WHERE id = $1",
+            )
+            .bind(item.id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(mirrored().await.as_deref(), Some("pending"));
+    // A new plan is the planner's to attempt first (#701): it is not due for a
+    // scheduled pass for a minute, and the planner's own attempt ignores the schedule.
+    let mine = |due: Vec<(uuid::Uuid, String)>| due.iter().filter(|(id, _)| *id == run.id).count();
+    assert_eq!(mine(store.due_issue_sync(200, None).await.unwrap()), 0);
+    assert!(store
+        .claim_issue_sync(run.id, "comment", false)
+        .await
+        .unwrap()
+        .is_none());
+    let make_due = || {
+        let pool = &pool;
+        async move {
+            sqlx::query("UPDATE team_issue_sync SET next_attempt_at = now() WHERE team_run_id = $1 AND state = 'pending'")
+                .bind(run.id)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+    };
+    make_due().await;
+    assert_eq!(mine(store.due_issue_sync(200, None).await.unwrap()), 2);
+    // A pass for one organization sees only that organization's operations.
+    assert_eq!(mine(store.due_issue_sync(200, Some(org)).await.unwrap()), 2);
+    assert_eq!(
+        mine(
+            store
+                .due_issue_sync(200, Some(uuid::Uuid::now_v7()))
+                .await
+                .unwrap()
+        ),
+        0
+    );
+
+    // One claim per operation; the second caller gets nothing and it is no longer due.
+    let comment = store
+        .claim_issue_sync(run.id, "comment", false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (comment.body.as_deref(), comment.attempts),
+        (Some("first"), 1)
+    );
+    assert_eq!(comment.marker, marker);
+    assert!(store
+        .claim_issue_sync(run.id, "comment", true)
+        .await
+        .unwrap()
+        .is_none());
+    let due = store.due_issue_sync(200, None).await.unwrap();
+    assert!(!due.contains(&(run.id, "comment".to_string())));
+    // Planned for one code host and instance; no writer until a write is marked.
+    assert_eq!(
+        (comment.provider.as_str(), comment.instance.as_deref()),
+        ("gitlab", Some("https://gitlab.example.test"))
+    );
+    assert_eq!(comment.repository_id, Some(4711));
+    assert!(comment.writer_ids.is_empty() && !comment.writer_unknown);
+    // The accounts the comment goes out as accumulate across attempts and
+    // credentials, each once, and an unknown account is remembered.
+    use orbit_store::issue_sync::SentAs;
+    for sent_as in [
+        SentAs::Account(41),
+        SentAs::Account(41),
+        SentAs::Unknown,
+        SentAs::Account(42),
+    ] {
+        assert!(store
+            .mark_issue_sync_write(&comment, sent_as, Some("https://other.example.test"))
+            .await
+            .unwrap());
+    }
+    let (writers, unknown, instance): (Vec<i64>, bool, Option<String>) = sqlx::query_as(
+        "SELECT writer_ids, writer_unknown, instance FROM team_issue_sync
+         WHERE team_run_id = $1 AND operation = 'comment'",
+    )
+    .bind(run.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((writers, unknown), (vec![41, 42], true));
+    // The instance recorded with the plan is not replaced by a later write.
+    assert_eq!(instance.as_deref(), Some("https://gitlab.example.test"));
+    store
+        .finish_issue_sync(
+            &comment,
+            SyncAttempt::Synchronized {
+                remote_id: Some(77),
+                note: None,
+            },
+        )
+        .await
+        .unwrap();
+    // A second report under the same claim changes nothing.
+    store
+        .finish_issue_sync(&comment, SyncAttempt::Stop { reason: "late" })
+        .await
+        .unwrap();
+    assert!(store
+        .claim_issue_sync(run.id, "comment", true)
+        .await
+        .unwrap()
+        .is_none());
+
+    // Labels: a refused write is retried on the schedule and ends as failed.
+    let view = || {
+        let store = &store;
+        async move {
+            let all = store.issue_sync(org, run.id).await.unwrap();
+            assert_eq!(all[0].operation, SyncOperation::Comment);
+            assert_eq!(
+                (all[0].state, all[0].remote_id),
+                (SyncState::Synchronized, Some(77))
+            );
+            all[1].clone()
+        }
+    };
+    for attempt in 1..=SYNC_BACKOFF_MINUTES.len() + 1 {
+        // Not due before its time.
+        if attempt > 1 {
+            assert!(store
+                .claim_issue_sync(run.id, "labels", false)
+                .await
+                .unwrap()
+                .is_none());
+        }
+        let labels = store
+            .claim_issue_sync(run.id, "labels", true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(labels.attempts as usize, attempt);
+        assert_eq!((&labels.add_labels, &labels.remove_labels), (&add, &remove));
+        store
+            .finish_issue_sync(
+                &labels,
+                SyncAttempt::Retry {
+                    reason: "GitHub answered 403 to the label update.",
+                    nothing_written: true,
+                },
+            )
+            .await
+            .unwrap();
+        let now = view().await;
+        if attempt <= SYNC_BACKOFF_MINUTES.len() {
+            assert_eq!(now.state, SyncState::Pending);
+            let wait = now.next_attempt_at.unwrap() - chrono::Utc::now();
+            let expected = SYNC_BACKOFF_MINUTES[attempt - 1];
+            assert!(
+                (expected - 1..=expected).contains(&wait.num_minutes()),
+                "{wait}"
+            );
+        } else {
+            assert_eq!(now.state, SyncState::Failed);
+            assert!(now.next_attempt_at.is_none());
+        }
+    }
+    assert_eq!(mirrored().await.as_deref(), Some("failed"));
+    assert!(store
+        .claim_issue_sync(run.id, "labels", true)
+        .await
+        .unwrap()
+        .is_none());
+
+    // An operator's retry reopens only what is outstanding, with a fresh budget.
+    assert_eq!(
+        store.retry_issue_sync(org, run.id).await.unwrap(),
+        vec!["labels".to_string()]
+    );
+    assert_eq!(mirrored().await.as_deref(), Some("pending"));
+    // Reopened for the operator's own attempt first, like a new plan.
+    assert!(store
+        .claim_issue_sync(run.id, "labels", false)
+        .await
+        .unwrap()
+        .is_none());
+    let labels = store
+        .claim_issue_sync(run.id, "labels", true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(labels.attempts, 1);
+    // A write that was sent and has no definite answer ends as needs_review, and a
+    // stale holder cannot mark a write.
+    assert!(store
+        .mark_issue_sync_write(&labels, SentAs::NoAuthor, None)
+        .await
+        .unwrap());
+    assert!(!store
+        .mark_issue_sync_write(&comment, SentAs::NoAuthor, None)
+        .await
+        .unwrap());
+    let labels_row: (Vec<i64>, bool) = sqlx::query_as(
+        "SELECT writer_ids, writer_unknown FROM team_issue_sync
+         WHERE team_run_id = $1 AND operation = 'labels'",
+    )
+    .bind(run.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(labels_row, (vec![], false));
+    store
+        .finish_issue_sync(
+            &labels,
+            SyncAttempt::Stop {
+                reason: "The work source connection was removed.",
+            },
+        )
+        .await
+        .unwrap();
+    let now = view().await;
+    assert_eq!(now.state, SyncState::NeedsReview);
+    assert_eq!(
+        now.reason.as_deref(),
+        Some("The work source connection was removed.")
+    );
+    assert_eq!(mirrored().await.as_deref(), Some("needs_review"));
+    // Another organization sees and retries nothing.
+    let (other, _) = seed_org(&store).await;
+    assert!(store.issue_sync(other, run.id).await.unwrap().is_empty());
+    assert!(store
+        .retry_issue_sync(other, run.id)
+        .await
+        .unwrap()
+        .is_empty());
+    // Held for a person, whether or not a write was sent: no schedule, and only an
+    // operator's retry reopens it.
+    store.retry_issue_sync(org, run.id).await.unwrap();
+    let labels = store
+        .claim_issue_sync(run.id, "labels", true)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .finish_issue_sync(
+            &labels,
+            SyncAttempt::Review {
+                hold: orbit_contracts::issue_sync::MarkerHold::ForeignAuthor,
+            },
+        )
+        .await
+        .unwrap();
+    let now = view().await;
+    assert_eq!(
+        (now.state, now.next_attempt_at, now.hold),
+        (
+            SyncState::NeedsReview,
+            None,
+            Some(orbit_contracts::issue_sync::MarkerHold::ForeignAuthor)
+        )
+    );
+    assert_eq!(
+        now.reason.as_deref(),
+        Some(orbit_contracts::issue_sync::MarkerHold::ForeignAuthor.reason())
+    );
+    assert_eq!(mirrored().await.as_deref(), Some("needs_review"));
+    // Synchronized after the operator's retry: the mark is cleared with it, and so
+    // is the hold as soon as the operation is reopened.
+    store.retry_issue_sync(org, run.id).await.unwrap();
+    assert_eq!(view().await.hold, None);
+    let labels = store
+        .claim_issue_sync(run.id, "labels", true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(labels.write_sent_at.is_some());
+    store
+        .finish_issue_sync(
+            &labels,
+            SyncAttempt::Synchronized {
+                remote_id: None,
+                note: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(view().await.state, SyncState::Synchronized);
+    assert_eq!(mirrored().await.as_deref(), Some("synchronized"));
+    assert!(store
+        .retry_issue_sync(org, run.id)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Released for another attempt: the item no longer shows this run's state, and a
+    // late change of this run's operations does not put it back.
+    assert!(store
+        .release_team_queue_item_for_retry(run.id, None)
+        .await
+        .unwrap());
+    assert_eq!(mirrored().await, None);
+    sqlx::query("UPDATE team_issue_sync SET state = 'failed' WHERE team_run_id = $1")
+        .bind(run.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(store.retry_issue_sync(org, run.id).await.unwrap().len(), 2);
+    assert_eq!(mirrored().await, None);
+}
+
+/// #663: a held item cannot be claimed, retried or requeued by any statement, the
+/// hold lifts only through one recorded resolution, and concurrent resolutions
+/// leave exactly one.
+#[tokio::test]
+async fn held_queue_items_start_nothing_until_resolved_once() {
+    use orbit_store::recovery::NewResolution;
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(org, "recovery", "", &json!({}), Some(user))
+        .await
+        .unwrap();
+    let pool = store.pool().clone();
+    let attempt = |key: &'static str, status: &'static str| {
+        let (store, pool) = (&store, &pool);
+        async move {
+            let run = store
+                .create_team_run(org, team.id, &json!({}), Some(user))
+                .await
+                .unwrap();
+            let item = store
+                .try_enqueue_team_item(org, team.id, key, Some("acme/app"), &json!({}), 3)
+                .await
+                .unwrap()
+                .unwrap();
+            sqlx::query(
+                "UPDATE team_queue_items SET status=$3, team_run_id=$2, attempts=1 WHERE id=$1",
+            )
+            .bind(item.id)
+            .bind(run.id)
+            .bind(status)
+            .execute(pool)
+            .await
+            .unwrap();
+            (run.id, item.id)
+        }
+    };
+    let resolution = |run: uuid::Uuid, item: uuid::Uuid, kind: &'static str| {
+        let store = &store;
+        async move {
+            store
+                .resolve_team_run(&NewResolution {
+                    org_id: org,
+                    team_id: team.id,
+                    team_run_id: run,
+                    queue_item_id: Some(item),
+                    kind,
+                    actor_user_id: user,
+                    reason: "checked",
+                    verification: &json!({"status":"missing"}),
+                    outcome: &json!({}),
+                })
+                .await
+        }
+    };
+
+    // A running item that already wrote is held too. An automatic retry leaves it
+    // failed, with its attempts and its run, instead of queueing it again.
+    let (run, item) = attempt("acme/app#9", "running").await;
+    assert!(store
+        .hold_team_queue_item(run, "write_unconfirmed")
+        .await
+        .unwrap());
+    assert!(store
+        .release_team_queue_item_for_retry(run, Some("retry"))
+        .await
+        .unwrap());
+    let kept = store.get_team_queue_item(org, item).await.unwrap();
+    assert_eq!(
+        (kept.status.as_str(), kept.attempts, kept.team_run_id),
+        ("failed", 1, Some(run))
+    );
+    assert!(store
+        .claim_team_queue_item(org, item)
+        .await
+        .unwrap()
+        .is_none());
+
+    // A failed, a cancelled and a still-pending item are all held; a succeeded one is not.
+    for (key, status) in [("acme/app#1", "failed"), ("acme/app#2", "cancelled")] {
+        let (run, item) = attempt(key, status).await;
+        assert!(store
+            .hold_team_queue_item(run, "write_unconfirmed")
+            .await
+            .unwrap());
+        let held = store.get_team_queue_item(org, item).await.unwrap();
+        assert_eq!(held.recovery_hold.as_deref(), Some("write_unconfirmed"));
+        assert_eq!(held.held_run_id, Some(run));
+        assert!(store
+            .claim_team_queue_item(org, item)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(store
+            .retry_team_queue_item(org, item, None)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(store
+            .requeue_team_queue_item(org, item)
+            .await
+            .unwrap()
+            .is_none());
+        let unchanged = store.get_team_queue_item(org, item).await.unwrap();
+        assert_eq!((unchanged.status.as_str(), unchanged.attempts), (status, 1));
+    }
+    let (run, item) = attempt("acme/app#3", "succeeded").await;
+    assert!(!store
+        .hold_team_queue_item(run, "write_attempted")
+        .await
+        .unwrap());
+    assert!(resolution(run, item, "absence").await.is_err());
+
+    // Two operators resolve at once: one resolution, and the item changes once.
+    let (run, item) = attempt("acme/app#4", "failed").await;
+    store
+        .hold_team_queue_item(run, "write_unconfirmed")
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(
+        resolution(run, item, "reconciled"),
+        resolution(run, item, "absence")
+    );
+    assert_eq!(a.is_ok() as u8 + b.is_ok() as u8, 1, "{a:?} {b:?}");
+    let stored = store.team_run_resolution(org, run).await.unwrap().unwrap();
+    let after = store.get_team_queue_item(org, item).await.unwrap();
+    assert_eq!(after.recovery_hold, None);
+    assert_eq!(after.resolution.as_deref(), Some(stored.kind.as_str()));
+    assert_eq!(
+        after.status,
+        if stored.kind == "reconciled" {
+            "succeeded"
+        } else {
+            "failed"
+        }
+    );
+    assert_eq!(stored.actor_user_id, Some(user));
+    // A resolved attempt is never held again, and its resolution is not replaced.
+    assert!(!store
+        .hold_team_queue_item(run, "write_unconfirmed")
+        .await
+        .unwrap());
+    assert!(resolution(run, item, "absence").await.is_err());
+
+    // Absence lifts the hold and allows the retry; the earlier run stays listed.
+    let (run, item) = attempt("acme/app#5", "failed").await;
+    store
+        .hold_team_queue_item(run, "write_attempted")
+        .await
+        .unwrap();
+    resolution(run, item, "absence").await.unwrap();
+    store.retry_team_queue_item(org, item, None).await.unwrap();
+    assert!(store
+        .claim_team_queue_item(org, item)
+        .await
+        .unwrap()
+        .is_some());
+    // Outside the queue: one absence allows one start, and an unused one is restored.
+    let run = store
+        .create_team_run(org, team.id, &json!({}), Some(user))
+        .await
+        .unwrap()
+        .id;
+    assert!(!store.consume_absence_resolution(run).await.unwrap());
+    store
+        .resolve_team_run(&NewResolution {
+            org_id: org,
+            team_id: team.id,
+            team_run_id: run,
+            queue_item_id: None,
+            kind: "absence",
+            actor_user_id: user,
+            reason: "checked",
+            verification: &json!({}),
+            outcome: &json!({}),
+        })
+        .await
+        .unwrap();
+    assert!(store.consume_absence_resolution(run).await.unwrap());
+    assert!(!store.consume_absence_resolution(run).await.unwrap());
+    store.restore_absence_resolution(run).await.unwrap();
+    assert!(store.consume_absence_resolution(run).await.unwrap());
+}
+
+/// #702: a closure verifies nothing, so it keeps every start refused; only an absence
+/// may follow it, and that keeps the closure on record. A run bound by version 2 is
+/// held from its first write like a version 1 run, and the migration holds the bound
+/// items that ended before it.
+#[tokio::test]
+async fn a_closure_keeps_the_hold_and_bound_runs_are_held() {
+    use orbit_store::recovery::NewResolution;
+    use orbit_store::StoreError;
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(org, "closure", "", &json!({}), Some(user))
+        .await
+        .unwrap();
+    let pool = store.pool().clone();
+    let attempt = |key: &'static str, status: &'static str, input: serde_json::Value| {
+        let (store, pool) = (&store, &pool);
+        async move {
+            let run = store
+                .create_team_run(org, team.id, &input, Some(user))
+                .await
+                .unwrap();
+            let item = store
+                .try_enqueue_team_item(org, team.id, key, Some("acme/app"), &json!({}), 3)
+                .await
+                .unwrap()
+                .unwrap();
+            sqlx::query(
+                "UPDATE team_queue_items SET status=$3, team_run_id=$2, attempts=1 WHERE id=$1",
+            )
+            .bind(item.id)
+            .bind(run.id)
+            .bind(status)
+            .execute(pool)
+            .await
+            .unwrap();
+            (run.id, item.id)
+        }
+    };
+    let resolution =
+        |run: uuid::Uuid, item: uuid::Uuid, kind: &'static str, reason: &'static str| {
+            let store = &store;
+            async move {
+                store
+                    .resolve_team_run(&NewResolution {
+                        org_id: org,
+                        team_id: team.id,
+                        team_run_id: run,
+                        queue_item_id: Some(item),
+                        kind,
+                        actor_user_id: user,
+                        reason,
+                        verification: &json!({"status": "unreadable"}),
+                        outcome: &json!({"verifiedByOrbit": kind != "closed"}),
+                    })
+                    .await
+            }
+        };
+    let starts = |item: uuid::Uuid| {
+        let store = &store;
+        async move {
+            let claimed = store.claim_team_queue_item(org, item).await.unwrap();
+            let retried = store.retry_team_queue_item(org, item, None).await.unwrap();
+            let requeued = store.requeue_team_queue_item(org, item).await.unwrap();
+            claimed.is_some() || retried.is_some() || requeued.is_some()
+        }
+    };
+
+    for status in ["failed", "cancelled", "pending"] {
+        let key: &'static str = Box::leak(format!("acme/app#closed-{status}").into_boxed_str());
+        let (run, item) = attempt(key, status, json!({})).await;
+        // Nothing to close without a hold.
+        assert!(matches!(
+            resolution(run, item, "closed", "looked").await,
+            Err(StoreError::Conflict(_))
+        ));
+        sqlx::query("DELETE FROM team_run_resolutions WHERE team_run_id = $1")
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+        store
+            .hold_team_queue_item(run, "write_attempted")
+            .await
+            .unwrap();
+        // Two closures at once: one is recorded.
+        let (first, second) = tokio::join!(
+            resolution(run, item, "closed", "merged by hand"),
+            resolution(run, item, "closed", "merged by hand")
+        );
+        assert_eq!(first.is_ok() as u8 + second.is_ok() as u8, 1);
+        let closed = store.get_team_queue_item(org, item).await.unwrap();
+        assert_eq!(
+            (
+                closed.status.as_str(),
+                closed.recovery_hold.as_deref(),
+                closed.resolution.as_deref(),
+                closed.held_run_id
+            ),
+            (status, Some("operator_closed"), Some("closed"), Some(run))
+        );
+        // Every start stays refused, the run's later outcome neither lifts the
+        // closure nor replaces it, and no other resolution is taken but an absence.
+        assert!(!starts(item).await, "{status}");
+        store.release_team_queue_hold(run).await.unwrap();
+        assert!(!store
+            .hold_team_queue_item(run, "write_unconfirmed")
+            .await
+            .unwrap());
+        store.hold_team_queue_item_for_write(run).await.unwrap();
+        for kind in ["closed", "reconciled"] {
+            assert!(matches!(
+                resolution(run, item, kind, "again").await,
+                Err(StoreError::Conflict(_))
+            ));
+        }
+        let still = store.get_team_queue_item(org, item).await.unwrap();
+        assert_eq!(still.recovery_hold.as_deref(), Some("operator_closed"));
+        assert!(!store.consume_absence_resolution(run).await.unwrap());
+        // The absence replaces the closure, keeps it, and is the one start it allows.
+        let absent = resolution(run, item, "absence", "branch deleted")
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                absent.kind.as_str(),
+                absent.reason.as_str(),
+                &absent.outcome["closed"]["reason"],
+                &absent.outcome["closed"]["outcome"]["verifiedByOrbit"],
+                absent.consumed_at.is_some()
+            ),
+            (
+                "absence",
+                "branch deleted",
+                &json!("merged by hand"),
+                &json!(false),
+                true
+            )
+        );
+        let open = store.get_team_queue_item(org, item).await.unwrap();
+        assert_eq!(
+            (open.recovery_hold.as_deref(), open.resolution.as_deref()),
+            (None, Some("absence"))
+        );
+        assert!(matches!(
+            resolution(run, item, "absence", "twice").await,
+            Err(StoreError::Conflict(_))
+        ));
+        assert!(starts(item).await, "{status}");
+    }
+
+    // A run under either kind of completion policy is held from its first write. A
+    // run without one is not.
+    for (key, input, held) in [
+        ("acme/app#v1", json!({"completionSnapshot": {}}), true),
+        ("acme/app#v2", json!({"deliveryBinding": {}}), true),
+        ("acme/app#none", json!({}), false),
+    ] {
+        let (run, item) = attempt(key, "running", input).await;
+        store.hold_team_queue_item_for_write(run).await.unwrap();
+        let item = store.get_team_queue_item(org, item).await.unwrap();
+        assert_eq!(
+            item.recovery_hold.as_deref(),
+            held.then_some("write_unconfirmed"),
+            "{key}"
+        );
+    }
+
+    // The migration's own statement, on items as they were before it: bound runs that
+    // ended, wrote or were handed an approved write, and were neither completed nor
+    // resolved.
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Closure"))
+        .await
+        .unwrap();
+    let execution = |run: uuid::Uuid| {
+        let (store, pool, agent, version) = (&store, &pool, &agent, &version);
+        async move {
+            let execution = store
+                .create_execution(NewExecution {
+                    org_id: org,
+                    agent_id: agent.id,
+                    agent_version_id: version.id,
+                    agent_name: &agent.name,
+                    harness_kind: HarnessKind::Mock,
+                    trigger_source: TriggerSource::Manual,
+                    placement: "auto",
+                    trigger_id: None,
+                    input: json!({ "task": "x", "payload": {}, "provenance": { "source": "test", "trusted": true, "receivedAt": chrono::Utc::now() } }),
+                    session_ref: None,
+                    skills: &[],
+                    timeout_seconds: 30,
+                    requested_by: Some(user),
+                    idempotency_key: None,
+                    team_run_id: Some(run),
+                    team_step_index: Some(0),
+                })
+                .await
+                .unwrap();
+            sqlx::query("UPDATE team_runs SET status = 'succeeded' WHERE id = $1")
+                .bind(run)
+                .execute(pool)
+                .await
+                .unwrap();
+            execution.id
+        }
+    };
+    let receipt = |execution: uuid::Uuid, confirmed: bool| {
+        let pool = &pool;
+        async move {
+            sqlx::query(
+                "INSERT INTO bound_write_receipts
+                     (execution_id, write_id, intent, confirmation, confirmed_at)
+                 VALUES ($1, $2, '{}', CASE WHEN $3 THEN '{}'::jsonb END,
+                         CASE WHEN $3 THEN now() END)",
+            )
+            .bind(execution)
+            .bind(uuid::Uuid::now_v7())
+            .bind(confirmed)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    };
+    let bound = json!({"deliveryBinding": {}});
+    let (confirmed_run, confirmed_item) = attempt("acme/app#b1", "failed", bound.clone()).await;
+    receipt(execution(confirmed_run).await, true).await;
+    let (lost_run, lost_item) = attempt("acme/app#b2", "cancelled", bound.clone()).await;
+    let lost = execution(lost_run).await;
+    receipt(lost, true).await;
+    receipt(lost, false).await;
+    let (old_run, old_item) = attempt("acme/app#b3", "failed", bound.clone()).await;
+    let approval = store
+        .create_approval(
+            org,
+            execution(old_run).await,
+            json!({"connector": "gitlab", "capability": "repo.push"}),
+            None,
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE approvals SET status='approved', decided_at=now() WHERE id=$1")
+        .bind(approval.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Left alone: a run that wrote nothing, a completed one, a resolved one, a
+    // succeeded item, a run still going, and a run without a binding.
+    let (quiet_run, quiet_item) = attempt("acme/app#b4", "failed", bound.clone()).await;
+    execution(quiet_run).await;
+    let (done_run, done_item) = attempt("acme/app#b5", "failed", bound.clone()).await;
+    receipt(execution(done_run).await, true).await;
+    sqlx::query("UPDATE team_runs SET delivery = '{\"result\":\"completed\"}' WHERE id = $1")
+        .bind(done_run)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (resolved_run, resolved_item) = attempt("acme/app#b6", "failed", bound.clone()).await;
+    receipt(execution(resolved_run).await, true).await;
+    store
+        .hold_team_queue_item(resolved_run, "write_attempted")
+        .await
+        .unwrap();
+    resolution(resolved_run, resolved_item, "absence", "gone")
+        .await
+        .unwrap();
+    let (succeeded_run, succeeded_item) = attempt("acme/app#b7", "succeeded", bound.clone()).await;
+    receipt(execution(succeeded_run).await, true).await;
+    let (going_run, going_item) = attempt("acme/app#b8", "running", bound.clone()).await;
+    receipt(execution(going_run).await, false).await;
+    sqlx::query("UPDATE team_runs SET status = 'running' WHERE id = $1")
+        .bind(going_run)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (plain_run, plain_item) = attempt("acme/app#b9", "failed", json!({})).await;
+    execution(plain_run).await;
+
+    let migration = include_str!("../migrations/0100_recovery_closure.sql");
+    // The statement as the migration has it, narrowed to this test's organization:
+    // tests share a database, and other tests' rows are not this one's to change.
+    let backfill = migration[migration.find("UPDATE team_queue_items q").unwrap()..]
+        .trim_end()
+        .trim_end_matches(';')
+        .to_owned()
+        + " AND q.org_id = $1";
+    for _ in 0..2 {
+        // The migration's own text plus a fixed clause; nothing in it comes from input.
+        sqlx::query(sqlx::AssertSqlSafe(backfill.clone()))
+            .bind(org)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    for (item, run, expected) in [
+        (confirmed_item, confirmed_run, Some("write_attempted")),
+        (lost_item, lost_run, Some("write_unconfirmed")),
+        (old_item, old_run, Some("write_unrecorded")),
+        (quiet_item, quiet_run, None),
+        (done_item, done_run, None),
+        (resolved_item, resolved_run, None),
+        (succeeded_item, succeeded_run, None),
+        (going_item, going_run, None),
+        (plain_item, plain_run, None),
+    ] {
+        let item = store.get_team_queue_item(org, item).await.unwrap();
+        assert_eq!(
+            item.recovery_hold.as_deref(),
+            expected,
+            "{}",
+            item.external_key
+        );
+        if expected.is_some() {
+            assert_eq!(item.held_run_id, Some(run));
+            assert!(store
+                .claim_team_queue_item(org, item.id)
+                .await
+                .unwrap()
+                .is_none());
+        }
+    }
+}
+
+/// #697: a GitLab proposal (version 2) and a GitHub proposal (version 1) on one
+/// execution are separate requests. A changed commit withdraws only the request of
+/// its own code host, evidence is stored for the digest that names the project, and
+/// the approval is spent with that digest, once.
+#[tokio::test]
+async fn gitlab_and_github_proposals_are_superseded_and_spent_separately() {
+    use orbit_contracts::proposal::{BoundProposal, GitProposal, Proposal};
+    use orbit_contracts::review::ReviewEvidence;
+    use orbit_domain::work::{CodeHost, CodeHostKind};
+    use orbit_store::StoreError;
+    use serde_json::json;
+    use uuid::Uuid;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Two hosts"))
+        .await
+        .unwrap();
+    let run = queued_execution(&store, org, user, &agent, &version).await;
+    let issued = orbit_security::issue_worker_token();
+    let worker = store
+        .create_worker_token(org, None, "two-hosts", &issued.prefix, &issued.hash, &[])
+        .await
+        .unwrap();
+    store.claim_execution(run.id, "two-hosts").await.unwrap();
+    store
+        .bind_execution_worker_token(run.id, worker.id)
+        .await
+        .unwrap();
+    store.mark_execution_running(run.id, None).await.unwrap();
+    let execution = store.get_execution(org, run.id).await.unwrap();
+    // An execution outside a team run is held to no delivery binding.
+    assert!(store.delivery_binding(&execution).await.unwrap().is_none());
+
+    let args = json!({"branch": "orbit/12"});
+    let change = |version: u8, repository: &str, head: &str| GitProposal {
+        version,
+        operation: "repo.push".into(),
+        connection_id: Uuid::now_v7(),
+        repository: repository.into(),
+        base: "main".into(),
+        branch: "orbit/12".into(),
+        head: head.repeat(40),
+        tree: "b".repeat(40),
+        base_sha: "c".repeat(40),
+        paths: vec!["a.txt".into()],
+        dispatched_at: execution.started_at.unwrap(),
+        arguments_hash: orbit_domain::canonical_checksum(&args),
+        policy_hash: "d".repeat(64),
+    };
+    let action = |proposal: &Proposal| {
+        json!({"capability": "repo.push", "connector": proposal.connector(),
+            "connectionId": proposal.git().connection_id, "arguments": args,
+            "argumentsTruncated": false, "proposal": proposal.to_value(),
+            "proposalDigest": proposal.digest()})
+    };
+    let github = |head: &str| Proposal::V1(change(1, "acme/app", head));
+    let gitlab = |head: &str| {
+        Proposal::V2(BoundProposal {
+            version: 2,
+            instance: CodeHost::from_api_base(
+                CodeHostKind::Gitlab,
+                "https://gitlab.example.com/api/v4",
+            )
+            .unwrap(),
+            repository_id: 4711,
+            attempt_digest: None,
+            change: change(2, "acme/platform/app", head),
+        })
+    };
+    let ask = |proposal: Proposal| {
+        let (store, action) = (store.clone(), action(&proposal));
+        async move {
+            let expires = chrono::Utc::now() + chrono::Duration::minutes(5);
+            store
+                .create_approval(org, run.id, action, Some(expires))
+                .await
+        }
+    };
+    let status = |id: Uuid| {
+        let store = store.clone();
+        async move { store.get_approval(org, id).await.unwrap().status }
+    };
+
+    let on_github = ask(github("1")).await.unwrap();
+    let first = gitlab("2");
+    let on_gitlab = ask(first.clone()).await.unwrap();
+    assert_ne!(on_github.id, on_gitlab.id);
+    assert_eq!(status(on_github.id).await, "pending");
+    // The agent moves its GitLab branch: only the GitLab request is withdrawn.
+    let second = gitlab("3");
+    let next = ask(second.clone()).await.unwrap();
+    assert_eq!(
+        (
+            status(on_github.id).await,
+            status(on_gitlab.id).await,
+            status(next.id).await
+        ),
+        ("pending".into(), "expired".into(), "pending".into())
+    );
+    // And the other way around.
+    let moved = ask(github("4")).await.unwrap();
+    assert_eq!(
+        (
+            status(on_github.id).await,
+            status(next.id).await,
+            status(moved.id).await
+        ),
+        ("expired".into(), "pending".into(), "pending".into())
+    );
+
+    // A GitLab request without a proposal is kept as a record that nobody can approve.
+    let bare = json!({"capability": "repo.push", "connector": "gitlab", "arguments": args});
+    let legacy = store
+        .create_approval(org, run.id, bare, None)
+        .await
+        .unwrap();
+    assert!(store
+        .decide_approval(org, legacy.id, "approved", user, Some("yes"))
+        .await
+        .is_err());
+    // A version 2 body under a version 1 name, or without its project, is no proposal.
+    let Proposal::V2(bound) = &second else {
+        unreachable!()
+    };
+    let mut unnamed = action(&second);
+    unnamed["proposal"] = json!(bound.change);
+    assert!(matches!(
+        store.create_approval(org, run.id, unnamed, None).await,
+        Err(StoreError::Invalid(_))
+    ));
+
+    // Evidence is stored for the digest that names the project, not for the change.
+    let evidence = |digest: String| -> ReviewEvidence {
+        serde_json::from_value(json!({"version":1,"digest":digest,
+            "base":bound.change.base_sha,"target":bound.change.head,"filesOmitted":0,"files":[
+            {"path":"a.txt","change":"added","kind":"text","oldMode":null,"newMode":"100644","oldId":null,
+             "newId":"4".repeat(40),"oldBytes":null,"newBytes":2,"additions":1,"deletions":0,
+             "sameContentAs":null,"patch":"@@ -0,0 +1 @@\n+a\n","withheld":null,"redacted":false}]}))
+        .unwrap()
+    };
+    assert_ne!(bound.digest(), bound.change.digest());
+    assert!(matches!(
+        store
+            .record_proposal_evidence(
+                &execution,
+                worker.id,
+                &second,
+                &evidence(bound.change.digest())
+            )
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
+    assert!(matches!(
+        store
+            .record_proposal_evidence(
+                &execution,
+                Uuid::now_v7(),
+                &second,
+                &evidence(bound.digest())
+            )
+            .await,
+        Err(StoreError::Conflict(_))
+    ));
+    store
+        .record_proposal_evidence(&execution, worker.id, &second, &evidence(bound.digest()))
+        .await
+        .unwrap();
+    assert!(store
+        .review_evidence(org, run.id, &bound.digest())
+        .await
+        .unwrap()
+        .is_some());
+    assert!(store
+        .review_evidence(org, run.id, &bound.change.digest())
+        .await
+        .unwrap()
+        .is_none());
+
+    // Confirmed with the commit, spent with the bound digest, once.
+    assert!(store
+        .decide_approval(org, next.id, "approved", user, Some("yes"))
+        .await
+        .is_err());
+    let decided = store
+        .decide_approval(
+            org,
+            next.id,
+            "approved",
+            user,
+            Some(&second.review_comment()),
+        )
+        .await
+        .unwrap();
+    assert!(store
+        .consume_git_approval(&decided, worker.id, &bound.change.digest())
+        .await
+        .is_err());
+    assert!(store
+        .consume_git_approval(&decided, Uuid::now_v7(), &bound.digest())
+        .await
+        .is_err());
+    store
+        .consume_git_approval(&decided, worker.id, &bound.digest())
+        .await
+        .unwrap();
+    let spent = store.get_approval(org, next.id).await.unwrap();
+    assert!(store
+        .consume_git_approval(&spent, worker.id, &bound.digest())
+        .await
+        .is_err());
+    // The GitHub request of the same execution is untouched by all of it.
+    assert_eq!(status(moved.id).await, "pending");
+}
+
+/// #698: a version 2 write receipt names the project by instance and id and the
+/// attempt the run's own binding gives. It is accepted only from the worker of the
+/// dispatch, before the write; a reviewed write needs the approval that was spent for
+/// exactly that proposal; an unconfirmed write blocks the next one; a confirmation is
+/// written once; and nothing here touches the version 1 tables.
+#[tokio::test]
+async fn bound_write_receipts_follow_the_binding_and_are_written_once() {
+    use orbit_contracts::binding::DeliveryBinding;
+    use orbit_contracts::delivery::{
+        BoundWriteConfirmation, BoundWriteIntent, BoundWriteReceipt, ChangeRequestIdentity,
+        DeliveryVerification,
+    };
+    use orbit_contracts::proposal::{BoundProposal, GitProposal, Proposal};
+    use orbit_domain::work::{CodeHost, CodeHostKind, RepositoryRef};
+    use orbit_store::StoreError;
+    use serde_json::json;
+    use uuid::Uuid;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Bound writes"))
+        .await
+        .unwrap();
+    let team = store
+        .create_agent_team(org, "Bound writes", "", &json!({}), Some(user))
+        .await
+        .unwrap();
+    let host =
+        CodeHost::from_api_base(CodeHostKind::Gitlab, "https://gitlab.example.com/api/v4").unwrap();
+    let elsewhere =
+        CodeHost::from_api_base(CodeHostKind::Gitlab, "https://gitlab.other.example/api/v4")
+            .unwrap();
+    let connection = Uuid::now_v7();
+    let policy = json!({"version":"v1","goal":{"kind":"tested_pull_request",
+        "baseBranch":"main","headPrefix":"orbit/","requiredChecks":["node-test-v1"]}});
+    let run_id = Uuid::now_v7();
+    let binding = DeliveryBinding::freeze(
+        org,
+        RepositoryRef::new(host.clone(), Some(4711), "acme/platform/api").unwrap(),
+        "acme/platform/api#7",
+        None,
+        None,
+        &serde_json::from_value(policy.clone()).unwrap(),
+        run_id,
+        connection,
+    )
+    .unwrap();
+    let digest = binding.attempt_digest();
+    let token = |name: &'static str| {
+        let store = &store;
+        async move {
+            let issued = orbit_security::issue_worker_token();
+            store
+                .create_worker_token(org, None, name, &issued.prefix, &issued.hash, &[])
+                .await
+                .unwrap()
+                .id
+        }
+    };
+    let (worker, other) = (
+        token("bound-writes").await,
+        token("bound-writes-other").await,
+    );
+    let dispatched = |input: serde_json::Value, id: Uuid| {
+        let (store, agent, version) = (&store, &agent, &version);
+        async move {
+            let run = store
+                .create_team_run_as(org, team.id, id, &input, Some(user), None)
+                .await
+                .unwrap();
+            let execution = store
+                .create_execution(NewExecution {
+                    org_id: org,
+                    agent_id: agent.id,
+                    agent_version_id: version.id,
+                    agent_name: &agent.name,
+                    harness_kind: HarnessKind::Mock,
+                    trigger_source: TriggerSource::Manual,
+                    placement: "auto",
+                    trigger_id: None,
+                    input: json!({"task": "x", "payload": {},
+                        "provenance": {"source": "test", "trusted": true, "receivedAt": chrono::Utc::now()}}),
+                    session_ref: None,
+                    skills: &[],
+                    timeout_seconds: 30,
+                    requested_by: Some(user),
+                    idempotency_key: None,
+                    team_run_id: Some(run.id),
+                    team_step_index: Some(0),
+                })
+                .await
+                .unwrap();
+            store
+                .claim_execution(execution.id, "bound-writes")
+                .await
+                .unwrap();
+            store
+                .bind_execution_worker_token(execution.id, worker)
+                .await
+                .unwrap();
+            store
+                .mark_execution_running(execution.id, None)
+                .await
+                .unwrap();
+            store.get_execution(org, execution.id).await.unwrap()
+        }
+    };
+    let bound = dispatched(
+        json!({"deliveryBinding": binding, "externalKey": "acme/platform/api#7",
+            "definition": {"workSource": {"completionPolicy": policy}}}),
+        run_id,
+    )
+    .await;
+    let free_run = Uuid::now_v7();
+    let free = dispatched(json!({}), free_run).await;
+    let (sha, base_sha) = ("a".repeat(40), "c".repeat(40));
+    let push = BoundWriteIntent {
+        version: 2,
+        write_id: Uuid::now_v7(),
+        capability: "repo.push".into(),
+        dispatched_at: bound.started_at.unwrap(),
+        connection_id: connection,
+        instance: host.clone(),
+        repository_id: 4711,
+        repository: "acme/platform/api".into(),
+        attempt_digest: Some(digest.clone()),
+        branch: "orbit/12".into(),
+        base: None,
+        sha: sha.clone(),
+        approval_id: None,
+        proposal_digest: None,
+    };
+    let pushed = BoundWriteConfirmation {
+        write_id: push.write_id,
+        capability: "repo.push".into(),
+        repository_id: 4711,
+        branch: "orbit/12".into(),
+        sha: sha.clone(),
+        change_request: None,
+    };
+    let record =
+        |execution: &orbit_store::ExecutionRecord, token: Uuid, receipt: BoundWriteReceipt| {
+            let (store, execution) = (&store, execution.clone());
+            async move { store.record_bound_write(&execution, token, &receipt).await }
+        };
+    let intent = BoundWriteReceipt::Intent;
+    let confirmation = BoundWriteReceipt::Confirmation;
+    let conflict = |result: Result<(), StoreError>, what: &str| {
+        assert!(
+            matches!(result, Err(StoreError::Conflict(_))),
+            "{what}: {result:?}"
+        );
+    };
+
+    // Not this worker, not this dispatch, and no confirmation without an intent.
+    conflict(record(&bound, other, intent(push.clone())).await, "worker");
+    let mut stale = push.clone();
+    stale.dispatched_at -= chrono::Duration::seconds(1);
+    conflict(record(&bound, worker, intent(stale)).await, "dispatch");
+    conflict(
+        record(&bound, worker, confirmation(pushed.clone())).await,
+        "no intent",
+    );
+    // Not the project, instance, connection or attempt the run is bound to: the worker
+    // never chooses them. The same path under another id is another project.
+    let other_project = BoundWriteIntent {
+        repository_id: 4712,
+        ..push.clone()
+    };
+    let other_instance = BoundWriteIntent {
+        instance: elsewhere,
+        ..push.clone()
+    };
+    let other_connection = BoundWriteIntent {
+        connection_id: Uuid::now_v7(),
+        ..push.clone()
+    };
+    let other_attempt = BoundWriteIntent {
+        attempt_digest: Some("e".repeat(64)),
+        ..push.clone()
+    };
+    let no_attempt = BoundWriteIntent {
+        attempt_digest: None,
+        ..push.clone()
+    };
+    for (what, bad) in [
+        ("project", other_project),
+        ("instance", other_instance),
+        ("connection", other_connection),
+        ("attempt", other_attempt),
+        ("no attempt", no_attempt.clone()),
+    ] {
+        conflict(record(&bound, worker, intent(bad)).await, what);
+    }
+    // A run without a binding has no attempt to name, and takes a write without one.
+    let unbound = BoundWriteIntent {
+        dispatched_at: free.started_at.unwrap(),
+        ..push.clone()
+    };
+    conflict(
+        record(&free, worker, intent(unbound.clone())).await,
+        "claimed attempt",
+    );
+    record(
+        &free,
+        worker,
+        intent(BoundWriteIntent {
+            attempt_digest: None,
+            ..unbound
+        }),
+    )
+    .await
+    .unwrap();
+    // Text instead of identities.
+    let short = BoundWriteIntent {
+        sha: "abc".into(),
+        ..push.clone()
+    };
+    let url = BoundWriteIntent {
+        repository: "https://gitlab.example.com/acme/platform/api".into(),
+        ..push.clone()
+    };
+    for bad in [short, url] {
+        assert!(matches!(
+            record(&bound, worker, intent(bad)).await,
+            Err(StoreError::Invalid(_))
+        ));
+    }
+    // An approval that was never spent for this proposal covers nothing.
+    let claimed = BoundWriteIntent {
+        approval_id: Some(Uuid::now_v7()),
+        proposal_digest: Some("d".repeat(64)),
+        ..push.clone()
+    };
+    conflict(record(&bound, worker, intent(claimed)).await, "approval");
+    assert!(store.bound_write_receipts(run_id).await.unwrap().is_empty());
+
+    // Replays are no-ops. While the result is unknown, no other write starts.
+    for _ in 0..2 {
+        record(&bound, worker, intent(push.clone())).await.unwrap();
+    }
+    let changed = BoundWriteIntent {
+        sha: "b".repeat(40),
+        ..push.clone()
+    };
+    conflict(record(&bound, worker, intent(changed)).await, "changed");
+    let next = BoundWriteIntent {
+        write_id: Uuid::now_v7(),
+        branch: "orbit/13".into(),
+        ..push.clone()
+    };
+    conflict(
+        record(&bound, worker, intent(next)).await,
+        "earlier write unconfirmed",
+    );
+    // A confirmation answers its own intent: the same project, branch and commit.
+    conflict(
+        record(&bound, other, confirmation(pushed.clone())).await,
+        "worker",
+    );
+    for bad in [
+        BoundWriteConfirmation {
+            sha: "b".repeat(40),
+            ..pushed.clone()
+        },
+        BoundWriteConfirmation {
+            repository_id: 4712,
+            ..pushed.clone()
+        },
+        BoundWriteConfirmation {
+            branch: "main".into(),
+            ..pushed.clone()
+        },
+    ] {
+        assert!(matches!(
+            record(&bound, worker, confirmation(bad)).await,
+            Err(StoreError::Invalid(_))
+        ));
+    }
+    for _ in 0..2 {
+        record(&bound, worker, confirmation(pushed.clone()))
+            .await
+            .unwrap();
+    }
+    // Once confirmed, the intent cannot be replayed into an unconfirmed state.
+    conflict(
+        record(&bound, worker, intent(push.clone())).await,
+        "confirmed",
+    );
+
+    // A merge request: both of its projects are the bound one, and the stored
+    // confirmation is never replaced.
+    let merge = BoundWriteIntent {
+        write_id: Uuid::now_v7(),
+        capability: "merge_requests.create".into(),
+        base: Some("main".into()),
+        ..push.clone()
+    };
+    record(&bound, worker, intent(merge.clone())).await.unwrap();
+    let identity = ChangeRequestIdentity {
+        number: 7,
+        id: 9007,
+        base: "main".into(),
+        base_sha: base_sha.clone(),
+        source_repository_id: 4711,
+        target_repository_id: 4711,
+    };
+    let merged = BoundWriteConfirmation {
+        write_id: merge.write_id,
+        capability: merge.capability.clone(),
+        repository_id: 4711,
+        branch: "orbit/12".into(),
+        sha: sha.clone(),
+        change_request: Some(identity.clone()),
+    };
+    let with = |identity: ChangeRequestIdentity| BoundWriteConfirmation {
+        change_request: Some(identity),
+        ..merged.clone()
+    };
+    for bad in [
+        with(ChangeRequestIdentity {
+            source_repository_id: 9000,
+            ..identity.clone()
+        }),
+        with(ChangeRequestIdentity {
+            target_repository_id: 4712,
+            ..identity.clone()
+        }),
+        with(ChangeRequestIdentity {
+            base: "release".into(),
+            ..identity.clone()
+        }),
+        BoundWriteConfirmation {
+            change_request: None,
+            ..merged.clone()
+        },
+    ] {
+        assert!(matches!(
+            record(&bound, worker, confirmation(bad)).await,
+            Err(StoreError::Invalid(_))
+        ));
+    }
+    record(&bound, worker, confirmation(merged.clone()))
+        .await
+        .unwrap();
+    conflict(
+        record(
+            &bound,
+            worker,
+            confirmation(with(ChangeRequestIdentity {
+                number: 8,
+                id: 9008,
+                ..identity.clone()
+            })),
+        )
+        .await,
+        "already confirmed",
+    );
+
+    // A reviewed write: only the approval spent for exactly this proposal covers it,
+    // and it covers one write.
+    let args = json!({"branch": "orbit/14"});
+    let proposal = BoundProposal {
+        version: 2,
+        instance: host.clone(),
+        repository_id: 4711,
+        attempt_digest: Some(digest.clone()),
+        change: GitProposal {
+            version: 2,
+            operation: "repo.push".into(),
+            connection_id: connection,
+            repository: "acme/platform/api".into(),
+            base: "main".into(),
+            branch: "orbit/14".into(),
+            head: "f".repeat(40),
+            tree: "b".repeat(40),
+            base_sha: base_sha.clone(),
+            paths: vec!["a.txt".into()],
+            dispatched_at: bound.started_at.unwrap(),
+            arguments_hash: orbit_domain::canonical_checksum(&args),
+            policy_hash: "d".repeat(64),
+        },
+    };
+    let wrapped = Proposal::V2(proposal.clone());
+    let approval = store
+        .create_approval(
+            org,
+            bound.id,
+            json!({"capability": "repo.push", "connector": "gitlab",
+                "connectionId": connection, "arguments": args, "argumentsTruncated": false,
+                "proposal": wrapped.to_value(), "proposalDigest": wrapped.digest()}),
+            Some(chrono::Utc::now() + chrono::Duration::minutes(5)),
+        )
+        .await
+        .unwrap();
+    let reviewed = BoundWriteIntent {
+        write_id: Uuid::now_v7(),
+        branch: "orbit/14".into(),
+        sha: "f".repeat(40),
+        approval_id: Some(approval.id),
+        proposal_digest: Some(proposal.digest()),
+        ..push.clone()
+    };
+    // Pending, then approved but not spent: neither covers a write.
+    conflict(
+        record(&bound, worker, intent(reviewed.clone())).await,
+        "pending approval",
+    );
+    let comment = format!("reviewed {}", proposal.change.head);
+    let decided = store
+        .decide_approval(org, approval.id, "approved", user, Some(&comment))
+        .await
+        .unwrap();
+    conflict(
+        record(&bound, worker, intent(reviewed.clone())).await,
+        "unspent approval",
+    );
+    store
+        .consume_git_approval(&decided, worker, &proposal.digest())
+        .await
+        .unwrap();
+    // Another commit or branch than the reviewed one is not covered.
+    let moved = BoundWriteIntent {
+        sha: "9".repeat(40),
+        ..reviewed.clone()
+    };
+    let renamed = BoundWriteIntent {
+        branch: "orbit/15".into(),
+        ..reviewed.clone()
+    };
+    for bad in [moved, renamed] {
+        conflict(
+            record(&bound, worker, intent(bad)).await,
+            "not the reviewed write",
+        );
+    }
+    record(&bound, worker, intent(reviewed.clone()))
+        .await
+        .unwrap();
+    let reviewed_done = BoundWriteConfirmation {
+        write_id: reviewed.write_id,
+        branch: "orbit/14".into(),
+        sha: "f".repeat(40),
+        ..pushed.clone()
+    };
+    record(&bound, worker, confirmation(reviewed_done.clone()))
+        .await
+        .unwrap();
+    let again = BoundWriteIntent {
+        write_id: Uuid::now_v7(),
+        ..reviewed.clone()
+    };
+    conflict(
+        record(&bound, worker, intent(again)).await,
+        "approval used twice",
+    );
+
+    // A cancelled execution reserves no new write but may still confirm a finished one.
+    let late = BoundWriteIntent {
+        write_id: Uuid::now_v7(),
+        ..push.clone()
+    };
+    record(&bound, worker, intent(late.clone())).await.unwrap();
+    store.request_execution_cancel(org, bound.id).await.unwrap();
+    let after_cancel = BoundWriteIntent {
+        write_id: Uuid::now_v7(),
+        ..push.clone()
+    };
+    conflict(
+        record(&bound, worker, intent(after_cancel)).await,
+        "cancelled",
+    );
+    record(
+        &bound,
+        worker,
+        confirmation(BoundWriteConfirmation {
+            write_id: late.write_id,
+            ..pushed.clone()
+        }),
+    )
+    .await
+    .unwrap();
+    let rows = store.bound_write_receipts(run_id).await.unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].intent.0, push);
+    assert_eq!(rows[1].confirmation.as_ref().unwrap().0, merged);
+    assert_eq!(rows[2].intent.0.approval_id, Some(approval.id));
+    assert!(rows.iter().all(|row| row.confirmed_at.is_some()));
+    // The other run's receipt is its own, and no version 1 row was written.
+    let unbound_rows = store.bound_write_receipts(free_run).await.unwrap();
+    assert_eq!(unbound_rows.len(), 1);
+    assert!(unbound_rows[0].intent.0.attempt_digest.is_none());
+    assert!(store
+        .github_write_receipts(run_id)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // The stored comparison: unreadable results schedule more reads and then wait for
+    // an operator, as for version 1, in a table of their own.
+    use DeliveryVerification::*;
+    let save = |status| {
+        let (store, digest) = (&store, digest.clone());
+        async move {
+            store
+                .save_bound_delivery_verification(
+                    org,
+                    run_id,
+                    &digest,
+                    status,
+                    "reason",
+                    &json!({"pull": 7}),
+                )
+                .await
+                .unwrap()
+        }
+    };
+    assert!(store
+        .save_bound_delivery_verification(
+            Uuid::now_v7(),
+            run_id,
+            &digest,
+            Verified,
+            "x",
+            &json!({})
+        )
+        .await
+        .is_err());
+    let backoff = orbit_store::github_delivery::UNREADABLE_BACKOFF_MINUTES;
+    for attempt in 1..=backoff.len() + 1 {
+        let saved = save(Unreadable).await;
+        assert_eq!(saved.unreadable_attempts as usize, attempt);
+        assert_eq!(saved.next_check_at.is_some(), attempt <= backoff.len());
+    }
+    assert!(store
+        .claim_due_bound_delivery_verifications(10)
+        .await
+        .unwrap()
+        .is_empty());
+    let verified = save(Verified).await;
+    assert_eq!(
+        (
+            verified.status.as_str(),
+            verified.unreadable_attempts,
+            verified.next_check_at
+        ),
+        ("verified", 0, None)
+    );
+    assert_eq!(verified.observed, json!({"pull": 7}));
+    assert_eq!(save(Unreadable).await.unreadable_attempts, 1);
+    sqlx::query("UPDATE bound_delivery_verifications SET next_check_at=now() WHERE team_run_id=$1")
+        .bind(run_id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let due = store
+        .claim_due_bound_delivery_verifications(1000)
+        .await
+        .unwrap();
+    assert!(due.contains(&(org, run_id)), "{due:?}");
+    let second = store
+        .claim_due_bound_delivery_verifications(1000)
+        .await
+        .unwrap();
+    assert!(!second.contains(&(org, run_id)));
+    let stored = store
+        .get_bound_delivery_verification(org, run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, "unreadable");
+    assert!(store
+        .get_bound_delivery_verification(Uuid::now_v7(), run_id)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store
+        .get_delivery_verification(org, run_id)
+        .await
+        .unwrap()
+        .is_none());
 }

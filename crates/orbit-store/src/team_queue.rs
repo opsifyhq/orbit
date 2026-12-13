@@ -22,7 +22,83 @@ pub struct TeamQueueItem {
     pub updated_at: DateTime<Utc>,
     pub attempts: i32,
     pub max_attempts: i32,
+    /// Delivery result of the last attempt under a completion policy (#658).
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<orbit_domain::completion::Delivery>)]
+    pub delivery: Option<String>,
+    /// Why new work is held until an operator resolves the last attempt (#663).
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<orbit_domain::recovery::RecoveryHold>)]
+    pub recovery_hold: Option<String>,
+    /// The attempt the hold, or the last resolution, is about.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_run_id: Option<Uuid>,
+    /// How that attempt was resolved: `reconciled`, `absence` or `closed`.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
+    /// Whether the source issue shows the outcome yet (#662). Separate from delivery.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<orbit_contracts::issue_sync::SyncState>)]
+    pub sync_state: Option<String>,
+    /// What an operator can safely do next for that result.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<orbit_domain::completion::NextAction>)]
+    pub next_action: Option<String>,
+    /// The claim at the work source (#661): `claiming` (the label write is not
+    /// confirmed), `claimed`, or `ambiguous` (an operator must decide). Absent for
+    /// items without a source claim. Only absent and `claimed` items can start.
+    pub claim_state: Option<String>,
+    /// Failed attempts to confirm the claim.
+    pub claim_attempts: i32,
+    /// When the claim is checked again.
+    pub claim_next_at: Option<DateTime<Utc>>,
+    /// Why the claim is not confirmed.
+    pub claim_error: Option<String>,
+    /// The connection the item was claimed through.
+    pub source_connection_id: Option<Uuid>,
+    /// Giving up the claim label of an item that was cancelled before it ran (#700):
+    /// `pending`, `released` (the label is off, or was never on) or `kept` (the label
+    /// stays; `releaseError` says why). Absent when there was nothing to give up.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_state: Option<String>,
+    /// The claim label on the issue is this item's to remove: its write was confirmed
+    /// and neither a release nor a run has taken the label over since. Internal.
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub claim_held: bool,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_error: Option<String>,
 }
+
+/// Minutes between attempts to remove a claim label after a cancellation. After the
+/// last one the label is `kept` and the operator is told.
+pub const RELEASE_BACKOFF_MINUTES: [i32; 4] = [1, 5, 30, 120];
+
+/// Minutes between attempts to confirm a source claim. After the last one the claim
+/// becomes `ambiguous`.
+pub const CLAIM_BACKOFF_MINUTES: [i32; 4] = [1, 5, 30, 120];
+
+/// Result of [`Store::enqueue_source_item`].
+#[derive(Debug)]
+pub enum SourceEnqueue {
+    /// Stored with claim state `claiming`. The caller now writes the claim.
+    Stored(Box<TeamQueueItem>),
+    /// This team already has an item for the key.
+    AlreadyQueued,
+    /// Another team holds an unfinished item for the same connection and key.
+    OwnedElsewhere,
+}
+
+/// How long an outcome lease lasts when its holder never releases it.
+pub const OUTCOME_LEASE_SECS: i64 = 60;
 
 /// A manual queue item to insert (see [`Store::enqueue_team_items`]).
 pub struct NewQueueItem<'a> {
@@ -157,7 +233,8 @@ impl Store {
         Ok(stored)
     }
 
-    /// Oldest pending items first; what the auto-run loop needs.
+    /// Oldest pending items first; what the auto-run loop needs. Items whose source
+    /// claim is not confirmed are left out (#661).
     pub async fn list_pending_team_queue(
         &self,
         org_id: Uuid,
@@ -168,6 +245,7 @@ impl Store {
             r#"
             SELECT * FROM team_queue_items
             WHERE org_id = $1 AND team_id = $2 AND status = 'pending'
+              AND (claim_state IS NULL OR claim_state = 'claimed')
             ORDER BY created_at ASC, id ASC
             LIMIT $3
             "#,
@@ -210,6 +288,293 @@ impl Store {
         .fetch_optional(&self.pool)
         .await
         .map_err(Into::into)
+    }
+
+    /// Store an item found at a work source, with its claim still to be written
+    /// (`claiming`). Nothing is stored when this team already has the key, or when
+    /// another team of the organization holds an unfinished source item for the same
+    /// issue: under `owner_key` whatever connection reached it (#700), and under the
+    /// same connection and key for items stored before owner keys existed (#661).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn enqueue_source_item(
+        &self,
+        org_id: Uuid,
+        team_id: Uuid,
+        connection_id: Uuid,
+        external_key: &str,
+        owner_key: &str,
+        repository: Option<&str>,
+        payload: &Value,
+        max_attempts: i32,
+    ) -> StoreResult<SourceEnqueue> {
+        // No conflict target: the per-team key and both owner indexes count.
+        let stored = sqlx::query_as::<_, TeamQueueItem>(
+            r#"
+            INSERT INTO team_queue_items
+                (id, org_id, team_id, external_key, repository, payload, max_attempts,
+                 claim_state, source_connection_id, owner_key)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, 'claiming', $8, $9)
+            ON CONFLICT DO NOTHING
+            RETURNING *
+            "#,
+        )
+        .bind(orbit_domain::new_id())
+        .bind(org_id)
+        .bind(team_id)
+        .bind(external_key)
+        .bind(repository)
+        .bind(payload)
+        .bind(max_attempts)
+        .bind(connection_id)
+        .bind(owner_key)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(item) = stored {
+            return Ok(SourceEnqueue::Stored(Box::new(item)));
+        }
+        let own: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM team_queue_items WHERE team_id = $1 AND external_key = $2)",
+        )
+        .bind(team_id)
+        .bind(external_key)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(if own {
+            SourceEnqueue::AlreadyQueued
+        } else {
+            SourceEnqueue::OwnedElsewhere
+        })
+    }
+
+    /// Whether an unfinished source item of this organization holds the work. The key
+    /// names the organization, so another organization's items never match.
+    pub async fn source_work_is_held(&self, owner_key: &str) -> StoreResult<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM team_queue_items WHERE owner_key = $1
+               AND claim_state IS NOT NULL AND status IN ('pending', 'running', 'failed'))",
+        )
+        .bind(owner_key)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Whether another unfinished source item holds the work this item held. Its
+    /// claim label is then the other item's, not this one's to remove.
+    pub async fn source_work_passed_on(&self, item_id: Uuid) -> StoreResult<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM team_queue_items mine
+               JOIN team_queue_items other ON other.owner_key = mine.owner_key
+              WHERE mine.id = $1 AND other.id <> mine.id AND other.claim_state IS NOT NULL
+                AND other.status IN ('pending', 'running', 'failed'))",
+        )
+        .bind(item_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Cancelled items of a team whose claim label is still to be given up.
+    pub async fn due_claim_releases(
+        &self,
+        team_id: Uuid,
+        limit: i64,
+    ) -> StoreResult<Vec<TeamQueueItem>> {
+        Ok(sqlx::query_as::<_, TeamQueueItem>(
+            r#"
+            SELECT * FROM team_queue_items
+            WHERE team_id = $1 AND status = 'cancelled' AND release_state = 'pending'
+              AND (release_next_at IS NULL OR release_next_at <= now())
+            ORDER BY updated_at ASC, id ASC
+            LIMIT $2
+            "#,
+        )
+        .bind(team_id)
+        .bind(limit.clamp(1, 100))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The release ended: `released` (the label is off, or was never on) or `kept`
+    /// with the reason. Only a release that is still pending on a cancelled item
+    /// changes, so an item that was requeued meanwhile keeps its claim.
+    pub async fn finish_claim_release(
+        &self,
+        item_id: Uuid,
+        released: bool,
+        note: Option<&str>,
+    ) -> StoreResult<bool> {
+        let result = sqlx::query(
+            r#"
+            UPDATE team_queue_items
+            SET release_state = CASE WHEN $2 THEN 'released' ELSE 'kept' END,
+                -- Released: the label is no longer this item's, whoever puts one on later.
+                claim_held = claim_held AND NOT $2,
+                release_error = $3, release_next_at = NULL, updated_at = now()
+            WHERE id = $1 AND status = 'cancelled' AND release_state = 'pending'
+            "#,
+        )
+        .bind(item_id)
+        .bind(released)
+        .bind(note)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// The release could not be decided or written now. It is tried again after a
+    /// growing wait; after the last attempt the label is `kept` for an operator.
+    pub async fn defer_claim_release(&self, item_id: Uuid, error: &str) -> StoreResult<bool> {
+        let waits: Vec<i32> = RELEASE_BACKOFF_MINUTES.to_vec();
+        let result = sqlx::query(
+            r#"
+            UPDATE team_queue_items
+            SET release_attempts = release_attempts + 1,
+                release_error = $2,
+                release_state = CASE WHEN release_attempts >= cardinality($3::int[])
+                    THEN 'kept' ELSE 'pending' END,
+                release_next_at = CASE WHEN release_attempts >= cardinality($3::int[])
+                    THEN NULL
+                    ELSE now() + make_interval(mins => ($3::int[])[release_attempts + 1]) END,
+                updated_at = now()
+            WHERE id = $1 AND status = 'cancelled' AND release_state = 'pending'
+            "#,
+        )
+        .bind(item_id)
+        .bind(error)
+        .bind(waits)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// The source confirmed the claim: the item may start.
+    pub async fn confirm_source_claim(&self, item_id: Uuid) -> StoreResult<bool> {
+        let result = sqlx::query(
+            r#"
+            UPDATE team_queue_items
+            SET claim_state = 'claimed', claim_next_at = NULL, claim_error = NULL,
+                claim_held = true, updated_at = now(),
+                -- The item was cancelled while its claim was being written: the label
+                -- that just landed is given up at the next poll (#700).
+                release_state = CASE WHEN status = 'cancelled' THEN 'pending' ELSE release_state END,
+                release_attempts = CASE WHEN status = 'cancelled' THEN 0 ELSE release_attempts END,
+                release_error = CASE WHEN status = 'cancelled' THEN NULL ELSE release_error END,
+                release_next_at = CASE WHEN status = 'cancelled' THEN now() ELSE release_next_at END
+            WHERE id = $1 AND claim_state = 'claiming'
+            "#,
+        )
+        .bind(item_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// The claim could not be confirmed this time. It is checked again after the next
+    /// step of [`CLAIM_BACKOFF_MINUTES`]; after the last step it becomes `ambiguous`.
+    pub async fn defer_source_claim(
+        &self,
+        item_id: Uuid,
+        error: &str,
+    ) -> StoreResult<Option<TeamQueueItem>> {
+        Ok(sqlx::query_as::<_, TeamQueueItem>(
+            r#"
+            UPDATE team_queue_items
+            SET claim_attempts = claim_attempts + 1,
+                claim_state = CASE WHEN claim_attempts >= cardinality($3::int[])
+                                   THEN 'ambiguous' ELSE 'claiming' END,
+                claim_next_at = CASE WHEN claim_attempts >= cardinality($3::int[]) THEN NULL
+                    ELSE now() + make_interval(mins => ($3::int[])[claim_attempts + 1]) END,
+                claim_error = $2, updated_at = now()
+            WHERE id = $1 AND claim_state = 'claiming'
+            RETURNING *
+            "#,
+        )
+        .bind(item_id)
+        .bind(error)
+        .bind(&CLAIM_BACKOFF_MINUTES[..])
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// The source's state does not say whose the issue is: an operator decides.
+    pub async fn mark_source_claim_ambiguous(
+        &self,
+        item_id: Uuid,
+        reason: &str,
+    ) -> StoreResult<bool> {
+        let result = sqlx::query(
+            r#"
+            UPDATE team_queue_items
+            SET claim_state = 'ambiguous', claim_next_at = NULL, claim_error = $2,
+                updated_at = now()
+            WHERE id = $1 AND claim_state = 'claiming'
+            "#,
+        )
+        .bind(item_id)
+        .bind(reason)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Pending items of a team whose claim is due for a check, oldest first.
+    pub async fn due_source_claims(
+        &self,
+        team_id: Uuid,
+        limit: i64,
+    ) -> StoreResult<Vec<TeamQueueItem>> {
+        Ok(sqlx::query_as::<_, TeamQueueItem>(
+            r#"
+            SELECT * FROM team_queue_items
+            WHERE team_id = $1 AND status = 'pending' AND claim_state = 'claiming'
+              AND (claim_next_at IS NULL OR claim_next_at <= now())
+            ORDER BY created_at ASC, id ASC
+            LIMIT $2
+            "#,
+        )
+        .bind(team_id)
+        .bind(limit.clamp(1, 100))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Pending items of a team that wait for an operator's decision on their claim.
+    pub async fn count_ambiguous_source_claims(&self, team_id: Uuid) -> StoreResult<i64> {
+        Ok(sqlx::query_scalar(
+            "SELECT count(*) FROM team_queue_items WHERE team_id = $1 AND status = 'pending' AND claim_state = 'ambiguous'",
+        )
+        .bind(team_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// An operator's decision on an unconfirmed claim of a pending item: `confirm`
+    /// vouches that the issue is this team's, anything else has it checked again from
+    /// the start. `None` when the item has no unconfirmed claim.
+    pub async fn resolve_source_claim(
+        &self,
+        org_id: Uuid,
+        item_id: Uuid,
+        confirm: bool,
+    ) -> StoreResult<Option<TeamQueueItem>> {
+        Ok(sqlx::query_as::<_, TeamQueueItem>(
+            r#"
+            UPDATE team_queue_items
+            SET claim_state = CASE WHEN $3 THEN 'claimed' ELSE 'claiming' END,
+                claim_attempts = 0, claim_next_at = NULL,
+                claim_error = CASE WHEN $3 THEN NULL ELSE claim_error END,
+                -- The operator vouches that the claim on the issue is this team's.
+                claim_held = $3,
+                updated_at = now()
+            WHERE org_id = $1 AND id = $2 AND status = 'pending'
+              AND claim_state IN ('claiming', 'ambiguous')
+            RETURNING *
+            "#,
+        )
+        .bind(org_id)
+        .bind(item_id)
+        .bind(confirm)
+        .fetch_optional(&self.pool)
+        .await?)
     }
 
     /// Most recent external keys for dedupe. Bounded; `try_enqueue_team_item` remains the
@@ -264,8 +629,14 @@ impl Store {
         Ok(sqlx::query_as::<_, TeamQueueItem>(
             r#"
             UPDATE team_queue_items
-            SET status = 'running', error = NULL, team_run_id = NULL, updated_at = now()
+            SET status = 'running', error = NULL, team_run_id = NULL, updated_at = now(),
+                -- The resolution belonged to the earlier attempt, which keeps its record.
+                resolution = NULL, held_run_id = NULL
             WHERE org_id = $1 AND id = $2 AND status IN ('pending', 'failed')
+              -- An unresolved GitHub write of the last attempt (#663).
+              AND recovery_hold IS NULL
+              -- An unconfirmed source claim is no proof the issue is ours (#661).
+              AND (claim_state IS NULL OR claim_state = 'claimed')
             RETURNING *
             "#,
         )
@@ -286,7 +657,9 @@ impl Store {
         let result = sqlx::query(
             r#"
             UPDATE team_queue_items
-            SET team_run_id = $3, updated_at = now()
+            SET team_run_id = $3, updated_at = now(),
+                -- From here on the issue's labels follow the run's outcome (#700).
+                claim_held = false
             WHERE org_id = $1 AND id = $2 AND status = 'running' AND team_run_id IS NULL
             "#,
         )
@@ -310,6 +683,31 @@ impl Store {
             UPDATE team_queue_items
             SET status = 'failed', error = $3, team_run_id = NULL, updated_at = now()
             WHERE org_id = $1 AND id = $2 AND status = 'running'
+            "#,
+        )
+        .bind(org_id)
+        .bind(item_id)
+        .bind(error)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// A claimed item whose start could not be prepared for a reason that may pass,
+    /// before any run existed (#695): back to `pending` with the reason, consuming an
+    /// attempt, or `failed` when that was the last one. Nothing ran, so nothing is held.
+    pub async fn requeue_unstarted_team_queue_item(
+        &self,
+        org_id: Uuid,
+        item_id: Uuid,
+        error: &str,
+    ) -> StoreResult<bool> {
+        let result = sqlx::query(
+            r#"
+            UPDATE team_queue_items
+            SET status = CASE WHEN attempts + 1 < max_attempts THEN 'pending' ELSE 'failed' END,
+                attempts = attempts + 1, error = $3, team_run_id = NULL, updated_at = now()
+            WHERE org_id = $1 AND id = $2 AND status = 'running' AND team_run_id IS NULL
             "#,
         )
         .bind(org_id)
@@ -356,6 +754,9 @@ impl Store {
     }
 
     /// A run failed and attempts remain: back to `pending`, consuming an attempt.
+    ///
+    /// An item held for recovery (#663) is never queued again by itself, whatever the
+    /// caller decided: it becomes `failed` and waits for the operator.
     pub async fn release_team_queue_item_for_retry(
         &self,
         team_run_id: Uuid,
@@ -364,8 +765,12 @@ impl Store {
         let result = sqlx::query(
             r#"
             UPDATE team_queue_items
-            SET status = 'pending', error = $2, attempts = attempts + 1,
-                team_run_id = NULL, updated_at = now()
+            SET status = CASE WHEN recovery_hold IS NULL THEN 'pending' ELSE 'failed' END,
+                error = $2,
+                attempts = attempts + CASE WHEN recovery_hold IS NULL THEN 1 ELSE 0 END,
+                sync_state = CASE WHEN recovery_hold IS NULL THEN NULL ELSE sync_state END,
+                team_run_id = CASE WHEN recovery_hold IS NULL THEN NULL ELSE team_run_id END,
+                updated_at = now()
             WHERE team_run_id = $1 AND status = 'running'
             "#,
         )
@@ -403,6 +808,136 @@ impl Store {
 
     /// Terminal runs whose queue item is still `running`: the outcome was never
     /// (fully) applied and must be retried.
+    /// Store the delivery result of a run. A final result is written once: a later
+    /// call returns the stored one unchanged. A pending result may be replaced.
+    pub async fn save_team_run_delivery(
+        &self,
+        run_id: Uuid,
+        result: &orbit_contracts::delivery::DeliveryResult,
+    ) -> StoreResult<orbit_contracts::delivery::DeliveryResult> {
+        let value = serde_json::to_value(result).map_err(|e| StoreError::Invalid(e.to_string()))?;
+        let stored: Value = sqlx::query_scalar(
+            // A pending result moves the run to the back of the reconciler's oldest-first
+            // window, so runs waiting on GitHub never hold up other outcomes.
+            r#"UPDATE team_runs SET
+                   updated_at = CASE WHEN $2->>'result' = 'pending' THEN now() ELSE updated_at END,
+                   delivery = CASE
+                   WHEN delivery IS NULL OR delivery->>'result' = 'pending' THEN $2
+                   ELSE delivery END
+               WHERE id = $1 RETURNING delivery"#,
+        )
+        .bind(run_id)
+        .bind(value)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| StoreError::NotFound("team run".into()))?;
+        serde_json::from_value(stored).map_err(|e| StoreError::Invalid(e.to_string()))
+    }
+
+    /// Take the lease for applying one run's outcome. The finalizer and the reconciler,
+    /// or two replicas, may reach the same run at once; the second must see what the
+    /// first decided and wrote. Holds no connection. A lease left by a crashed holder
+    /// expires after `OUTCOME_LEASE_SECS`.
+    pub async fn claim_team_run_outcome(&self, run_id: Uuid) -> StoreResult<bool> {
+        let claimed = sqlx::query(
+            "UPDATE team_runs SET outcome_claimed_at = now() WHERE id = $1
+             AND (outcome_claimed_at IS NULL
+                  OR outcome_claimed_at < now() - make_interval(secs => $2))",
+        )
+        .bind(run_id)
+        .bind(OUTCOME_LEASE_SECS as f64)
+        .execute(&self.pool)
+        .await?;
+        Ok(claimed.rows_affected() == 1)
+    }
+
+    pub async fn release_team_run_outcome(&self, run_id: Uuid) -> StoreResult<()> {
+        sqlx::query("UPDATE team_runs SET outcome_claimed_at = NULL WHERE id = $1")
+            .bind(run_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Terminal runs whose delivery result is still pending and that no open queue
+    /// item brings back to the reconciler, such as a direct rerun.
+    pub async fn list_team_runs_pending_delivery(
+        &self,
+        limit: i64,
+    ) -> StoreResult<Vec<crate::TeamRun>> {
+        Ok(sqlx::query_as::<_, crate::TeamRun>(
+            r#"SELECT r.* FROM team_runs r
+               WHERE r.delivery->>'result' = 'pending'
+                 AND r.status IN ('succeeded', 'failed', 'cancelled')
+                 AND NOT EXISTS (SELECT 1 FROM team_queue_items q
+                                 WHERE q.team_run_id = r.id AND q.status = 'running')
+               ORDER BY r.updated_at ASC LIMIT $1"#,
+        )
+        .bind(limit.clamp(1, 500))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Mirror the run's delivery result onto its queue item before the item closes.
+    pub async fn set_team_queue_delivery(
+        &self,
+        team_run_id: Uuid,
+        delivery: &str,
+        next_action: &str,
+    ) -> StoreResult<()> {
+        sqlx::query(
+            "UPDATE team_queue_items SET delivery = $2, next_action = $3 WHERE team_run_id = $1",
+        )
+        .bind(team_run_id)
+        .bind(delivery)
+        .bind(next_action)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Reviewer decisions of the run, oldest first: (status, connector, capability).
+    /// A superseded request is stored as `expired` and is not a refusal.
+    pub async fn team_run_decisions(
+        &self,
+        run: Uuid,
+    ) -> StoreResult<Vec<(String, String, String)>> {
+        Ok(sqlx::query_as(
+            r#"SELECT a.status, COALESCE(a.requested_action->>'connector', ''),
+                      lower(COALESCE(a.requested_action->>'capability', ''))
+               FROM approvals a JOIN executions e ON e.id = a.execution_id
+               WHERE e.team_run_id = $1 AND a.status IN ('approved', 'rejected')
+               ORDER BY a.created_at, a.id"#,
+        )
+        .bind(run)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Every check receipt of the run's executions, oldest first.
+    pub async fn team_run_checks(
+        &self,
+        run: Uuid,
+    ) -> StoreResult<Vec<sqlx::types::Json<orbit_contracts::checks::CheckReport>>> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT c.report FROM execution_checks c JOIN executions e ON e.id = c.execution_id
+               WHERE e.team_run_id = $1 ORDER BY c.dispatched_at, c.captured_at, c.check_id"#,
+        )
+        .bind(run)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Statuses of the run's executions.
+    pub async fn team_run_execution_statuses(&self, run: Uuid) -> StoreResult<Vec<String>> {
+        Ok(
+            sqlx::query_scalar("SELECT status FROM executions WHERE team_run_id = $1")
+                .bind(run)
+                .fetch_all(&self.pool)
+                .await?,
+        )
+    }
+
     pub async fn list_team_runs_pending_outcome(
         &self,
         limit: i64,
@@ -470,11 +1005,14 @@ impl Store {
         Ok(sqlx::query_as::<_, TeamQueueItem>(
             r#"
             UPDATE team_queue_items q
-            SET status = 'pending', error = $3, attempts = attempts + 1,
-                team_run_id = NULL, updated_at = now()
+            SET status = 'pending', error = $3, attempts = attempts + 1, sync_state = NULL,
+                team_run_id = NULL, updated_at = now(),
+                release_state = NULL, release_error = NULL, release_attempts = 0,
+                release_next_at = NULL
             WHERE q.org_id = $1 AND q.id = $2
               AND q.status IN ('failed', 'cancelled')
               AND q.attempts < q.max_attempts
+              AND q.recovery_hold IS NULL
               -- Never start a second run while the previous run's execution is live.
               AND NOT EXISTS (
                   SELECT 1 FROM executions e
@@ -501,8 +1039,11 @@ impl Store {
         Ok(sqlx::query_as::<_, TeamQueueItem>(
             r#"
             UPDATE team_queue_items q
-            SET status = 'pending', error = NULL, team_run_id = NULL, updated_at = now()
+            SET status = 'pending', error = NULL, team_run_id = NULL, updated_at = now(), sync_state = NULL,
+                release_state = NULL, release_error = NULL, release_attempts = 0,
+                release_next_at = NULL
             WHERE q.org_id = $1 AND q.id = $2 AND q.status IN ('pending', 'failed', 'cancelled')
+              AND q.recovery_hold IS NULL
               -- Never start a second run while the previous run's execution is live.
               AND NOT EXISTS (
                   SELECT 1 FROM executions e
@@ -531,7 +1072,19 @@ impl Store {
         Ok(sqlx::query_as::<_, TeamQueueItem>(
             r#"
             UPDATE team_queue_items
-            SET status = 'cancelled', error = $3, updated_at = now()
+            SET status = 'cancelled', error = $3, updated_at = now(),
+                -- An item cancelled before it ran may have left its claim label at the
+                -- source. A running item's labels are written with its outcome, and a
+                -- failed item's were written when it failed. A confirmed claim whose
+                -- label was released or handed to a run before has nothing left to
+                -- give up: a claim label on the issue now is somebody else's.
+                release_state = CASE WHEN status = 'pending' AND claim_state IS NOT NULL
+                        AND (claim_held OR claim_state <> 'claimed')
+                    THEN 'pending' ELSE release_state END,
+                release_attempts = 0, release_error = NULL,
+                release_next_at = CASE WHEN status = 'pending' AND claim_state IS NOT NULL
+                        AND (claim_held OR claim_state <> 'claimed')
+                    THEN now() ELSE NULL END
             WHERE org_id = $1 AND id = $2 AND status IN ('pending', 'running', 'failed')
             RETURNING *
             "#,

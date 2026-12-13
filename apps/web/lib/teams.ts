@@ -140,6 +140,46 @@ export function cancelTeamRun(runId: string): Promise<TeamRunDetail> {
   return request<TeamRunDetail>(`/api/v1/team-runs/${runId}/cancel`, { method: "POST", body: "{}" });
 }
 
+export type IssueSync = components["schemas"]["IssueSync"];
+
+/** Whether the run's source issue shows its outcome, one entry per operation. */
+export function getIssueSync(runId: string): Promise<IssueSync[]> {
+  return request<IssueSync[]>(`/api/v1/team-runs/${runId}/issue-sync`);
+}
+
+/** Write the outstanding comment and labels now. Starts no run and writes nothing else. */
+export function retryIssueSync(runId: string): Promise<IssueSync[]> {
+  return request<IssueSync[]>(`/api/v1/team-runs/${runId}/issue-sync/retry`, { method: "POST", body: "{}" });
+}
+
+export type QueueRecovery = components["schemas"]["RecoveryView"];
+
+/** What ORBIT recorded about an item's last attempt and what GitHub held at the last read. */
+export function getQueueRecovery(teamId: string, itemId: string): Promise<QueueRecovery> {
+  return request<QueueRecovery>(`/api/v1/agent-teams/${teamId}/queue/${itemId}/recovery`);
+}
+
+/** Read GitHub again. Writes nothing and changes neither the item nor its result. */
+export function refreshQueueRecovery(teamId: string, itemId: string): Promise<QueueRecovery> {
+  return request<QueueRecovery>(`/api/v1/agent-teams/${teamId}/queue/${itemId}/recovery/refresh`, {
+    method: "POST",
+    body: "{}",
+  });
+}
+
+/** Record a resolution. GitHub is read inside the call; no run starts. */
+export function resolveQueueRecovery(
+  teamId: string,
+  itemId: string,
+  kind: "reconciled" | "absence" | "closed",
+  reason: string,
+): Promise<QueueRecovery> {
+  return request<QueueRecovery>(`/api/v1/agent-teams/${teamId}/queue/${itemId}/recovery/resolve`, {
+    method: "POST",
+    body: JSON.stringify({ kind, reason }),
+  });
+}
+
 export type TeamQueueItem = components["schemas"]["TeamQueueItem"];
 
 export function listTeamQueue(teamId: string): Promise<TeamQueueItem[]> {
@@ -185,6 +225,26 @@ export function requeueTeamQueueItem(
   return request<TeamQueueItem>(
     `/api/v1/agent-teams/${teamId}/queue/${itemId}/requeue`,
     { method: "POST", body: "{}" },
+  );
+}
+
+/** Decide a source claim that is not confirmed: check it again, or vouch for it. */
+export function resolveTeamQueueClaim(
+  teamId: string,
+  itemId: string,
+  action: "recheck" | "confirm",
+): Promise<TeamQueueItem> {
+  return request<TeamQueueItem>(
+    `/api/v1/agent-teams/${teamId}/queue/${itemId}/claim`,
+    { method: "POST", body: JSON.stringify({ action }) },
+  );
+}
+
+/** A pending item whose claim at the work source is not confirmed cannot start. */
+export function claimUnconfirmed(item: TeamQueueItem): boolean {
+  return (
+    item.status === "pending" &&
+    (item.claimState === "claiming" || item.claimState === "ambiguous")
   );
 }
 

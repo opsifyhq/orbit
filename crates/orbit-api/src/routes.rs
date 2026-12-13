@@ -214,11 +214,47 @@ pub fn build_router(state: AppState) -> Router {
             post(handlers::team_queue::requeue),
         )
         .route(
+            "/api/v1/agent-teams/{team_id}/queue/{item_id}/claim",
+            post(handlers::team_queue::resolve_claim),
+        )
+        .route(
+            "/api/v1/agent-teams/{team_id}/queue/{item_id}/recovery",
+            get(crate::recovery::get_recovery),
+        )
+        .route(
+            "/api/v1/agent-teams/{team_id}/queue/{item_id}/recovery/refresh",
+            post(crate::recovery::refresh_recovery),
+        )
+        .route(
+            "/api/v1/agent-teams/{team_id}/queue/{item_id}/recovery/resolve",
+            post(crate::recovery::resolve_recovery),
+        )
+        .route(
+            "/api/v1/team-runs/{run_id}/recovery/resolve",
+            post(crate::recovery::resolve_run),
+        )
+        .route(
             "/api/v1/agent-teams/{team_id}/queue/{item_id}/cancel",
             post(handlers::team_queue::cancel),
         )
         .route("/api/v1/team-runs", get(handlers::teams::list_runs))
         .route("/api/v1/team-runs/{run_id}", get(handlers::teams::get_run))
+        .route(
+            "/api/v1/team-runs/{run_id}/delivery",
+            get(handlers::teams::get_run_delivery),
+        )
+        .route(
+            "/api/v1/team-runs/{run_id}/delivery/verify",
+            post(handlers::teams::verify_run_delivery),
+        )
+        .route(
+            "/api/v1/team-runs/{run_id}/issue-sync",
+            get(handlers::teams::get_run_issue_sync),
+        )
+        .route(
+            "/api/v1/team-runs/{run_id}/issue-sync/retry",
+            post(handlers::teams::retry_run_issue_sync),
+        )
         .route(
             "/api/v1/team-runs/{run_id}/cancel",
             post(handlers::teams::cancel_run),
@@ -392,6 +428,10 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::approvals::list_approvals),
         )
         .route(
+            "/api/v1/approvals/{approval_id}/review",
+            get(handlers::approvals::review),
+        )
+        .route(
             "/api/v1/approvals/{approval_id}/approve",
             post(handlers::approvals::approve),
         )
@@ -563,6 +603,26 @@ pub fn build_router(state: AppState) -> Router {
             post(handlers::worker_api::running),
         )
         .route(
+            "/api/v1/worker/executions/{execution_id}/github-writes",
+            post(handlers::worker_api::github_write),
+        )
+        .route(
+            "/api/v1/worker/executions/{execution_id}/bound-writes",
+            post(handlers::worker_api::bound_write),
+        )
+        .route(
+            "/api/v1/worker/executions/{execution_id}/checks",
+            post(handlers::worker_api::check_receipt),
+        )
+        .route(
+            "/api/v1/worker/executions/{execution_id}/bound-checks",
+            post(handlers::worker_api::bound_check_receipt),
+        )
+        .route(
+            "/api/v1/worker/executions/{execution_id}/review-evidence",
+            post(handlers::worker_api::review_evidence),
+        )
+        .route(
             "/api/v1/worker/executions/{execution_id}/events",
             post(handlers::worker_api::event),
         )
@@ -586,6 +646,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/worker/approvals",
             post(handlers::worker_api::create_approval),
+        )
+        .route(
+            "/api/v1/worker/approvals/{approval_id}/consume",
+            post(handlers::worker_api::consume_approval),
         )
         .route(
             "/api/v1/worker/approvals/{approval_id}/wait",

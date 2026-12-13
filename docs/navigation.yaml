@@ -114,6 +114,8 @@ sections:
         title: Dependency updates
       - path: development/deployment.md
         title: Deployment
+      - path: development/disconnected-kubernetes.md
+        title: Disconnected Kubernetes profile
       - path: development/licensing.md
         title: Installing a license
       - path: development/observability.md
@@ -208,3 +210,7 @@ sections:
         title: 0017 OrbStack test environment
       - path: decisions/0018-worker-tool-palette.md
         title: 0018 Worker tool palette
+      - path: decisions/0019-github-completion.md
+        title: 0019 GitHub queue completion
+      - path: decisions/0020-shared-delivery-contracts.md
+        title: 0020 Shared delivery contracts

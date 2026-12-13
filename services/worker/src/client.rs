@@ -76,6 +76,14 @@ impl WorkerModel {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerExecutionContext {
+    #[serde(default)]
+    pub check_plan: Option<orbit_contracts::checks::CheckPlan>,
+    /// The plan of a run held to a version 2 delivery binding (ADR 0020, #696).
+    #[serde(default)]
+    pub bound_check_plan: Option<orbit_contracts::checks::BoundCheckPlan>,
+    /// The attempt of a run held to a version 2 delivery binding (#697).
+    #[serde(default)]
+    pub delivery_attempt: Option<orbit_contracts::binding::AttemptRef>,
     pub execution: ExecutionRecord,
     pub spec: AgentSpec,
     pub model: Option<WorkerModel>,
@@ -424,6 +432,42 @@ impl WorkerClient {
         .await
     }
 
+    pub async fn check_receipt(
+        &self,
+        id: Uuid,
+        report: &orbit_contracts::checks::CheckReport,
+    ) -> anyhow::Result<()> {
+        self.post_empty(&format!("/api/v1/worker/executions/{id}/checks"), report)
+            .await
+    }
+
+    /// A version 2 check receipt, with the digest of the attempt it was produced for.
+    pub async fn bound_check_receipt(
+        &self,
+        id: Uuid,
+        receipt: &orbit_contracts::checks::BoundCheckReport,
+    ) -> anyhow::Result<()> {
+        self.post_empty(
+            &format!("/api/v1/worker/executions/{id}/bound-checks"),
+            receipt,
+        )
+        .await
+    }
+
+    /// The diff a reviewer is shown for a proposal (#659). Best effort: without it the
+    /// approval still works and the reviewer is told to use a checkout.
+    pub async fn review_evidence(
+        &self,
+        id: Uuid,
+        upload: &orbit_contracts::review::AnyReviewUpload,
+    ) -> anyhow::Result<()> {
+        self.post_empty(
+            &format!("/api/v1/worker/executions/{id}/review-evidence"),
+            upload,
+        )
+        .await
+    }
+
     pub async fn create_approval(
         &self,
         execution_id: Uuid,
@@ -437,6 +481,49 @@ impl WorkerClient {
                 action,
                 wait_seconds,
             },
+        )
+        .await
+    }
+
+    pub async fn consume_approval(
+        &self,
+        execution_id: Uuid,
+        approval_id: Uuid,
+        digest: String,
+    ) -> anyhow::Result<()> {
+        self.post_empty(
+            &format!("/api/v1/worker/approvals/{approval_id}/consume"),
+            &orbit_contracts::proposal::ConsumeProposal {
+                execution_id,
+                digest,
+            },
+        )
+        .await
+    }
+
+    /// Record one half of a GitHub write receipt. An error means: do not write.
+    pub async fn github_write(
+        &self,
+        execution_id: Uuid,
+        receipt: &orbit_contracts::delivery::GithubWriteReceipt,
+    ) -> anyhow::Result<()> {
+        self.post_empty(
+            &format!("/api/v1/worker/executions/{execution_id}/github-writes"),
+            receipt,
+        )
+        .await
+    }
+
+    /// Record one half of a version 2 write receipt (#698). An error means: do not
+    /// write.
+    pub async fn bound_write(
+        &self,
+        execution_id: Uuid,
+        receipt: &orbit_contracts::delivery::BoundWriteReceipt,
+    ) -> anyhow::Result<()> {
+        self.post_empty(
+            &format!("/api/v1/worker/executions/{execution_id}/bound-writes"),
+            receipt,
         )
         .await
     }

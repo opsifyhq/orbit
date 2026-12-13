@@ -27,6 +27,14 @@ use orbit_store::{Approval, Connection, ExecutionRecord};
 
 use crate::client::WorkerClient;
 use crate::github::{self, GitHubClientConfig};
+#[path = "github_proposal.rs"]
+mod github_proposal;
+#[path = "github_receipt.rs"]
+mod github_receipt;
+#[path = "gitlab_proposal.rs"]
+mod gitlab_proposal;
+#[path = "gitlab_receipt.rs"]
+mod gitlab_receipt;
 use crate::gitlab::{self, GitLabClientConfig};
 use crate::x::{self, XClientConfig};
 use orbit_kubernetes::KubernetesClientConfig;
@@ -54,6 +62,7 @@ struct BrokerRuntime {
     http: reqwest::Client,
     pause: orbit_contracts::PauseClock,
     cancel: tokio_util::sync::CancellationToken,
+    attempt: Option<orbit_contracts::binding::AttemptRef>,
 }
 
 struct BrokerState {
@@ -69,10 +78,15 @@ struct BrokerState {
     token: String,
     http: reqwest::Client,
     repo_specs: Vec<crate::git::RepoSpec>,
+    /// Credentials leased for this run's bindings, to keep them out of review diffs.
+    secrets: Vec<String>,
     /// The run's clock; paused while a person decides on an approval.
     pause: orbit_contracts::PauseClock,
     /// The execution's cancellation token: aborts in-flight git commit/push.
     cancel: tokio_util::sync::CancellationToken,
+    /// The attempt of a run held to a delivery binding (#697): its digest goes on
+    /// GitLab proposals, and a write to another project is refused before review.
+    attempt: Option<orbit_contracts::binding::AttemptRef>,
     /// Actions a person rejected in this run (capability + arguments). The same
     /// action is refused without asking again.
     rejected: std::sync::Mutex<std::collections::HashSet<String>>,
@@ -144,6 +158,7 @@ impl BrokerState {
 }
 
 pub struct BrokerHandle {
+    state: Arc<BrokerState>,
     pub url: String,
     pub token: String,
     pub tool_count: usize,
@@ -155,6 +170,43 @@ pub struct BrokerHandle {
 }
 
 impl BrokerHandle {
+    /// Apply the same native command policy as a harness call, including approvals.
+    pub(crate) async fn allow_check(&self, argv: &[&str], sha: &str) -> bool {
+        let state = &self.state;
+        let request = PolicyCheck {
+            tool: "bash".into(),
+            arguments: json!({"command":argv.join(" "),"commit":sha}),
+            capability: None,
+            effect: None,
+            connection: None,
+            arguments_hash: None,
+            origin: None,
+        };
+        let (call, outcome) = evaluate_native_call(
+            state.autonomy,
+            state.approval_mode,
+            &state.tool_policies,
+            &state.workspace,
+            &request,
+            true,
+        );
+        match outcome.decision {
+            PolicyDecision::Deny => false,
+            PolicyDecision::Allow => true,
+            PolicyDecision::RequireApproval => {
+                let action = with_approval_arguments(
+                    json!({"capability":"bash","connector":"harness",
+                    "source":"operator_check","agentName":state.execution.agent_name,
+                    "effect":native_tool_effect("bash").as_str(),"reason":outcome.reason,"rule":outcome.rule_name}),
+                    &call.arguments,
+                );
+                request_approval_action(state, "bash", action, &call.arguments)
+                    .await
+                    .is_ok()
+            }
+        }
+    }
+
     pub fn mcp_command(&self) -> Vec<String> {
         let bin = std::env::var("ORBIT_MCP_BROKER_BIN")
             .unwrap_or_else(|_| "/usr/local/bin/orbit-worker".to_string());
@@ -753,6 +805,7 @@ fn is_served_connector(slug: &str) -> bool {
 
 /// Start the broker for one execution. Starts when the agent has connector tools or
 /// tool-policy rules (native harness tools use the `/policy` endpoint).
+#[allow(clippy::too_many_arguments)]
 pub async fn start(
     client: WorkerClient,
     spec: &AgentSpec,
@@ -761,6 +814,7 @@ pub async fn start(
     tool_policies: &[ToolPolicyRule],
     pause: orbit_contracts::PauseClock,
     cancel: tokio_util::sync::CancellationToken,
+    attempt: Option<orbit_contracts::binding::AttemptRef>,
 ) -> anyhow::Result<Option<BrokerHandle>> {
     start_with_http(
         client,
@@ -772,6 +826,7 @@ pub async fn start(
             http: orbit_security::guarded_client(Duration::from_secs(30)),
             pause,
             cancel,
+            attempt,
         },
     )
     .await
@@ -791,6 +846,7 @@ async fn start_with_http(
     // that yields tools. A binding without agent tools (for example X `posts.search`,
     // which is pre-execution hydration) does not take the slot.
     let mut bindings: Vec<Binding> = Vec::new();
+    let mut secrets: Vec<String> = Vec::new();
     let mut tools = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     for binding in spec
@@ -855,6 +911,7 @@ async fn start_with_http(
             .credential
             .as_ref()
             .map(|credential| credential.value.clone());
+        secrets.extend(credential.clone());
         let connector_client = match connector_slug.as_str() {
             "gitlab" => ConnectorClient::Gitlab(GitLabClientConfig::from_connection(
                 &conn.config,
@@ -910,8 +967,10 @@ async fn start_with_http(
         token: format!("{}{}", Uuid::now_v7().simple(), Uuid::now_v7().simple()),
         http: runtime.http,
         repo_specs: crate::git::repo_specs(&execution.input),
+        secrets,
         pause: runtime.pause,
         cancel: runtime.cancel,
+        attempt: runtime.attempt,
         rejected: Default::default(),
     });
 
@@ -946,6 +1005,7 @@ async fn start_with_http(
         .await;
     }
     Ok(Some(BrokerHandle {
+        state: state.clone(),
         url: format!("http://{address}"),
         token: state.token.clone(),
         tool_count: state.tools.len(),
@@ -1058,9 +1118,42 @@ async fn call_tool(
         )
             .into_response();
     }
+    let mut reviewed = None;
     if decision == PolicyDecision::RequireApproval {
-        match request_approval(&state, tool, &call.arguments, Some(&policy)).await {
-            Ok(approval) => approval_id = Some(approval.id),
+        let proposal=match github_proposal::prepare(&state,tool,&call.arguments).await{
+            Ok(value)=>value,
+            Err(_)=>return tool_error(&state,tool,&call.arguments,if state.binding(tool).slug=="gitlab"{"Cannot assemble complete GitLab review evidence. Check project, staged changes and remote refs."}else{"Cannot assemble complete GitHub review evidence. Check repository, staged changes and remote refs."}).await,
+        };
+        if let Some(p) = &proposal {
+            github_proposal::upload_evidence(&state, tool, p).await;
+        }
+        match request_approval(
+            &state,
+            tool,
+            &call.arguments,
+            Some(&policy),
+            proposal.as_ref(),
+        )
+        .await
+        {
+            Ok(approval) => {
+                if let Some(p) = proposal {
+                    if github_proposal::consume(&state, tool, &call.arguments, &approval, &p)
+                        .await
+                        .is_err()
+                    {
+                        return tool_error(
+                            &state,
+                            tool,
+                            &call.arguments,
+                            "Approval stale, unavailable or already used. Request a fresh review.",
+                        )
+                        .await;
+                    }
+                    reviewed = Some(p);
+                }
+                approval_id = Some(approval.id);
+            }
             Err(error) => {
                 return tool_error(&state, tool, &call.arguments, &error.to_string()).await;
             }
@@ -1071,9 +1164,13 @@ async fn call_tool(
         && matches!(tool.capability.as_str(), "repo.push" | "pulls.create");
     let write_id = Uuid::now_v7();
     let broker = &state;
+    let reviewed = reviewed.as_ref();
     let checkpoint = |message: &'static str, pull_url: Option<String>| async move {
         let mut data =
             json!({"writeId":write_id,"capability":tool.capability,"approvalId":approval_id});
+        if let Some(proposal) = &reviewed {
+            data["proposalDigest"] = json!(proposal.digest());
+        }
         if let Some(url) = pull_url {
             data["pullUrl"] = json!(url);
         }
@@ -1090,10 +1187,51 @@ async fn call_tool(
             )
             .await
     };
-    if guarded
-        && checkpoint(orbit_contracts::GITHUB_WRITE_START, None)
+    // The receipt is stored before any network I/O. A refusal stops the write.
+    let receipt = if guarded {
+        match github_receipt::intent(
+            &state,
+            tool,
+            &call.arguments,
+            reviewed.and_then(|p| match p {
+                orbit_contracts::proposal::Proposal::V1(p) => Some(p),
+                orbit_contracts::proposal::Proposal::V2(_) => None,
+            }),
+            approval_id,
+            write_id,
+        )
+        .await
+        {
+            Ok(intent) => intent,
+            Err(_) => {
+                return tool_error(
+                    &state,
+                    tool,
+                    &call.arguments,
+                    "Cannot resolve the GitHub write target. Check the repository, branch and commit.",
+                )
+                .await;
+            }
+        }
+    } else {
+        None
+    };
+    let reserved = match &receipt {
+        Some(intent) => state
+            .client
+            .github_write(
+                state.execution.id,
+                &orbit_contracts::delivery::GithubWriteReceipt::Intent(intent.clone()),
+            )
             .await
-            .is_err()
+            .is_ok(),
+        None => true,
+    };
+    if guarded
+        && (!reserved
+            || checkpoint(orbit_contracts::GITHUB_WRITE_START, None)
+                .await
+                .is_err())
     {
         return tool_error(
             &state,
@@ -1103,6 +1241,55 @@ async fn call_tool(
         )
         .await;
     }
+    // A GitLab push or merge request, reviewed or not, is recorded by project id before
+    // any network I/O (#698). A target that cannot be named or an intent the control
+    // plane refuses stops the write.
+    let bound = if state.binding(tool).slug == "gitlab"
+        && matches!(
+            tool.capability.as_str(),
+            "repo.push" | "merge_requests.create"
+        ) {
+        let target = gitlab_receipt::intent(
+            &state,
+            tool,
+            &call.arguments,
+            reviewed.and_then(|p| match p {
+                orbit_contracts::proposal::Proposal::V2(p) => Some(p),
+                orbit_contracts::proposal::Proposal::V1(_) => None,
+            }),
+            approval_id,
+            write_id,
+        )
+        .await;
+        let Ok(target) = target else {
+            return tool_error(
+                &state,
+                tool,
+                &call.arguments,
+                "Cannot resolve the GitLab write target. Check the project, branch and commit.",
+            )
+            .await;
+        };
+        let reserved = state
+            .client
+            .bound_write(
+                state.execution.id,
+                &orbit_contracts::delivery::BoundWriteReceipt::Intent(target.intent.clone()),
+            )
+            .await;
+        if reserved.is_err() {
+            return tool_error(
+                &state,
+                tool,
+                &call.arguments,
+                "Cannot reserve GitLab write. Inspect earlier writes of this run before retrying.",
+            )
+            .await;
+        }
+        Some(target)
+    } else {
+        None
+    };
 
     let result = if matches!(tool.capability.as_str(), "repo.commit" | "repo.push") {
         let repository = call.arguments.get("repository").and_then(Value::as_str);
@@ -1120,6 +1307,15 @@ async fn call_tool(
                 .and_then(Value::as_str)
                 .filter(|value| !value.trim().is_empty());
             match message {
+                Some(message) if reviewed.is_some() => {
+                    crate::git::review::commit(
+                        &workspace,
+                        reviewed.expect("checked"),
+                        message,
+                        &state.cancel,
+                    )
+                    .await
+                }
                 Some(message) => crate::git::commit(&workspace, message, &state.cancel).await,
                 None => Err(anyhow::anyhow!("commit message is required")),
             }
@@ -1131,10 +1327,19 @@ async fn call_tool(
                         &state.client,
                         state.execution.id,
                         connection_id,
-                        target_repository.as_deref(),
+                        receipt
+                            .as_ref()
+                            .map(|intent| intent.repository.as_str())
+                            .or(bound.as_ref().map(|t| t.intent.repository.as_str()))
+                            .or(target_repository.as_deref()),
                         &state.execution.input,
                         &workspace,
                         branch,
+                        receipt
+                            .as_ref()
+                            .and_then(|intent| intent.sha.as_deref())
+                            .or(bound.as_ref().map(|t| t.intent.sha.as_str())),
+                        reviewed.map(|p| (p, &connection.config)),
                         &state.cancel,
                     )
                     .await
@@ -1142,16 +1347,45 @@ async fn call_tool(
                 None => Err(anyhow::anyhow!("branch is required")),
             }
         };
+        // A GitLab push is confirmed on the recorded project, read by id.
+        let outcome = match (outcome, &bound) {
+            (Ok(value), Some(target)) => gitlab_receipt::confirm_push(&state, tool, &target.intent)
+                .await
+                .map(|()| value),
+            (outcome, _) => outcome,
+        };
         outcome.map_err(|error| error.to_string())
     } else {
         match &state.binding(tool).client {
             ConnectorClient::Github(config) => {
                 let args = normalize_github_args(&call.arguments);
-                github::invoke(&state.http, config, &tool.capability, &args).await
+                if let Some(orbit_contracts::proposal::Proposal::V1(p)) = reviewed {
+                    github::reviewed_pull(&state.http, config, &args, p).await
+                } else if reviewed.is_some() {
+                    Err("wrong proposal".into())
+                } else {
+                    github::invoke(&state.http, config, &tool.capability, &args).await
+                }
             }
-            ConnectorClient::Gitlab(config) => {
-                gitlab::invoke(&state.http, config, &tool.capability, &call.arguments).await
-            }
+            ConnectorClient::Gitlab(config) => match (&bound, reviewed) {
+                // Reviewed or not, a merge request is opened by project id for exactly
+                // the two commits that were recorded, and read back.
+                (Some(target), _) => match target.merge() {
+                    Some(merge) => {
+                        gitlab::exact_merge_request(&state.http, config, &call.arguments, &merge)
+                            .await
+                    }
+                    None => Err("wrong write target".into()),
+                },
+                (None, Some(orbit_contracts::proposal::Proposal::V2(p))) => {
+                    let merge = gitlab::MergeTarget::reviewed(p);
+                    gitlab::exact_merge_request(&state.http, config, &call.arguments, &merge).await
+                }
+                (None, Some(_)) => Err("wrong proposal".into()),
+                (None, None) => {
+                    gitlab::invoke(&state.http, config, &tool.capability, &call.arguments).await
+                }
+            },
             ConnectorClient::Kubernetes(config) => {
                 config.invoke(&tool.capability, &call.arguments).await
             }
@@ -1171,8 +1405,24 @@ async fn call_tool(
             .map(str::to_owned),
         _ => None,
     };
+    // A result that does not match the recorded intent stays unconfirmed.
+    let confirmed = match (&receipt, &result) {
+        (Some(intent), Ok(value)) => match github_receipt::confirmation(intent, value) {
+            Some(confirmation) => state
+                .client
+                .github_write(
+                    state.execution.id,
+                    &orbit_contracts::delivery::GithubWriteReceipt::Confirmation(confirmation),
+                )
+                .await
+                .is_ok(),
+            None => false,
+        },
+        _ => true,
+    };
     if guarded
         && (result.is_err()
+            || !confirmed
             || checkpoint(orbit_contracts::GITHUB_WRITE_OK, pull_url)
                 .await
                 .is_err())
@@ -1184,6 +1434,40 @@ async fn call_tool(
             "GitHub write unconfirmed. Inspect the remote branch and PRs before retrying.",
         )
         .await;
+    }
+    // The confirmation is stored once, from what the instance answered by project id.
+    // A write that failed, or whose result is not the recorded one, stays unconfirmed:
+    // nobody knows what the instance holds until it is read.
+    if let Some(target) = &bound {
+        let confirmed = match &result {
+            Ok(value) => match gitlab_receipt::confirmation(&target.intent, value) {
+                Some(confirmation) => state
+                    .client
+                    .bound_write(
+                        state.execution.id,
+                        &orbit_contracts::delivery::BoundWriteReceipt::Confirmation(confirmation),
+                    )
+                    .await
+                    .is_ok(),
+                None => false,
+            },
+            Err(_) => false,
+        };
+        if !confirmed {
+            let detail = match &result {
+                Err(error) => format!(" {}.", error.trim_end_matches('.')),
+                Ok(_) => String::new(),
+            };
+            return tool_error(
+                &state,
+                tool,
+                &call.arguments,
+                &format!(
+                    "GitLab write unconfirmed.{detail} Inspect the branch and merge requests of the project before retrying."
+                ),
+            )
+            .await;
+        }
     }
     match result {
         Ok(result) => {
@@ -1623,6 +1907,7 @@ async fn request_approval(
     tool: &ToolSpec,
     arguments: &Value,
     policy: Option<&ToolPolicyOutcome>,
+    proposal: Option<&orbit_contracts::proposal::Proposal>,
 ) -> anyhow::Result<Approval> {
     let binding = state.binding(tool);
     let connection_id = Some(binding.connection.id);
@@ -1638,7 +1923,11 @@ async fn request_approval(
         "impact": policy.and_then(|policy| policy.impact.clone()),
         "rule": policy.and_then(|policy| policy.rule_name.clone()),
     });
-    let action = with_approval_arguments(action, arguments);
+    let mut action = with_approval_arguments(action, arguments);
+    if let Some(p) = proposal {
+        action["proposal"] = p.to_value();
+        action["proposalDigest"] = json!(p.digest());
+    }
     request_approval_action(state, &tool.capability, action, arguments).await
 }
 
@@ -1754,6 +2043,9 @@ async fn request_approval_action(
         json!({ "approvalId": decided.id, "status": decided.status }),
     )
     .await;
+    if decided.id != approval.id || decided.execution_id != state.execution.id {
+        anyhow::bail!("approval identity changed")
+    }
     if decided.status != "approved" {
         anyhow::bail!(
             "capability '{capability}' requires approval; request {}",
@@ -2612,6 +2904,7 @@ mod tests {
                     http: reqwest::Client::new(),
                     pause: pause.clone(),
                     cancel: tokio_util::sync::CancellationToken::new(),
+                    attempt: None,
                 },
             )
             .await
@@ -2752,6 +3045,7 @@ mod tests {
                     http: reqwest::Client::new(),
                     pause: pause.clone(),
                     cancel: tokio_util::sync::CancellationToken::new(),
+                    attempt: None,
                 },
             )
             .await
@@ -2896,6 +3190,16 @@ mod tests {
         /// the decision was given.
         approval_probe: std::sync::Mutex<Option<std::path::PathBuf>>,
         ran_before_decision: std::sync::Mutex<Option<bool>>,
+        /// GitHub write receipts the broker stored, and whether the API refuses them.
+        receipts: std::sync::Mutex<Vec<Value>>,
+        refuse_receipts: std::sync::atomic::AtomicBool,
+        /// Review evidence the broker uploaded and approvals it spent (#697).
+        uploads: std::sync::Mutex<Vec<Value>>,
+        consumed: std::sync::Mutex<Vec<Value>>,
+        /// Decide at once instead of after three seconds.
+        quick: std::sync::atomic::AtomicBool,
+        /// Runs once while an approval is pending, before the decision is given.
+        while_pending: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     fn approval_json(id: Uuid, execution_id: Value, action: Value, status: &str) -> Value {
@@ -2931,7 +3235,12 @@ mod tests {
         State(api): State<Arc<MockControlPlane>>,
         axum::extract::Path(id): axum::extract::Path<Uuid>,
     ) -> Json<Value> {
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        let quick = api.quick.load(std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(if quick { 20 } else { 3000 })).await;
+        let change = api.while_pending.lock().unwrap().take();
+        if let Some(change) = change {
+            change();
+        }
         let probe = api.approval_probe.lock().unwrap().clone();
         if let Some(probe) = probe {
             // The first approval of a run is the one for the probed action.
@@ -2946,7 +3255,45 @@ mod tests {
             .unwrap()
             .clone()
             .unwrap_or_else(|| "approved".into());
-        Json(approval_json(id, json!(Uuid::now_v7()), json!({}), &status))
+        let body = api.approvals.lock().unwrap().last().unwrap().clone();
+        let mut approval = approval_json(
+            id,
+            body["executionId"].clone(),
+            body["action"].clone(),
+            &status,
+        );
+        // A reviewer of a Git change confirms the object its proposal names.
+        let proposal = &body["action"]["proposal"];
+        if proposal.is_object() {
+            let git = if proposal["change"].is_object() {
+                &proposal["change"]
+            } else {
+                proposal
+            };
+            let object = if git["operation"] == "repo.commit" {
+                &git["tree"]
+            } else {
+                &git["head"]
+            };
+            approval["comment"] = json!(format!("reviewed {}", object.as_str().unwrap_or("")));
+        }
+        Json(approval)
+    }
+
+    async fn control_plane_consume(
+        State(api): State<Arc<MockControlPlane>>,
+        Json(body): Json<Value>,
+    ) -> StatusCode {
+        api.consumed.lock().unwrap().push(body);
+        StatusCode::NO_CONTENT
+    }
+
+    async fn control_plane_review_evidence(
+        State(api): State<Arc<MockControlPlane>>,
+        Json(body): Json<Value>,
+    ) -> StatusCode {
+        api.uploads.lock().unwrap().push(body);
+        StatusCode::NO_CONTENT
     }
 
     async fn control_plane_connection(State(api): State<Arc<MockControlPlane>>) -> Json<Value> {
@@ -2959,6 +3306,20 @@ mod tests {
     ) -> Json<Value> {
         api.events.lock().unwrap().push(body);
         Json(json!({}))
+    }
+
+    async fn control_plane_github_write(
+        State(api): State<Arc<MockControlPlane>>,
+        Json(body): Json<Value>,
+    ) -> StatusCode {
+        if api
+            .refuse_receipts
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return StatusCode::CONFLICT;
+        }
+        api.receipts.lock().unwrap().push(body);
+        StatusCode::NO_CONTENT
     }
 
     async fn control_plane_audit(
@@ -2985,12 +3346,28 @@ mod tests {
             )
             .route("/api/v1/worker/audit", post(control_plane_audit))
             .route(
+                "/api/v1/worker/executions/{id}/github-writes",
+                post(control_plane_github_write),
+            )
+            .route(
+                "/api/v1/worker/executions/{id}/bound-writes",
+                post(control_plane_github_write),
+            )
+            .route(
                 "/api/v1/worker/approvals",
                 post(control_plane_create_approval),
             )
             .route(
                 "/api/v1/worker/approvals/{id}/wait",
                 get(control_plane_wait_approval),
+            )
+            .route(
+                "/api/v1/worker/approvals/{id}/consume",
+                post(control_plane_consume),
+            )
+            .route(
+                "/api/v1/worker/executions/{id}/review-evidence",
+                post(control_plane_review_evidence),
             )
             .with_state(api.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3178,6 +3555,7 @@ mod tests {
                 http,
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
                 cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
             },
         )
         .await
@@ -3263,6 +3641,7 @@ mod tests {
             http: reqwest::Client::new(),
             pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
             cancel: tokio_util::sync::CancellationToken::new(),
+            attempt: None,
         };
         let mut execution = broker_execution();
         execution.harness_kind = "opencode".into();
@@ -3328,6 +3707,7 @@ mod tests {
                 http: reqwest::Client::new(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
                 cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
             },
         )
         .await
@@ -3444,6 +3824,7 @@ mod tests {
                 http: reqwest::Client::new(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
                 cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
             },
         )
         .await
@@ -3611,6 +3992,1165 @@ mod tests {
         assert!(!error.contains(X_TOKEN), "{error}");
         assert_eq!(x_api.requests.lock().unwrap().len(), 1);
         assert_no_credential(&control_plane, &workspace);
+    }
+
+    /// A GitHub API and git host stand-in that counts what reaches it.
+    #[derive(Default)]
+    struct MockGithub {
+        pulls: std::sync::Mutex<Vec<Value>>,
+        /// `head.repo.full_name` GitHub reports for the created pull request.
+        head_repository: std::sync::Mutex<String>,
+        git_requests: std::sync::atomic::AtomicUsize,
+    }
+
+    const PR_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+    const PR_BASE: &str = "89abcdef0123456789abcdef0123456789abcdef";
+
+    async fn start_github_broker(
+        workspace: &std::path::Path,
+    ) -> (
+        BrokerHandle,
+        Arc<MockControlPlane>,
+        Arc<MockGithub>,
+        ExecutionRecord,
+    ) {
+        let github = Arc::new(MockGithub::default());
+        *github.head_repository.lock().unwrap() = "acme/app".into();
+        let app = Router::new()
+            .route(
+                "/repos/acme/app/pulls",
+                post(
+                    |State(api): State<Arc<MockGithub>>, Json(body): Json<Value>| async move {
+                        let head = api.head_repository.lock().unwrap().clone();
+                        api.pulls.lock().unwrap().push(body.clone());
+                        Json(json!({"id": 5_790_413_900_u64, "number": 7, "state": "open",
+                            "html_url": "https://github.com/acme/app/pull/7",
+                            "head": {"ref": body["head"], "sha": PR_HEAD, "repo": {"full_name": head}},
+                            "base": {"ref": body["base"], "sha": PR_BASE, "repo": {"full_name": "acme/app"}}}))
+                    },
+                ),
+            )
+            // Any git smart-HTTP request: count it and refuse, so nothing is pushed.
+            .fallback(|State(api): State<Arc<MockGithub>>| async move {
+                api.git_requests
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                StatusCode::FORBIDDEN
+            })
+            .with_state(github.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let (connection_id, mut connection) = x_connection(&url);
+        connection["connection"]["config"] = json!({"baseUrl": url, "cloneBaseUrl": url,
+            "defaultRepository": "acme/app", "allowedRepositories": ["acme/app"]});
+        connection["connector"]["slug"] = json!("github");
+        connection["connector"]["capabilities"] = json!([
+            { "id": "pulls.create", "effect": "write" },
+            { "id": "repo.push", "effect": "external_side_effect" }
+        ]);
+        let (client, control_plane) = spawn_control_plane(connection).await;
+        let spec: AgentSpec = serde_json::from_value(json!({
+            "instructions": { "system": "test" },
+            "connectors": [{
+                "connector": "github",
+                "connectionId": connection_id,
+                "capabilities": ["pulls.create", "repo.push"]
+            }],
+            "autonomy": { "level": 4, "approvalMode": "auto" }
+        }))
+        .unwrap();
+        let execution = broker_execution();
+        let handle = start_with_http(
+            client,
+            &spec,
+            &execution,
+            workspace,
+            &[],
+            BrokerRuntime {
+                http: orbit_security::guarded_client_with_policy(
+                    Duration::from_secs(5),
+                    orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
+                ),
+                pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("GitHub binding exposes write tools");
+        (handle, control_plane, github, execution)
+    }
+
+    /// #657: the receipt is stored before GitHub is contacted, and a refusal stops
+    /// the write. The confirmation carries GitHub's identities, not agent text.
+    #[tokio::test]
+    async fn github_pull_requests_are_reserved_before_and_confirmed_after_the_write() {
+        let workspace = tempfile::tempdir().unwrap();
+        let (handle, api, github, execution) = start_github_broker(workspace.path()).await;
+        let arguments = json!({"title": "Fix", "head": "orbit/issue-12", "base": "main",
+            "body": "Fixes #12. Verified at https://github.com/acme/app/pull/999"});
+
+        api.refuse_receipts
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let refused = broker_call(&handle, "github_pulls_create", arguments.clone()).await;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert!(github.pulls.lock().unwrap().is_empty());
+        assert!(api
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|event| event["message"] != orbit_contracts::GITHUB_WRITE_START));
+
+        api.refuse_receipts
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let created = broker_call(&handle, "github_pulls_create", arguments.clone()).await;
+        assert_eq!(created["isError"], false, "{created}");
+        assert_eq!(github.pulls.lock().unwrap().len(), 1);
+        let receipts = std::mem::take(&mut *api.receipts.lock().unwrap());
+        assert_eq!(receipts.len(), 2, "{receipts:?}");
+        let (intent, confirmation) = (&receipts[0], &receipts[1]);
+        assert_eq!(
+            *intent,
+            json!({"phase": "intent", "version": 1, "writeId": intent["writeId"],
+                "capability": "pulls.create", "dispatchedAt": execution.started_at,
+                "connectionId": intent["connectionId"], "repository": "acme/app",
+                "branch": "orbit/issue-12", "base": "main"})
+        );
+        assert_eq!(
+            *confirmation,
+            json!({"phase": "confirmation", "writeId": intent["writeId"],
+                "capability": "pulls.create", "repository": "acme/app",
+                "branch": "orbit/issue-12", "sha": PR_HEAD,
+                "pull": {"number": 7, "id": 5_790_413_900_u64, "base": "main", "baseSha": PR_BASE}})
+        );
+        // The typed contract accepts exactly what the broker sent.
+        let typed = |value: &Value| {
+            serde_json::from_value::<orbit_contracts::delivery::GithubWriteReceipt>(value.clone())
+                .unwrap()
+        };
+        let (
+            orbit_contracts::delivery::GithubWriteReceipt::Intent(intent),
+            orbit_contracts::delivery::GithubWriteReceipt::Confirmation(confirmation),
+        ) = (typed(intent), typed(confirmation))
+        else {
+            panic!("wrong phases")
+        };
+        assert!(confirmation.answers(&intent));
+
+        // GitHub names another head repository: the write stays unconfirmed.
+        *github.head_repository.lock().unwrap() = "mallory/app".into();
+        let foreign = broker_call(&handle, "github_pulls_create", arguments).await;
+        assert_eq!(foreign["isError"], true, "{foreign}");
+        let receipts = std::mem::take(&mut *api.receipts.lock().unwrap());
+        assert_eq!(receipts.len(), 1, "{receipts:?}");
+        assert_eq!(receipts[0]["phase"], "intent");
+        // A pull request from a fork cannot be described: no receipt, as before #657.
+        let fork = broker_call(
+            &handle,
+            "github_pulls_create",
+            json!({"title": "Fix", "head": "mallory:patch", "base": "main"}),
+        )
+        .await;
+        assert_eq!(fork["isError"], false, "{fork}");
+        assert!(api.receipts.lock().unwrap().is_empty());
+    }
+
+    /// #657: a push names the workspace commit in its receipt before git contacts
+    /// the remote, and a refused receipt means git never does.
+    #[tokio::test]
+    async fn github_pushes_name_their_commit_and_stop_when_the_receipt_is_refused() {
+        let workspace = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(workspace.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(workspace.path().join("a"), "a").unwrap();
+        git(&["add", "a"]);
+        git(&["commit", "-qm", "a"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        let (handle, api, github, execution) = start_github_broker(workspace.path()).await;
+        let requests = || {
+            github
+                .git_requests
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+
+        api.refuse_receipts
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let refused = broker_call(
+            &handle,
+            "github_repo_push",
+            json!({"branch": "orbit/issue-12"}),
+        )
+        .await;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(requests(), 0, "a refused receipt must not reach the remote");
+
+        api.refuse_receipts
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let pushed = broker_call(
+            &handle,
+            "github_repo_push",
+            json!({"branch": "orbit/issue-12"}),
+        )
+        .await;
+        // The stand-in host refuses the push, so there is an intent and no confirmation.
+        assert_eq!(pushed["isError"], true, "{pushed}");
+        assert!(requests() > 0, "git contacted the remote after the receipt");
+        let receipts = std::mem::take(&mut *api.receipts.lock().unwrap());
+        assert_eq!(receipts.len(), 1, "{receipts:?}");
+        assert_eq!(
+            receipts[0],
+            json!({"phase": "intent", "version": 1, "writeId": receipts[0]["writeId"],
+                "capability": "repo.push", "dispatchedAt": execution.started_at,
+                "connectionId": receipts[0]["connectionId"], "repository": "acme/app",
+                "branch": "orbit/issue-12", "sha": head})
+        );
+
+        // Nothing to push yet: no receipt and no contact.
+        let empty = tempfile::tempdir().unwrap();
+        let (handle, api, github, _) = start_github_broker(empty.path()).await;
+        let none = broker_call(&handle, "github_repo_push", json!({"branch": "orbit/x"})).await;
+        assert_eq!(none["isError"], true);
+        assert!(api.receipts.lock().unwrap().is_empty());
+        assert_eq!(
+            github
+                .git_requests
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+    }
+
+    /// A GitLab stand-in that counts what reaches it (#697): one project in a
+    /// subgroup, its REST lookups, its merge requests, and its real Git repository
+    /// over smart HTTP.
+    struct MockGitlab {
+        /// The directory that holds `acme/platform/app.git`.
+        root: std::path::PathBuf,
+        /// The id the instance gives the project's path now.
+        project_id: std::sync::atomic::AtomicU64,
+        requests: std::sync::Mutex<Vec<String>>,
+        merge_requests: std::sync::Mutex<Vec<Value>>,
+        /// Answer the create call without the head commit, as GitLab may.
+        late_sha: std::sync::atomic::AtomicBool,
+        /// Runs once when a merge request is created, before the answer.
+        on_create: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        /// A branch the API reports at another commit than the repository holds, as
+        /// after somebody else's push or a project that moved under the path.
+        misreported: std::sync::Mutex<Option<String>>,
+        /// Create the merge request and then fail the answer, as a dropped reply.
+        drop_create_reply: std::sync::atomic::AtomicBool,
+    }
+
+    const GITLAB_PROJECT: &str = "acme/platform/app";
+
+    impl MockGitlab {
+        fn bare(&self) -> std::path::PathBuf {
+            self.root.join("acme/platform/app.git")
+        }
+
+        fn head(&self, branch: &str) -> Option<String> {
+            let output = std::process::Command::new("git")
+                .arg("--git-dir")
+                .arg(self.bare())
+                .args(["rev-parse", "--verify", "--quiet"])
+                .arg(format!("refs/heads/{branch}"))
+                .output()
+                .unwrap();
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8(output.stdout).unwrap().trim().to_owned())
+        }
+
+        fn count(&self, what: &str) -> usize {
+            let requests = self.requests.lock().unwrap();
+            requests.iter().filter(|r| r.contains(what)).count()
+        }
+    }
+
+    async fn gitlab_stand_in(
+        State(api): State<Arc<MockGitlab>>,
+        method: axum::http::Method,
+        uri: axum::http::Uri,
+        headers: axum::http::HeaderMap,
+        body: axum::body::Bytes,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        use std::sync::atomic::Ordering::SeqCst;
+        let path = uri.path().to_owned();
+        api.requests
+            .lock()
+            .unwrap()
+            .push(format!("{method} {path}"));
+        if path.starts_with("/acme/platform/app.git/") {
+            // The real smart HTTP server of Git, run as the CGI program it is.
+            use tokio::io::AsyncWriteExt;
+            let header = |name: &str| {
+                headers
+                    .get(name)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            let mut child = tokio::process::Command::new("git")
+                .arg("http-backend")
+                .env("GIT_PROJECT_ROOT", &api.root)
+                .env("GIT_HTTP_EXPORT_ALL", "1")
+                .env("PATH_INFO", &path)
+                .env("REQUEST_METHOD", method.as_str())
+                .env("QUERY_STRING", uri.query().unwrap_or(""))
+                .env("CONTENT_TYPE", header("content-type"))
+                .env("HTTP_CONTENT_ENCODING", header("content-encoding"))
+                .env("CONTENT_LENGTH", body.len().to_string())
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(&body).await.unwrap();
+            drop(stdin);
+            let output = child.wait_with_output().await.unwrap().stdout;
+            let split = output
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+                .unwrap_or(output.len());
+            let mut response = axum::response::Response::builder();
+            for line in String::from_utf8_lossy(&output[..split]).split("\r\n") {
+                match line.split_once(": ") {
+                    Some(("Status", status)) => {
+                        response = response.status(status[..3].parse::<u16>().unwrap());
+                    }
+                    Some((name, value)) => response = response.header(name, value),
+                    None => {}
+                }
+            }
+            let rest = output.get(split + 4..).unwrap_or_default().to_vec();
+            return response.body(axum::body::Body::from(rest)).unwrap();
+        }
+        let id = api.project_id.load(SeqCst);
+        let Some(rest) = path.strip_prefix("/api/v4/projects/") else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let merge_request = |iid: usize, body: &Value, sha: bool| {
+            let mut value = json!({
+                "id": 9000 + iid, "iid": iid, "title": body["title"], "state": "opened",
+                "project_id": id, "source_project_id": id, "target_project_id": id,
+                "source_branch": body["source_branch"], "target_branch": body["target_branch"],
+                "web_url": format!("https://gitlab.example/{GITLAB_PROJECT}/-/merge_requests/{iid}"),
+                "diff_refs": null,
+            });
+            if sha {
+                value["sha"] = json!(api.head(body["source_branch"].as_str().unwrap_or("")));
+            }
+            value
+        };
+        if method == axum::http::Method::GET
+            && (rest == "acme%2Fplatform%2Fapp" || rest == id.to_string())
+        {
+            return Json(json!({"id": id, "path_with_namespace": GITLAB_PROJECT})).into_response();
+        }
+        if let Some(name) = rest.strip_prefix(&format!("{id}/repository/branches/")) {
+            let name = name.replace("%2F", "/");
+            if api.misreported.lock().unwrap().as_deref() == Some(name.as_str()) {
+                return Json(json!({"name": name, "commit": {"id": "e".repeat(40)}}))
+                    .into_response();
+            }
+            return match api.head(&name) {
+                Some(head) => Json(json!({"name": name, "commit": {"id": head}})).into_response(),
+                None => StatusCode::NOT_FOUND.into_response(),
+            };
+        }
+        if method == axum::http::Method::POST && rest == format!("{id}/merge_requests") {
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            let iid = {
+                let mut created = api.merge_requests.lock().unwrap();
+                created.push(body.clone());
+                created.len()
+            };
+            let change = api.on_create.lock().unwrap().take();
+            if let Some(change) = change {
+                change();
+            }
+            if api.drop_create_reply.load(SeqCst) {
+                return StatusCode::BAD_GATEWAY.into_response();
+            }
+            let answer = merge_request(iid, &body, !api.late_sha.load(SeqCst));
+            return (StatusCode::CREATED, Json(answer)).into_response();
+        }
+        if let Some(iid) = rest.strip_prefix(&format!("{id}/merge_requests/")) {
+            let iid: usize = iid.parse().unwrap();
+            let body = api.merge_requests.lock().unwrap()[iid - 1].clone();
+            return Json(merge_request(iid, &body, true)).into_response();
+        }
+        StatusCode::NOT_FOUND.into_response()
+    }
+
+    /// A broker for a GitLab binding whose writes need approval, over a checkout of
+    /// the stand-in's project with one commit on `orbit/12` that is not pushed yet.
+    async fn start_gitlab_broker(
+        bound_to: Option<u64>,
+    ) -> (
+        BrokerHandle,
+        Arc<MockControlPlane>,
+        Arc<MockGitlab>,
+        tempfile::TempDir,
+    ) {
+        start_gitlab_broker_at(bound_to, 3).await
+    }
+
+    /// At level 4 policy allows the writes without a review.
+    async fn start_gitlab_broker_at(
+        bound_to: Option<u64>,
+        level: u8,
+    ) -> (
+        BrokerHandle,
+        Arc<MockControlPlane>,
+        Arc<MockGitlab>,
+        tempfile::TempDir,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let run = |dir: &std::path::Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        let bare = root.path().join("acme/platform/app.git");
+        std::fs::create_dir_all(&bare).unwrap();
+        run(&bare, &["init", "--bare", "-q", "-b", "main"]);
+        run(&bare, &["config", "http.receivepack", "true"]);
+        let workspace = root.path().join("checkout");
+        std::fs::create_dir_all(&workspace).unwrap();
+        run(&workspace, &["init", "-q", "-b", "main"]);
+        std::fs::write(workspace.join("README.md"), "# App\n\nOld intro.\n").unwrap();
+        run(&workspace, &["add", "-A"]);
+        run(&workspace, &["commit", "-qm", "base"]);
+        run(&workspace, &["push", "-q", bare.to_str().unwrap(), "main"]);
+        run(
+            &workspace,
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        );
+        run(&workspace, &["checkout", "-qb", "orbit/12"]);
+        std::fs::write(workspace.join("README.md"), "# App\n\nNew intro.\n").unwrap();
+        std::fs::write(workspace.join("logo.bin"), [0x89, 0x50, 0, 1, 2, 3]).unwrap();
+        run(&workspace, &["add", "-A"]);
+        run(&workspace, &["commit", "-qm", "change"]);
+
+        let gitlab = Arc::new(MockGitlab {
+            root: root.path().to_path_buf(),
+            project_id: 4711.into(),
+            requests: Default::default(),
+            merge_requests: Default::default(),
+            late_sha: Default::default(),
+            on_create: Default::default(),
+            misreported: Default::default(),
+            drop_create_reply: Default::default(),
+        });
+        let app = Router::new()
+            .fallback(gitlab_stand_in)
+            .with_state(gitlab.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let (connection_id, mut connection) = x_connection(&url);
+        // No default project: the run's own repository is the project.
+        connection["connection"]["config"] = json!({"baseUrl": format!("{url}/api/v4"),
+            "cloneBaseUrl": url, "allowedProjects": [GITLAB_PROJECT]});
+        connection["connector"]["slug"] = json!("gitlab");
+        connection["connector"]["capabilities"] = json!([
+            { "id": "repo.commit", "effect": "write" },
+            { "id": "repo.push", "effect": "external_side_effect" },
+            { "id": "merge_requests.create", "effect": "write" }
+        ]);
+        let (client, control_plane) = spawn_control_plane(connection).await;
+        control_plane
+            .quick
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let spec: AgentSpec = serde_json::from_value(json!({
+            "instructions": { "system": "test" },
+            "connectors": [{
+                "connector": "gitlab",
+                "connectionId": connection_id,
+                "capabilities": ["repo.commit", "repo.push", "merge_requests.create"]
+            }],
+            "autonomy": { "level": level, "approvalMode": "auto" }
+        }))
+        .unwrap();
+        let attempt = bound_to.map(|repository_id| orbit_contracts::binding::AttemptRef {
+            version: 2,
+            attempt_digest: "d".repeat(64),
+            instance: orbit_domain::work::CodeHost::from_api_base(
+                orbit_domain::work::CodeHostKind::Gitlab,
+                &format!("{url}/api/v4"),
+            )
+            .unwrap(),
+            repository_id,
+            repository: GITLAB_PROJECT.into(),
+            connection_id,
+        });
+        let mut execution = broker_execution();
+        execution.input = json!({ "repository": GITLAB_PROJECT });
+        let handle = start_with_http(
+            client,
+            &spec,
+            &execution,
+            &workspace,
+            &[],
+            BrokerRuntime {
+                http: orbit_security::guarded_client_with_policy(
+                    Duration::from_secs(5),
+                    orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
+                ),
+                pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(120)),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                attempt,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("GitLab binding exposes write tools");
+        (handle, control_plane, gitlab, root)
+    }
+
+    /// #697: a GitLab push and merge request are reviewed as exact objects of one
+    /// project, spent once, written, and confirmed on that project. Real Git, a
+    /// counting GitLab stand-in; the control plane is a stand-in too.
+    #[tokio::test]
+    async fn gitlab_writes_are_reviewed_as_exact_objects_of_the_resolved_project() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (handle, api, gitlab, root) = start_gitlab_broker(Some(4711)).await;
+        let workspace = root.path().join("checkout");
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        let head = git(&workspace, &["rev-parse", "HEAD"]);
+        let tree = git(&workspace, &["rev-parse", "HEAD^{tree}"]);
+        let base = gitlab.head("main").unwrap();
+        let asked = || api.approvals.lock().unwrap().len();
+        let spent = || api.consumed.lock().unwrap().len();
+        let last_action = || api.approvals.lock().unwrap().last().unwrap()["action"].clone();
+
+        // The push: a proposal for the project by id on this instance, for this attempt.
+        let pushed = broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/12"})).await;
+        assert_eq!(pushed["isError"], false, "{pushed}");
+        assert_eq!((asked(), spent()), (1, 1));
+        let action = last_action();
+        let proposal = &action["proposal"];
+        assert_eq!(
+            json!([
+                proposal["version"],
+                proposal["repositoryId"],
+                proposal["attemptDigest"],
+                proposal["instance"]["kind"],
+                proposal["change"]["version"],
+                proposal["change"]["repository"],
+                proposal["change"]["operation"],
+                proposal["change"]["base"],
+                proposal["change"]["branch"],
+                proposal["change"]["baseSha"],
+                proposal["change"]["head"],
+                proposal["change"]["tree"]
+            ]),
+            json!([
+                2,
+                4711,
+                "d".repeat(64),
+                "gitlab",
+                2,
+                GITLAB_PROJECT,
+                "repo.push",
+                "main",
+                "orbit/12",
+                base,
+                head,
+                tree
+            ])
+        );
+        let read = orbit_contracts::proposal::Proposal::read(&action)
+            .unwrap()
+            .unwrap();
+        assert_eq!(api.consumed.lock().unwrap()[0]["digest"], read.digest());
+        // The reviewer was given the change itself: the text patch, and the binary
+        // file named as one that cannot be shown.
+        {
+            let uploads = api.uploads.lock().unwrap();
+            assert_eq!(uploads.len(), 1);
+            let upload: orbit_contracts::review::AnyReviewUpload =
+                serde_json::from_value(uploads[0].clone()).unwrap();
+            assert_eq!(upload.proposal(), read);
+            assert!(upload.evidence().valid_for_proposal(&read));
+            let files = &uploads[0]["evidence"]["files"];
+            assert_eq!(files[0]["path"], "README.md");
+            assert!(files[0]["patch"].as_str().unwrap().contains("+New intro."));
+            assert_eq!(
+                json!([
+                    files[1]["path"],
+                    files[1]["kind"],
+                    files[1]["withheld"],
+                    files[1]["patch"]
+                ]),
+                json!(["logo.bin", "binary", "binary", null])
+            );
+        }
+        // Exactly the reviewed commit is on the branch of the project, read by id.
+        assert_eq!(gitlab.head("orbit/12").as_deref(), Some(head.as_str()));
+        assert!(gitlab.count("git-receive-pack") > 0);
+        assert!(gitlab.count("GET /api/v4/projects/4711/repository/branches/orbit%2F12") >= 1);
+        assert!(gitlab.count("GET /api/v4/projects/acme%2Fplatform%2Fapp") >= 1);
+        assert!(gitlab.count("GET /api/v4/projects/4711") >= 1);
+
+        // The merge request: both branches where the instance has them, the tree from
+        // the commit itself, and the actual diff for the reviewer.
+        let merge = json!({"sourceBranch": "orbit/12", "title": "Fix the intro"});
+        let created = broker_call(&handle, "gitlab_merge_requests_create", merge.clone()).await;
+        assert_eq!(created["isError"], false, "{created}");
+        assert_eq!((asked(), spent()), (2, 2));
+        let action = last_action();
+        let change = &action["proposal"]["change"];
+        assert_eq!(
+            json!([
+                change["operation"],
+                change["base"],
+                change["branch"],
+                change["baseSha"],
+                change["head"],
+                change["tree"],
+                change["paths"]
+            ]),
+            json!([
+                "merge_requests.create",
+                "main",
+                "orbit/12",
+                base,
+                head,
+                tree,
+                []
+            ])
+        );
+        assert!(
+            api.uploads.lock().unwrap()[1]["evidence"]["files"][0]["patch"]
+                .as_str()
+                .unwrap()
+                .contains("+New intro.")
+        );
+        assert_eq!(
+            *gitlab.merge_requests.lock().unwrap(),
+            vec![
+                json!({"title": "Fix the intro", "source_branch": "orbit/12",
+                "target_branch": "main"})
+            ]
+        );
+        let result = result_payload(&created);
+        assert_eq!(
+            json!([
+                result["iid"],
+                result["sha"],
+                result["baseSha"],
+                result["projectId"]
+            ]),
+            json!([1, head, base, 4711])
+        );
+
+        // The project named by another path is refused before a review.
+        let other = broker_call(
+            &handle,
+            "gitlab_merge_requests_create",
+            json!({"project": "acme/platform/other", "sourceBranch": "orbit/12", "title": "Fix"}),
+        )
+        .await;
+        assert_eq!(other["isError"], true);
+        assert_eq!((asked(), spent()), (2, 2));
+
+        // Two spellings of the source branch that disagree: refused before a review.
+        let conflicting = broker_call(
+            &handle,
+            "gitlab_merge_requests_create",
+            json!({"sourceBranch": "orbit/12", "source_branch": "orbit/13", "title": "Fix"}),
+        )
+        .await;
+        assert_eq!(conflicting["isError"], true);
+        assert_eq!((asked(), spent()), (2, 2));
+
+        // The head commit arrives after the create call: it is read back and confirmed.
+        gitlab.late_sha.store(true, SeqCst);
+        let late = broker_call(&handle, "gitlab_merge_requests_create", merge.clone()).await;
+        assert_eq!(late["isError"], false, "{late}");
+        assert!(gitlab.count("GET /api/v4/projects/4711/merge_requests/2") >= 1);
+        gitlab.late_sha.store(false, SeqCst);
+        assert_eq!((asked(), spent()), (3, 3));
+
+        // The target branch moves while the reviewer decides: the approval is not
+        // spent and nothing is created.
+        let advance_main = {
+            let bare = gitlab.bare();
+            move || {
+                // Somebody else commits to the target branch on the instance.
+                let run = |args: &[&str]| {
+                    let output = std::process::Command::new("git")
+                        .arg("--git-dir")
+                        .arg(&bare)
+                        .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                        .args(args)
+                        .output()
+                        .unwrap();
+                    assert!(output.status.success(), "git {args:?}");
+                    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+                };
+                let commit = run(&[
+                    "commit-tree",
+                    "main^{tree}",
+                    "-p",
+                    "main",
+                    "-m",
+                    "elsewhere",
+                ]);
+                run(&["update-ref", "refs/heads/main", &commit]);
+            }
+        };
+        *api.while_pending.lock().unwrap() = Some(Box::new(advance_main.clone()));
+        let stale = broker_call(&handle, "gitlab_merge_requests_create", merge.clone()).await;
+        assert_eq!(stale["isError"], true, "{stale}");
+        assert!(stale["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("stale"));
+        assert_eq!((asked(), spent()), (4, 3));
+        assert_eq!(gitlab.merge_requests.lock().unwrap().len(), 2);
+        let moved_base = gitlab.head("main").unwrap();
+        assert_ne!(moved_base, base);
+
+        // A branch moves while the merge request is being opened: it exists, and it
+        // is reported as unconfirmed with its reference, never as created.
+        *gitlab.on_create.lock().unwrap() = Some(Box::new(advance_main));
+        let raced = broker_call(&handle, "gitlab_merge_requests_create", merge.clone()).await;
+        assert_eq!(raced["isError"], true, "{raced}");
+        let text = raced["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("unconfirmed") && text.contains("!3"),
+            "{text}"
+        );
+        assert_eq!((asked(), spent()), (5, 4));
+        assert_eq!(gitlab.merge_requests.lock().unwrap().len(), 3);
+
+        // A person says no, or the request expires: nothing is spent or written.
+        for status in ["rejected", "expired"] {
+            *api.approval_status.lock().unwrap() = Some(status.into());
+            let refused = broker_call(
+                &handle,
+                "gitlab_merge_requests_create",
+                json!({"sourceBranch": "orbit/12", "title": status}),
+            )
+            .await;
+            assert_eq!(refused["isError"], true, "{refused}");
+        }
+        *api.approval_status.lock().unwrap() = None;
+        assert_eq!(spent(), 4);
+        assert_eq!(gitlab.merge_requests.lock().unwrap().len(), 3);
+
+        // HEAD moves while a push waits: the approval is for another commit now.
+        std::fs::write(workspace.join("README.md"), "# App\n\nSecond change.\n").unwrap();
+        git(&workspace, &["commit", "-qam", "second"]);
+        let second = git(&workspace, &["rev-parse", "HEAD"]);
+        let moving = workspace.clone();
+        *api.while_pending.lock().unwrap() = Some(Box::new(move || {
+            let ok = std::process::Command::new("git")
+                .current_dir(&moving)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(["commit", "-q", "--allow-empty", "-m", "moved"])
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok);
+        }));
+        let before = (asked(), spent());
+        let moved = broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/12"})).await;
+        assert_eq!(moved["isError"], true, "{moved}");
+        assert_eq!((asked(), spent()), (before.0 + 1, before.1));
+        assert_eq!(last_action()["proposal"]["change"]["head"], second);
+        assert_eq!(gitlab.head("orbit/12").as_deref(), Some(head.as_str()));
+
+        // A push the instance does not confirm: the approval is spent, the push happened
+        // once, and the agent is told it is unconfirmed. The change holds a file too
+        // large to show, which the reviewer was told about.
+        std::fs::write(workspace.join("big.txt"), "line\n".repeat(250_000)).unwrap();
+        git(&workspace, &["add", "big.txt"]);
+        git(&workspace, &["commit", "-qm", "big"]);
+        let third = git(&workspace, &["rev-parse", "HEAD"]);
+        *gitlab.misreported.lock().unwrap() = Some("orbit/13".into());
+        let before = (
+            asked(),
+            spent(),
+            gitlab.count("POST /acme/platform/app.git/git-receive-pack"),
+        );
+        let unconfirmed =
+            broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/13"})).await;
+        assert_eq!(unconfirmed["isError"], true, "{unconfirmed}");
+        assert!(
+            unconfirmed["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("unconfirmed GitLab push"),
+            "{unconfirmed}"
+        );
+        assert_eq!(
+            (
+                asked(),
+                spent(),
+                gitlab.count("POST /acme/platform/app.git/git-receive-pack")
+            ),
+            (before.0 + 1, before.1 + 1, before.2 + 1)
+        );
+        assert_eq!(gitlab.head("orbit/13").as_deref(), Some(third.as_str()));
+        {
+            let uploads = api.uploads.lock().unwrap();
+            let files = uploads.last().unwrap()["evidence"]["files"]
+                .as_array()
+                .unwrap();
+            let big = files.iter().find(|file| file["path"] == "big.txt").unwrap();
+            assert_eq!(
+                json!([big["withheld"], big["patch"]]),
+                json!(["too_large", null])
+            );
+        }
+        *gitlab.misreported.lock().unwrap() = None;
+
+        // The path now names another project: no reviewer is asked, nothing is sent.
+        gitlab.project_id.store(4712, SeqCst);
+        let before = (asked(), spent(), gitlab.count("git-receive-pack"));
+        let swapped = broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/12"})).await;
+        assert_eq!(swapped["isError"], true, "{swapped}");
+        assert!(swapped["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("GitLab review evidence"));
+        assert_eq!((asked(), spent(), gitlab.count("git-receive-pack")), before);
+    }
+
+    /// #698: a GitLab push or merge request that policy allows without a review is
+    /// still recorded before any network I/O, for the project by id and the run's
+    /// attempt, and confirmed only from what the instance answers by id. A refused
+    /// intent stops the write, and a dropped reply leaves the write unconfirmed and is
+    /// never repeated.
+    #[tokio::test]
+    async fn gitlab_writes_are_recorded_before_io_and_confirmed_from_the_instance() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (handle, api, gitlab, root) = start_gitlab_broker_at(Some(4711), 4).await;
+        let workspace = root.path().join("checkout");
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        // Every ref the remote holds, with its commit.
+        let refs = || {
+            git(
+                &gitlab.bare(),
+                &["for-each-ref", "--format=%(refname) %(objectname)"],
+            )
+        };
+        let head = git(&workspace, &["rev-parse", "HEAD"]);
+        let base = gitlab.head("main").unwrap();
+        let receipts = || api.receipts.lock().unwrap().clone();
+        let sent = |what: &str| gitlab.count(what);
+        const PACK: &str = "POST /acme/platform/app.git/git-receive-pack";
+        const CREATE: &str = "POST /api/v4/projects/4711/merge_requests";
+        let text = |result: &Value| result["content"][0]["text"].as_str().unwrap().to_owned();
+
+        // The control plane refuses the intent: nothing reaches the instance.
+        let before = refs();
+        api.refuse_receipts.store(true, SeqCst);
+        let refused = broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/12"})).await;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert!(
+            text(&refused).contains("Cannot reserve GitLab write"),
+            "{refused}"
+        );
+        assert_eq!(
+            (sent(PACK), refs(), receipts().len()),
+            (0, before.clone(), 0)
+        );
+        api.refuse_receipts.store(false, SeqCst);
+
+        // The push: recorded first, then exactly the recorded commit on exactly that
+        // ref of the remote, then confirmed by the branch read by project id.
+        let pushed = broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/12"})).await;
+        assert_eq!(pushed["isError"], false, "{pushed}");
+        assert!(
+            api.approvals.lock().unwrap().is_empty(),
+            "no review was needed"
+        );
+        assert_eq!(
+            refs(),
+            format!("{before}\nrefs/heads/orbit/12 {head}"),
+            "the remote holds one new ref and nothing else changed"
+        );
+        let recorded = receipts();
+        assert_eq!(recorded.len(), 2);
+        let intent = &recorded[0];
+        assert_eq!(
+            json!([
+                intent["phase"],
+                intent["version"],
+                intent["capability"],
+                intent["repositoryId"],
+                intent["repository"],
+                intent["instance"]["kind"],
+                intent["attemptDigest"],
+                intent["branch"],
+                intent["sha"],
+                intent.get("base"),
+                intent.get("approvalId")
+            ]),
+            json!([
+                "intent",
+                2,
+                "repo.push",
+                4711,
+                GITLAB_PROJECT,
+                "gitlab",
+                "d".repeat(64),
+                "orbit/12",
+                head,
+                null,
+                null
+            ])
+        );
+        assert_eq!(
+            recorded[1],
+            json!({"phase": "confirmation", "writeId": intent["writeId"], "capability": "repo.push",
+                "repositoryId": 4711, "branch": "orbit/12", "sha": head})
+        );
+        assert!(sent("GET /api/v4/projects/4711/repository/branches/orbit%2F12") >= 1);
+
+        // The merge request: the source head is read from the instance before it is
+        // recorded, and the confirmation carries the instance's own identities.
+        let merge = json!({"sourceBranch": "orbit/12", "title": "Fix the intro"});
+        let created = broker_call(&handle, "gitlab_merge_requests_create", merge.clone()).await;
+        assert_eq!(created["isError"], false, "{created}");
+        let recorded = receipts();
+        assert_eq!((recorded.len(), sent(CREATE)), (4, 1));
+        assert_eq!(
+            json!([
+                recorded[2]["phase"],
+                recorded[2]["capability"],
+                recorded[2]["repositoryId"],
+                recorded[2]["branch"],
+                recorded[2]["base"],
+                recorded[2]["sha"]
+            ]),
+            json!([
+                "intent",
+                "merge_requests.create",
+                4711,
+                "orbit/12",
+                "main",
+                head
+            ])
+        );
+        assert_eq!(
+            recorded[3],
+            json!({"phase": "confirmation", "writeId": recorded[2]["writeId"],
+                "capability": "merge_requests.create", "repositoryId": 4711,
+                "branch": "orbit/12", "sha": head,
+                "changeRequest": {"number": 1, "id": 9001, "base": "main", "baseSha": base,
+                    "sourceRepositoryId": 4711, "targetRepositoryId": 4711}})
+        );
+        assert_eq!(
+            gitlab.merge_requests.lock().unwrap()[0],
+            json!({"title": "Fix the intro", "source_branch": "orbit/12", "target_branch": "main"})
+        );
+
+        // A refused intent stops a merge request too.
+        api.refuse_receipts.store(true, SeqCst);
+        let refused = broker_call(&handle, "gitlab_merge_requests_create", merge.clone()).await;
+        assert!(
+            text(&refused).contains("Cannot reserve GitLab write"),
+            "{refused}"
+        );
+        assert_eq!((receipts().len(), sent(CREATE)), (4, 1));
+        api.refuse_receipts.store(false, SeqCst);
+
+        // The reply to the creation is lost: the merge request exists, the write is
+        // recorded without a confirmation, and nothing is sent again.
+        gitlab.drop_create_reply.store(true, SeqCst);
+        let lost = broker_call(&handle, "gitlab_merge_requests_create", merge.clone()).await;
+        assert_eq!(lost["isError"], true, "{lost}");
+        assert!(text(&lost).contains("GitLab write unconfirmed"), "{lost}");
+        let recorded = receipts();
+        assert_eq!((recorded.len(), sent(CREATE)), (5, 2));
+        assert_eq!(recorded[4]["phase"], "intent");
+        assert_eq!(gitlab.merge_requests.lock().unwrap().len(), 2);
+        gitlab.drop_create_reply.store(false, SeqCst);
+
+        // The branch cannot be confirmed after a push: recorded, pushed once, and
+        // left without a confirmation.
+        std::fs::write(workspace.join("README.md"), "# App\n\nSecond change.\n").unwrap();
+        git(&workspace, &["commit", "-qam", "second"]);
+        let second = git(&workspace, &["rev-parse", "HEAD"]);
+        *gitlab.misreported.lock().unwrap() = Some("orbit/13".into());
+        let packs = sent(PACK);
+        let unread = broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/13"})).await;
+        assert_eq!(unread["isError"], true, "{unread}");
+        assert!(
+            text(&unread).contains("unconfirmed GitLab push"),
+            "{unread}"
+        );
+        let recorded = receipts();
+        assert_eq!((recorded.len(), sent(PACK)), (6, packs + 1));
+        assert_eq!(
+            json!([
+                recorded[5]["phase"],
+                recorded[5]["branch"],
+                recorded[5]["sha"]
+            ]),
+            json!(["intent", "orbit/13", second])
+        );
+        assert_eq!(gitlab.head("orbit/13").as_deref(), Some(second.as_str()));
+        *gitlab.misreported.lock().unwrap() = None;
+
+        // The path now names another project: the target cannot be named, so nothing
+        // is recorded and nothing is sent.
+        gitlab.project_id.store(4712, SeqCst);
+        let before = (receipts().len(), sent(PACK), refs());
+        let swapped = broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/14"})).await;
+        assert!(
+            text(&swapped).contains("Cannot resolve the GitLab write target"),
+            "{swapped}"
+        );
+        assert_eq!((receipts().len(), sent(PACK), refs()), before);
+    }
+
+    /// #698: a run bound to another project cannot write through the automatic route
+    /// either, and a reviewed write is recorded with its approval and proposal.
+    #[tokio::test]
+    async fn gitlab_receipts_follow_the_binding_and_the_review() {
+        let (handle, api, gitlab, _root) = start_gitlab_broker_at(Some(4712), 4).await;
+        let refused = broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/12"})).await;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert!(api.receipts.lock().unwrap().is_empty());
+        assert_eq!(gitlab.count("git-receive-pack"), 0);
+
+        // With a review, the receipt names the approval that was spent for it.
+        let (handle, api, _gitlab, _root) = start_gitlab_broker(Some(4711)).await;
+        let pushed = broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/12"})).await;
+        assert_eq!(pushed["isError"], false, "{pushed}");
+        let receipts = api.receipts.lock().unwrap().clone();
+        let action = api.approvals.lock().unwrap()[0]["action"].clone();
+        assert_eq!(
+            json!([
+                receipts[0]["phase"],
+                receipts[0]["proposalDigest"],
+                receipts[0]["sha"]
+            ]),
+            json!([
+                "intent",
+                action["proposalDigest"],
+                action["proposal"]["change"]["head"]
+            ])
+        );
+        assert!(receipts[0]["approvalId"].is_string());
+        assert_eq!(receipts[0]["writeId"], receipts[1]["writeId"]);
+        assert_eq!(receipts[1]["phase"], "confirmation");
+        // The intent is stored after the approval was spent and before the push.
+        assert_eq!(api.consumed.lock().unwrap().len(), 1);
+    }
+
+    /// #697: a run that is not held to a delivery binding still names the project by
+    /// id, with no attempt; one bound to another project is refused before review.
+    #[tokio::test]
+    async fn gitlab_proposals_follow_the_runs_binding() {
+        let (handle, api, gitlab, root) = start_gitlab_broker(None).await;
+        // A commit is reviewed as the staged tree on its parent, then created exactly.
+        let workspace = root.path().join("checkout");
+        let rev = |name: &str| {
+            let output = std::process::Command::new("git")
+                .current_dir(&workspace)
+                .args(["rev-parse", name])
+                .output()
+                .unwrap();
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        let parent = rev("HEAD");
+        std::fs::write(workspace.join("NOTES.md"), "A note.\n").unwrap();
+        let committed = broker_call(
+            &handle,
+            "gitlab_repo_commit",
+            json!({"message": "Add a note"}),
+        )
+        .await;
+        assert_eq!(committed["isError"], false, "{committed}");
+        let proposal = api.approvals.lock().unwrap()[0]["action"]["proposal"].clone();
+        assert_eq!(
+            json!([
+                proposal["repositoryId"],
+                proposal["attemptDigest"],
+                proposal["change"]["operation"],
+                proposal["change"]["head"],
+                proposal["change"]["tree"],
+                proposal["change"]["paths"]
+            ]),
+            json!([
+                4711,
+                null,
+                "repo.commit",
+                parent,
+                rev("HEAD^{tree}"),
+                ["NOTES.md"]
+            ])
+        );
+        assert_eq!(rev("HEAD^"), parent);
+        // Nothing left the worker for a commit.
+        assert_eq!(gitlab.count("git-receive-pack"), 0);
+
+        let pushed = broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/12"})).await;
+        assert_eq!(pushed["isError"], false, "{pushed}");
+        let proposal = api.approvals.lock().unwrap()[1]["action"]["proposal"].clone();
+        assert_eq!(
+            json!([proposal["repositoryId"], proposal["attemptDigest"]]),
+            json!([4711, null])
+        );
+        assert_eq!(gitlab.head("orbit/12"), Some(rev("HEAD")));
+        assert_eq!(api.consumed.lock().unwrap().len(), 2);
+
+        let (handle, api, gitlab, _root) = start_gitlab_broker(Some(9999)).await;
+        let refused = broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/12"})).await;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert!(api.approvals.lock().unwrap().is_empty());
+        assert_eq!(gitlab.count("git-receive-pack"), 0);
+        assert_eq!(gitlab.head("orbit/12"), None);
     }
 }
 

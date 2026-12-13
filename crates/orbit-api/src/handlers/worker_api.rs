@@ -81,6 +81,16 @@ pub struct WorkerSubagentModel {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerExecutionContext {
+    #[serde(default)]
+    pub check_plan: Option<orbit_contracts::checks::CheckPlan>,
+    /// The check plan of a run held to a version 2 binding (#696). A worker that does
+    /// not know the field runs no checks for such a run, and nothing is then proven.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_check_plan: Option<orbit_contracts::checks::BoundCheckPlan>,
+    /// The attempt of a run held to a version 2 binding (#697): its digest and the
+    /// repository it is bound to, for the proposals the worker makes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_attempt: Option<orbit_contracts::binding::AttemptRef>,
     pub execution: ExecutionRecord,
     pub spec: AgentSpec,
     pub model: Option<WorkerModel>,
@@ -599,7 +609,14 @@ async fn build_context(
     if let Some(override_model) = execution.input.get("team").and_then(model_override_in) {
         override_model.apply(&mut spec.model);
     }
-    let model = resolve_model(&state.store, org_id, &spec, access.as_ref()).await?;
+    let model = resolve_model(
+        &state.store,
+        &state.outbound,
+        org_id,
+        &spec,
+        access.as_ref(),
+    )
+    .await?;
     let mut subagent_models = Vec::new();
     let mut subagents = Vec::new();
     let mut subagent_instructions = std::collections::HashMap::new();
@@ -632,7 +649,14 @@ async fn build_context(
         if let Some(override_model) = &subagent_override {
             override_model.apply(&mut sub_spec.model);
         }
-        let resolved = resolve_model(&state.store, org_id, &sub_spec, access.as_ref()).await?;
+        let resolved = resolve_model(
+            &state.store,
+            &state.outbound,
+            org_id,
+            &sub_spec,
+            access.as_ref(),
+        )
+        .await?;
         subagents.push(orbit_contracts::manifest::SubagentVersion {
             agent_id,
             version_id: version.id,
@@ -685,6 +709,12 @@ async fn build_context(
             .await,
     )?;
     let context = WorkerExecutionContext {
+        check_plan: state.store.check_plan(execution).await?,
+        bound_check_plan: state.store.bound_check_plan(execution).await?,
+        delivery_attempt: match state.store.delivery_binding(execution).await? {
+            Some(binding) => Some(binding.attempt_ref().map_err(ApiError::conflict)?),
+            None => None,
+        },
         execution: with_subagent_instructions(execution, &subagent_instructions),
         spec,
         model,
@@ -1011,6 +1041,118 @@ pub async fn running(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Broker receipt for a GitHub push or pull request. A refused intent must stop
+/// the write, so the worker treats any error here as "do not proceed".
+pub async fn github_write(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(id): Path<Uuid>,
+    crate::extract::ApiJson(receipt): crate::extract::ApiJson<
+        orbit_contracts::delivery::GithubWriteReceipt,
+    >,
+) -> Result<StatusCode, ApiError> {
+    let execution = ensure_execution(&state, &auth, id).await?;
+    state
+        .store
+        .record_github_write(&execution, auth.token_id, &receipt)
+        .await?;
+    // The broker writes only after this answers. From here on the queue item must not
+    // start again until the write is accounted for (#663); a failure refuses the write.
+    if let (orbit_contracts::delivery::GithubWriteReceipt::Intent(_), Some(run)) =
+        (&receipt, execution.team_run_id)
+    {
+        state.store.hold_team_queue_item_for_write(run).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Broker receipt for a write to a repository named by instance and stable id
+/// (version 2, #698): a GitLab push or merge request. A refused intent must stop the
+/// write, so the worker treats any error here as "do not proceed". The queue item is
+/// held from the first intent on, as for GitHub (#702).
+pub async fn bound_write(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(id): Path<Uuid>,
+    crate::extract::ApiJson(receipt): crate::extract::ApiJson<
+        orbit_contracts::delivery::BoundWriteReceipt,
+    >,
+) -> Result<StatusCode, ApiError> {
+    let execution = ensure_execution(&state, &auth, id).await?;
+    state
+        .store
+        .record_bound_write(&execution, auth.token_id, &receipt)
+        .await?;
+    // The broker writes only after this answers. From here on the queue item must not
+    // start again until the write is accounted for; a failure refuses the write.
+    if let (orbit_contracts::delivery::BoundWriteReceipt::Intent(_), Some(run)) =
+        (&receipt, execution.team_run_id)
+    {
+        state.store.hold_team_queue_item_for_write(run).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn check_receipt(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(id): Path<Uuid>,
+    crate::extract::ApiJson(report): crate::extract::ApiJson<orbit_contracts::checks::CheckReport>,
+) -> Result<StatusCode, ApiError> {
+    let execution = ensure_execution(&state, &auth, id).await?;
+    state
+        .store
+        .record_check(&execution, auth.token_id, &report)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A version 2 check receipt (#696): for a run held to a delivery binding, with the
+/// digest of its attempt. A version 1 receipt is refused for such a run, and this one
+/// for a version 1 run.
+pub async fn bound_check_receipt(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(id): Path<Uuid>,
+    crate::extract::ApiJson(receipt): crate::extract::ApiJson<
+        orbit_contracts::checks::BoundCheckReport,
+    >,
+) -> Result<StatusCode, ApiError> {
+    let execution = ensure_execution(&state, &auth, id).await?;
+    state
+        .store
+        .record_bound_check(&execution, auth.token_id, &receipt)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// #659: the diff a reviewer is shown for a proposal. Accepted only from the worker that
+/// holds the dispatch, and only when it describes exactly the proposal it names.
+pub async fn review_evidence(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(id): Path<Uuid>,
+    crate::extract::ApiJson(upload): crate::extract::ApiJson<
+        orbit_contracts::review::AnyReviewUpload,
+    >,
+) -> Result<StatusCode, ApiError> {
+    let execution = ensure_execution(&state, &auth, id).await?;
+    let size = serde_json::to_vec(upload.evidence()).map_or(usize::MAX, |bytes| bytes.len());
+    if size > orbit_contracts::review::MAX_EVIDENCE_BYTES {
+        return Err(ApiError::payload_too_large("review evidence is too large"));
+    }
+    state
+        .store
+        .record_proposal_evidence(
+            &execution,
+            auth.token_id,
+            &upload.proposal(),
+            upload.evidence(),
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn event(
     State(state): State<AppState>,
     auth: WorkerAuth,
@@ -1110,6 +1252,196 @@ pub async fn cancel_requested(
     }))
 }
 
+/// Validate both the current permissions and the frozen queue target.
+pub(super) async fn validate_git_proposal(
+    state: &AppState,
+    execution: &ExecutionRecord,
+    action: &serde_json::Value,
+) -> Result<Option<orbit_contracts::proposal::Proposal>, ApiError> {
+    use orbit_contracts::{
+        completion::GithubCompletionSnapshot,
+        proposal::{policy_hash, Proposal},
+    };
+    use orbit_domain::completion::{GithubCompletionPolicy, GithubGoal};
+    let Some(proposal) = Proposal::read(action).map_err(ApiError::conflict)? else {
+        return Ok(None);
+    };
+    let connector = proposal.connector();
+    let p = proposal.git();
+    let stale = || {
+        ApiError::conflict(if connector == "gitlab" {
+            "GitLab proposal no longer matches the execution, policy or target"
+        } else {
+            "GitHub proposal no longer matches the execution, policy or target"
+        })
+    };
+    let org = execution.org_id;
+    let agent = state.store.get_agent(org, execution.agent_id).await?;
+    let version = state.store.get_current_version(org, &agent).await?;
+    if version.id != execution.agent_version_id
+        || execution.started_at != Some(p.dispatched_at)
+        || state.store.is_cancel_requested(execution.id).await?
+    {
+        return Err(stale());
+    }
+    let mut spec: AgentSpec = serde_json::from_value(version.spec).map_err(|_| stale())?;
+    merge_team_connections(state, org, execution, &mut spec).await;
+    orbit_domain::apply_run_autonomy(&mut spec.autonomy, &execution.input);
+    let conn = state
+        .store
+        .get_connection_with_connector(org, p.connection_id)
+        .await?;
+    if let Some(user) = execution.requested_by.or(agent.owner_user_id) {
+        let access = AccessScope::load_for_user(state, org, user).await?;
+        access.require_use(
+            "agent",
+            agent.owner_user_id,
+            agent.owner_team_id,
+            &agent.visibility,
+        )?;
+        access.require_use(
+            "connection",
+            conn.connection.owner_user_id,
+            conn.connection.owner_team_id,
+            &conn.connection.visibility,
+        )?;
+    }
+    let rules = state
+        .store
+        .effective_tool_policy_rules(org, agent.id)
+        .await?;
+    if conn.connector_slug != connector
+        || !conn.connection.is_usable()
+        || !spec.connectors.iter().any(|b| {
+            b.connection_id == Some(p.connection_id)
+                && b.connector == connector
+                && b.capabilities.contains(&p.operation)
+        })
+        || policy_hash(
+            version.id,
+            spec.autonomy.level,
+            spec.autonomy.approval_mode,
+            &rules,
+            &conn.connection.config,
+        ) != p.policy_hash
+    {
+        return Err(stale());
+    }
+    if let Proposal::V2(bound) = &proposal {
+        // The project is on the instance of the connection the proposal names, and
+        // inside that connection's allowlist.
+        let base = conn.connection.config["baseUrl"]
+            .as_str()
+            .unwrap_or("https://gitlab.com/api/v4");
+        let instance = orbit_domain::work::CodeHost::from_api_base(
+            orbit_domain::work::CodeHostKind::Gitlab,
+            base,
+        )
+        .map_err(|_| stale())?;
+        if bound.instance != instance
+            || !crate::work_sources::connection_allows_target(
+                &conn.connection.config,
+                &p.repository,
+            )
+        {
+            return Err(stale());
+        }
+        // A run held to a delivery binding proposes changes for its own attempt, in
+        // the project it is bound to, on the branches of its goal. The digest is
+        // computed here from the run; the worker's is only compared.
+        let binding = match execution.team_run_id {
+            Some(run) => {
+                let input = state.store.get_team_run(org, run).await?.input;
+                if input.get("completionSnapshot").is_some() {
+                    return Err(stale());
+                }
+                orbit_contracts::binding::DeliveryBinding::from_run_input(run, &input)
+                    .map_err(|_| stale())?
+            }
+            None => None,
+        };
+        match binding {
+            Some(binding) => {
+                let orbit_contracts::binding::Goal::TestedChange {
+                    base_branch,
+                    head_prefix,
+                    ..
+                } = &binding.goal
+                else {
+                    return Err(stale());
+                };
+                let repository = &binding.work.repository;
+                if bound.attempt_digest.as_deref() != Some(binding.attempt_digest().as_str())
+                    || bound.instance != repository.instance
+                    || Some(bound.repository_id) != repository.id
+                    || binding.connection_id != p.connection_id
+                    || base_branch != &p.base
+                    || (p.operation != "repo.commit" && !p.branch.starts_with(head_prefix))
+                {
+                    return Err(stale());
+                }
+            }
+            None if bound.attempt_digest.is_some() => return Err(stale()),
+            None => {}
+        }
+        return Ok(Some(proposal));
+    }
+    if let Some(run) = execution.team_run_id {
+        let input = state.store.get_team_run(org, run).await?.input;
+        // A run bound to another code host (ADR 0020) has no GitHub change of its
+        // own to propose. It is not treated as a run without a policy.
+        if input.get("deliveryBinding").is_some() {
+            return Err(stale());
+        }
+        if let Some(snapshot) =
+            GithubCompletionSnapshot::from_run_input(&input).map_err(ApiError::conflict)?
+        {
+            let GithubCompletionPolicy::V1 {
+                goal:
+                    GithubGoal::TestedPullRequest {
+                        base_branch,
+                        head_prefix,
+                        ..
+                    },
+            } = snapshot.policy
+            else {
+                return Err(stale());
+            };
+            if snapshot.connection_id != p.connection_id
+                || !p.repository.eq_ignore_ascii_case(&snapshot.repository)
+                || base_branch != p.base
+                || (p.operation != "repo.commit" && !p.branch.starts_with(&head_prefix))
+            {
+                return Err(stale());
+            }
+        }
+    }
+    Ok(Some(proposal))
+}
+
+pub async fn consume_approval(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(id): Path<Uuid>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<
+        orbit_contracts::proposal::ConsumeProposal,
+    >,
+) -> Result<StatusCode, ApiError> {
+    let execution = ensure_execution(&state, &auth, body.execution_id).await?;
+    let approval = state.store.get_approval(auth.org_id, id).await?;
+    if approval.execution_id != execution.id {
+        return Err(ApiError::not_found("approval"));
+    }
+    validate_git_proposal(&state, &execution, &approval.requested_action)
+        .await?
+        .ok_or_else(|| ApiError::conflict("missing Git proposal"))?;
+    state
+        .store
+        .consume_git_approval(&approval, auth.token_id, &body.digest)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn create_approval(
     State(state): State<AppState>,
     auth: WorkerAuth,
@@ -1126,6 +1458,7 @@ pub async fn create_approval(
             "too many pending approvals for this execution",
         ));
     }
+    validate_git_proposal(&state, &execution, &body.action).await?;
     let wait_seconds = body.wait_seconds.clamp(1, MAX_APPROVAL_WAIT_SECONDS) as i64;
     let approval = state
         .store
@@ -1149,6 +1482,12 @@ pub async fn await_approval(
     let existing = state.store.get_approval(auth.org_id, approval_id).await?;
     if existing.execution_id != query.execution_id {
         return Err(ApiError::not_found("approval"));
+    }
+    // An old worker must never resume an unbound GitHub or GitLab grant after an
+    // upgrade.
+    if existing.status != "rejected" && existing.status != "expired" {
+        orbit_contracts::proposal::Proposal::read(&existing.requested_action)
+            .map_err(ApiError::conflict)?;
     }
     Ok(Json(
         state
@@ -1488,6 +1827,7 @@ fn require_principal_can_use(
 
 async fn resolve_model(
     store: &Store,
+    outbound: &orbit_security::OutboundPolicy,
     org_id: Uuid,
     spec: &AgentSpec,
     access: Option<&AccessScope>,
@@ -1595,6 +1935,17 @@ async fn resolve_model(
             )))
         }
     };
+    // #707: in allowlist mode the endpoint is checked before every run, so a provider saved
+    // before the mode was switched on is refused here. The model calls are made by the
+    // harness, which the outbound guard does not cover.
+    if outbound.is_allowlist_only() {
+        if let Err(error) = orbit_security::check_outbound_url(&base_url, outbound).await {
+            return Err(ApiError::conflict(format!(
+                "provider '{name}' endpoint refused ({})",
+                error.category()
+            )));
+        }
+    }
     let model_id = model
         .or_else(|| {
             provider

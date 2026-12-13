@@ -897,6 +897,271 @@
         }
       }
     },
+    "/api/v1/agent-teams/{team_id}/queue/{item_id}/claim": {
+      "post": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "Decide an unconfirmed source claim of a pending item. To give the issue up, cancel\nthe item instead.",
+        "operationId": "resolve_claim",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamQueueItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/agent-teams/{team_id}/queue/{item_id}/recovery": {
+      "get": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "What ORBIT recorded about the item's last attempt and what its code host held at\nthe last read, with the actions that apply now and the reason for each that does\nnot.",
+        "operationId": "get_recovery",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/agent-teams/{team_id}/queue/{item_id}/recovery/refresh": {
+      "post": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "Read the code host again for the item's last attempt and return the view.\nRead-only: it writes nothing to the code host and changes neither the item nor its\ndelivery result.",
+        "operationId": "refresh_recovery",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/agent-teams/{team_id}/queue/{item_id}/recovery/resolve": {
+      "post": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "Resolve the item's held attempt. The code host is read inside this call.",
+        "description": "`reconciled` needs the attempt's change request to be there with the authorized\ncommit, its issue link and its checks; the item then closes as succeeded and the\nissue gets the done label and the comment. Not available where ORBIT cannot verify\na delivery yet (GitLab). `absence` needs no open or merged change request and no\nbranch (closed ones are recorded); the hold lifts and new work is allowed.\n`closed` records that an operator dealt with the attempt outside ORBIT: what could\nbe read is stored as it was, nothing is verified, nothing is written to the code\nhost, and the item is not started again. It needs manage access to the team. One\nresolution per attempt; only a verified `absence` may follow a `closed`. It starts\nno run.",
+        "operationId": "resolve_recovery",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/agent-teams/{team_id}/queue/{item_id}/requeue": {
       "post": {
         "tags": [
@@ -3044,6 +3309,66 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Approval"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/approvals/{approval_id}/review": {
+      "get": {
+        "tags": [
+          "approvals"
+        ],
+        "operationId": "review",
+        "parameters": [
+          {
+            "name": "evidence",
+            "in": "query",
+            "description": "`false` leaves the diff out. The diff of a request never changes, so a client\nthat polls for state asks for it once.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "approval_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalReview"
                 }
               }
             }
@@ -7702,6 +8027,282 @@
         }
       }
     },
+    "/api/v1/team-runs/{run_id}/delivery": {
+      "get": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "The stored comparison of this run's write receipts with the code host: GitHub\nfor a run with a completion snapshot, GitLab for a run held to a delivery binding.",
+        "operationId": "get_run_delivery",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubDeliveryVerification"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/team-runs/{run_id}/delivery/verify": {
+      "post": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "Read the code host again and replace the stored result. Read-only: it never pushes,\ncreates, closes or merges anything, and it does not change the run or its issue.",
+        "operationId": "verify_run_delivery",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubDeliveryVerification"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/team-runs/{run_id}/issue-sync": {
+      "get": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "Whether the run's source issue shows its outcome: one entry per operation (#662).\nEmpty when the run has no source issue to update.",
+        "operationId": "get_run_issue_sync",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/IssueSync"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/team-runs/{run_id}/issue-sync/retry": {
+      "post": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "Try the outstanding comment and label operations again, now. It only writes to the\nissue: no execution starts, no branch is pushed and no pull request is created.",
+        "operationId": "retry_run_issue_sync",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/IssueSync"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/team-runs/{run_id}/recovery/resolve": {
+      "post": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "Resolve a run no queue item answers for (a rerun of an earlier run). `absence`\nrecords that the code host holds nothing of it, which allows one rerun. It is the\nonly kind here: such a run is never started again by itself, so a closure would\nstop nothing. The code host is read inside this call.",
+        "operationId": "resolve_run",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamRunResolution"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/team-runs/{run_id}/rerun": {
       "post": {
         "tags": [
@@ -10372,6 +10973,27 @@
           }
         }
       },
+      "ActionState": {
+        "type": "object",
+        "description": "Whether an action applies, and why or why not.",
+        "required": [
+          "action",
+          "allowed",
+          "detail"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/RecoveryAction"
+          },
+          "allowed": {
+            "type": "boolean"
+          },
+          "detail": {
+            "type": "string",
+            "description": "What the action does when allowed, or why it does not apply."
+          }
+        }
+      },
       "Agent": {
         "type": "object",
         "required": [
@@ -11291,7 +11913,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "For a GitHub change approval this is the confirmation `reviewed <object ID>`."
           },
           "createdAt": {
             "type": "string",
@@ -11338,6 +11961,13 @@
             "format": "uuid"
           },
           "requestedAction": {},
+          "reviewNote": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reviewer's own words on a GitHub change approval (#659)."
+          },
           "status": {
             "type": "string"
           }
@@ -11350,7 +11980,15 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "For a GitHub change approval: the confirmation `reviewed <object ID>`."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reviewer's own words, kept with the decision. At most 2000 characters."
           }
         }
       },
@@ -11361,6 +11999,168 @@
           "always",
           "writes"
         ]
+      },
+      "ApprovalReview": {
+        "type": "object",
+        "description": "Everything a reviewer needs to decide one proposed Git change (a commit, a push,\nor a pull request or merge request) in the web app.",
+        "required": [
+          "approvalId",
+          "executionId",
+          "status",
+          "operation",
+          "codeHost",
+          "agentName",
+          "repository",
+          "branch",
+          "base",
+          "baseSha",
+          "head",
+          "tree",
+          "reviewedKind",
+          "reviewedObject",
+          "digest",
+          "evidenceComplete",
+          "checks"
+        ],
+        "properties": {
+          "agentName": {
+            "type": "string"
+          },
+          "approvalId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "base": {
+            "type": "string"
+          },
+          "baseSha": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string",
+            "description": "The branch that is committed to, pushed, or proposed as the pull request head."
+          },
+          "checks": {
+            "$ref": "#/components/schemas/ReviewChecks"
+          },
+          "codeHost": {
+            "type": "string",
+            "description": "The kind of code host the change is for: `github` or `gitlab`."
+          },
+          "connectionName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "consumedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the worker used the approval. An approved request without it was not used."
+          },
+          "digest": {
+            "type": "string"
+          },
+          "effect": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "evidence": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReviewEvidence",
+                "description": "The diff from the worker that holds the objects; absent when it supplied none or\nthe request asked to leave it out."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidenceComplete": {
+            "type": "boolean",
+            "description": "True when every changed file is listed and shown in full."
+          },
+          "executionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "head": {
+            "type": "string"
+          },
+          "instance": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The instance and the repository's id on it, for a proposal that names them\n(GitLab). Absent for GitHub proposals, which name the repository by path."
+          },
+          "operation": {
+            "type": "string",
+            "description": "`repo.commit`, `repo.push`, and `pulls.create` on GitHub or\n`merge_requests.create` on GitLab."
+          },
+          "repository": {
+            "type": "string",
+            "description": "The repository the broker resolved, not the one the agent named."
+          },
+          "repositoryId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "requestedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who started the run, when a person did."
+          },
+          "reviewedKind": {
+            "type": "string",
+            "description": "The object the decision is bound to: `tree` for a commit, else `commit`."
+          },
+          "reviewedObject": {
+            "type": "string"
+          },
+          "sourceIssue": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SourceIssue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "staleReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why a pending request can no longer be approved: the execution, policy, connection\nor target changed since it was made. Absent while it is still current."
+          },
+          "status": {
+            "type": "string"
+          },
+          "supersededBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The newer request that replaced this one."
+          },
+          "tree": {
+            "type": "string"
+          }
+        }
       },
       "ApprovalWithExecution": {
         "allOf": [
@@ -11379,7 +12179,8 @@
                 "type": [
                   "string",
                   "null"
-                ]
+                ],
+                "description": "For a GitHub change approval this is the confirmation `reviewed <object ID>`."
               },
               "createdAt": {
                 "type": "string",
@@ -11426,6 +12227,13 @@
                 "format": "uuid"
               },
               "requestedAction": {},
+              "reviewNote": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The reviewer's own words on a GitHub change approval (#659)."
+              },
               "status": {
                 "type": "string"
               }
@@ -12029,6 +12837,27 @@
             "format": "uuid"
           }
         }
+      },
+      "ClaimAction": {
+        "type": "string",
+        "enum": [
+          "recheck",
+          "confirm"
+        ]
+      },
+      "ClaimDecision": {
+        "type": "object",
+        "description": "An operator's decision on a source claim that is not confirmed (#661).",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ClaimAction",
+            "description": "`recheck` has the dispatcher compare the item with the source again at the\nnext poll. `confirm` records that the issue is this team's, so the item can\nstart."
+          }
+        },
+        "additionalProperties": false
       },
       "Connection": {
         "type": "object",
@@ -13099,6 +13928,86 @@
           }
         }
       },
+      "Delivery": {
+        "type": "string",
+        "description": "The delivery result of one attempt, separate from how its execution ended.",
+        "enum": [
+          "pending",
+          "incomplete",
+          "partial",
+          "validation_failed",
+          "rejected",
+          "cancelled",
+          "uncertain",
+          "completed",
+          "unverified"
+        ]
+      },
+      "DeliveryResult": {
+        "type": "object",
+        "description": "The delivery result of one team run (#658, ADR 0019): the decision the one\nevaluator made from control-plane records, stored before any label or comment is\nwritten and never recomputed once it is final. The run keeps its own status.",
+        "required": [
+          "version",
+          "result",
+          "reason",
+          "nextAction",
+          "retry",
+          "executionStatus",
+          "requirements",
+          "evidence",
+          "decidedAt"
+        ],
+        "properties": {
+          "decidedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "evidence": {
+            "description": "Identities the decision used: commits, branch, pull request, counts. No\ncredentials, no agent output."
+          },
+          "executionStatus": {
+            "type": "string",
+            "description": "How the run itself ended, unchanged by the delivery result."
+          },
+          "nextAction": {
+            "$ref": "#/components/schemas/NextAction"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "requirements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Requirement"
+            }
+          },
+          "result": {
+            "$ref": "#/components/schemas/Delivery"
+          },
+          "retry": {
+            "type": "boolean",
+            "description": "The queue item was released for another automatic attempt."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "DeliveryVerification": {
+        "type": "string",
+        "description": "Result of comparing one attempt's receipts with what GitHub shows now.",
+        "enum": [
+          "verified",
+          "missing",
+          "ambiguous",
+          "mismatched",
+          "stale",
+          "unreadable",
+          "unsupported"
+        ]
+      },
       "DiffFile": {
         "type": "object",
         "required": [
@@ -13825,6 +14734,136 @@
           "rejected"
         ]
       },
+      "FileChange": {
+        "type": "string",
+        "enum": [
+          "added",
+          "modified",
+          "deleted"
+        ]
+      },
+      "FileKind": {
+        "type": "string",
+        "description": "What the entry is, read from Git's file mode and the content itself. Attributes in the\nrepository (`binary`, `-diff`, `linguist-generated`) are not consulted: the agent can\nwrite them.",
+        "enum": [
+          "text",
+          "binary",
+          "symlink",
+          "submodule",
+          "unread"
+        ]
+      },
+      "GithubCompletionPolicy": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "goal",
+              "version"
+            ],
+            "properties": {
+              "goal": {
+                "$ref": "#/components/schemas/GithubGoal"
+              },
+              "version": {
+                "type": "string",
+                "enum": [
+                  "v1"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "GithubDeliveryVerification": {
+        "type": "object",
+        "required": [
+          "teamRunId",
+          "status",
+          "reason",
+          "observed",
+          "unreadableAttempts",
+          "checkedAt"
+        ],
+        "properties": {
+          "checkedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "nextCheckAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Next automatic read. Absent once the result is final or retries ran out."
+          },
+          "observed": {
+            "description": "Identities read from the receipts and from GitHub. No credentials."
+          },
+          "reason": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeliveryVerification"
+          },
+          "teamRunId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "unreadableAttempts": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "GithubGoal": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "read_only"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "baseBranch",
+              "headPrefix",
+              "requiredChecks",
+              "kind"
+            ],
+            "properties": {
+              "baseBranch": {
+                "type": "string"
+              },
+              "headPrefix": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "tested_pull_request"
+                ]
+              },
+              "requiredChecks": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      },
       "GithubPreview": {
         "type": "object",
         "required": [
@@ -14318,6 +15357,94 @@
         },
         "additionalProperties": false
       },
+      "IssueSync": {
+        "type": "object",
+        "description": "One operation's progress, as the API returns it.",
+        "required": [
+          "teamRunId",
+          "operation",
+          "outcome",
+          "repository",
+          "issue",
+          "state",
+          "attempts",
+          "updatedAt"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "hold": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MarkerHold",
+                "description": "Set while the operation waits for a person because of what the issue shows,\nnot because a write is in doubt. Nothing is written until it is retried."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "issue": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "lastAttemptAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "nextAttemptAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Next automatic attempt. Absent once synchronized or when retries stopped."
+          },
+          "operation": {
+            "$ref": "#/components/schemas/SyncOperation"
+          },
+          "outcome": {
+            "type": "string",
+            "description": "The outcome being shown: `done`, `failed`, `retry` or `cancelled`."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last attempt did not finish. Fixed wording and an HTTP status only:\nnever a response body, a token or a URL."
+          },
+          "remoteId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The code host's id of the completion comment, once known.",
+            "minimum": 0
+          },
+          "repository": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/SyncState"
+          },
+          "teamRunId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "IssuedWorkerToken": {
         "type": "object",
         "required": [
@@ -14571,6 +15698,15 @@
           "error"
         ]
       },
+      "MarkerHold": {
+        "type": "string",
+        "description": "Why a marked comment is not taken for ORBIT's own.",
+        "enum": [
+          "duplicate_comment",
+          "foreign_marker",
+          "unknown_writer"
+        ]
+      },
       "MeResponse": {
         "type": "object",
         "required": [
@@ -14785,6 +15921,19 @@
           }
         },
         "additionalProperties": false
+      },
+      "NextAction": {
+        "type": "string",
+        "description": "A safe next step for a person, named so every surface words it the same way.",
+        "enum": [
+          "none",
+          "wait",
+          "requeue",
+          "inspect_remote",
+          "review_checks",
+          "review_rejection",
+          "reconcile_writes"
+        ]
       },
       "OidcSettings": {
         "type": "object",
@@ -15595,7 +16744,8 @@
                       "type": [
                         "string",
                         "null"
-                      ]
+                      ],
+                      "description": "For a GitHub change approval this is the confirmation `reviewed <object ID>`."
                     },
                     "createdAt": {
                       "type": "string",
@@ -15642,6 +16792,13 @@
                       "format": "uuid"
                     },
                     "requestedAction": {},
+                    "reviewNote": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "The reviewer's own words on a GitHub change approval (#659)."
+                    },
                     "status": {
                       "type": "string"
                     }
@@ -16587,16 +17744,55 @@
                 "createdAt",
                 "updatedAt",
                 "attempts",
-                "maxAttempts"
+                "maxAttempts",
+                "claimAttempts"
               ],
               "properties": {
                 "attempts": {
                   "type": "integer",
                   "format": "int32"
                 },
+                "claimAttempts": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "Failed attempts to confirm the claim."
+                },
+                "claimError": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why the claim is not confirmed."
+                },
+                "claimNextAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time",
+                  "description": "When the claim is checked again."
+                },
+                "claimState": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The claim at the work source (#661): `claiming` (the label write is not\nconfirmed), `claimed`, or `ambiguous` (an operator must decide). Absent for\nitems without a source claim. Only absent and `claimed` items can start."
+                },
                 "createdAt": {
                   "type": "string",
                   "format": "date-time"
+                },
+                "delivery": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Delivery",
+                      "description": "Delivery result of the last attempt under a completion policy (#658)."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "error": {
                   "type": [
@@ -16607,6 +17803,14 @@
                 "externalKey": {
                   "type": "string"
                 },
+                "heldRunId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid",
+                  "description": "The attempt the hold, or the last resolution, is about."
+                },
                 "id": {
                   "type": "string",
                   "format": "uuid"
@@ -16615,19 +17819,80 @@
                   "type": "integer",
                   "format": "int32"
                 },
+                "nextAction": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/NextAction",
+                      "description": "What an operator can safely do next for that result."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "orgId": {
                   "type": "string",
                   "format": "uuid"
                 },
                 "payload": {},
+                "recoveryHold": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/RecoveryHold",
+                      "description": "Why new work is held until an operator resolves the last attempt (#663)."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "releaseError": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "releaseState": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Giving up the claim label of an item that was cancelled before it ran (#700):\n`pending`, `released` (the label is off, or was never on) or `kept` (the label\nstays; `releaseError` says why). Absent when there was nothing to give up."
+                },
                 "repository": {
                   "type": [
                     "string",
                     "null"
                   ]
                 },
+                "resolution": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "How that attempt was resolved: `reconciled`, `absence` or `closed`."
+                },
+                "sourceConnectionId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid",
+                  "description": "The connection the item was claimed through."
+                },
                 "status": {
                   "type": "string"
+                },
+                "syncState": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/SyncState",
+                      "description": "Whether the source issue shows the outcome yet (#662). Separate from delivery."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "teamId": {
                   "type": "string",
@@ -17999,6 +19264,333 @@
           }
         }
       },
+      "RecoveryAction": {
+        "type": "string",
+        "enum": [
+          "refresh",
+          "sync",
+          "reconcile",
+          "resolve_absence",
+          "close",
+          "run",
+          "retry",
+          "requeue"
+        ]
+      },
+      "RecoveryAttempt": {
+        "type": "object",
+        "required": [
+          "runId",
+          "number",
+          "status",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "delivery": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "number": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "resolution": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "RecoveryHold": {
+        "type": "string",
+        "description": "Why new work on an item is held back.",
+        "enum": [
+          "write_attempted",
+          "write_unconfirmed",
+          "write_unrecorded",
+          "operator_closed"
+        ]
+      },
+      "RecoveryLink": {
+        "type": "object",
+        "required": [
+          "label",
+          "url"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "RecoveryPull": {
+        "type": "object",
+        "description": "A change request of the attempt's branch: a pull request on GitHub, a merge\nrequest on GitLab.",
+        "required": [
+          "number",
+          "state",
+          "head",
+          "base",
+          "sha"
+        ],
+        "properties": {
+          "base": {
+            "type": "string"
+          },
+          "head": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sha": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "description": "`open`, `closed` or `merged`."
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "On github.com only."
+          }
+        }
+      },
+      "RecoveryView": {
+        "type": "object",
+        "description": "What ORBIT recorded about an item's last attempt, what its code host holds, and\nwhat an operator may do about it.",
+        "required": [
+          "item",
+          "attempts",
+          "unconfirmed",
+          "unrecordedWrites",
+          "pulls",
+          "sync",
+          "links",
+          "actions"
+        ],
+        "properties": {
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActionState"
+            }
+          },
+          "attempts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecoveryAttempt"
+            },
+            "description": "Every attempt of the item, oldest first. Earlier ones keep their evidence."
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "checkedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "delivery": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deliveryReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expectedSha": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The commit the attempt pushed, from its receipts."
+          },
+          "hold": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RecoveryHold"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "issue": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "item": {
+            "$ref": "#/components/schemas/TeamQueueItem"
+          },
+          "lastConfirmed": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RecoveryWrite"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecoveryLink"
+            }
+          },
+          "observedSha": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The head of that branch on the code host at the last read. Absent when the\nbranch does not exist or was not read."
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The code host whose remote this view compares the attempt with: `github` or\n`gitlab`, or absent when the item has no attempt under a completion policy.\nThe remote actions are listed only when it is present."
+          },
+          "pulls": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecoveryPull"
+            },
+            "description": "Open, closed and merged change requests of the attempt's branch."
+          },
+          "repository": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolution": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TeamRunResolution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The attempt this view is about."
+          },
+          "sync": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IssueSync"
+            }
+          },
+          "unconfirmed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecoveryWrite"
+            }
+          },
+          "unrecordedWrites": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Writes that were approved and handed to a worker that recorded nothing about\nthem. ORBIT does not know what they wrote, or where."
+          },
+          "verification": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`verified`, `missing`, `ambiguous`, `mismatched`, `stale`, `unreadable` or\n`unsupported`, with the reason and time of the last read."
+          },
+          "verificationReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "RecoveryWrite": {
+        "type": "object",
+        "required": [
+          "capability",
+          "repository",
+          "branch",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "capability": {
+            "type": "string",
+            "description": "`repo.push`, or the creation of a change request: `pulls.create` on GitHub,\n`merge_requests.create` on GitLab."
+          },
+          "pull": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The change request's number: a pull request on GitHub, a merge request on\nGitLab.",
+            "minimum": 0
+          },
+          "repository": {
+            "type": "string"
+          },
+          "sha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "RepositorySpec": {
         "type": "object",
         "required": [
@@ -18026,6 +19618,54 @@
           },
           "repository": {
             "type": "string"
+          }
+        }
+      },
+      "Requirement": {
+        "type": "object",
+        "description": "One requirement of the policy and the evidence that satisfied or failed it.",
+        "required": [
+          "id",
+          "state",
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string",
+            "description": "The identities compared, in words. Never agent output."
+          },
+          "id": {
+            "type": "string",
+            "description": "Stable name: `execution`, `answer`, `no_task_writes`, `write_accounting`,\n`approved_revision`, `check:<id>`, `push`, `pull_request`, `issue_link`."
+          },
+          "state": {
+            "$ref": "#/components/schemas/RequirementState"
+          }
+        }
+      },
+      "RequirementState": {
+        "type": "string",
+        "enum": [
+          "satisfied",
+          "failed",
+          "missing",
+          "not_checked"
+        ]
+      },
+      "ResolveRequest": {
+        "type": "object",
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`reconciled`: accept the existing change request as the delivery.\n`absence`: record that the code host holds nothing of the attempt.\n`closed`: record that you dealt with the attempt outside ORBIT. ORBIT verifies\nnothing and does not start the item again. Needs manage access to the team."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why, in the operator's words. Stored with the resolution and the audit entry."
           }
         }
       },
@@ -18088,6 +19728,228 @@
             "description": "The current version the caller saw. When the resource has moved on, the restore\nis refused with 409."
           }
         }
+      },
+      "ReviewCheck": {
+        "type": "object",
+        "description": "One required check and what is known about it for the reviewed revision.",
+        "required": [
+          "check",
+          "state"
+        ],
+        "properties": {
+          "check": {
+            "type": "string",
+            "description": "The versioned check ID of the completion policy."
+          },
+          "command": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The fixed command the ID stands for; absent when this version does not know the ID."
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The commit the check ran on."
+          },
+          "exitCode": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "finishedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "state": {
+            "type": "string",
+            "description": "`passed` (ran on exactly this commit and tree), `other_revision` (ran, on another\ncommit), `missing` (no result for this dispatch, or the worker reported that it could\nnot run the check, for example without its toolchain), or the result that was recorded:\n`failed`, `skipped`, `timed_out`, `cancelled`, `stale`, `terminated`."
+          }
+        }
+      },
+      "ReviewChecks": {
+        "type": "object",
+        "required": [
+          "policy",
+          "applicable",
+          "items"
+        ],
+        "properties": {
+          "applicable": {
+            "type": "boolean",
+            "description": "False for a commit request: checks are recorded for a commit, and this one does\nnot exist until the request is approved."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewCheck"
+            }
+          },
+          "policy": {
+            "type": "string",
+            "description": "`required` when the run's completion policy names checks for this repository,\n`none` when it names none, `unavailable` when the policy could not be read."
+          }
+        }
+      },
+      "ReviewEvidence": {
+        "type": "object",
+        "required": [
+          "version",
+          "digest",
+          "base",
+          "target",
+          "files"
+        ],
+        "properties": {
+          "base": {
+            "type": "string",
+            "description": "The commit the change is compared with."
+          },
+          "digest": {
+            "type": "string",
+            "description": "Digest of the proposal this was built for."
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewFile"
+            }
+          },
+          "filesOmitted": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Changed files beyond [`MAX_FILES`], not listed.",
+            "minimum": 0
+          },
+          "target": {
+            "type": "string",
+            "description": "The reviewed object: the staged tree of a commit, else the head commit."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReviewFile": {
+        "type": "object",
+        "required": [
+          "path",
+          "change",
+          "kind"
+        ],
+        "properties": {
+          "additions": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Line counts from the content itself. Absent when the content was not read as text.",
+            "minimum": 0
+          },
+          "change": {
+            "$ref": "#/components/schemas/FileChange"
+          },
+          "deletions": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FileKind"
+          },
+          "newBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "newId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "newMode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oldBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "oldId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Blob IDs, or commit IDs for a submodule."
+          },
+          "oldMode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Git file modes, such as `100644` or `100755`. A changed mode is a permission change."
+          },
+          "patch": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Unified diff with three lines of context, without a file header."
+          },
+          "path": {
+            "type": "string"
+          },
+          "redacted": {
+            "type": "boolean",
+            "description": "A credential held by the worker was replaced in `patch`."
+          },
+          "sameContentAs": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For an added file: a file removed by this change with exactly the same content,\nwhich is how a rename or move appears here."
+          },
+          "withheld": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Withheld"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "RoleRequest": {
         "type": "object",
@@ -18389,6 +20251,24 @@
           }
         }
       },
+      "SourceIssue": {
+        "type": "object",
+        "description": "The issue a team run works on.",
+        "required": [
+          "repository",
+          "number"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "repository": {
+            "type": "string"
+          }
+        }
+      },
       "StartRuntimeRequest": {
         "type": "object",
         "properties": {
@@ -18442,6 +20322,22 @@
           }
         },
         "additionalProperties": false
+      },
+      "SyncOperation": {
+        "type": "string",
+        "enum": [
+          "comment",
+          "labels"
+        ]
+      },
+      "SyncState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "synchronized",
+          "failed",
+          "needs_review"
+        ]
       },
       "TeamAccessSummary": {
         "type": "object",
@@ -18625,16 +20521,55 @@
           "createdAt",
           "updatedAt",
           "attempts",
-          "maxAttempts"
+          "maxAttempts",
+          "claimAttempts"
         ],
         "properties": {
           "attempts": {
             "type": "integer",
             "format": "int32"
           },
+          "claimAttempts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Failed attempts to confirm the claim."
+          },
+          "claimError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the claim is not confirmed."
+          },
+          "claimNextAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the claim is checked again."
+          },
+          "claimState": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The claim at the work source (#661): `claiming` (the label write is not\nconfirmed), `claimed`, or `ambiguous` (an operator must decide). Absent for\nitems without a source claim. Only absent and `claimed` items can start."
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "delivery": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Delivery",
+                "description": "Delivery result of the last attempt under a completion policy (#658)."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "error": {
             "type": [
@@ -18645,6 +20580,14 @@
           "externalKey": {
             "type": "string"
           },
+          "heldRunId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The attempt the hold, or the last resolution, is about."
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -18653,19 +20596,80 @@
             "type": "integer",
             "format": "int32"
           },
+          "nextAction": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NextAction",
+                "description": "What an operator can safely do next for that result."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "orgId": {
             "type": "string",
             "format": "uuid"
           },
           "payload": {},
+          "recoveryHold": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RecoveryHold",
+                "description": "Why new work is held until an operator resolves the last attempt (#663)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "releaseError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "releaseState": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Giving up the claim label of an item that was cancelled before it ran (#700):\n`pending`, `released` (the label is off, or was never on) or `kept` (the label\nstays; `releaseError` says why). Absent when there was nothing to give up."
+          },
           "repository": {
             "type": [
               "string",
               "null"
             ]
           },
+          "resolution": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "How that attempt was resolved: `reconciled`, `absence` or `closed`."
+          },
+          "sourceConnectionId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The connection the item was claimed through."
+          },
           "status": {
             "type": "string"
+          },
+          "syncState": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SyncState",
+                "description": "Whether the source issue shows the outcome yet (#662). Separate from delivery."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "teamId": {
             "type": "string",
@@ -18893,6 +20897,17 @@
             "type": "string",
             "format": "date-time"
           },
+          "delivery": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryResult",
+                "description": "Delivery result under the source's completion policy (#658). Absent for runs\nwithout one. `status` above is how the run itself ended."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "error": {
             "type": [
               "string",
@@ -18983,6 +20998,68 @@
           "total": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "TeamRunResolution": {
+        "type": "object",
+        "description": "An operator's decision about an attempt that wrote to its code host without\ncompleting.",
+        "required": [
+          "teamRunId",
+          "kind",
+          "reason",
+          "verification",
+          "outcome",
+          "createdAt"
+        ],
+        "properties": {
+          "actorUserId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "consumedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the one new start an absence resolution allows was used."
+          },
+          "consumedByRunId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`reconciled`: the existing change request was accepted as the delivery.\n`absence`: the code host held nothing of the attempt, so new work was allowed.\n`closed`: an operator dealt with the attempt outside ORBIT. Nothing was\nverified and no new work is allowed."
+          },
+          "outcome": {},
+          "queueItemId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "teamRunId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "verification": {
+            "description": "What the code host showed when the decision was recorded. For `closed` this\nis recorded as it was, also when nothing could be read."
           }
         }
       },
@@ -19781,6 +21858,15 @@
           }
         }
       },
+      "Withheld": {
+        "type": "string",
+        "description": "Why a file has no patch.",
+        "enum": [
+          "binary",
+          "too_large",
+          "budget"
+        ]
+      },
       "WorkSourceDefinition": {
         "type": "object",
         "required": [
@@ -19797,8 +21883,26 @@
             ],
             "format": "int64"
           },
+          "checkBaseline": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Also run required GitHub checks on the initial checkout, before the harness."
+          },
           "claimLabel": {
             "type": "string"
+          },
+          "completionPolicy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GithubCompletionPolicy",
+                "description": "Expected result captured on GitHub queue starts. Declaration only. Does not gate success or labels yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "connectionId": {
             "type": [

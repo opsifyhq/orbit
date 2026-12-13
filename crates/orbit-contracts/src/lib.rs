@@ -3,12 +3,20 @@
 //! These types are deliberately independent of HTTP and SQL. Adapters implement the
 //! traits here; the control plane only ever sees these structures.
 
+pub mod binding;
+pub mod checks;
+pub mod completion;
 pub mod connector;
+pub mod delivery;
 pub mod events;
 pub mod harness;
+pub mod issue_sync;
 pub mod output;
 pub mod portable;
+pub mod proposal;
 pub mod provider;
+pub mod review;
+pub mod source_claim;
 pub mod tools;
 pub mod worker;
 

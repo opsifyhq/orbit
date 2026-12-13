@@ -1,4 +1,5 @@
 mod broker;
+mod checks;
 mod claude_hook;
 mod client;
 mod connectors;

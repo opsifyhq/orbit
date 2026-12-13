@@ -415,7 +415,12 @@ pub struct Approval {
     #[serde(default)]
     pub decided_by_email: Option<String>,
     pub decided_at: Option<DateTime<Utc>>,
+    /// For a GitHub change approval this is the confirmation `reviewed <object ID>`.
     pub comment: Option<String>,
+    /// The reviewer's own words on a GitHub change approval (#659).
+    #[sqlx(default)]
+    #[serde(default)]
+    pub review_note: Option<String>,
     pub expires_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }
@@ -513,6 +518,14 @@ pub struct AgentTeam {
     pub updated_at: DateTime<Utc>,
     pub last_poll_at: Option<DateTime<Utc>>,
     pub last_poll_error: Option<String>,
+    /// Page of the work source listing the next poll starts at (#660).
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub work_source_page: i32,
+    /// The provider asked to wait: the work source is not polled before this time.
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub work_source_not_before: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
@@ -536,6 +549,12 @@ pub struct TeamRun {
     #[sqlx(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
+    /// Delivery result under the source's completion policy (#658). Absent for runs
+    /// without one. `status` above is how the run itself ended.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<orbit_contracts::delivery::DeliveryResult>)]
+    pub delivery: Option<serde_json::Value>,
 }
 
 /// One incoming workflow edge that activated a team step. `step` is `null` for an

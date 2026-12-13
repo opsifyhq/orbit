@@ -115,6 +115,11 @@ test("images are repositories without a tag", () => {
   assert.equal(tagIssue("0.37.0"), null);
   assert.ok(tagIssue("v1 beta"));
   assert.ok(tagIssue(".hidden"));
+  // #706: a tag pinned by digest, as a disconnected site sets it from its bundle.
+  assert.equal(tagIssue(`0.37.0@sha256:${"a".repeat(64)}`), null);
+  assert.ok(tagIssue("0.37.0@sha256:abc"));
+  assert.ok(tagIssue(`0.37.0@sha512:${"a".repeat(64)}`));
+  assert.ok(tagIssue(`0.37.0@sha256:${"a".repeat(64)}@x`));
 });
 
 test("Kubernetes cannot use the per-execution Docker driver", () => {

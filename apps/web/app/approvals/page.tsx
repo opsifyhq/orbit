@@ -15,13 +15,17 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Section } from "@/components/ui/section";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
-import { approvalArguments } from "@/lib/approval-arguments";
+import { Field } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { approvalArguments, gitReview } from "@/lib/approval-arguments";
+import { endedEarly } from "@/lib/git-review";
 import { APPROVALS_PAGE_LIMIT, queryKeys, unwrap, useApprovals } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
 import { formatDateTime, relativeTime, titleCase } from "@/lib/utils";
 import { capabilityLabel } from "@/lib/presentation";
 import type { ApprovalWithExecution } from "@/lib/types";
 import { ApprovalDetails } from "@/components/approvals/approval-details";
+import { GitReview } from "@/components/approvals/git-review";
 
 type ApprovalDecision = "approved" | "rejected";
 
@@ -45,9 +49,15 @@ export default function ApprovalsPage() {
     mutationFn: async ({
       approval,
       decision,
+      comment,
+      note,
     }: {
       approval: ApprovalWithExecution;
       decision: ApprovalDecision;
+      /** The object confirmation of a GitHub change approval. */
+      comment?: string;
+      /** The reviewer's own words. */
+      note?: string;
     }) =>
       unwrap(
         await api.POST(
@@ -56,7 +66,7 @@ export default function ApprovalsPage() {
             : "/api/v1/approvals/{approval_id}/reject",
           {
             params: { path: { approval_id: approval.id } },
-            body: {},
+            body: { ...(comment ? { comment } : {}), ...(note?.trim() ? { note: note.trim() } : {}) },
           },
         ),
       ),
@@ -109,13 +119,13 @@ export default function ApprovalsPage() {
           ) : null}
           <ul className="space-y-3">
             {pending.data.map((approval) => (
-              <li key={approval.id}>
+              <li key={approval.id} id={`approval-${approval.id}`} className="scroll-mt-24">
                 <ApprovalCard
                   approval={approval}
                   pending={approval.id in deciding}
                   pendingDecision={deciding[approval.id]}
-                  onApprove={() => decide.mutate({ approval, decision: "approved" })}
-                  onReject={() => decide.mutate({ approval, decision: "rejected" })}
+                  onApprove={(comment, note) => decide.mutate({ approval, decision: "approved", comment, note })}
+                  onReject={(note) => decide.mutate({ approval, decision: "rejected", note })}
                 />
               </li>
             ))}
@@ -151,12 +161,12 @@ export default function ApprovalsPage() {
                           : "outline"
                     }
                   >
-                    {titleCase(approval.status)}
+                    {endedEarly(approval) ? "Withdrawn" : titleCase(approval.status)}
                   </Badge>
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium">{approvalTitle(approval)}</p>
                     <p
-                      className="line-clamp-2 break-words text-[13px] text-muted-foreground"
+                      className="line-clamp-4 break-words text-[13px] text-muted-foreground"
                       title={formatDateTime(approval.decidedAt ?? approval.createdAt)}
                     >
                       {decisionLine(approval)}
@@ -191,66 +201,88 @@ function ApprovalCard({
   approval: ApprovalWithExecution;
   pending: boolean;
   pendingDecision?: ApprovalDecision;
-  onApprove: () => void;
-  onReject: () => void;
+  onApprove: (comment?: string, note?: string) => void;
+  onReject: (note?: string) => void;
 }) {
+  const review = gitReview(approval.requestedAction);
+  // The object ID the reviewer confirmed, in the web view or by typing it after a checkout.
+  const [confirmed, setConfirmed] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+  const needsReview = review && (review.blocked || confirmed !== review.oid);
   // Past its deadline the platform refuses the action whatever is clicked here.
   const expired = approval.expiresAt ? new Date(approval.expiresAt).getTime() <= Date.now() : false;
   return (
     <Card className="border-warning/40">
       <div className="flex flex-col gap-4 p-4 sm:p-5">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div className="min-w-0">
-            <p className="text-[15px] font-semibold">{approvalTitle(approval)}</p>
-            <p className="mt-0.5 text-[13px] text-muted-foreground">
-              Asked by{" "}
-              <Link
-                href={`/executions/${approval.executionId}`}
-                className="font-medium text-foreground underline-offset-4 hover:underline"
-              >
-                {approval.agentName}
-              </Link>{" "}
-              {relativeTime(approval.createdAt)}
-              {approval.expiresAt ? (
-                <>
-                  .{" "}
-                  {expired ? (
-                    <span className="font-medium text-destructive" title={formatDateTime(approval.expiresAt)}>
-                      Expired {relativeTime(approval.expiresAt)}; the action was refused
+        <div className="min-w-0">
+          <p className="text-[15px] font-semibold">{approvalTitle(approval)}</p>
+          <p className="mt-0.5 text-[13px] text-muted-foreground">
+            Asked by{" "}
+            <Link
+              href={`/executions/${approval.executionId}`}
+              className="font-medium text-foreground underline-offset-4 hover:underline"
+            >
+              {approval.agentName}
+            </Link>{" "}
+            {relativeTime(approval.createdAt)}
+            {approval.expiresAt ? (
+              <>
+                .{" "}
+                {expired ? (
+                  <span className="font-medium text-destructive" title={formatDateTime(approval.expiresAt)}>
+                    Expired {relativeTime(approval.expiresAt)}; the action was refused
+                  </span>
+                ) : (
+                  <>
+                    <span className="font-medium text-warning" title={formatDateTime(approval.expiresAt)}>
+                      Expires {relativeTime(approval.expiresAt)}
                     </span>
-                  ) : (
-                    <>
-                      <span className="font-medium text-warning" title={formatDateTime(approval.expiresAt)}>
-                        Expires {relativeTime(approval.expiresAt)}
-                      </span>
-                      ; after that the action is refused
-                    </>
-                  )}
-                </>
-              ) : null}
-            </p>
-          </div>
-          <div className="flex shrink-0 gap-2">
-            <Button
-              variant="outline"
-              className="flex-1 text-destructive hover:border-destructive/50 hover:bg-destructive/10 sm:flex-none"
-              onClick={onReject}
-              loading={pending && pendingDecision === "rejected"}
-              disabled={pending || expired}
-            >
-              <X /> Reject
-            </Button>
-            <Button
-              className="flex-1 sm:flex-none"
-              onClick={onApprove}
-              loading={pending && pendingDecision === "approved"}
-              disabled={pending || expired}
-            >
-              <Check /> Approve
-            </Button>
-          </div>
+                    ; after that the action is refused
+                  </>
+                )}
+              </>
+            ) : null}
+          </p>
         </div>
         <ApprovalDetails approval={approval} />
+        {review?.blocked ? (
+          <Callout tone="warning" title="Review unavailable">
+            Reject this request and ask the worker for a complete Git proposal.
+          </Callout>
+        ) : review ? (
+          <GitReview approvalId={approval.id} fallback={review} onConfirm={setConfirmed} />
+        ) : null}
+        <div className="flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-end">
+          <Field label="Note" optional className="min-w-0 flex-1" hint="Kept with your decision in the history.">
+            <Input value={note} onChange={(event) => setNote(event.target.value)} maxLength={2000} />
+          </Field>
+          <div className="flex shrink-0 flex-col gap-1.5 sm:items-end">
+            <div className="flex gap-2">
+              <Button
+                variant="outline"
+                className="flex-1 text-destructive hover:border-destructive/50 hover:bg-destructive/10 sm:flex-none"
+                onClick={() => onReject(note)}
+                loading={pending && pendingDecision === "rejected"}
+                disabled={pending || expired}
+              >
+                <X /> Reject
+              </Button>
+              <Button
+                className="flex-1 sm:flex-none"
+                onClick={() => onApprove(review && confirmed ? "reviewed " + confirmed : undefined, note)}
+                loading={pending && pendingDecision === "approved"}
+                disabled={pending || expired || Boolean(needsReview)}
+              >
+                <Check /> Approve
+              </Button>
+            </div>
+            {needsReview && !expired ? (
+              <p className="text-[13px] text-muted-foreground">
+                {review?.blocked ? "This request can only be rejected." : "Confirm the change above to approve."}
+              </p>
+            ) : null}
+          </div>
+        </div>
       </div>
     </Card>
   );
@@ -269,6 +301,8 @@ function approvalTitle(approval: ApprovalWithExecution): string {
       return `Push branch${args.branch ? ` ${args.branch}` : ""}`;
     case "pulls.create":
       return `Open pull request${args.title ? `: ${String(args.title).slice(0, 80)}` : ""}`;
+    case "merge_requests.create":
+      return `Open merge request${args.title ? `: ${String(args.title).slice(0, 80)}` : ""}`;
     case "issues.comment":
       return `Comment on issue${args.number ? ` #${args.number}` : ""}`;
     case "issues.update":
@@ -290,11 +324,23 @@ function decisionLine(approval: ApprovalWithExecution): string {
   const when = approval.decidedAt ?? approval.createdAt;
   const decided = approval.status === "approved" || approval.status === "rejected";
   const who = decider.decidedByEmail || (approval.decidedBy ? "a teammate" : null);
-  const head = decided && who ? `${titleCase(approval.status)} by ${who}` : titleCase(approval.status);
+  const status = endedEarly(approval) ? "Withdrawn before its deadline" : titleCase(approval.status);
+  const head = decided && who ? `${status} by ${who}` : status;
+  // A Git change approval's comment is the object confirmation, not the reviewer's words.
+  const action = (approval.requestedAction ?? {}) as { proposal?: unknown; consumedAt?: unknown };
+  const comment = approval.comment?.trim();
+  const words = approval.reviewNote?.trim() || (comment && !/^reviewed [0-9a-f]{40}$/.test(comment) ? comment : "");
   return [
     `${head} ${relativeTime(when)}`,
     approval.agentName,
-    approval.comment?.trim() ? `“${approval.comment.trim()}”` : null,
+    approval.status === "approved" && action.proposal
+      ? action.consumedAt
+        ? "used by the agent"
+        : "not used by the agent"
+      : null,
+    // The full object ID is in the request; the history names enough of it to recognise.
+    comment && comment !== words ? comment.slice(0, 21) : null,
+    words ? `“${words}”` : null,
   ]
     .filter(Boolean)
     .join(" · ");

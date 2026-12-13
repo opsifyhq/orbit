@@ -1202,20 +1202,31 @@ pub(crate) async fn fail_run_after_launch_error(
     }
 }
 
+/// Apply the outcome of one terminal run again, as the reconciler does for each run
+/// whose queue item is still open.
+pub async fn replay_outcome(state: &AppState, run: &TeamRun) -> anyhow::Result<()> {
+    crate::team_outcomes::close_queue_loop(
+        state,
+        run,
+        &run.status,
+        run.output.as_ref(),
+        run.error.as_deref(),
+    )
+    .await
+}
+
 /// Retry queue outcomes that were never applied (terminal run, item still `running`) and
 /// release queue claims that never got a run attached. Called from the team-run loop.
 pub async fn reconcile_team_outcomes(state: &AppState) -> anyhow::Result<()> {
     for run in state.store.list_team_runs_pending_outcome(50).await? {
-        if let Err(error) = crate::team_outcomes::close_queue_loop(
-            state,
-            &run,
-            &run.status,
-            run.output.as_ref(),
-            run.error.as_deref(),
-        )
-        .await
-        {
+        if let Err(error) = replay_outcome(state, &run).await {
             tracing::warn!(%error, run_id = %run.id, "retrying queue outcome failed");
+        }
+    }
+    // A pending delivery result without an open queue item, such as a direct rerun.
+    for run in state.store.list_team_runs_pending_delivery(50).await? {
+        if let Err(error) = crate::delivery_result::decide(state, &run, None, false).await {
+            tracing::warn!(%error, run_id = %run.id, "deciding a pending delivery failed");
         }
     }
     let released = state.store.release_stale_team_queue_claims(600).await?;
@@ -1243,6 +1254,16 @@ pub(crate) async fn start_queue_item(
         .claim_team_queue_item(auth.org_id, item.id)
         .await?
     else {
+        // An unconfirmed source claim is no proof that the issue is this team's (#661).
+        if matches!(item.claim_state.as_deref(), Some("claiming" | "ambiguous")) {
+            return Err(ApiError::conflict(
+                "the item's claim at the work source is not confirmed; it starts once the \
+                 claim is confirmed (recheck or confirm it, or cancel the item)",
+            ));
+        }
+        if let Some(refusal) = crate::recovery::held_refusal(state, item).await {
+            return Err(ApiError::conflict(refusal));
+        }
         return Err(ApiError::conflict(
             "queue item is not startable (already running, succeeded or cancelled)",
         ));
@@ -1279,7 +1300,7 @@ pub(crate) async fn start_queue_item(
         release_failed_claim(state, auth, &item, None, &error.message).await;
         return Err(error);
     }
-    let input = serde_json::json!({
+    let mut input = serde_json::json!({
         "task": task,
         "instructions": definition.instructions,
         "payload": payload,
@@ -1288,9 +1309,44 @@ pub(crate) async fn start_queue_item(
         "queueItemId": item.id,
         "externalKey": item.external_key,
     });
+    // Chosen now: a version 2 delivery binding names its attempt (ADR 0020).
+    let run_id = orbit_domain::new_id();
     // Shared execution preflight (#140) before any run row is created. A refusal ends the
     // claim with the reason instead of leaving the item `running` without a run (#383).
     let authorized = async {
+        if let Some(source) = definition
+            .work_source
+            .as_ref()
+            .filter(|s| s.enabled && s.provider == "github")
+        {
+            if let Some(policy) = &source.completion_policy {
+                let snapshot = orbit_contracts::completion::GithubCompletionSnapshot::capture(
+                    source
+                        .connection_id
+                        .ok_or_else(|| ApiError::bad_request("missing GitHub connection"))?,
+                    source.repository.as_deref().unwrap_or_default(),
+                    &item.external_key,
+                    payload.get("repository").and_then(|v| v.as_str()),
+                    policy,
+                )
+                .map_err(ApiError::bad_request)?;
+                input["completionSnapshot"] = serde_json::json!(snapshot);
+            }
+        }
+        // GitLab: a version 2 binding, with the project resolved at the instance (#695).
+        if let Some(source) = definition
+            .work_source
+            .as_ref()
+            .filter(|s| s.enabled && s.provider == "gitlab")
+        {
+            if let Some(policy) = &source.completion_policy {
+                let binding = crate::gitlab_intent::freeze(
+                    state, team, source, policy, &item, &payload, run_id,
+                )
+                .await?;
+                input["deliveryBinding"] = serde_json::json!(binding);
+            }
+        }
         let access = crate::access::AccessScope::load(state, auth).await?;
         let step_agent_ids: Vec<Uuid> = definition.steps.iter().map(|step| step.agent_id).collect();
         crate::preflight::authorize_team_run(
@@ -1305,12 +1361,31 @@ pub(crate) async fn start_queue_item(
     }
     .await;
     if let Err(error) = authorized {
+        // The code host did not answer (#695): nothing is known about the item, so it
+        // goes back to the queue, one attempt poorer, and not to `failed`.
+        if error.code == crate::error::UPSTREAM_UNAVAILABLE {
+            if let Err(store_error) = state
+                .store
+                .requeue_unstarted_team_queue_item(auth.org_id, item.id, &error.message)
+                .await
+            {
+                tracing::warn!(error = %store_error, queue_item = %item.id, "failed to requeue queue item");
+            }
+            return Err(error);
+        }
         release_failed_claim(state, auth, &item, None, &error.message).await;
         return Err(error);
     }
     let run = match state
         .store
-        .create_team_run(auth.org_id, team.id, &input, Some(auth.user_id))
+        .create_team_run_as(
+            auth.org_id,
+            team.id,
+            run_id,
+            &input,
+            Some(auth.user_id),
+            None,
+        )
         .await
     {
         Ok(run) => run,

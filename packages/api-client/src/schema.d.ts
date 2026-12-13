@@ -217,6 +217,97 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent-teams/{team_id}/queue/{item_id}/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decide an unconfirmed source claim of a pending item. To give the issue up, cancel
+         *     the item instead.
+         */
+        post: operations["resolve_claim"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-teams/{team_id}/queue/{item_id}/recovery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What ORBIT recorded about the item's last attempt and what its code host held at
+         *     the last read, with the actions that apply now and the reason for each that does
+         *     not.
+         */
+        get: operations["get_recovery"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-teams/{team_id}/queue/{item_id}/recovery/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read the code host again for the item's last attempt and return the view.
+         *     Read-only: it writes nothing to the code host and changes neither the item nor its
+         *     delivery result.
+         */
+        post: operations["refresh_recovery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-teams/{team_id}/queue/{item_id}/recovery/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve the item's held attempt. The code host is read inside this call.
+         * @description `reconciled` needs the attempt's change request to be there with the authorized
+         *     commit, its issue link and its checks; the item then closes as succeeded and the
+         *     issue gets the done label and the comment. Not available where ORBIT cannot verify
+         *     a delivery yet (GitLab). `absence` needs no open or merged change request and no
+         *     branch (closed ones are recorded); the hold lifts and new work is allowed.
+         *     `closed` records that an operator dealt with the attempt outside ORBIT: what could
+         *     be read is stored as it was, nothing is verified, nothing is written to the code
+         *     host, and the item is not started again. It needs manage access to the team. One
+         *     resolution per attempt; only a verified `absence` may follow a `closed`. It starts
+         *     no run.
+         */
+        post: operations["resolve_recovery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent-teams/{team_id}/queue/{item_id}/requeue": {
         parameters: {
             query?: never;
@@ -677,6 +768,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["reject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/approvals/{approval_id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["review"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1760,6 +1867,108 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/team-runs/{run_id}/delivery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The stored comparison of this run's write receipts with the code host: GitHub
+         *     for a run with a completion snapshot, GitLab for a run held to a delivery binding.
+         */
+        get: operations["get_run_delivery"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/team-runs/{run_id}/delivery/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read the code host again and replace the stored result. Read-only: it never pushes,
+         *     creates, closes or merges anything, and it does not change the run or its issue.
+         */
+        post: operations["verify_run_delivery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/team-runs/{run_id}/issue-sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whether the run's source issue shows its outcome: one entry per operation (#662).
+         *     Empty when the run has no source issue to update.
+         */
+        get: operations["get_run_issue_sync"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/team-runs/{run_id}/issue-sync/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Try the outstanding comment and label operations again, now. It only writes to the
+         *     issue: no execution starts, no branch is pushed and no pull request is created.
+         */
+        post: operations["retry_run_issue_sync"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/team-runs/{run_id}/recovery/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve a run no queue item answers for (a rerun of an earlier run). `absence`
+         *     records that the code host holds nothing of it, which allows one rerun. It is the
+         *     only kind here: such a run is never started again by itself, so a closure would
+         *     stop nothing. The code host is read inside this call.
+         */
+        post: operations["resolve_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/team-runs/{run_id}/rerun": {
         parameters: {
             query?: never;
@@ -2384,6 +2593,13 @@ export interface components {
             /** Format: date-time */
             updatedAt: string;
         };
+        /** @description Whether an action applies, and why or why not. */
+        ActionState: {
+            action: components["schemas"]["RecoveryAction"];
+            allowed: boolean;
+            /** @description What the action does when allowed, or why it does not apply. */
+            detail: string;
+        };
         Agent: {
             a2aEnabled: boolean;
             /** Format: date-time */
@@ -2698,6 +2914,7 @@ export interface components {
             tokenPrefix: string;
         };
         Approval: {
+            /** @description For a GitHub change approval this is the confirmation `reviewed <object ID>`. */
             comment?: string | null;
             /** Format: date-time */
             createdAt: string;
@@ -2719,14 +2936,82 @@ export interface components {
             /** Format: uuid */
             orgId: string;
             requestedAction: unknown;
+            /** @description The reviewer's own words on a GitHub change approval (#659). */
+            reviewNote?: string | null;
             status: string;
         };
         ApprovalDecisionRequest: {
+            /** @description For a GitHub change approval: the confirmation `reviewed <object ID>`. */
             comment?: string | null;
+            /** @description The reviewer's own words, kept with the decision. At most 2000 characters. */
+            note?: string | null;
         };
         /** @enum {string} */
         ApprovalMode: "auto" | "always" | "writes";
+        /**
+         * @description Everything a reviewer needs to decide one proposed Git change (a commit, a push,
+         *     or a pull request or merge request) in the web app.
+         */
+        ApprovalReview: {
+            agentName: string;
+            /** Format: uuid */
+            approvalId: string;
+            base: string;
+            baseSha: string;
+            /** @description The branch that is committed to, pushed, or proposed as the pull request head. */
+            branch: string;
+            checks: components["schemas"]["ReviewChecks"];
+            /** @description The kind of code host the change is for: `github` or `gitlab`. */
+            codeHost: string;
+            connectionName?: string | null;
+            /**
+             * Format: date-time
+             * @description When the worker used the approval. An approved request without it was not used.
+             */
+            consumedAt?: string | null;
+            digest: string;
+            effect?: string | null;
+            evidence?: components["schemas"]["ReviewEvidence"] | null;
+            /** @description True when every changed file is listed and shown in full. */
+            evidenceComplete: boolean;
+            /** Format: uuid */
+            executionId: string;
+            head: string;
+            /**
+             * @description The instance and the repository's id on it, for a proposal that names them
+             *     (GitLab). Absent for GitHub proposals, which name the repository by path.
+             */
+            instance?: string | null;
+            /**
+             * @description `repo.commit`, `repo.push`, and `pulls.create` on GitHub or
+             *     `merge_requests.create` on GitLab.
+             */
+            operation: string;
+            /** @description The repository the broker resolved, not the one the agent named. */
+            repository: string;
+            /** Format: int64 */
+            repositoryId?: number | null;
+            /** @description Who started the run, when a person did. */
+            requestedBy?: string | null;
+            /** @description The object the decision is bound to: `tree` for a commit, else `commit`. */
+            reviewedKind: string;
+            reviewedObject: string;
+            sourceIssue?: components["schemas"]["SourceIssue"] | null;
+            /**
+             * @description Why a pending request can no longer be approved: the execution, policy, connection
+             *     or target changed since it was made. Absent while it is still current.
+             */
+            staleReason?: string | null;
+            status: string;
+            /**
+             * Format: uuid
+             * @description The newer request that replaced this one.
+             */
+            supersededBy?: string | null;
+            tree: string;
+        };
         ApprovalWithExecution: {
+            /** @description For a GitHub change approval this is the confirmation `reviewed <object ID>`. */
             comment?: string | null;
             /** Format: date-time */
             createdAt: string;
@@ -2748,6 +3033,8 @@ export interface components {
             /** Format: uuid */
             orgId: string;
             requestedAction: unknown;
+            /** @description The reviewer's own words on a GitHub change approval (#659). */
+            reviewNote?: string | null;
             status: string;
         } & {
             /** Format: uuid */
@@ -2943,6 +3230,17 @@ export interface components {
             updatedAt?: string | null;
             /** Format: uuid */
             updatedBy?: string | null;
+        };
+        /** @enum {string} */
+        ClaimAction: "recheck" | "confirm";
+        /** @description An operator's decision on a source claim that is not confirmed (#661). */
+        ClaimDecision: {
+            /**
+             * @description `recheck` has the dispatcher compare the item with the source again at the
+             *     next poll. `confirm` records that the issue is this team's, so the item can
+             *     start.
+             */
+            action: components["schemas"]["ClaimAction"];
         };
         Connection: {
             config: unknown;
@@ -3328,6 +3626,40 @@ export interface components {
             /** @description Shown with the decision. */
             note?: string | null;
         };
+        /**
+         * @description The delivery result of one attempt, separate from how its execution ended.
+         * @enum {string}
+         */
+        Delivery: "pending" | "incomplete" | "partial" | "validation_failed" | "rejected" | "cancelled" | "uncertain" | "completed" | "unverified";
+        /**
+         * @description The delivery result of one team run (#658, ADR 0019): the decision the one
+         *     evaluator made from control-plane records, stored before any label or comment is
+         *     written and never recomputed once it is final. The run keeps its own status.
+         */
+        DeliveryResult: {
+            /** Format: date-time */
+            decidedAt: string;
+            /**
+             * @description Identities the decision used: commits, branch, pull request, counts. No
+             *     credentials, no agent output.
+             */
+            evidence: unknown;
+            /** @description How the run itself ended, unchanged by the delivery result. */
+            executionStatus: string;
+            nextAction: components["schemas"]["NextAction"];
+            reason: string;
+            requirements: components["schemas"]["Requirement"][];
+            result: components["schemas"]["Delivery"];
+            /** @description The queue item was released for another automatic attempt. */
+            retry: boolean;
+            /** Format: int32 */
+            version: number;
+        };
+        /**
+         * @description Result of comparing one attempt's receipts with what GitHub shows now.
+         * @enum {string}
+         */
+        DeliveryVerification: "verified" | "missing" | "ambiguous" | "mismatched" | "stale" | "unreadable" | "unsupported";
         DiffFile: {
             /** Format: int32 */
             additions: number;
@@ -3547,6 +3879,47 @@ export interface components {
          * @enum {string}
          */
         ExecutionStatus: "queued" | "dispatched" | "running" | "awaiting_approval" | "succeeded" | "failed" | "timed_out" | "cancelled" | "rejected";
+        /** @enum {string} */
+        FileChange: "added" | "modified" | "deleted";
+        /**
+         * @description What the entry is, read from Git's file mode and the content itself. Attributes in the
+         *     repository (`binary`, `-diff`, `linguist-generated`) are not consulted: the agent can
+         *     write them.
+         * @enum {string}
+         */
+        FileKind: "text" | "binary" | "symlink" | "submodule" | "unread";
+        GithubCompletionPolicy: {
+            goal: components["schemas"]["GithubGoal"];
+            /** @enum {string} */
+            version: "v1";
+        };
+        GithubDeliveryVerification: {
+            /** Format: date-time */
+            checkedAt: string;
+            /**
+             * Format: date-time
+             * @description Next automatic read. Absent once the result is final or retries ran out.
+             */
+            nextCheckAt?: string | null;
+            /** @description Identities read from the receipts and from GitHub. No credentials. */
+            observed: unknown;
+            reason: string;
+            status: components["schemas"]["DeliveryVerification"];
+            /** Format: uuid */
+            teamRunId: string;
+            /** Format: int32 */
+            unreadableAttempts: number;
+        };
+        GithubGoal: {
+            /** @enum {string} */
+            kind: "read_only";
+        } | {
+            baseBranch: string;
+            headPrefix: string;
+            /** @enum {string} */
+            kind: "tested_pull_request";
+            requiredChecks: string[];
+        };
         GithubPreview: {
             agent: string;
             bound: boolean;
@@ -3698,6 +4071,40 @@ export interface components {
             /** @description Trusted system instructions. Always transported separately from untrusted input. */
             system: string;
         };
+        /** @description One operation's progress, as the API returns it. */
+        IssueSync: {
+            /** Format: int32 */
+            attempts: number;
+            hold?: components["schemas"]["MarkerHold"] | null;
+            /** Format: int64 */
+            issue: number;
+            /** Format: date-time */
+            lastAttemptAt?: string | null;
+            /**
+             * Format: date-time
+             * @description Next automatic attempt. Absent once synchronized or when retries stopped.
+             */
+            nextAttemptAt?: string | null;
+            operation: components["schemas"]["SyncOperation"];
+            /** @description The outcome being shown: `done`, `failed`, `retry` or `cancelled`. */
+            outcome: string;
+            /**
+             * @description Why the last attempt did not finish. Fixed wording and an HTTP status only:
+             *     never a response body, a token or a URL.
+             */
+            reason?: string | null;
+            /**
+             * Format: int64
+             * @description The code host's id of the completion comment, once known.
+             */
+            remoteId?: number | null;
+            repository: string;
+            state: components["schemas"]["SyncState"];
+            /** Format: uuid */
+            teamRunId: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
         IssuedWorkerToken: {
             harnesses: string[];
             name: string;
@@ -3792,6 +4199,11 @@ export interface components {
         };
         /** @enum {string} */
         LogLevel: "debug" | "info" | "warn" | "error";
+        /**
+         * @description Why a marked comment is not taken for ORBIT's own.
+         * @enum {string}
+         */
+        MarkerHold: "duplicate_comment" | "foreign_marker" | "unknown_writer";
         MeResponse: {
             authMethod: string;
             organization: components["schemas"]["Organization"];
@@ -3857,6 +4269,11 @@ export interface components {
             allowedHosts?: string[];
             mode?: components["schemas"]["EgressMode"] | null;
         };
+        /**
+         * @description A safe next step for a person, named so every surface words it the same way.
+         * @enum {string}
+         */
+        NextAction: "none" | "wait" | "requeue" | "inspect_remote" | "review_checks" | "review_rejection" | "reconcile_writes";
         OidcSettings: {
             audience?: string;
             /** @description Create missing access teams for mapped groups. */
@@ -4144,6 +4561,7 @@ export interface components {
         Page_ApprovalWithExecution: {
             /** @description Items on this page, in the endpoint's documented order. */
             items: ({
+                /** @description For a GitHub change approval this is the confirmation `reviewed <object ID>`. */
                 comment?: string | null;
                 /** Format: date-time */
                 createdAt: string;
@@ -4165,6 +4583,8 @@ export interface components {
                 /** Format: uuid */
                 orgId: string;
                 requestedAction: unknown;
+                /** @description The reviewer's own words on a GitHub change approval (#659). */
+                reviewNote?: string | null;
                 status: string;
             } & {
                 /** Format: uuid */
@@ -4531,19 +4951,60 @@ export interface components {
             items: {
                 /** Format: int32 */
                 attempts: number;
+                /**
+                 * Format: int32
+                 * @description Failed attempts to confirm the claim.
+                 */
+                claimAttempts: number;
+                /** @description Why the claim is not confirmed. */
+                claimError?: string | null;
+                /**
+                 * Format: date-time
+                 * @description When the claim is checked again.
+                 */
+                claimNextAt?: string | null;
+                /**
+                 * @description The claim at the work source (#661): `claiming` (the label write is not
+                 *     confirmed), `claimed`, or `ambiguous` (an operator must decide). Absent for
+                 *     items without a source claim. Only absent and `claimed` items can start.
+                 */
+                claimState?: string | null;
                 /** Format: date-time */
                 createdAt: string;
+                delivery?: components["schemas"]["Delivery"] | null;
                 error?: string | null;
                 externalKey: string;
+                /**
+                 * Format: uuid
+                 * @description The attempt the hold, or the last resolution, is about.
+                 */
+                heldRunId?: string | null;
                 /** Format: uuid */
                 id: string;
                 /** Format: int32 */
                 maxAttempts: number;
+                nextAction?: components["schemas"]["NextAction"] | null;
                 /** Format: uuid */
                 orgId: string;
                 payload: unknown;
+                recoveryHold?: components["schemas"]["RecoveryHold"] | null;
+                releaseError?: string | null;
+                /**
+                 * @description Giving up the claim label of an item that was cancelled before it ran (#700):
+                 *     `pending`, `released` (the label is off, or was never on) or `kept` (the label
+                 *     stays; `releaseError` says why). Absent when there was nothing to give up.
+                 */
+                releaseState?: string | null;
                 repository?: string | null;
+                /** @description How that attempt was resolved: `reconciled`, `absence` or `closed`. */
+                resolution?: string | null;
+                /**
+                 * Format: uuid
+                 * @description The connection the item was claimed through.
+                 */
+                sourceConnectionId?: string | null;
                 status: string;
+                syncState?: components["schemas"]["SyncState"] | null;
                 /** Format: uuid */
                 teamId: string;
                 /** Format: uuid */
@@ -5019,6 +5480,116 @@ export interface components {
             dispatchedAt: string;
             manifest: components["schemas"]["DispatchManifest"];
         };
+        /** @enum {string} */
+        RecoveryAction: "refresh" | "sync" | "reconcile" | "resolve_absence" | "close" | "run" | "retry" | "requeue";
+        RecoveryAttempt: {
+            /** Format: date-time */
+            createdAt: string;
+            delivery?: string | null;
+            number: number;
+            resolution?: string | null;
+            /** Format: uuid */
+            runId: string;
+            status: string;
+        };
+        /**
+         * @description Why new work on an item is held back.
+         * @enum {string}
+         */
+        RecoveryHold: "write_attempted" | "write_unconfirmed" | "write_unrecorded" | "operator_closed";
+        RecoveryLink: {
+            label: string;
+            url: string;
+        };
+        /**
+         * @description A change request of the attempt's branch: a pull request on GitHub, a merge
+         *     request on GitLab.
+         */
+        RecoveryPull: {
+            base: string;
+            head: string;
+            /** Format: int64 */
+            number: number;
+            sha: string;
+            /** @description `open`, `closed` or `merged`. */
+            state: string;
+            /** @description On github.com only. */
+            url?: string | null;
+        };
+        /**
+         * @description What ORBIT recorded about an item's last attempt, what its code host holds, and
+         *     what an operator may do about it.
+         */
+        RecoveryView: {
+            actions: components["schemas"]["ActionState"][];
+            /** @description Every attempt of the item, oldest first. Earlier ones keep their evidence. */
+            attempts: components["schemas"]["RecoveryAttempt"][];
+            branch?: string | null;
+            /** Format: date-time */
+            checkedAt?: string | null;
+            delivery?: string | null;
+            deliveryReason?: string | null;
+            /** @description The commit the attempt pushed, from its receipts. */
+            expectedSha?: string | null;
+            hold?: components["schemas"]["RecoveryHold"] | null;
+            /** Format: int64 */
+            issue?: number | null;
+            item: components["schemas"]["TeamQueueItem"];
+            lastConfirmed?: components["schemas"]["RecoveryWrite"] | null;
+            links: components["schemas"]["RecoveryLink"][];
+            /**
+             * @description The head of that branch on the code host at the last read. Absent when the
+             *     branch does not exist or was not read.
+             */
+            observedSha?: string | null;
+            /**
+             * @description The code host whose remote this view compares the attempt with: `github` or
+             *     `gitlab`, or absent when the item has no attempt under a completion policy.
+             *     The remote actions are listed only when it is present.
+             */
+            provider?: string | null;
+            /** @description Open, closed and merged change requests of the attempt's branch. */
+            pulls: components["schemas"]["RecoveryPull"][];
+            repository?: string | null;
+            resolution?: components["schemas"]["TeamRunResolution"] | null;
+            /**
+             * Format: uuid
+             * @description The attempt this view is about.
+             */
+            runId?: string | null;
+            sync: components["schemas"]["IssueSync"][];
+            unconfirmed: components["schemas"]["RecoveryWrite"][];
+            /**
+             * Format: int64
+             * @description Writes that were approved and handed to a worker that recorded nothing about
+             *     them. ORBIT does not know what they wrote, or where.
+             */
+            unrecordedWrites: number;
+            /**
+             * @description `verified`, `missing`, `ambiguous`, `mismatched`, `stale`, `unreadable` or
+             *     `unsupported`, with the reason and time of the last read.
+             */
+            verification?: string | null;
+            verificationReason?: string | null;
+        };
+        RecoveryWrite: {
+            /** Format: date-time */
+            at: string;
+            branch: string;
+            /**
+             * @description `repo.push`, or the creation of a change request: `pulls.create` on GitHub,
+             *     `merge_requests.create` on GitLab.
+             */
+            capability: string;
+            /**
+             * Format: int64
+             * @description The change request's number: a pull request on GitHub, a merge request on
+             *     GitLab.
+             */
+            pull?: number | null;
+            repository: string;
+            sha?: string | null;
+        };
         RepositorySpec: {
             branch?: string | null;
             /** Format: uuid */
@@ -5026,6 +5597,30 @@ export interface components {
             path?: string;
             primary?: boolean;
             repository: string;
+        };
+        /** @description One requirement of the policy and the evidence that satisfied or failed it. */
+        Requirement: {
+            /** @description The identities compared, in words. Never agent output. */
+            detail: string;
+            /**
+             * @description Stable name: `execution`, `answer`, `no_task_writes`, `write_accounting`,
+             *     `approved_revision`, `check:<id>`, `push`, `pull_request`, `issue_link`.
+             */
+            id: string;
+            state: components["schemas"]["RequirementState"];
+        };
+        /** @enum {string} */
+        RequirementState: "satisfied" | "failed" | "missing" | "not_checked";
+        ResolveRequest: {
+            /**
+             * @description `reconciled`: accept the existing change request as the delivery.
+             *     `absence`: record that the code host holds nothing of the attempt.
+             *     `closed`: record that you dealt with the attempt outside ORBIT. ORBIT verifies
+             *     nothing and does not start the item again. Needs manage access to the team.
+             */
+            kind: string;
+            /** @description Why, in the operator's words. Stored with the resolution and the audit entry. */
+            reason: string;
         };
         /** @description Limits enforced by the platform and honoured by harness isolation. */
         ResourceLimits: {
@@ -5052,6 +5647,87 @@ export interface components {
              *     is refused with 409.
              */
             expectedVersion?: number | null;
+        };
+        /** @description One required check and what is known about it for the reviewed revision. */
+        ReviewCheck: {
+            /** @description The versioned check ID of the completion policy. */
+            check: string;
+            /** @description The fixed command the ID stands for; absent when this version does not know the ID. */
+            command?: string[] | null;
+            /** @description The commit the check ran on. */
+            commit?: string | null;
+            /** Format: int32 */
+            exitCode?: number | null;
+            /** Format: date-time */
+            finishedAt?: string | null;
+            /**
+             * @description `passed` (ran on exactly this commit and tree), `other_revision` (ran, on another
+             *     commit), `missing` (no result for this dispatch, or the worker reported that it could
+             *     not run the check, for example without its toolchain), or the result that was recorded:
+             *     `failed`, `skipped`, `timed_out`, `cancelled`, `stale`, `terminated`.
+             */
+            state: string;
+        };
+        ReviewChecks: {
+            /**
+             * @description False for a commit request: checks are recorded for a commit, and this one does
+             *     not exist until the request is approved.
+             */
+            applicable: boolean;
+            items: components["schemas"]["ReviewCheck"][];
+            /**
+             * @description `required` when the run's completion policy names checks for this repository,
+             *     `none` when it names none, `unavailable` when the policy could not be read.
+             */
+            policy: string;
+        };
+        ReviewEvidence: {
+            /** @description The commit the change is compared with. */
+            base: string;
+            /** @description Digest of the proposal this was built for. */
+            digest: string;
+            files: components["schemas"]["ReviewFile"][];
+            /**
+             * Format: int32
+             * @description Changed files beyond [`MAX_FILES`], not listed.
+             */
+            filesOmitted?: number;
+            /** @description The reviewed object: the staged tree of a commit, else the head commit. */
+            target: string;
+            /** Format: int32 */
+            version: number;
+        };
+        ReviewFile: {
+            /**
+             * Format: int32
+             * @description Line counts from the content itself. Absent when the content was not read as text.
+             */
+            additions?: number | null;
+            change: components["schemas"]["FileChange"];
+            /** Format: int32 */
+            deletions?: number | null;
+            kind: components["schemas"]["FileKind"];
+            /** Format: int64 */
+            newBytes?: number | null;
+            newId?: string | null;
+            newMode?: string | null;
+            /** Format: int64 */
+            oldBytes?: number | null;
+            /** @description Blob IDs, or commit IDs for a submodule. */
+            oldId?: string | null;
+            /** @description Git file modes, such as `100644` or `100755`. A changed mode is a permission change. */
+            oldMode?: string | null;
+            /** @description Unified diff with three lines of context, without a file header. */
+            patch?: string | null;
+            path: string;
+            /** @description A credential held by the worker was replaced in `patch`. */
+            redacted?: boolean;
+            /**
+             * @description For an added file: a file removed by this change with exactly the same content,
+             *     which is how a rename or move appears here.
+             */
+            sameContentAs?: string | null;
+            withheld?: components["schemas"]["Withheld"] | null;
         };
         RoleRequest: {
             name: string;
@@ -5163,6 +5839,12 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        /** @description The issue a team run works on. */
+        SourceIssue: {
+            /** Format: int64 */
+            number: number;
+            repository: string;
+        };
         StartRuntimeRequest: {
             harness?: string | null;
             /**
@@ -5179,6 +5861,10 @@ export interface components {
             /** Format: uuid */
             versionId: string;
         };
+        /** @enum {string} */
+        SyncOperation: "comment" | "labels";
+        /** @enum {string} */
+        SyncState: "pending" | "synchronized" | "failed" | "needs_review";
         TeamAccessSummary: {
             /** @description Whether the caller may change this team's membership. */
             canManageTeam: boolean;
@@ -5250,19 +5936,60 @@ export interface components {
         TeamQueueItem: {
             /** Format: int32 */
             attempts: number;
+            /**
+             * Format: int32
+             * @description Failed attempts to confirm the claim.
+             */
+            claimAttempts: number;
+            /** @description Why the claim is not confirmed. */
+            claimError?: string | null;
+            /**
+             * Format: date-time
+             * @description When the claim is checked again.
+             */
+            claimNextAt?: string | null;
+            /**
+             * @description The claim at the work source (#661): `claiming` (the label write is not
+             *     confirmed), `claimed`, or `ambiguous` (an operator must decide). Absent for
+             *     items without a source claim. Only absent and `claimed` items can start.
+             */
+            claimState?: string | null;
             /** Format: date-time */
             createdAt: string;
+            delivery?: components["schemas"]["Delivery"] | null;
             error?: string | null;
             externalKey: string;
+            /**
+             * Format: uuid
+             * @description The attempt the hold, or the last resolution, is about.
+             */
+            heldRunId?: string | null;
             /** Format: uuid */
             id: string;
             /** Format: int32 */
             maxAttempts: number;
+            nextAction?: components["schemas"]["NextAction"] | null;
             /** Format: uuid */
             orgId: string;
             payload: unknown;
+            recoveryHold?: components["schemas"]["RecoveryHold"] | null;
+            releaseError?: string | null;
+            /**
+             * @description Giving up the claim label of an item that was cancelled before it ran (#700):
+             *     `pending`, `released` (the label is off, or was never on) or `kept` (the label
+             *     stays; `releaseError` says why). Absent when there was nothing to give up.
+             */
+            releaseState?: string | null;
             repository?: string | null;
+            /** @description How that attempt was resolved: `reconciled`, `absence` or `closed`. */
+            resolution?: string | null;
+            /**
+             * Format: uuid
+             * @description The connection the item was claimed through.
+             */
+            sourceConnectionId?: string | null;
             status: string;
+            syncState?: components["schemas"]["SyncState"] | null;
             /** Format: uuid */
             teamId: string;
             /** Format: uuid */
@@ -5335,6 +6062,7 @@ export interface components {
             archivedAt?: string | null;
             /** Format: date-time */
             createdAt: string;
+            delivery?: components["schemas"]["DeliveryResult"] | null;
             error?: string | null;
             /** Format: date-time */
             finishedAt?: string | null;
@@ -5363,6 +6091,41 @@ export interface components {
             nextCursor?: string | null;
             /** Format: int64 */
             total: number;
+        };
+        /**
+         * @description An operator's decision about an attempt that wrote to its code host without
+         *     completing.
+         */
+        TeamRunResolution: {
+            /** Format: uuid */
+            actorUserId?: string | null;
+            /**
+             * Format: date-time
+             * @description When the one new start an absence resolution allows was used.
+             */
+            consumedAt?: string | null;
+            /** Format: uuid */
+            consumedByRunId?: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /**
+             * @description `reconciled`: the existing change request was accepted as the delivery.
+             *     `absence`: the code host held nothing of the attempt, so new work was allowed.
+             *     `closed`: an operator dealt with the attempt outside ORBIT. Nothing was
+             *     verified and no new work is allowed.
+             */
+            kind: string;
+            outcome: unknown;
+            /** Format: uuid */
+            queueItemId?: string | null;
+            reason: string;
+            /** Format: uuid */
+            teamRunId: string;
+            /**
+             * @description What the code host showed when the decision was recorded. For `closed` this
+             *     is recorded as it was, also when nothing could be read.
+             */
+            verification: unknown;
         };
         TeamStep: {
             /**
@@ -5634,11 +6397,19 @@ export interface components {
             message: string;
             path: string;
         };
+        /**
+         * @description Why a file has no patch.
+         * @enum {string}
+         */
+        Withheld: "binary" | "too_large" | "budget";
         WorkSourceDefinition: {
             autoRun?: boolean;
             /** Format: int64 */
             boardId?: number | null;
+            /** @description Also run required GitHub checks on the initial checkout, before the harness. */
+            checkBaseline?: boolean | null;
             claimLabel?: string;
+            completionPolicy?: components["schemas"]["GithubCompletionPolicy"] | null;
             /** Format: uuid */
             connectionId?: string | null;
             doneLabel?: string;
@@ -6398,6 +7169,130 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TeamQueueItem"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    resolve_claim: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClaimDecision"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamQueueItem"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_recovery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoveryView"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    refresh_recovery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoveryView"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    resolve_recovery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoveryView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -7517,6 +8412,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Approval"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    review: {
+        parameters: {
+            query?: {
+                /**
+                 * @description `false` leaves the diff out. The diff of a request never changes, so a client
+                 *     that polls for state asks for it once.
+                 */
+                evidence?: boolean;
+            };
+            header?: never;
+            path: {
+                approval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalReview"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -10062,6 +10991,150 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TeamRunDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_run_delivery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GithubDeliveryVerification"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    verify_run_delivery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GithubDeliveryVerification"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_run_issue_sync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssueSync"][];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    retry_run_issue_sync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssueSync"][];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    resolve_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamRunResolution"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { approvalArguments, rowValue, truncationNotice } from "./approval-arguments.ts";
+import { approvalArguments, gitReview, rowValue, truncationNotice } from "./approval-arguments.ts";
 
 test("complete arguments are shown whole without a notice", () => {
   const value = approvalArguments({
@@ -38,4 +38,41 @@ test("long summary values are marked, short ones are not", () => {
   const long = rowValue("x".repeat(1500));
   assert.ok(long.startsWith("x".repeat(1000)));
   assert.match(long, /truncated; see Full arguments\)$/);
+});
+
+test("GitHub review binds the tree for a commit and the head for remote operations", () => {
+  for (const op of ["repo.commit", "repo.push", "pulls.create"]) {
+    const action = { connector: "github", capability: op, argumentsTruncated: false,
+      proposalDigest: "a".repeat(64), proposal: { version: 1, operation: op,
+        repository: "acme/app", base: "main", branch: "orbit/1", baseSha: "1".repeat(40),
+        head: "2".repeat(40), tree: "3".repeat(40) } };
+    assert.equal(gitReview(action)?.oid, op === "repo.commit" ? action.proposal.tree : action.proposal.head);
+    assert.equal(gitReview({ ...action, argumentsTruncated: true })?.blocked, true);
+    assert.equal(gitReview({ ...action, proposal: undefined })?.blocked, true);
+  }
+  assert.equal(gitReview({ capability: "bash" }), null);
+});
+
+test("GitLab review needs a version 2 proposal for a commit, a push and a merge request", () => {
+  for (const op of ["repo.commit", "repo.push", "merge_requests.create"]) {
+    const change = { version: 2, operation: op, repository: "acme/platform/app", base: "main",
+      branch: "orbit/1", baseSha: "1".repeat(40), head: "2".repeat(40), tree: "3".repeat(40) };
+    const action = { connector: "gitlab", capability: op, argumentsTruncated: false,
+      proposalDigest: "a".repeat(64),
+      proposal: { version: 2, instance: { kind: "gitlab", origin: "https://gitlab.example" },
+        repositoryId: 4711, attemptDigest: null, change } };
+    const review = gitReview(action);
+    assert.equal(review?.oid, op === "repo.commit" ? change.tree : change.head);
+    assert.equal(review?.repository, "acme/platform/app");
+    // No proposal, a GitHub-shaped one, or one without the project id: only rejectable.
+    assert.equal(gitReview({ ...action, proposal: undefined })?.blocked, true);
+    assert.equal(gitReview({ ...action, proposal: { ...change, version: 1 } })?.blocked, true);
+    assert.equal(gitReview({ ...action, proposal: { ...action.proposal, repositoryId: 0 } })?.blocked, true);
+    assert.equal(gitReview({ ...action, argumentsTruncated: true })?.blocked, true);
+  }
+  // A GitLab write from a worker that sends no proposal is never approvable.
+  assert.equal(gitReview({ connector: "gitlab", capability: "repo.push" })?.blocked, true);
+  // Other GitLab tools are not Git changes.
+  assert.equal(gitReview({ connector: "gitlab", capability: "merge_requests.comment" }), null);
+  assert.equal(gitReview({ connector: "gitlab", capability: "pulls.create" }), null);
 });

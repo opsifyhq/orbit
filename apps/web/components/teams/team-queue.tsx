@@ -7,6 +7,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Ellipsis, ListTodo, Play, Plus } from "lucide-react";
 import { toast } from "sonner";
 
+import { DeliveryBadge } from "@/components/teams/delivery-result";
+import { QueueRecovery } from "@/components/teams/queue-recovery";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -24,6 +27,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { queryKeys, useTeamQueue } from "@/lib/queries";
 import {
   cancelTeamQueueItem,
+  claimUnconfirmed,
+  resolveTeamQueueClaim,
   enqueueTeamItems,
   requeueTeamQueueItem,
   retryTeamQueueItem,
@@ -31,6 +36,10 @@ import {
   type TeamQueueItem,
 } from "@/lib/teams";
 import type { AgentTeam } from "@/lib/types";
+import { claimReleaseLine } from "@/lib/claim-release";
+import { nextStep } from "@/lib/delivery-result";
+import { queueSyncBadge } from "@/lib/issue-sync";
+import { holdButton, holdLine, needsDecision } from "@/lib/recovery";
 import { relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
@@ -55,8 +64,11 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
   const [busy, setBusy] = useState<string | null>(null);
 
   const items = queue.data ?? [];
-  const pending = items.filter((item) => item.status === "pending");
+  const pending = items.filter((item) => item.status === "pending" && !claimUnconfirmed(item));
   const source = team.definition.workSource;
+  const released = (item: TeamQueueItem) => claimReleaseLine(item, source?.claimLabel);
+
+  const [recovering, setRecovering] = useState<TeamQueueItem | null>(null);
 
   async function refresh() {
     await queryClient.invalidateQueries({ queryKey: queryKeys.teamQueue(team.id) });
@@ -169,15 +181,56 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                     {`, updated ${relativeTime(item.updatedAt)}`}{item.attempts > 1 ? `, attempt ${item.attempts} of ${item.maxAttempts}` : ""}
                   </p>
                   {item.error ? <p className="break-words text-[13px] text-destructive">{item.error}</p> : null}
+                  {item.status !== "pending" && nextStep(item.nextAction, false, source?.provider, item.delivery) ? (
+                    <p className="break-words text-[13px] text-muted-foreground">
+                      {nextStep(item.nextAction, false, source?.provider, item.delivery)}
+                    </p>
+                  ) : null}
+                  {holdLine(item, source?.provider) ? (
+                    <p className="break-words text-[13px] text-destructive">{holdLine(item, source?.provider)}</p>
+                  ) : null}
+                  {released(item) ? (
+                    <p
+                      className={
+                        released(item)?.attention
+                          ? "break-words text-[13px] text-destructive"
+                          : "break-words text-[13px] text-muted-foreground"
+                      }
+                    >
+                      {released(item)?.text}
+                    </p>
+                  ) : null}
+                  {claimUnconfirmed(item) ? (
+                    <p className="break-words text-[13px] text-destructive">
+                      {item.claimState === "ambiguous"
+                        ? "Cannot start: the claim at the work source needs your decision"
+                        : "Cannot start yet: the claim at the work source is not confirmed"}
+                      {item.claimError ? ` (${item.claimError})` : ""}.
+                      {item.claimState === "claiming" && item.claimNextAt
+                        ? ` Next check ${relativeTime(item.claimNextAt)}.`
+                        : ""}
+                    </p>
+                  ) : null}
                 </div>
-                <div className="flex shrink-0 items-center gap-2">
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
                   <ExecutionStatusBadge status={item.status} />
+                  {item.status === "succeeded" || item.status === "running" ? null : (
+                    <DeliveryBadge result={item.delivery} codeHost={source?.provider} />
+                  )}
+                  {queueSyncBadge(item.syncState) ? (
+                    <Badge variant={queueSyncBadge(item.syncState)!.tone}>{queueSyncBadge(item.syncState)!.label}</Badge>
+                  ) : null}
                   {item.teamRunId ? (
                     <Button asChild size="sm" variant="ghost">
                       <Link href={`/agent-teams/runs/${item.teamRunId}`}>Open run</Link>
                     </Button>
                   ) : null}
-                  {item.status === "pending" ? (
+                  {needsDecision(item) ? (
+                    <Button size="sm" variant="outline" onClick={() => setRecovering(item)}>
+                      {holdButton(item)}
+                    </Button>
+                  ) : null}
+                  {item.status === "pending" && !claimUnconfirmed(item) && !needsDecision(item) ? (
                     <Button
                       size="sm"
                       variant="outline"
@@ -188,7 +241,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                       <Play /> Run
                     </Button>
                   ) : null}
-                  {item.status === "failed" || item.status === "cancelled" || item.status === "running" ? (
+                  {!needsDecision(item) && (item.status === "failed" || item.status === "cancelled" || item.status === "running" || claimUnconfirmed(item)) ? (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button size="icon-sm" variant="ghost" aria-label={`More actions for ${item.externalKey}`}>
@@ -210,13 +263,32 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                             >
                               Requeue
                             </DropdownMenuItem>
+                            {item.teamRunId ? (
+                              <DropdownMenuItem onSelect={() => setRecovering(item)}>Runs and recovery</DropdownMenuItem>
+                            ) : null}
                           </>
                         ) : null}
-                        {item.status === "running" ? (
+                        {claimUnconfirmed(item) ? (
+                          <>
+                            <DropdownMenuItem
+                              disabled={Boolean(busy)}
+                              onSelect={() => void act(item.id, () => resolveTeamQueueClaim(team.id, item.id, "recheck"), "The claim is checked at the next poll")}
+                            >
+                              Check again
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              disabled={Boolean(busy)}
+                              onSelect={() => void act(item.id, () => resolveTeamQueueClaim(team.id, item.id, "confirm"), "Claim confirmed")}
+                            >
+                              Confirm claim
+                            </DropdownMenuItem>
+                          </>
+                        ) : null}
+                        {item.status === "running" || claimUnconfirmed(item) ? (
                           <DropdownMenuItem
                             destructive
                             disabled={Boolean(busy)}
-                            onSelect={() => void act(item.id, () => cancelTeamQueueItem(team.id, item.id), "Item cancelled")}
+                            onSelect={() => void act(item.id, () => cancelTeamQueueItem(team.id, item.id), item.status === "running" ? "Item cancelled" : "Item cancelled. Labels at the source are unchanged.")}
                           >
                             Cancel item
                           </DropdownMenuItem>
@@ -258,6 +330,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
           </Button>
         </CardContent>
       </Card>
+      <QueueRecovery teamId={team.id} item={recovering} onClose={() => setRecovering(null)} onChanged={() => void refresh()} />
     </div>
   );
 }

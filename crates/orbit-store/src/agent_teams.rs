@@ -118,6 +118,35 @@ impl Store {
         .ok_or_else(|| StoreError::NotFound("agent team".into()))
     }
 
+    /// Record a finished work source scan: its note for the operator and the page
+    /// the next poll resumes at.
+    pub async fn set_team_scan_progress(
+        &self,
+        org_id: Uuid,
+        team_id: Uuid,
+        last_error: Option<&str>,
+        next_page: i32,
+        not_before: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> StoreResult<AgentTeam> {
+        sqlx::query_as::<_, AgentTeam>(
+            r#"
+            UPDATE agent_teams
+            SET last_poll_at = now(), last_poll_error = $3, work_source_page = $4,
+                work_source_not_before = $5, updated_at = now()
+            WHERE org_id = $1 AND id = $2
+            RETURNING *
+            "#,
+        )
+        .bind(org_id)
+        .bind(team_id)
+        .bind(last_error)
+        .bind(next_page.max(1))
+        .bind(not_before)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| StoreError::NotFound("agent team".into()))
+    }
+
     pub async fn get_agent_team(&self, org_id: Uuid, team_id: Uuid) -> StoreResult<AgentTeam> {
         sqlx::query_as::<_, AgentTeam>("SELECT * FROM agent_teams WHERE org_id = $1 AND id = $2")
             .bind(org_id)
@@ -236,6 +265,29 @@ impl Store {
         requested_by: Option<Uuid>,
         idempotency_key: Option<&str>,
     ) -> StoreResult<TeamRun> {
+        self.create_team_run_as(
+            org_id,
+            team_id,
+            orbit_domain::new_id(),
+            input,
+            requested_by,
+            idempotency_key,
+        )
+        .await
+    }
+
+    /// Like [`Self::create_team_run_with_key`], with the id chosen by the caller. A
+    /// version 2 delivery binding names its attempt (ADR 0020), so the run's id has to
+    /// be known when its input is written.
+    pub async fn create_team_run_as(
+        &self,
+        org_id: Uuid,
+        team_id: Uuid,
+        id: Uuid,
+        input: &Value,
+        requested_by: Option<Uuid>,
+        idempotency_key: Option<&str>,
+    ) -> StoreResult<TeamRun> {
         sqlx::query_as::<_, TeamRun>(
             r#"
             INSERT INTO team_runs (id, org_id, team_id, status, input, requested_by, idempotency_key)
@@ -243,7 +295,7 @@ impl Store {
             RETURNING *
             "#,
         )
-        .bind(orbit_domain::new_id())
+        .bind(id)
         .bind(org_id)
         .bind(team_id)
         .bind(input)
