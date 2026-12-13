@@ -341,6 +341,9 @@ and its start is refused when the project cannot be resolved. The same
 evaluator decides both. GitLab guarantees none of the evidence yet, so a
 finished GitLab policy run has the result `unverified`, never `completed`: see
 [GitLab policy runs](../decisions/0019-github-completion.md#gitlab-policy-runs-695).
+Its worker check receipts are bound to the attempt, the instance and the
+project id (#696) and are listed in the result; they count once the delivered
+commit is read from GitLab (#698).
 
 With a policy, the run gets a **delivery result** next to its status:
 `completed`, `incomplete`, `partial`, `validation_failed`, `rejected`,

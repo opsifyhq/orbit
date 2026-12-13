@@ -4,7 +4,10 @@ use orbit_contracts::binding::{
     contract_version, evidence_basis, policy_hash, BoundChange, DeliveryBinding, Goal, RunContract,
     V1Binding, BINDING_VERSION,
 };
-use orbit_contracts::checks::CheckReport;
+use orbit_contracts::checks::{
+    BoundCheckPlan, BoundCheckReport, CheckPlan, CheckReport, Phase, ResultKind,
+    BOUND_CHECKS_VERSION,
+};
 use orbit_contracts::completion::GithubCompletionSnapshot;
 use orbit_contracts::delivery::{DeliveryResult, GithubWriteReceipt};
 use orbit_contracts::proposal::GitProposal;
@@ -728,4 +731,198 @@ fn a_gitlab_policy_is_frozen_for_one_project_issue_and_attempt() {
     let mut corrupt = v1.clone();
     corrupt["completionSnapshot"]["issue"] = json!(13);
     assert!(RunContract::of_run(attempt, &corrupt).is_err());
+}
+
+/// #696: a version 2 check receipt proves one check, for one attempt on one project
+/// of one instance, on one commit and tree. Everything else proves nothing.
+#[test]
+fn check_receipts_prove_one_attempt_project_commit_and_tree() {
+    use chrono::Utc;
+    let host = gitlab("https://gitlab.example.com/api/v4");
+    let api = project(&host, 4711, "acme/platform/api");
+    let bound = binding(tenant(), api.clone(), 7, 1);
+    let plan = BoundCheckPlan::of(&bound, true).unwrap().unwrap();
+    assert_eq!(
+        (
+            plan.version,
+            plan.attempt_digest.as_str(),
+            plan.repository_id,
+            plan.repository.as_str(),
+            plan.instance.origin.as_str(),
+            plan.connection_id
+        ),
+        (
+            BOUND_CHECKS_VERSION,
+            bound.attempt_digest().as_str(),
+            4711,
+            "acme/platform/api",
+            "https://gitlab.example.com",
+            bound.connection_id
+        )
+    );
+    assert_eq!(plan.required, ["node-test-v1"]);
+    let tree = "c".repeat(40);
+    let report = |phase, result, commit: &str, exit| CheckReport {
+        dispatched_at: Utc::now(),
+        check: "node-test-v1".into(),
+        phase,
+        started_at: Utc::now(),
+        finished_at: Utc::now(),
+        commit: Some(commit.into()),
+        tree: Some(tree.clone()),
+        exit_code: exit,
+        result,
+    };
+    let passed = |plan: &BoundCheckPlan, commit: &str| {
+        BoundCheckReport::new(
+            plan,
+            report(Phase::Final, ResultKind::Passed, commit, Some(0)),
+        )
+    };
+    let on = |plan: &BoundCheckPlan, receipts: &[BoundCheckReport]| {
+        plan.results_on(receipts, HEAD, &tree)
+    };
+    let good = passed(&plan, HEAD);
+    assert!(good.proves(&plan, HEAD, &tree));
+    assert_eq!(
+        on(&plan, std::slice::from_ref(&good)),
+        [("node-test-v1".to_string(), true)]
+    );
+
+    // A passing result on another commit, or on this commit with another tree.
+    assert!(!good.proves(&plan, BASE, &tree));
+    assert!(!good.proves(&plan, HEAD, &"d".repeat(40)));
+    assert!(on(&plan, &[passed(&plan, BASE)]).is_empty());
+
+    // The same commit in another project, in a project with the same path on another
+    // instance, in another tenant, for another issue, and in another attempt on the
+    // same work (a rerun, or a replay of the first run's receipt).
+    let elsewhere = [
+        binding(tenant(), project(&host, 4712, "acme/platform/web"), 7, 1),
+        binding(
+            tenant(),
+            project(
+                &gitlab("https://gitlab.other.example/api/v4"),
+                4711,
+                "acme/platform/api",
+            ),
+            7,
+            1,
+        ),
+        binding(Uuid::from_u128(0x7f), api.clone(), 7, 1),
+        binding(tenant(), api.clone(), 8, 1),
+        binding(tenant(), api.clone(), 7, 2),
+    ];
+    for other in &elsewhere {
+        let other_plan = BoundCheckPlan::of(other, true).unwrap().unwrap();
+        assert_ne!(other_plan.attempt_digest, plan.attempt_digest);
+        let foreign = passed(&other_plan, HEAD);
+        assert!(foreign.proves(&other_plan, HEAD, &tree));
+        assert!(!foreign.valid_for(&plan) && !foreign.proves(&plan, HEAD, &tree));
+        assert!(on(&plan, &[foreign]).is_empty());
+    }
+    // A renamed project and a replaced connection are the same attempt.
+    let renamed = BoundCheckPlan::of(
+        &binding(tenant(), project(&host, 4711, "acme/core/api"), 7, 1),
+        true,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(good.proves(&renamed, HEAD, &tree));
+
+    // The baseline, and results that are neither a pass nor a failure.
+    let baseline = BoundCheckReport::new(
+        &plan,
+        report(Phase::Baseline, ResultKind::Passed, HEAD, Some(0)),
+    );
+    assert!(baseline.valid_for(&plan) && !baseline.proves(&plan, HEAD, &tree));
+    let mut proves_nothing = vec![baseline];
+    for result in [
+        ResultKind::Stale,
+        ResultKind::Skipped,
+        ResultKind::Missing,
+        ResultKind::TimedOut,
+        ResultKind::Cancelled,
+        ResultKind::Terminated,
+    ] {
+        let receipt = BoundCheckReport::new(&plan, report(Phase::Final, result, HEAD, None));
+        assert!(receipt.valid_for(&plan), "{result:?}");
+        proves_nothing.push(receipt);
+    }
+    assert!(on(&plan, &proves_nothing).is_empty());
+    // Without a baseline in the plan, a baseline receipt is not even expected.
+    let no_baseline = BoundCheckPlan::of(&bound, false).unwrap().unwrap();
+    assert!(!proves_nothing[0].valid_for(&no_baseline));
+
+    // The newest final receipt on the delivered commit decides, whichever step sent
+    // it, as in version 1: a later failure withdraws an earlier pass, a later pass
+    // replaces a failure, and a later run that gave no result (stale, timed out)
+    // leaves the check without one. A receipt on another commit changes nothing.
+    let failed = BoundCheckReport::new(
+        &plan,
+        report(Phase::Final, ResultKind::Failed, HEAD, Some(1)),
+    );
+    let stale = BoundCheckReport::new(&plan, report(Phase::Final, ResultKind::Stale, HEAD, None));
+    let no = [("node-test-v1".to_string(), false)];
+    let yes = [("node-test-v1".to_string(), true)];
+    assert_eq!(on(&plan, &[good.clone(), failed.clone()]), no);
+    assert_eq!(on(&plan, &[failed.clone(), good.clone()]), yes);
+    assert!(on(&plan, &[good.clone(), stale.clone()]).is_empty());
+    assert!(on(&plan, &[failed.clone(), stale.clone()]).is_empty());
+    assert_eq!(on(&plan, &[stale.clone(), good.clone()]), yes);
+    assert_eq!(on(&plan, &[failed.clone(), passed(&plan, BASE)]), no);
+
+    // Forged or malformed: a check the plan does not require, an unknown check, a pass
+    // with a failing exit code, an abbreviated commit, a version it is not, a digest
+    // swapped for another attempt's.
+    let mut forged = good.clone();
+    forged.report.check = "cargo-test-v1".into();
+    assert!(!forged.valid_for(&plan));
+    let mut forged = good.clone();
+    forged.report.exit_code = Some(1);
+    assert!(!forged.valid_for(&plan));
+    let mut forged = good.clone();
+    forged.report.commit = Some(HEAD[..12].into());
+    assert!(!forged.valid_for(&plan));
+    let mut forged = good.clone();
+    forged.version = 1;
+    assert!(!forged.valid_for(&plan));
+    let mut forged = good.clone();
+    forged.attempt_digest = BoundCheckPlan::of(&elsewhere[4], true)
+        .unwrap()
+        .unwrap()
+        .attempt_digest;
+    assert!(!forged.valid_for(&plan));
+
+    // The two versions do not read as each other, and neither takes unknown fields
+    // such as a worker's own verdict.
+    let wire = serde_json::to_value(&good).unwrap();
+    assert_eq!(wire["version"], json!(2));
+    assert_eq!(wire["attemptDigest"], json!(plan.attempt_digest));
+    assert_eq!(wire["report"]["commit"], json!(HEAD));
+    assert!(serde_json::from_value::<CheckReport>(wire.clone()).is_err());
+    assert!(serde_json::from_value::<BoundCheckReport>(wire["report"].clone()).is_err());
+    let mut claimed = wire.clone();
+    claimed["verified"] = json!(true);
+    assert!(serde_json::from_value::<BoundCheckReport>(claimed).is_err());
+    let mut claimed = wire.clone();
+    claimed["report"]["pipeline"] = json!("passed");
+    assert!(serde_json::from_value::<BoundCheckReport>(claimed).is_err());
+    let plan_wire = serde_json::to_value(&plan).unwrap();
+    assert!(serde_json::from_value::<CheckPlan>(plan_wire).is_err());
+
+    // No plan for a read-only goal, and none without the project's stable id.
+    let read_only = DeliveryBinding::capture(
+        WorkItemRef::new(tenant(), api.clone(), 7).unwrap(),
+        Goal::ReadOnly {},
+        "v2",
+        POLICY_HASH,
+        Uuid::from_u128(1),
+        bound.connection_id,
+    )
+    .unwrap();
+    assert_eq!(BoundCheckPlan::of(&read_only, true), Ok(None));
+    let mut without_id = bound.clone();
+    without_id.work.repository.id = None;
+    assert!(BoundCheckPlan::of(&without_id, true).is_err());
 }

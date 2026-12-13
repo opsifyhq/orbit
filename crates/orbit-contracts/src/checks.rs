@@ -15,8 +15,7 @@ pub struct CheckPlan {
 
 impl CheckPlan {
     /// The plan of a version 1 run. A version 2 run (ADR 0020) gets none from here:
-    /// check receipts bound to its attempt and revision are #696, and until then its
-    /// result is not a verified completion whatever a worker reports.
+    /// its plan is a [`BoundCheckPlan`], and its receipts carry the attempt digest.
     pub fn from_run(input: &serde_json::Value) -> Result<Option<Self>, &'static str> {
         crate::binding::contract_version(input)?;
         let Some(snapshot) = crate::completion::GithubCompletionSnapshot::from_run_input(input)?
@@ -89,10 +88,17 @@ pub struct CheckReport {
 
 impl CheckReport {
     pub fn valid_for(&self, plan: &CheckPlan) -> bool {
+        self.valid(&plan.required, plan.baseline)
+    }
+
+    /// The rules of a well-formed report, the same for both contract versions: a
+    /// required check, a phase the plan runs, full object ids, and a result that
+    /// agrees with the process exit it claims.
+    fn valid(&self, required: &[String], baseline: bool) -> bool {
         use ResultKind::*;
         let oid = |s: &String| s.len() == 40 && s.bytes().all(|c| c.is_ascii_hexdigit());
-        if !plan.required.contains(&self.check)
-            || (self.phase == Phase::Baseline && !plan.baseline)
+        if !required.contains(&self.check)
+            || (self.phase == Phase::Baseline && !baseline)
             || self.finished_at < self.started_at
             || self.commit.is_some() != self.tree.is_some()
             || !self.commit.iter().chain(&self.tree).all(oid)
@@ -117,6 +123,153 @@ impl CheckReport {
             && self.result == ResultKind::Passed
             && self.commit.as_deref() == Some(head)
             && self.tree.as_deref() == Some(tree)
+    }
+}
+
+/// The contract version of [`BoundCheckPlan`] and [`BoundCheckReport`].
+pub const BOUND_CHECKS_VERSION: u8 = 2;
+
+/// The check plan of a run held to a version 2 delivery binding (ADR 0020, #696).
+///
+/// It is read from the frozen binding only: the project as the instance names it,
+/// the connection, and the required checks of the frozen goal. `attempt_digest` is
+/// the binding's, so a receipt names the tenant, instance, project id, issue, goal,
+/// policy and attempt it was produced for. Nothing here comes from a worker, a
+/// payload or the team as it is now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BoundCheckPlan {
+    pub version: u8,
+    pub attempt_digest: String,
+    pub instance: orbit_domain::work::CodeHost,
+    pub repository_id: u64,
+    /// The project path on that instance, as resolved when the attempt started.
+    pub repository: String,
+    pub connection_id: Uuid,
+    pub required: Vec<String>,
+    /// Whether the checks also run before the harness. Read from the run's own
+    /// definition snapshot (`workSource.checkBaseline`), as in version 1. It is not
+    /// part of the binding's digest and does not need to be: a baseline result never
+    /// proves anything, only a final one does.
+    pub baseline: bool,
+}
+
+impl BoundCheckPlan {
+    /// The plan of the run `run`, or `None` for a run without a binding or with a
+    /// read-only goal. An invalid binding is an error, never "no plan".
+    pub fn from_run(run: Uuid, input: &serde_json::Value) -> Result<Option<Self>, &'static str> {
+        let Some(binding) = crate::binding::DeliveryBinding::from_run_input(run, input)? else {
+            return Ok(None);
+        };
+        let baseline = input
+            .pointer("/definition/workSource/checkBaseline")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        Self::of(&binding, baseline)
+    }
+
+    /// The plan a binding gives. Refused without the repository's stable id.
+    pub fn of(
+        binding: &crate::binding::DeliveryBinding,
+        baseline: bool,
+    ) -> Result<Option<Self>, &'static str> {
+        let crate::binding::Goal::TestedChange {
+            required_checks, ..
+        } = &binding.goal
+        else {
+            return Ok(None);
+        };
+        let repository = &binding.work.repository;
+        Ok(Some(Self {
+            version: BOUND_CHECKS_VERSION,
+            attempt_digest: binding.attempt_digest(),
+            instance: repository.instance.clone(),
+            repository_id: repository
+                .id
+                .ok_or("a check plan needs the repository's stable id")?,
+            repository: repository.path.clone(),
+            connection_id: binding.connection_id,
+            required: required_checks.clone(),
+            baseline,
+        }))
+    }
+
+    /// What the receipts prove about one delivered revision: for each required check,
+    /// the newest final receipt of this attempt on exactly `head` and `tree` decides,
+    /// whichever step of the run reported it. `receipts` are oldest first.
+    ///
+    /// This is the version 1 rule (the newest final report on the commit counts),
+    /// with the tree compared as well. If that newest receipt is neither a pass nor a
+    /// failure (stale, skipped, missing, timed out, cancelled, terminated), the check
+    /// has no result: an older pass on the same commit is not used. A check with no
+    /// result is absent from the answer. Receipts of another attempt, project or
+    /// instance (another digest), of another commit or tree, and of the baseline are
+    /// not looked at.
+    pub fn results_on(
+        &self,
+        receipts: &[BoundCheckReport],
+        head: &str,
+        tree: &str,
+    ) -> Vec<(String, bool)> {
+        let mut results: Vec<(String, bool)> = Vec::new();
+        let mut decided: Vec<&str> = Vec::new();
+        for receipt in receipts.iter().rev() {
+            let report = &receipt.report;
+            if !receipt.valid_for(self)
+                || report.phase != Phase::Final
+                || report.commit.as_deref() != Some(head)
+                || report.tree.as_deref() != Some(tree)
+                || decided.contains(&report.check.as_str())
+            {
+                continue;
+            }
+            decided.push(&report.check);
+            match report.result {
+                ResultKind::Passed => results.push((report.check.clone(), true)),
+                ResultKind::Failed => results.push((report.check.clone(), false)),
+                _ => {}
+            }
+        }
+        results
+    }
+}
+
+/// A version 2 check receipt: the version 1 report, unchanged, with the digest of
+/// the attempt it was produced for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BoundCheckReport {
+    pub version: u8,
+    pub attempt_digest: String,
+    pub report: CheckReport,
+}
+
+impl BoundCheckReport {
+    pub fn new(plan: &BoundCheckPlan, report: CheckReport) -> Self {
+        Self {
+            version: BOUND_CHECKS_VERSION,
+            attempt_digest: plan.attempt_digest.clone(),
+            report,
+        }
+    }
+
+    /// Well-formed, and produced for the attempt of `plan`. The digest is compared
+    /// with the one the control plane computed from the run; a worker cannot choose
+    /// it.
+    pub fn valid_for(&self, plan: &BoundCheckPlan) -> bool {
+        self.version == BOUND_CHECKS_VERSION
+            && plan.version == BOUND_CHECKS_VERSION
+            && self.attempt_digest == plan.attempt_digest
+            && self.report.valid(&plan.required, plan.baseline)
+    }
+
+    /// A passing final result of this attempt on exactly this commit and tree.
+    pub fn proves(&self, plan: &BoundCheckPlan, head: &str, tree: &str) -> bool {
+        self.valid_for(plan)
+            && self.report.phase == Phase::Final
+            && self.report.result == ResultKind::Passed
+            && self.report.commit.as_deref() == Some(head)
+            && self.report.tree.as_deref() == Some(tree)
     }
 }
 

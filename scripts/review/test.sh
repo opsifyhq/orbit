@@ -10,3 +10,4 @@ NODE_PATH="$deps/node_modules" RECOVERY=1 node scripts/review/browser.cjs
 NODE_PATH="$deps/node_modules" HOLD=1 node scripts/review/browser.cjs
 NODE_PATH="$deps/node_modules" node scripts/review/gitlab-claims.cjs
 NODE_PATH="$deps/node_modules" node scripts/review/gitlab-intent.cjs
+node scripts/review/gitlab-checks.cjs

@@ -715,11 +715,140 @@ GitLab policy run gets the failed label and its item is `failed` with the
 reason. The web app shows the process status and the delivery result apart,
 in GitLab's words.
 
+### Worker check receipts (#696)
+
+A GitLab policy run with a tested-change goal gets the same fixed checks as a
+GitHub run (the IDs, commands and rules of
+[Worker check receipts](#worker-check-receipts-655)). What differs is what a
+receipt is bound to.
+
+- **Plan.** The plan is read from the frozen binding only
+  (`BoundCheckPlan::from_run`): the instance, the project id and path, the
+  connection, the required checks of the frozen goal and the attempt digest.
+  `baseline` is read from the run's definition snapshot
+  (`workSource.checkBaseline`), as for GitHub. Nothing is read from the
+  payload or from the team as it is now. The worker gets it as
+  `boundCheckPlan` in the execution context; `checkPlan` is null for such a
+  run.
+- **Receipt.** A `BoundCheckReport` is the version 1 report, unchanged, with
+  `version: 2` and the `attemptDigest`. The worker posts it to
+  `POST /api/v1/worker/executions/{id}/bound-checks`. The control plane
+  computes the digest from the run and compares; the worker cannot choose it.
+  The digest covers the tenant, the instance, the project id, the issue, the
+  goal, the policy and the attempt, so a receipt cannot be read as another
+  project's, another instance's, another issue's or another attempt's, also
+  when two projects hold the same commit.
+- **Accepted** only from the worker that holds the dispatch, for that
+  dispatch, for a required check and a phase the plan runs, with full object
+  ids and a result that agrees with its exit code. An identical repeat is
+  accepted; another result for the same dispatch, check and phase is a
+  conflict. Unknown fields (output, a verdict, a pipeline) are refused. A
+  version 1 receipt is refused for a version 2 run and the reverse.
+- **Stored** in `execution_checks` with three new nullable columns
+  (`attempt_digest`, `repository_id`, `instance`; migration 0096). The
+  `report` column keeps its version 1 shape, so approval review and an API
+  replica from before the migration read it as before. Version 1 rows keep
+  the columns NULL and are not rewritten.
+- **Proof.** `BoundCheckPlan::results_on(receipts, commit, tree)` gives, per
+  required check, what the newest final receipt of this attempt on exactly
+  that commit and tree says, whichever step of the run reported it. This is
+  the version 1 rule with the tree compared as well. If that newest receipt
+  is stale, skipped, missing, timed out, cancelled or terminated, the check
+  has no result; an older pass on the same commit is not used. A baseline,
+  another commit and another attempt are not looked at.
+- **Result.** The delivery evidence lists the receipts of the attempt under
+  `checkReceipts` (`kind: "local_worker_checks"`, `deliveredRevision: null`).
+  The key differs from version 1's `checks`, which is a list of counted
+  results. The web app does not show the receipts yet; they are in the API
+  response of the run. No
+  `check:*` requirement is satisfied yet: which commit the run delivered is
+  not known until it is read from GitLab (#698). It is never taken from the
+  newest receipt, the run's output or a summary. The result of a finished run
+  stays `unverified`, and `check_receipts` stays listed as a missing guarantee
+  until workers declare it (#703).
+
+Decisions taken on the maintainer's behalf while implementing #696:
+
+- The receipt wraps the version 1 report instead of copying its fields, and
+  is stored in the existing table with new columns instead of a new table.
+  Both keep one reader for approval review and leave version 1 rows alone.
+- The baseline flag is not part of the attempt digest. A baseline result
+  never proves anything, so a changed flag cannot promote a run.
+- The worker matches its checkout to the plan by project path and connection,
+  as for GitHub. The connection determines the instance, and the control
+  plane stores the project id from the binding, not from the worker.
+- The worker's repository name rule accepts GitLab project paths with more
+  than two segments (`group/subgroup/project`). Before this change it refused
+  them ("repository must be owner/repo"), so no check could run for a project
+  in a subgroup. Checkout of such a project is exercised end to end; a push
+  goes through the same rule and is permitted by it, but was not exercised
+  here. GitHub names stay `owner/repo`. For both hosts the rule now also
+  refuses a segment that is `.` or `..` and a name that starts with `-`,
+  which neither host allows as an owner or project path.
+
+#### Worker prerequisites
+
+Checks run on the worker, in a clean export of the committed tree, with an
+empty environment apart from `PATH` and a temporary `HOME`. Nothing is
+installed and nothing is fetched, so an air-gapped worker needs everything in
+its image:
+
+| Needed | For |
+| --- | --- |
+| `git` on `PATH` | Checkout, export and the stale-tree comparison |
+| `node` with the built-in test runner (`node --test`) | `node-test-v1` |
+| `python3` | `python-unittest-v1` |
+| `cargo`, with every dependency vendored or cached (`--locked --offline`) | `cargo-test-v1` |
+| Test dependencies of the repository, available without network or credentials | Any check |
+| A harness with the tool broker (`opencode`, `pi`, `claude_code`) | Authorizing the check command under the agent's command policy. A brokerless run (the mock harness) reports `skipped` |
+| The agent's GitLab connector binding with `repo.checkout`, and `cloneBaseUrl` set to the instance on a self-managed GitLab | The checkout the checks run in |
+
+A runtime that is not on `PATH` gives the result `missing`. A dependency that
+is not installed makes the test process fail, which is the result `failed`.
+Neither is `passed`, and neither is retried or worked around.
+
+#### Local checks are not provider CI
+
+These are checks the worker ran on the commit in its checkout. ORBIT does not
+read GitLab pipelines, jobs or commit statuses (nor GitHub Actions or check
+runs) and does not wait for them. A green pipeline proves nothing to ORBIT, a
+red one blocks nothing, and a pipeline that passed on another commit is not
+evidence for this one. Protect branches on the code host if merges must wait
+for its CI.
+
+```sh
+cargo test --locked -p orbit-contracts --test shared_delivery_contract check_receipts
+cargo test --locked -p orbit-worker checks::tests
+cargo test --locked -p orbit-worker repository_names
+cargo test --locked -p orbit-store --test store_integration bound_check
+cargo test --locked -p orbit-api --test api_integration check_receipts
+cargo test --locked -p orbit-api --test api_integration delivery_result_decides
+node scripts/review/gitlab-checks.cjs
+```
+
+The worker tests use real temporary Git repositories and the Python runtime
+(a failing baseline, the committed fix, a missing dependency, a missing
+runtime, an edit after the commit, and the same commit cloned as a second
+project). The store and API tests need `ORBIT_TEST_DATABASE_URL`. The last
+command needs Docker, Git and Node: it runs the real API, PostgreSQL and
+worker against a GitLab stand-in that serves a real repository in a subgroup,
+and shows a failing baseline, a fix committed by a scripted harness, the
+passing final check on that commit, and a stale edit that yields no result.
+The GitHub regression for checks in one step and the push in a later step is
+two cases of `delivery_result_decides_labels_comments_history_and_retries`.
+
 ### Limits
 
-- No verified completion on GitLab. Check receipts are #696, review of the
-  exact change #697, write receipts and reading the merge request back #698,
-  issue sync #701, holds and recovery #702, refusal before dispatch #703.
+- No verified completion on GitLab. Check receipts are recorded and bound
+  (#696) but satisfy no requirement until the delivered commit is read from
+  GitLab (#698). Review of the exact change is #697, write receipts and
+  reading the merge request back #698, issue sync #701, holds and recovery
+  #702, refusal before dispatch #703.
+- Check receipts were exercised against a GitLab stand-in and local Git
+  repositories. No live GitLab, connected or self-managed, and no real
+  air-gapped worker image.
+- A worker from before #696 does not know `boundCheckPlan` and runs no checks
+  for a GitLab policy run. Nothing is then proven for that run.
 - A GitLab write that needed no approval leaves no record the evaluator
   reads. The result is `unverified`, not `uncertain`, although something may
   have been written.
