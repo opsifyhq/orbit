@@ -51,6 +51,9 @@ struct Remote {
     project: Value,
     /// Why an issue relation that GitLab lists does not count, when it does not.
     link_note: Option<String>,
+    /// Merge requests of the branch that GitLab is still changing: being merged, or
+    /// without a head yet. Their state is not an answer.
+    unsettled: Vec<u64>,
 }
 
 enum Read {
@@ -319,6 +322,11 @@ async fn read(
     if candidates > CANDIDATES {
         complete = false;
     }
+    let unsettled: Vec<u64> = listed
+        .iter()
+        .filter(|entry| !entry.settled)
+        .map(|entry| entry.request.number)
+        .collect();
     let mut link_note = None;
     let mut requests = Vec::with_capacity(listed.len());
     for entry in listed {
@@ -404,7 +412,77 @@ async fn read(
         branch_sha,
         project: about,
         link_note,
+        unsettled,
     }))
+}
+
+/// Read every branch the run's receipts name, for a resolution that claims nothing of
+/// the attempt exists (#702). The project is read by id first, so a missing branch
+/// and an empty list are answers; a refusal, an outage, a timeout, an incomplete
+/// list and a merge request GitLab is still changing are not. `Err` carries why
+/// GitLab could not be read.
+pub(crate) async fn read_branches(
+    state: &AppState,
+    run: &TeamRun,
+    binding: &DeliveryBinding,
+) -> anyhow::Result<Result<Vec<crate::github_delivery::BranchState>, String>> {
+    let all = state.store.bound_write_receipts(run.id).await?;
+    let own = own_receipts(binding, &all);
+    if own.len() != all.len() {
+        return Ok(Err(
+            "This attempt also wrote to another project, which cannot be read here.".into(),
+        ));
+    }
+    let mut branches: Vec<&str> = own.iter().map(|row| row.intent.branch.as_str()).collect();
+    branches.sort_unstable();
+    branches.dedup();
+    if branches.len() > 5 {
+        return Ok(Err(
+            "This attempt wrote to too many branches to read.".into()
+        ));
+    }
+    let project = binding.work.repository.id.map(|id| id.to_string());
+    let mut found = vec![];
+    for branch in branches {
+        let numbers: Vec<u64> = own
+            .iter()
+            .filter(|row| row.intent.branch == branch)
+            .filter_map(|row| row.confirmation.as_ref()?.change_request.as_ref())
+            .map(|request| request.number)
+            .collect();
+        let remote = match read(state, run, binding, branch, &numbers).await {
+            Read::Remote(remote) => remote,
+            Read::Final(_, reason) => return Ok(Err(reason)),
+        };
+        if !remote.complete {
+            return Ok(Err(format!(
+                "GitLab lists more merge requests for {branch} than can be read."
+            )));
+        }
+        if let Some(number) = remote.unsettled.first() {
+            return Ok(Err(format!(
+                "GitLab has not finished updating merge request !{number}."
+            )));
+        }
+        // A merge request from another project that happens to use the same branch
+        // name is not this attempt's.
+        let numbers = |live: bool| {
+            remote
+                .requests
+                .iter()
+                .filter(|request| request.head_repository == project)
+                .filter(|request| (request.open || request.merged) == live)
+                .map(|request| request.number)
+                .collect()
+        };
+        found.push(crate::github_delivery::BranchState {
+            branch: branch.to_owned(),
+            live: numbers(true),
+            closed: numbers(false),
+            sha: remote.branch_sha.clone(),
+        });
+    }
+    Ok(Ok(found))
 }
 
 fn receipt_json(row: &BoundWriteRow) -> Value {

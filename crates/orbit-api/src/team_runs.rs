@@ -1261,12 +1261,8 @@ pub(crate) async fn start_queue_item(
                  claim is confirmed (recheck or confirm it, or cancel the item)",
             ));
         }
-        if let Some(hold) = item
-            .recovery_hold
-            .as_deref()
-            .and_then(orbit_domain::recovery::RecoveryHold::parse)
-        {
-            return Err(ApiError::conflict(hold.refusal()));
+        if let Some(refusal) = crate::recovery::held_refusal(state, item).await {
+            return Err(ApiError::conflict(refusal));
         }
         return Err(ApiError::conflict(
             "queue item is not startable (already running, succeeded or cancelled)",

@@ -245,8 +245,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * What ORBIT recorded about the item's last attempt and what GitHub held at the
-         *     last read, with the actions that apply now and the reason for each that does not.
+         * What ORBIT recorded about the item's last attempt and what its code host held at
+         *     the last read, with the actions that apply now and the reason for each that does
+         *     not.
          */
         get: operations["get_recovery"];
         put?: never;
@@ -267,8 +268,9 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Read GitHub again for the item's last attempt and return the view. Read-only: it
-         *     writes nothing to GitHub and changes neither the item nor its delivery result.
+         * Read the code host again for the item's last attempt and return the view.
+         *     Read-only: it writes nothing to the code host and changes neither the item nor its
+         *     delivery result.
          */
         post: operations["refresh_recovery"];
         delete?: never;
@@ -287,12 +289,17 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Resolve the item's held attempt. GitHub is read inside this call.
-         * @description `reconciled` needs the attempt's pull request to be there with the authorized
+         * Resolve the item's held attempt. The code host is read inside this call.
+         * @description `reconciled` needs the attempt's change request to be there with the authorized
          *     commit, its issue link and its checks; the item then closes as succeeded and the
-         *     issue gets the done label and the comment. `absence` needs no open or merged pull
-         *     request and no branch (closed ones are recorded); the hold lifts and new work is allowed. One resolution per
-         *     attempt. It starts no run.
+         *     issue gets the done label and the comment. Not available where ORBIT cannot verify
+         *     a delivery yet (GitLab). `absence` needs no open or merged change request and no
+         *     branch (closed ones are recorded); the hold lifts and new work is allowed.
+         *     `closed` records that an operator dealt with the attempt outside ORBIT: what could
+         *     be read is stored as it was, nothing is verified, nothing is written to the code
+         *     host, and the item is not started again. It needs manage access to the team. One
+         *     resolution per attempt; only a verified `absence` may follow a `closed`. It starts
+         *     no run.
          */
         post: operations["resolve_recovery"];
         delete?: never;
@@ -1950,8 +1957,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Record that GitHub holds nothing of a run no queue item answers for (a rerun of an
-         *     earlier run), which allows one rerun of it. GitHub is read inside this call.
+         * Resolve a run no queue item answers for (a rerun of an earlier run). `absence`
+         *     records that the code host holds nothing of it, which allows one rerun. `closed`
+         *     records that an operator dealt with it outside ORBIT, which allows none and needs
+         *     manage access to the team. The code host is read inside this call.
          */
         post: operations["resolve_run"];
         delete?: never;
@@ -4987,7 +4996,7 @@ export interface components {
                  */
                 releaseState?: string | null;
                 repository?: string | null;
-                /** @description How that attempt was resolved: `reconciled` or `absence`. */
+                /** @description How that attempt was resolved: `reconciled`, `absence` or `closed`. */
                 resolution?: string | null;
                 /**
                  * Format: uuid
@@ -5472,7 +5481,7 @@ export interface components {
             manifest: components["schemas"]["DispatchManifest"];
         };
         /** @enum {string} */
-        RecoveryAction: "refresh" | "sync" | "reconcile" | "resolve_absence" | "run" | "retry" | "requeue";
+        RecoveryAction: "refresh" | "sync" | "reconcile" | "resolve_absence" | "close" | "run" | "retry" | "requeue";
         RecoveryAttempt: {
             /** Format: date-time */
             createdAt: string;
@@ -5484,14 +5493,18 @@ export interface components {
             status: string;
         };
         /**
-         * @description Why new work on an item is held back until an operator resolves the last attempt.
+         * @description Why new work on an item is held back.
          * @enum {string}
          */
-        RecoveryHold: "write_attempted" | "write_unconfirmed";
+        RecoveryHold: "write_attempted" | "write_unconfirmed" | "write_unrecorded" | "operator_closed";
         RecoveryLink: {
             label: string;
             url: string;
         };
+        /**
+         * @description A change request of the attempt's branch: a pull request on GitHub, a merge
+         *     request on GitLab.
+         */
         RecoveryPull: {
             base: string;
             head: string;
@@ -5504,8 +5517,8 @@ export interface components {
             url?: string | null;
         };
         /**
-         * @description What ORBIT recorded about an item's last attempt, what GitHub holds, and what an
-         *     operator may do about it.
+         * @description What ORBIT recorded about an item's last attempt, what its code host holds, and
+         *     what an operator may do about it.
          */
         RecoveryView: {
             actions: components["schemas"]["ActionState"][];
@@ -5525,17 +5538,17 @@ export interface components {
             lastConfirmed?: components["schemas"]["RecoveryWrite"] | null;
             links: components["schemas"]["RecoveryLink"][];
             /**
-             * @description The head of that branch on GitHub at the last read. Absent when the branch
-             *     does not exist or was not read.
+             * @description The head of that branch on the code host at the last read. Absent when the
+             *     branch does not exist or was not read.
              */
             observedSha?: string | null;
             /**
-             * @description The provider whose remote this view compares the attempt with: `github`, or
-             *     absent when the item has no such attempt (GitLab, generic, no policy). The
-             *     remote actions are listed only when it is present.
+             * @description The code host whose remote this view compares the attempt with: `github` or
+             *     `gitlab`, or absent when the item has no attempt under a completion policy.
+             *     The remote actions are listed only when it is present.
              */
             provider?: string | null;
-            /** @description Open, closed and merged pull requests of the attempt's branch. */
+            /** @description Open, closed and merged change requests of the attempt's branch. */
             pulls: components["schemas"]["RecoveryPull"][];
             repository?: string | null;
             resolution?: components["schemas"]["TeamRunResolution"] | null;
@@ -5547,6 +5560,12 @@ export interface components {
             sync: components["schemas"]["IssueSync"][];
             unconfirmed: components["schemas"]["RecoveryWrite"][];
             /**
+             * Format: int64
+             * @description Writes that were approved and handed to a worker that recorded nothing about
+             *     them. ORBIT does not know what they wrote, or where.
+             */
+            unrecordedWrites: number;
+            /**
              * @description `verified`, `missing`, `ambiguous`, `mismatched`, `stale`, `unreadable` or
              *     `unsupported`, with the reason and time of the last read.
              */
@@ -5557,9 +5576,16 @@ export interface components {
             /** Format: date-time */
             at: string;
             branch: string;
-            /** @description `repo.push` or `pulls.create`. */
+            /**
+             * @description `repo.push`, or the creation of a change request: `pulls.create` on GitHub,
+             *     `merge_requests.create` on GitLab.
+             */
             capability: string;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description The change request's number: a pull request on GitHub, a merge request on
+             *     GitLab.
+             */
             pull?: number | null;
             repository: string;
             sha?: string | null;
@@ -5587,8 +5613,10 @@ export interface components {
         RequirementState: "satisfied" | "failed" | "missing" | "not_checked";
         ResolveRequest: {
             /**
-             * @description `reconciled`: accept the existing pull request as the delivery.
-             *     `absence`: record that GitHub holds nothing of the attempt.
+             * @description `reconciled`: accept the existing change request as the delivery.
+             *     `absence`: record that the code host holds nothing of the attempt.
+             *     `closed`: record that you dealt with the attempt outside ORBIT. ORBIT verifies
+             *     nothing and does not start the item again. Needs manage access to the team.
              */
             kind: string;
             /** @description Why, in the operator's words. Stored with the resolution and the audit entry. */
@@ -5952,7 +5980,7 @@ export interface components {
              */
             releaseState?: string | null;
             repository?: string | null;
-            /** @description How that attempt was resolved: `reconciled` or `absence`. */
+            /** @description How that attempt was resolved: `reconciled`, `absence` or `closed`. */
             resolution?: string | null;
             /**
              * Format: uuid
@@ -6063,7 +6091,10 @@ export interface components {
             /** Format: int64 */
             total: number;
         };
-        /** @description An operator's decision about an attempt that wrote to GitHub without completing. */
+        /**
+         * @description An operator's decision about an attempt that wrote to its code host without
+         *     completing.
+         */
         TeamRunResolution: {
             /** Format: uuid */
             actorUserId?: string | null;
@@ -6077,8 +6108,10 @@ export interface components {
             /** Format: date-time */
             createdAt: string;
             /**
-             * @description `reconciled`: the existing pull request was accepted as the delivery.
-             *     `absence`: GitHub held nothing of the attempt, so new work was allowed.
+             * @description `reconciled`: the existing change request was accepted as the delivery.
+             *     `absence`: the code host held nothing of the attempt, so new work was allowed.
+             *     `closed`: an operator dealt with the attempt outside ORBIT. Nothing was
+             *     verified and no new work is allowed.
              */
             kind: string;
             outcome: unknown;
@@ -6087,7 +6120,10 @@ export interface components {
             reason: string;
             /** Format: uuid */
             teamRunId: string;
-            /** @description The comparison with GitHub the decision rests on, as read at that moment. */
+            /**
+             * @description What the code host showed when the decision was recorded. For `closed` this
+             *     is recorded as it was, also when nothing could be read.
+             */
             verification: unknown;
         };
         TeamStep: {

@@ -1226,7 +1226,8 @@ pub async fn rerun_run(
     ) {
         return Err(ApiError::conflict("only terminal team runs can be rerun"));
     }
-    // A run that wrote to GitHub without completing is not repeated blindly (#663).
+    // A run that wrote to its code host without completing is not repeated blindly
+    // (#663, #702).
     // A queue item's attempt is restarted from the queue, where the item's hold
     // applies. Any other run (a rerun of an earlier one) needs a recorded absence,
     // which allows exactly one rerun.
@@ -1236,14 +1237,14 @@ pub async fn rerun_run(
     let recovered = match hold {
         None => false,
         Some(hold) => {
+            let refusal = hold.refusal(crate::recovery::host_of(&original));
             if state.store.team_run_is_queue_attempt(original.id).await? {
                 return Err(ApiError::conflict(format!(
-                    "{}; this run belongs to a queue item and is restarted from the queue",
-                    hold.refusal()
+                    "{refusal}; this run belongs to a queue item and is restarted from the queue"
                 )));
             }
             if !state.store.consume_absence_resolution(original.id).await? {
-                return Err(ApiError::conflict(hold.refusal()));
+                return Err(ApiError::conflict(refusal));
             }
             true
         }

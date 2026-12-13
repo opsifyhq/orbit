@@ -1055,8 +1055,7 @@ pub async fn github_write(
 /// Broker receipt for a write to a repository named by instance and stable id
 /// (version 2, #698): a GitLab push or merge request. A refused intent must stop the
 /// write, so the worker treats any error here as "do not proceed". The queue item is
-/// not held here as it is for GitHub: holds and recovery for GitLab are #702, and a
-/// version 2 run is never started again on its own.
+/// held from the first intent on, as for GitHub (#702).
 pub async fn bound_write(
     State(state): State<AppState>,
     auth: WorkerAuth,
@@ -1070,6 +1069,13 @@ pub async fn bound_write(
         .store
         .record_bound_write(&execution, auth.token_id, &receipt)
         .await?;
+    // The broker writes only after this answers. From here on the queue item must not
+    // start again until the write is accounted for; a failure refuses the write.
+    if let (orbit_contracts::delivery::BoundWriteReceipt::Intent(_), Some(run)) =
+        (&receipt, execution.team_run_id)
+    {
+        state.store.hold_team_queue_item_for_write(run).await?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

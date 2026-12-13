@@ -174,7 +174,7 @@ pub async fn run_item(
     if item.status == "running" {
         return Err(ApiError::conflict("queue item is already running"));
     }
-    reject_held(&item)?;
+    reject_held(&state, &item).await?;
     let detail = start_queue_item(&state, &auth, &team, &item).await?;
     audit_item(
         &state,
@@ -187,15 +187,12 @@ pub async fn run_item(
     Ok((StatusCode::CREATED, Json(detail)))
 }
 
-/// An unresolved GitHub write of the last attempt refuses every restart (#663). The
-/// store statements carry the same condition, so a race cannot slip past this.
-fn reject_held(item: &TeamQueueItem) -> Result<(), ApiError> {
-    match item
-        .recovery_hold
-        .as_deref()
-        .and_then(orbit_domain::recovery::RecoveryHold::parse)
-    {
-        Some(hold) => Err(ApiError::conflict(hold.refusal())),
+/// An unresolved write of the last attempt to its code host refuses every restart
+/// (#663, #702). The store statements carry the same condition, so a race cannot slip
+/// past this.
+async fn reject_held(state: &AppState, item: &TeamQueueItem) -> Result<(), ApiError> {
+    match crate::recovery::held_refusal(state, item).await {
+        Some(refusal) => Err(ApiError::conflict(refusal)),
         None => Ok(()),
     }
 }
@@ -244,7 +241,7 @@ pub async fn retry(
     if item.status == "running" {
         return Err(ApiError::conflict("running items must be cancelled first"));
     }
-    reject_held(&item)?;
+    reject_held(&state, &item).await?;
     reject_while_previous_run_is_live(&state, &item).await?;
     let updated = state
         .store
@@ -271,7 +268,7 @@ pub async fn requeue(
     if item.status == "running" {
         return Err(ApiError::conflict("running items must be cancelled first"));
     }
-    reject_held(&item)?;
+    reject_held(&state, &item).await?;
     reject_while_previous_run_is_live(&state, &item).await?;
     let updated = state
         .store
