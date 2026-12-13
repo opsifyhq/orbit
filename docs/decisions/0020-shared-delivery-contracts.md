@@ -171,6 +171,17 @@ credentialed write can then only pass the broker, where policy and approvals
 apply and the write is recorded. It is the worker's to guarantee, per code
 host. It is not a sandbox; the limits are listed below.
 
+**The ways a harness could reach the code host**, and what covers each:
+
+| Way | Covered by |
+| --- | --- |
+| CLI tokens handed out by ORBIT (`allowGh`, `allowGlab`, environment mappings) | The control plane does not credit such a profile; a team mapping refuses the run; a variable carrying the connection's credential refuses the context |
+| Inherited environment | The harness environment is an allowlist (`PATH`, `HOME`, locale, CA bundles, `XDG_*`) plus what the run sets; the worker's token and API address never reach it. A code-host token in the worker's own environment is still a finding |
+| Git credential helpers and stored logins | The worker's inventory of its home (below); the harness's Git runs without system and global configuration |
+| Mounts | The worker's home directory is inspected. A credential mounted elsewhere is not found. Not covered |
+| Harness tools | Connector tools come from the broker, narrowed to reads for `issue_read`. A native shell stays under tool policy and approvals, and has nothing to authenticate with |
+| Network | Not policed. Not covered |
+
 **What the worker inspects.** At startup, once, for GitHub and GitLab:
 
 | Finding (`kind`) | Where |
