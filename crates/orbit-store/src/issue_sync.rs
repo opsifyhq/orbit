@@ -438,10 +438,20 @@ impl Store {
 
 /// Mirror the state that most needs attention onto the queue item, while the item
 /// still belongs to this run. A later attempt of the task shows its own state.
+///
+/// The item is locked first, in a statement of its own. Two operations of one run can
+/// end at once, each in its own transaction: without the lock each derives the state
+/// from rows that do not show the other's change yet, and the item keeps `pending`
+/// although both are synchronized. With it, the second waits for the first to commit
+/// and then reads both rows.
 async fn mirror(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     team_run_id: Uuid,
 ) -> StoreResult<()> {
+    sqlx::query("SELECT 1 FROM team_queue_items WHERE team_run_id = $1 FOR UPDATE")
+        .bind(team_run_id)
+        .execute(&mut **tx)
+        .await?;
     sqlx::query(
         "UPDATE team_queue_items q SET sync_state = s.state
          FROM (SELECT queue_item_id,
