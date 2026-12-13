@@ -46,10 +46,30 @@ pub struct NewResolution<'a> {
     pub outcome: &'a Value,
 }
 
+/// Lock the queue item of a run for the rest of the transaction, so that the next
+/// statement reads what a concurrent resolution of that item has committed.
+async fn lock_item_of(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    team_run_id: Uuid,
+) -> StoreResult<()> {
+    sqlx::query("SELECT 1 FROM team_queue_items WHERE team_run_id = $1 FOR UPDATE")
+        .bind(team_run_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 impl Store {
     /// Hold the item of `team_run_id` until that attempt is resolved. Applies whatever
     /// the item's status is, so an item cancelled while its run was pushing is held too.
+    ///
+    /// The item is locked first. A resolution is recorded in a transaction that also
+    /// changes the item. Without the lock, this statement could find no resolution,
+    /// wait for that transaction's lock on the item, and then write over what it had
+    /// just committed: a closure became a hold again, with the resolution cleared.
     pub async fn hold_team_queue_item(&self, team_run_id: Uuid, hold: &str) -> StoreResult<bool> {
+        let mut tx = self.pool.begin().await?;
+        lock_item_of(&mut tx, team_run_id).await?;
         let held = sqlx::query(
             "UPDATE team_queue_items
              SET recovery_hold = $2, held_run_id = $1, resolution = NULL, updated_at = now()
@@ -58,8 +78,9 @@ impl Store {
         )
         .bind(team_run_id)
         .bind(hold)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(held.rows_affected() == 1)
     }
 
@@ -69,6 +90,8 @@ impl Store {
     /// the run left. No effect for runs without a completion policy, which cannot be
     /// verified.
     pub async fn hold_team_queue_item_for_write(&self, team_run_id: Uuid) -> StoreResult<()> {
+        let mut tx = self.pool.begin().await?;
+        lock_item_of(&mut tx, team_run_id).await?;
         sqlx::query(
             "UPDATE team_queue_items q
              SET recovery_hold = 'write_unconfirmed', held_run_id = $1, resolution = NULL
@@ -79,8 +102,9 @@ impl Store {
                AND NOT EXISTS (SELECT 1 FROM team_run_resolutions s WHERE s.team_run_id = $1)",
         )
         .bind(team_run_id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 

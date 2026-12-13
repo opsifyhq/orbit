@@ -1,0 +1,1 @@
+- An operator's closure of a held queue item is no longer replaced by the hold when the outcome pass applies the run's result at the same moment. The item kept its earlier hold with no resolution, and could not be closed again.
