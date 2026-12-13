@@ -24479,6 +24479,14 @@ impl ClaimFixture {
         self.state.lock().unwrap().edit_before_write = Some((number, label.into()));
     }
 
+    /// The id the source names for the repository (4242 when `None`), and the status
+    /// GitHub answers a read of the repository with.
+    fn repository(&self, id: Option<u64>, fail: Option<u16>) {
+        let mut state = self.state.lock().unwrap();
+        state.repository_id = id;
+        state.fail_repository = fail;
+    }
+
     fn removals(&self) -> Vec<(u64, String)> {
         self.state.lock().unwrap().removals.clone()
     }
@@ -24872,10 +24880,10 @@ async fn cancelled_claims(provider: &'static str) {
         .await;
     let team = fixture.team_for(&app, org, connection).await;
     let record = store.get_agent_team(org, team).await.unwrap();
-    let app = &app;
+    let shared = &app;
     let item = |number: u64| {
         let key = fixture.key(number);
-        async move { source_item(app, org, team, &key).await.unwrap() }
+        async move { source_item(shared, org, team, &key).await.unwrap() }
     };
     let claim_removals = || {
         let mut issues: Vec<u64> = fixture
@@ -25049,10 +25057,10 @@ async fn a_half_written_github_claim_is_finished_from_a_fresh_read() {
         .connection_for(&app, org, Some("credential-a"))
         .await;
     let team = fixture.team_for(&app, org, connection).await;
-    let app = &app;
+    let shared = &app;
     let item = |number: u64| {
         let key = fixture.key(number);
-        async move { source_item(app, org, team, &key).await }
+        async move { source_item(shared, org, team, &key).await }
     };
     let ready = |number: u64| (number, "ready".to_string());
 
@@ -25134,15 +25142,12 @@ async fn work_without_a_stable_repository_id_is_not_claimed() {
         fixture.issue(53, &["ready"]);
         let expected = "acme/app#53 is not claimed: its repository cannot be identified";
         // The source names no id.
-        fixture.state.lock().unwrap().repository_id = Some(0);
+        fixture.repository(Some(0), None);
         let error = poll_source(&app, org, team).await.unwrap();
         assert!(error.starts_with(expected), "{provider}: {error}");
         if provider == "github" {
             // Or does not answer when asked for it.
-            let mut state = fixture.state.lock().unwrap();
-            state.repository_id = None;
-            state.fail_repository = Some(500);
-            drop(state);
+            fixture.repository(None, Some(500));
             let error = poll_source(&app, org, team).await.unwrap();
             assert!(
                 error.starts_with(expected) && error.contains("500"),
@@ -25155,10 +25160,7 @@ async fn work_without_a_stable_repository_id_is_not_claimed() {
         assert!(fixture.write_requests().is_empty(), "{provider}");
         assert_eq!(fixture.labels(53), ["ready"]);
         // Once the id is there, the same issue is claimed.
-        let mut state = fixture.state.lock().unwrap();
-        state.repository_id = None;
-        state.fail_repository = None;
-        drop(state);
+        fixture.repository(None, None);
         assert_eq!(poll_source(&app, org, team).await, None, "{provider}");
         let item = source_item(&app, org, team, &fixture.key(53))
             .await

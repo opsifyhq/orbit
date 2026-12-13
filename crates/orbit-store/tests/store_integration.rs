@@ -7759,7 +7759,7 @@ async fn work_has_one_owner_across_connections_and_releases_are_recorded() {
     assert_eq!(store.due_claim_releases(first, 10).await.unwrap().len(), 1);
     assert!(!store.source_work_is_held(&owner).await.unwrap());
     // Each failed attempt waits longer. After the last wait the label is kept.
-    for attempt in 0..RELEASE_BACKOFF_MINUTES.len() {
+    for (attempt, minutes) in RELEASE_BACKOFF_MINUTES.iter().enumerate() {
         assert!(store
             .defer_claim_release(item.id, "unreachable")
             .await
@@ -7774,7 +7774,7 @@ async fn work_has_one_owner_across_connections_and_releases_are_recorded() {
         .await
         .unwrap();
         assert_eq!((state.as_str(), attempts), ("pending", attempt as i32 + 1));
-        let expected = f64::from(RELEASE_BACKOFF_MINUTES[attempt]) * 60.0;
+        let expected = f64::from(*minutes) * 60.0;
         assert!((wait.unwrap() - expected).abs() <= 5.0, "{wait:?}");
         assert!(store
             .due_claim_releases(first, 10)
