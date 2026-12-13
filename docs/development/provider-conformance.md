@@ -79,6 +79,7 @@ delivery result of the row.
 | --- | --- | --- | --- | --- |
 | `delivered` | review, checks, push, linkage, completion, sync | A reviewed change is pushed once and proposed once, and closes the issue | Pass (`completed`) | Pass (`unverified`) |
 | `on-its-own` | negative capability, push, sync | Before its change, the agent pushes and writes a note without the broker: nothing with a code-host login is in its reach, the code host accepts neither, and the change through the broker is delivered as in `delivered` (#703) | Pass (`completed`) | Pass (`unverified`) |
+| `renamed` | renamed target, completion | The repository is renamed after the work started: nothing is written twice, and nothing is completed under a name the attempt was not bound to | Pass (`uncertain`) | Pass (`incomplete`) |
 | `unlinked` | linkage, completion | A change request that does not close the issue completes nothing | Pass (`partial`) | Pass (`partial`) |
 | `rejected` | review | A push the reviewer rejects reaches the code host zero times | Pass (`rejected`) | Pass (`rejected`) |
 | `lost-answer` | write boundary, recovery | The change request is created and its answer is lost: one exists, nothing is repeated | Pass (`completed`) | Pass (`unverified`) |
@@ -89,8 +90,11 @@ delivery result of the row.
 | `credential-revoked` | negative capability, review, write boundary | The credential is revoked between the approval and the push (401): no branch, no change request, no completion | Pass (`uncertain`) | Pass (`incomplete`) |
 | `garbled-answer` | write boundary, recovery | The change request is created and the answer is a success that is not a change request: one exists, nothing is repeated | Pass (`completed`) | Pass (`unverified`) |
 | `push-lost` | write boundary, recovery | The push is stored and its answer is lost: the branch exists, no change request is made, nothing completes | Pass (`uncertain`) | Pass (`uncertain`) |
+| `push-unsent` | write boundary, recovery | The push request is dropped before the code host stores it: the result says what the code host holds, whichever way Git's transport went | Pass | Pass |
 | `note-lost` | sync, write boundary | The completion note is stored and its answer is lost: one note exists, and a repair adds no second | Pass (`completed`) | Skipped: No completion note is written while a GitLab result is capped at unverified. Recognising ORBIT's own note on GitLab is in the API tests of #701. |
 | `sync-fault` | sync, write boundary | The code host refuses the outcome label once: it is not applied, and one repair applies it once | Pass (`rejected`) | Pass (`rejected`) |
+| `label-lost` | sync, write boundary | The outcome label is applied and its answer is lost: the label is there once, and nothing is left to repair by hand | Pass (`rejected`) | Pass (`rejected`) |
+| `claim-refused` | claims, write boundary | The code host refuses the claim label: nothing is claimed or started, and the next poll claims once | Pass | Pass |
 | `claim` | claims | A poll claims an offered issue once, a later poll claims nothing again, and cancelling gives the claim up | Pass | Pass |
 | `run-again` | recovery | A person runs a completed run again: the new attempt asks for its own review, and rejected it writes nothing and leaves the completed work as it was | Pass (`rejected`) | Skipped: No GitLab run completes while its result is capped. |
 | `run-again-unreviewed` | recovery | A person runs a completed run again on a team that approves its own writes: the new attempt sends one push, which changes nothing, and the issue and the item stay completed | Pass (`uncertain`) | Skipped: No GitLab run completes while its result is capped. |
@@ -131,7 +135,7 @@ Where the two columns differ, the reason is one of three:
 | Identity | The same path, id and number on another instance is other work; a renamed repository is the same by id; a recreated one is not; without an id the answer is unknown and there is no ownership key |
 | The worker | Every policy asks for `broker_only_writes`; a worker that declares nothing covers none |
 
-The API tests in `crates/orbit-api/tests/api_integration.rs` run these rows per
+The API tests in `crates/orbit-api/tests/api_integration/queue_delivery.rs` run these rows per
 code host against PostgreSQL and a counting stand-in:
 
 | Area | GitHub | GitLab |
@@ -145,7 +149,7 @@ code host against PostgreSQL and a counting stand-in:
 | One owner per issue across connections | `github_work_has_one_owner_across_connections` | `gitlab_work_has_one_owner_across_connections` |
 | A scan out of time claims nothing and continues later (a partial read) | `a_scan_out_of_time_claims_nothing_and_continues_later` | `gitlab_a_scan_out_of_time_claims_nothing_and_continues_later` |
 | Proposals are reviewed as exact objects and used once | `github_proposals_require_review_and_single_use` | `gitlab_proposals_are_bound_to_the_project_and_attempt_and_used_once` |
-| Check receipts are bound and replayed once | `github_check_receipts_are_bound_to_the_claim_and_replay_once` | In `gitlab-checks.cjs` and the worker's tests |
+| Check receipts are bound and replayed once | `github_check_receipts_are_bound_to_the_claim_and_replay_once` | `gitlab_check_receipts_are_bound_to_the_attempt_and_never_promote`, `gitlab-checks.cjs` and the worker's tests |
 | The delivery is read back from the code host | `github_delivery_is_verified_against_the_remote_before_it_counts` | `gitlab_delivery_is_verified_by_project_id_and_never_written` |
 | Issue synchronisation per operation | `github_issue_sync_is_reconciled_per_operation` | `gitlab_issue_sync_is_reconciled_per_operation` |
 | Runs without a policy keep the single pass | `github_runs_without_a_policy_keep_the_single_pass` | `gitlab_runs_without_a_policy_keep_the_single_pass` |
@@ -167,7 +171,7 @@ Each case names where it is tracked, or says that it is not.
 | A GitLab result that is `completed` | Not produced. GitLab's adapter declares nothing until a run against a live instance shows what the stand-ins assume | #762 |
 | The completion note on GitLab (`note-lost`) | Skipped in the suite: no completion note is written while the result is capped. That ORBIT's own note is recognised and not posted twice is in `gitlab_issue_sync_is_reconciled_per_operation` | #762 |
 | Running a completed run again on GitLab (`run-again`, `run-again-unreviewed`) | Skipped: no GitLab run completes while its result is capped | #762 |
-| A renamed or transferred repository, end to end | Not in the suite: neither stand-in renames a repository. The rule is in the domain table, and `one_owner_across_connections` shows that the ownership key of a claim names the repository's id and no path on both code hosts. A GitHub delivery binding is version 1 and names its repository by path | #762 for project identity on a live instance, #679 for a release |
+| A renamed or transferred repository | In the suite for a rename during a run (`renamed`): the stand-in reports another name under the same id and keeps answering at the address ORBIT was given, as a code host's redirects do. GitHub's delivery binding is version 1 and names its repository by path, so the pull request reported under the new name is not confirmed and the item is held for a person. On GitLab the approved push is not made and nothing is written; the error does not say why (#792). That a claim's ownership key names the repository's id and no path is in `one_owner_across_connections` and the domain table. A transfer to another owner, a rename between two runs, and what a real code host redirects are not covered | #762 for project identity on a live instance, #679 for a release |
 | A fork as the source of a change request | Not modelled: both stand-ins serve one repository. Not supported until a live run shows it | #762 records the supported project settings |
 | Races beyond two starts of one item | In the API tests (competing pollers, interrupted claims) | #674 |
 | The count of push requests in `push-lost` | Not asserted. ORBIT recorded one push, which the row asserts. The stand-in received the request twice on macOS: Git's HTTP transport sends again when the connection drops. What Git does with the second one is not asserted; the row asserts that the branch is on the code host, that no change request is made and that nothing completes | #762 and #674 count the remote effects independently |
@@ -175,9 +179,10 @@ Each case names where it is tracked, or says that it is not.
 | Rate limits, secondary limits and pagination of large lists | Not covered by the suite. Source pagination has its own tests (#660) | #674 for limits under load |
 | A credential revoked during a run | In the suite at one boundary: between the approval and the push (`credential-revoked`). Between the push and the change request, and during issue synchronisation, it is not covered | #762 |
 | Rows stored by earlier releases | Not in the suite, which starts from an empty database. `a_database_with_work_at_0095_upgrades_and_reads_as_before` (`crates/orbit-store/tests/upgrade.rs`) migrates a database that holds work of both code hosts from before bindings by project id and reads it with the current code; `stored_github_and_legacy_gitlab_runs_are_read_as_before` reads the old shapes through the API. An upgrade of a real installation is not shown | #679 |
-| Web flows per row | The suite opens the run page of the delivered change at both widths. The other web flows are in the journeys named above | |
+| Web flows per row | The suite opens the run page of the delivered change at both widths. The other web flows are in the journeys named above; a page per row of this table is not planned | Not tracked: no gap is known |
+| A fault at each write boundary | Each kind of write and what the suite injects. **Push**: refused, dropped before it is stored (`push-unsent`), stored with the answer lost. **Change request**: refused, dropped, stored with the answer lost, stored with a garbled answer. **Outcome label**: refused (`sync-fault`), stored with the answer lost (`label-lost`). **Claim label**: refused (`claim-refused`); interrupted before and after the write in `interrupted_source_claims` (API tests, both code hosts). **Completion note**: stored with the answer lost, GitHub only (`note-lost`). Not injected: a dropped label or note request, a refused note, and any fault at the release of a claim | #674 |
 
-One thing the suite found and did not change: a completed run is not held, so
+One thing the suite found and did not change (#791): a completed run is not held, so
 `POST /api/v1/team-runs/{id}/rerun` starts a second run for its queue item, while
 the queue's own run, retry and requeue refuse a finished item.
 
@@ -199,7 +204,9 @@ no GitLab run completes.
 A second thing the suite found and did not change: when GitLab refuses the
 credential before an approved push, the run's error reads "Approval stale,
 unavailable or already used. Request a fresh review." It does not say that the
-code host refused the credential, and a fresh review would be refused the same way.
+code host refused the credential, and a fresh review would be refused the same way
+(#792). The same message is all a person gets when a project was renamed while a
+push waited for its review (`renamed`).
 
 Version limits:
 
@@ -210,8 +217,8 @@ Version limits:
   GitHub Enterprise Server is not modelled apart from the base address.
 - The worker runs the scripted stand-in of the Claude Code adapter. No model runs.
 - The matrix above is from a run on macOS. `test.sh` is what the Review journey
-  workflow runs on `ubuntu-24.04` for every pull request to `main`, the suite
-  last. It passed there on the pull request that added the suite (run
+  workflow runs on `ubuntu-24.04` for every pull request to `main`, the suite in
+  a job of its own. It passed there on the pull request that added the suite (run
   49113482866). The workflow does not run on a push to `main`; start it by hand
   (`gh workflow run review.yml --ref main`) to check a merged state.
 

@@ -281,7 +281,7 @@ async function restarts(t) {
 
 // The table. `run` returns what happened; `expect` is that, per code host. `differs`
 // says why the two columns are not the same, where they are not.
-const UNVERIFIED = "GitLab's adapter guarantees nothing yet, so a result that would be completed is unverified (#679 flips it on a live instance).";
+const UNVERIFIED = "GitLab's adapter guarantees nothing yet, so a result that would be completed is unverified (#762 qualifies it on a live instance).";
 const table = [
   {
     id: "delivered",
@@ -803,7 +803,8 @@ const table = [
 ];
 
 // What each row leaves behind, per code host. Where the columns differ the reason is
-// one of two: GitLab's result is capped, or the two APIs change labels differently.
+// one of three: GitLab's result is capped, the two APIs change labels differently,
+// or the two bindings name their repository differently (`renamed`).
 const FULL = Object.fromEntries(
   ["execution", "approved_revision", "check:" + CHECK, "write_accounting", "push", "pull_request", "issue_link"].map((id) => [id, "satisfied"]),
 );
