@@ -15,12 +15,20 @@ const writes = [];
 const outcomes = [];
 const docker = (...args) =>
   execFileSync("docker", args, { encoding: "utf8" }).trim();
+// A port that stays the same when the container is restarted (#701).
+const dbPort = require("node:child_process")
+  .execFileSync(process.execPath, [
+    "-e",
+    "const s=require('node:net').createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})",
+  ])
+  .toString()
+  .trim();
 const db = docker(
   "run",
   "--rm",
   "-d",
   "-p",
-  "127.0.0.1::5432",
+  "127.0.0.1:" + dbPort + ":5432",
   "-e",
   "POSTGRES_PASSWORD=fixture",
   "postgres:17-alpine",
@@ -985,6 +993,30 @@ async function held({ connection }) {
     assert.equal((await operation("comment")).reason, "GitHub answered 502 to the comment.");
     assert.equal((await operation("labels")).state, "synchronized");
     assert.deepEqual([issues.get(2).comments.length, commentPosts], [1, 1]);
+    // #701: PostgreSQL restarts while the comment is unconfirmed. The operation is
+    // still there afterwards, nothing was posted again, and from here to the end of
+    // the repairs this run, which delivered, pushes nothing and opens nothing.
+    const delivered = [remote.pushes(), pulls.length, writes.length];
+    const attempts = (await operation("comment")).attempts;
+    docker("restart", "-t", "2", db);
+    await until(() => {
+      try {
+        return docker("exec", db, "pg_isready", "-h", "127.0.0.1", "-U", "postgres").includes("accepting");
+      } catch {
+        return false;
+      }
+    }, "postgres after the restart");
+    await until(async () => {
+      try {
+        return (await operation("comment"))?.state === "pending";
+      } catch {
+        return false;
+      }
+    }, "the comment operation after the restart");
+    assert.ok((await operation("comment")).attempts >= attempts);
+    assert.equal((await operation("labels")).state, "synchronized");
+    assert.deepEqual([issues.get(2).comments.length, commentPosts], [1, 1]);
+    console.log("PostgreSQL restarted: the comment is still unconfirmed and was not posted again");
     // Somebody repeats the comment, marker included, under another account, and the
     // original is gone. That is not ORBIT's comment: it is held, shown with what to
     // do, and not answered with a second comment.
@@ -1025,6 +1057,7 @@ async function held({ connection }) {
     assert.equal(issues.get(2).comments[0].user.id, WRITER);
     assert.match(issues.get(2).comments[0].body, /#100/);
     console.log("completion comment: lost answer, a copy by another author held at 1280 and 360, repaired with one comment");
+    assert.deepEqual([remote.pushes(), pulls.length, writes.length], delivered, "the delivered run pushed or opened something again");
     assert.equal(pulls.filter((p) => p.head === t.branch).length, 1);
     assert.equal(
       sql("select count(*) from audit_logs where action='team_queue.recovery_resolved' and metadata->>'itemId'='" + t.item.id + "'"),
