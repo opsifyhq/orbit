@@ -469,6 +469,33 @@ async fn a_work_contract_is_not_taken_from_a_caller_and_not_run_again() {
         "this build does not run work contracts"
     );
 
+    // A run in progress that carries one starts no further step.
+    let second = make_team(&app, vec![app.agent_id, app.agent_id], json!({})).await;
+    let midway = start_run(&app, second).await;
+    sqlx::query(
+        "UPDATE team_runs SET input = jsonb_set(input, '{workContract}', $2) WHERE id = $1",
+    )
+    .bind(midway)
+    .bind(&contract)
+    .execute(&raw_pool().await)
+    .await
+    .unwrap();
+    succeed_current_step(&app, midway).await;
+    let stored = app.store.get_team_run(app.org_id, midway).await.unwrap();
+    let _ = orbit_api::team_runs::advance(&app.state, stored).await;
+    let after = app.store.get_team_run(app.org_id, midway).await.unwrap();
+    assert_eq!(after.status, "failed");
+    assert!(
+        after
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("this build does not run work contracts"),
+        "{:?}",
+        after.error
+    );
+    assert_eq!(app.store.list_team_steps(midway).await.unwrap().len(), 1);
+
     // When its outcome is applied it completes nothing, and says why.
     orbit_api::team_runs::replay_outcome(&app.state, &carried)
         .await

@@ -198,8 +198,11 @@ stored evaluator gave is not re-decided.
   `RunContract::of_run`, `evidence_basis`, and the two readers the API and the
   store call directly, `GithubCompletionSnapshot::from_run_input` and
   `DeliveryBinding::from_run_input`. `RunContract::declared` is true for it, so
-  the legacy outcome path is not taken, and a rerun of such a run is refused
-  with 409. Without that, code that only knows the delivery contracts would read
+  the legacy outcome path is not taken, a rerun of such a run is refused with
+  409, and no step of such a run is started: a run in progress fails with this
+  reason when its next step is due. A step whose execution was already running
+  when this release took over is not stopped; it runs to its end as it was
+  started, and nothing is started after it. Without that, code that only knows the delivery contracts would read
   such a run as a run without a policy and close it on how its process ended.
   A refused run completes nothing. When it ends, the delivery decision stores
   `incomplete` (or `partial` or `uncertain` when writes were recorded for it)
