@@ -291,10 +291,18 @@ mod tests {
     #[test]
     fn a_run_guarantees_only_what_every_worker_that_took_part_was_credited_with() {
         let all = serde_json::json!(WorkerGuarantees::of_this_build(CodeHostKind::ALL));
-        let older = serde_json::json!({"version": 1, "codeHosts": {
+        let older = serde_json::json!({"version": 2, "codeHosts": {
             "gitlab": ["check_receipts", "exact_review", "write_receipts"]}});
+        // #703: a worker of the declaration version before took part. Nothing it
+        // declared counts, so the run guarantees nothing.
+        let before = serde_json::json!({"version": 1, "codeHosts": {"gitlab": [
+            "check_receipts", "exact_review", "write_receipts", "broker_only_writes"]}});
         let change = policy(Gitlab, GoalKind::TestedChange).requirement();
         assert_eq!(of_run(&[]), None);
+        assert_eq!(
+            missing(&change, of_run(&[Some(all.clone()), Some(before)]).as_ref()).len(),
+            4
+        );
         assert!(missing(
             &change,
             of_run(&[Some(all.clone()), Some(all.clone())]).as_ref()

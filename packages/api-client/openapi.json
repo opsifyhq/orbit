@@ -19427,7 +19427,7 @@
                     "object",
                     "null"
                   ],
-                  "description": "What the worker declared it guarantees per code host (ADR 0020, #703):\n`{\"version\": 1, \"codeHosts\": {\"github\": [\"check_receipts\", …]}}`. Absent for a\nworker that declared nothing; such a worker takes no work under a completion\npolicy. A team's readiness shows what is credited of it."
+                  "description": "What the worker declared it guarantees per code host (ADR 0020, #703):\n`{\"version\": 2, \"codeHosts\": {\"github\": [\"check_receipts\", …]}}`. Absent for a\nworker that declared nothing; such a worker takes no work under a completion\npolicy. A team's readiness shows what is credited of it."
                 },
                 "harnesses": {
                   "type": "array",
@@ -23513,11 +23513,16 @@
           "live",
           "eligible",
           "missingGuarantees",
+          "declaration",
           "missingTools",
           "isolation",
           "profileHandsOutToken"
         ],
         "properties": {
+          "declaration": {
+            "type": "string",
+            "description": "Where the worker's declaration stands against the version this API credits:\n`none`, `older` (replace the worker), `current` or `newer` (upgrade the API)."
+          },
           "eligible": {
             "type": "boolean",
             "description": "Live, and nothing below is missing."
@@ -23744,7 +23749,7 @@
               "object",
               "null"
             ],
-            "description": "What the worker declared it guarantees per code host (ADR 0020, #703):\n`{\"version\": 1, \"codeHosts\": {\"github\": [\"check_receipts\", …]}}`. Absent for a\nworker that declared nothing; such a worker takes no work under a completion\npolicy. A team's readiness shows what is credited of it."
+            "description": "What the worker declared it guarantees per code host (ADR 0020, #703):\n`{\"version\": 2, \"codeHosts\": {\"github\": [\"check_receipts\", …]}}`. Absent for a\nworker that declared nothing; such a worker takes no work under a completion\npolicy. A team's readiness shows what is credited of it."
           },
           "harnesses": {
             "type": "array",

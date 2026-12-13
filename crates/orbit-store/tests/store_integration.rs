@@ -10562,7 +10562,7 @@ async fn an_execution_waits_for_a_worker_credited_with_what_its_run_requires() {
         .unwrap()
         .is_none());
     // More than asked covers it. The declaration is kept as given.
-    let declaration = serde_json::json!({"version": 1, "codeHosts": {"github": [
+    let declaration = serde_json::json!({"version": 2, "codeHosts": {"github": [
         "check_receipts", "write_receipts", "broker_only_writes"]}});
     let taken = claim(
         "covers",
@@ -10581,7 +10581,7 @@ async fn an_execution_waits_for_a_worker_credited_with_what_its_run_requires() {
     store
         .record_worker_guarantees(
             required.id,
-            &serde_json::json!({"version": 1, "codeHosts": {}}),
+            &serde_json::json!({"version": 2, "codeHosts": {}}),
         )
         .await
         .unwrap();

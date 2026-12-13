@@ -147,11 +147,14 @@ version 2, as a new versioned type. The version 1 types are not edited.
   it now needs a worker that keeps the code host's credential away from the
   agent, because "it wrote nothing" is only known when it could not.
 - A worker declares its guarantees per code host:
-  `{"version": 1, "codeHosts": {"github": ["check_receipts", "exact_review", "write_receipts", "broker_only_writes"]}}`.
+  `{"version": 2, "codeHosts": {"github": ["check_receipts", "exact_review", "write_receipts", "broker_only_writes"]}}`.
   The wire names say `codeHost`, not `provider`: "provider" already means a
   model provider in the API.
-  The declaration is optional on the wire. Absent, of an unknown version, or
-  for another code host, it is empty. A name this build does not know is
+  The declaration is optional on the wire. Absent, of another version than this
+  build's, or for another code host, it is empty. The version is raised when a
+  guarantee comes to mean more than it did, because the names stay the same:
+  version 1 was the inventory of the worker's home, version 2 (#703) adds the
+  keychain test. Only the exact version is credited. A name this build does not know is
   dropped; an unknown code host is kept and never looked up. A worker cannot
   declare an adapter guarantee.
 - `negotiate` returns the missing guarantees with the party that owes each.
@@ -297,9 +300,8 @@ worker is now also a condition for being claimed.
 - The keychain test says whether a keychain is in reach, not what it holds: a
   reachable keychain without any code-host login still costs the guarantee. A
   keychain outside the default one (a second keychain file on macOS that a tool is
-  pointed at by name) is not found. Workers built before this test declare the
-  guarantee without it; the declaration's version is unchanged, so the API cannot
-  tell them apart.
+  pointed at by name) is not found. Workers built before this test declare
+  version 1 and are credited with nothing (see Rolling upgrade).
 - It is not a sandbox. Network egress is not policed: an agent that brings its
   own credential (in a prompt, a skill, a repository file) can use it. A
   process that reads the worker's memory or environment (`/proc/<pid>/environ`
@@ -402,6 +404,21 @@ and the changes after it.
   queued before the upgrade. During the upgrade window policy work waits until
   at least one upgraded worker with nothing in reach claims for the team's
   target.
+- **Declaration version 2 (#703, decided by the maintainer on 13 December 2026).**
+  A worker built before the keychain test declares the same names as one that
+  ran it, so the version was raised and the older declaration counts as none.
+  A pause in policy work during the upgrade is accepted for that.
+  1. Upgrade the API. From then on every worker of the older build is refused
+     policy work: runs under a completion policy stay queued, nothing is
+     dispatched and nothing fails. Work without a policy runs as before.
+  2. Replace the workers. The first worker of the new build with nothing in
+     reach takes the queued work; no run has to be started again.
+
+  While it waits, the queued run says that the online workers were built before
+  this ORBIT version, and the team's Readiness card says for each such worker to
+  replace it (`declaration: older` in the API). The other order also pauses the
+  work, and less clearly: an older API reads version 2 as unknown, credits
+  nothing and has no words for the reason. Keep to API first.
 - **Workers with a login in reach.** A worker run from a developer's home
   directory, or under a profile that gives `gh` or `glab` a token, no longer
   takes policy work for that code host. Workers shows what each one found.

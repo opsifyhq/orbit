@@ -375,6 +375,13 @@ and Requeue are refused until you resolve or close the attempt; see
 [Recover a queue item](#recover-a-queue-item). Upgrade the API and the workers together:
 an older worker writes without these records.
 
+Upgrade the API first, then replace the workers. A worker from an older build is
+refused work under a completion policy when the newer one tests more than it did
+(since the keychain test, #703): such runs stay queued, nothing fails, and the first
+worker of the new build takes them. Meanwhile the queued run says that the online
+workers were built before this ORBIT version, and the Readiness card tells you which
+worker to replace.
+
 With a tested-change goal the worker runs the policy's required checks in its checkout of
 the project, after the agent finishes and, with `workSource.checkBaseline`, also before it
 starts. Each result is recorded for that run, project and commit and is returned with the

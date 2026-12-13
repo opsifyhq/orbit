@@ -169,9 +169,42 @@ pub struct WorkerGuarantees {
     pub code_hosts: BTreeMap<String, GuaranteeSet>,
 }
 
-pub const WORKER_GUARANTEES_VERSION: u8 = 1;
+/// The version of the worker's declaration this build sends and credits.
+///
+/// - 1: the inventory of files and variables in the worker's home.
+/// - 2 (#703): also the test whether the operating system's keychain is in reach.
+///
+/// The version is raised when a guarantee comes to mean more than it did: a worker
+/// of the older version cannot have tested it, and the names it declares are the
+/// same. Only the exact version is credited. An older worker is refused work under
+/// a completion policy until it is replaced, and so is a newer worker by an older
+/// API: upgrade the API first, then the workers.
+pub const WORKER_GUARANTEES_VERSION: u8 = 2;
+
+/// How a worker's declaration relates to what this build credits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeclarationAge {
+    /// The worker sent no declaration.
+    None,
+    /// Built before this build's version: replace the worker.
+    Older,
+    Current,
+    /// Built after this build's version: upgrade the API.
+    Newer,
+}
 
 impl WorkerGuarantees {
+    /// Where a declaration stands against this build's version.
+    pub fn age(declared: Option<&Self>) -> DeclarationAge {
+        match declared.map(|d| d.version.cmp(&WORKER_GUARANTEES_VERSION)) {
+            None => DeclarationAge::None,
+            Some(std::cmp::Ordering::Less) => DeclarationAge::Older,
+            Some(std::cmp::Ordering::Equal) => DeclarationAge::Current,
+            Some(std::cmp::Ordering::Greater) => DeclarationAge::Newer,
+        }
+    }
+
     /// The worker's guarantees for one provider. A declaration of a version this
     /// build does not know counts as none.
     pub fn for_provider(declared: Option<&Self>, provider: CodeHostKind) -> GuaranteeSet {
@@ -623,6 +656,21 @@ mod tests {
             ..current_worker(Github)
         };
         assert_eq!(worker_missing(Some(&future)), all);
+        assert_eq!(WorkerGuarantees::age(Some(&future)), DeclarationAge::Newer);
+        // #703: a worker built before the keychain test declares the same names
+        // under the version before. It is credited with nothing.
+        let before = WorkerGuarantees {
+            version: WORKER_GUARANTEES_VERSION - 1,
+            ..current_worker(Github)
+        };
+        assert_eq!(worker_missing(Some(&before)), all);
+        assert_eq!(WorkerGuarantees::age(Some(&before)), DeclarationAge::Older);
+        assert_eq!(WorkerGuarantees::age(None), DeclarationAge::None);
+        assert_eq!(
+            WorkerGuarantees::age(Some(&current_worker(Github))),
+            DeclarationAge::Current
+        );
+        assert!(worker_missing(Some(&current_worker(Github))).is_empty());
         // A partial one.
         let mut partial = current_worker(Github);
         partial.code_hosts.insert(
@@ -671,7 +719,7 @@ mod tests {
         let empty: WorkerGuarantees = serde_json::from_str("{}").unwrap();
         assert_eq!(worker_missing(Some(&empty)), all);
         let sent: WorkerGuarantees = serde_json::from_value(serde_json::json!({
-            "version": 1,
+            "version": 2,
             "codeHosts": {"github": [
                 "check_receipts", "exact_review", "write_receipts", "broker_only_writes"
             ]}
@@ -680,7 +728,7 @@ mod tests {
         assert_eq!(sent, current_worker(Github));
         // A newer worker names a code host this build does not know. The rest counts.
         let newer: WorkerGuarantees = serde_json::from_value(serde_json::json!({
-            "version": 1,
+            "version": 2,
             "codeHosts": {
                 "forgejo": ["write_receipts"],
                 "github": [

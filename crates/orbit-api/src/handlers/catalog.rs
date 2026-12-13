@@ -1119,7 +1119,7 @@ pub struct WorkerView {
     /// predate tool reporting.
     pub tools: Vec<orbit_contracts::WorkerToolReport>,
     /// What the worker declared it guarantees per code host (ADR 0020, #703):
-    /// `{"version": 1, "codeHosts": {"github": ["check_receipts", …]}}`. Absent for a
+    /// `{"version": 2, "codeHosts": {"github": ["check_receipts", …]}}`. Absent for a
     /// worker that declared nothing; such a worker takes no work under a completion
     /// policy. A team's readiness shows what is credited of it.
     #[schema(value_type = Option<Object>)]

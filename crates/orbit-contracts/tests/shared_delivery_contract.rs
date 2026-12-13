@@ -558,7 +558,7 @@ fn github_version_1_work_needs_a_worker_that_declares_its_receipts() {
     // A worker that declares its receipts and not that its harness is kept from the
     // code host (#703): the work still waits.
     let receipts_only = serde_json::from_value(json!({
-        "version": 1,
+        "version": 2,
         "codeHosts": { "github": ["check_receipts", "exact_review", "write_receipts"] }
     }))
     .unwrap();
@@ -572,7 +572,7 @@ fn github_version_1_work_needs_a_worker_that_declares_its_receipts() {
     assert!(waiting.another_worker_may_do());
     assert_eq!(waiting.missing.len(), 1);
     let declared = serde_json::from_value(json!({
-        "version": 1,
+        "version": 2,
         "codeHosts": { "github": [
             "check_receipts", "exact_review", "write_receipts", "broker_only_writes"
         ] }

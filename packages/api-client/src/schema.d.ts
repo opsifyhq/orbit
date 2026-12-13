@@ -5559,7 +5559,7 @@ export interface components {
                 connectors: string[];
                 /**
                  * @description What the worker declared it guarantees per code host (ADR 0020, #703):
-                 *     `{"version": 1, "codeHosts": {"github": ["check_receipts", …]}}`. Absent for a
+                 *     `{"version": 2, "codeHosts": {"github": ["check_receipts", …]}}`. Absent for a
                  *     worker that declared nothing; such a worker takes no work under a completion
                  *     policy. A team's readiness shows what is credited of it.
                  */
@@ -7014,6 +7014,11 @@ export interface components {
             visibility: string;
         };
         WorkerReadiness: {
+            /**
+             * @description Where the worker's declaration stands against the version this API credits:
+             *     `none`, `older` (replace the worker), `current` or `newer` (upgrade the API).
+             */
+            declaration: string;
             /** @description Live, and nothing below is missing. */
             eligible: boolean;
             /** @description Where the worker found a code-host credential within its harness's reach. */
@@ -7079,7 +7084,7 @@ export interface components {
             connectors: string[];
             /**
              * @description What the worker declared it guarantees per code host (ADR 0020, #703):
-             *     `{"version": 1, "codeHosts": {"github": ["check_receipts", …]}}`. Absent for a
+             *     `{"version": 2, "codeHosts": {"github": ["check_receipts", …]}}`. Absent for a
              *     worker that declared nothing; such a worker takes no work under a completion
              *     policy. A team's readiness shows what is credited of it.
              */
