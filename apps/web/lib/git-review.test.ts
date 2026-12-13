@@ -102,6 +102,8 @@ test("only a pass on this commit reads as passed", () => {
   assert.deepEqual(check("passed"), { label: "Passed", tone: "success", detail: "on this commit" });
   assert.equal(check("other_revision", { commit: "c".repeat(40) }).detail, "passed on cccccccccccc, an earlier commit");
   assert.equal(check("missing").tone, "warning");
+  // A worker without the check's toolchain reports Missing too (#709).
+  assert.match(check("missing").detail, /no toolchain/);
   assert.deepEqual(check("failed", { exitCode: 2 }), { label: "Failed", tone: "destructive", detail: "exit code 2" });
   assert.equal(check("timed_out").label, "Timed out");
 });

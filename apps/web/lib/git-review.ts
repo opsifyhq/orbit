@@ -182,7 +182,11 @@ export function checkView(check: ReviewCheck): CheckView {
         detail: check.commit ? `passed on ${check.commit.slice(0, 12)}, an earlier commit` : "passed on another commit",
       };
     case "missing":
-      return { label: "No result", tone: "warning", detail: "the worker has not reported this check" };
+      return {
+        label: "No result",
+        tone: "warning",
+        detail: "not reported, or the worker has no toolchain for this check",
+      };
     case "failed":
       return {
         label: "Failed",

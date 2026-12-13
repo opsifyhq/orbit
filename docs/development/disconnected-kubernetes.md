@@ -265,14 +265,16 @@ toolchain in the worker image.
 **Environment.** Each check process gets only:
 - the worker's `PATH`;
 - an empty `HOME` of its own;
-- the worker's `RUSTUP_HOME`, when it has one;
+- where the worker keeps its Rust toolchains: `RUSTUP_HOME`, or the worker's own
+  `~/.rustup`;
 - the offline settings in `CHECK_OFFLINE_ENV` (`crates/orbit-contracts/src/checks.rs`):
   `CARGO_NET_OFFLINE`, `RUSTUP_AUTO_INSTALL=0`, `npm_config_offline`,
   `YARN_ENABLE_NETWORK=0`, `PIP_NO_INDEX` and `UV_OFFLINE`.
 
-No credential, proxy, registry or cache setting reaches a check. Caches are never shared
-between checks or tenants, and every export, `HOME` and build directory is removed when
-the check ends.
+No credential, proxy, registry, cargo home or package cache of the worker reaches a
+check. The export, the check's `HOME` and what it builds there are removed when the check
+ends. `PATH` and the toolchain store are the image's, shared by every run in the pod;
+checks do not write to them, but an agent's task running under the same user could.
 
 **Toolchain probe.** Before the command runs, the worker runs the check's toolchain probe
 (`node --version`, `cargo --version` or `python3 -I --version`) in the exported tree.
@@ -316,9 +318,11 @@ runs each check through the worker's own code on macOS:
 | `cargo-test-v1` | a vendored crate | `Passed` |
 | `cargo-test-v1` | the same `Cargo.lock` without `vendor/` | `Failed` |
 | `cargo-test-v1` | a mismatched `Cargo.lock` checksum | `Failed` |
-| `cargo-test-v1` | no toolchain store, so rustup would have to install | `Missing`, with no install |
+| `cargo-test-v1` | an empty toolchain store, so rustup would have to install | `Missing`, and the store stays empty |
 
-The tests in the same file also cover:
+Other tests in the same file cover:
+- what reaches a check: a token, proxy, `CARGO_HOME` and registry setting do not;
+- the export and `HOME` being gone after a check;
 - a failing baseline, a committed pass and a dirty tree (`Stale`);
 - a check the broker does not allow (`Skipped`);
 - timeout and cancellation;

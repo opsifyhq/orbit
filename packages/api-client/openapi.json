@@ -19710,7 +19710,7 @@
           },
           "state": {
             "type": "string",
-            "description": "`passed` (ran on exactly this commit and tree), `other_revision` (ran, on another\ncommit), `missing` (no result for this dispatch), or the result that was recorded:\n`failed`, `skipped`, `timed_out`, `cancelled`, `stale`, `terminated`."
+            "description": "`passed` (ran on exactly this commit and tree), `other_revision` (ran, on another\ncommit), `missing` (no result for this dispatch, or the worker reported that it could\nnot run the check, for example without its toolchain), or the result that was recorded:\n`failed`, `skipped`, `timed_out`, `cancelled`, `stale`, `terminated`."
           }
         }
       },
