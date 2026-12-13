@@ -189,6 +189,16 @@ Private ranges (RFC 1918, CGNAT, IPv6 ULA) are allowed by default so self-hosted
   servers work. `ORBIT_OUTBOUND_ALLOW_PRIVATE=false` blocks them, and
   `ORBIT_OUTBOUND_ALLOWED_HOSTS` lists exceptions (Helm: `outbound.*`).
 
+`ORBIT_OUTBOUND_MODE=allowlist` (#707) is for disconnected sites:
+- **What passes:** only the listed hosts, in the API and every worker. The launcher hands
+  the policy to the workers it starts, and a worker profile cannot override it.
+- **Refused before use:** a connection or provider that would use another host,
+  defaults included, is refused when saved. A platform provider's endpoint is checked
+  again before each run.
+- **Outside the check:** model calls made by the harness, tools, and git after its URL
+  check rest on NetworkPolicy. See
+  [Network and trust](../development/disconnected-kubernetes.md#network-and-trust).
+
 ### 7. Supply chain compromise
 
 **Vector:** a compromised dependency or container image.

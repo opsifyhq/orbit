@@ -601,7 +601,14 @@ async fn build_context(
     if let Some(override_model) = execution.input.get("team").and_then(model_override_in) {
         override_model.apply(&mut spec.model);
     }
-    let model = resolve_model(&state.store, org_id, &spec, access.as_ref()).await?;
+    let model = resolve_model(
+        &state.store,
+        &state.outbound,
+        org_id,
+        &spec,
+        access.as_ref(),
+    )
+    .await?;
     let mut subagent_models = Vec::new();
     let mut subagents = Vec::new();
     let mut subagent_instructions = std::collections::HashMap::new();
@@ -634,7 +641,14 @@ async fn build_context(
         if let Some(override_model) = &subagent_override {
             override_model.apply(&mut sub_spec.model);
         }
-        let resolved = resolve_model(&state.store, org_id, &sub_spec, access.as_ref()).await?;
+        let resolved = resolve_model(
+            &state.store,
+            &state.outbound,
+            org_id,
+            &sub_spec,
+            access.as_ref(),
+        )
+        .await?;
         subagents.push(orbit_contracts::manifest::SubagentVersion {
             agent_id,
             version_id: version.id,
@@ -1675,6 +1689,7 @@ fn require_principal_can_use(
 
 async fn resolve_model(
     store: &Store,
+    outbound: &orbit_security::OutboundPolicy,
     org_id: Uuid,
     spec: &AgentSpec,
     access: Option<&AccessScope>,
@@ -1782,6 +1797,17 @@ async fn resolve_model(
             )))
         }
     };
+    // #707: in allowlist mode the endpoint is checked before every run, so a provider saved
+    // before the mode was switched on is refused here. The model calls are made by the
+    // harness, which the outbound guard does not cover.
+    if outbound.is_allowlist_only() {
+        if let Err(error) = orbit_security::check_outbound_url(&base_url, outbound).await {
+            return Err(ApiError::conflict(format!(
+                "provider '{name}' endpoint refused ({})",
+                error.category()
+            )));
+        }
+    }
     let model_id = model
         .or_else(|| {
             provider

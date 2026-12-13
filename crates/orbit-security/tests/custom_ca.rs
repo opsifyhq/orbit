@@ -168,6 +168,11 @@ async fn private_ca_is_trusted_from_the_bundle_and_rotation_follows_the_file() {
     let dir = std::env::temp_dir().join(format!("orbit-ca-{}", uuid::Uuid::now_v7()));
     std::fs::create_dir_all(&dir).unwrap();
     let (Some(old_ca), Some(new_ca)) = (issue(&dir, "old"), issue(&dir, "new")) else {
+        // In CI the evidence must not be a silent skip.
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "the openssl command is needed to make test certificates"
+        );
         eprintln!("skipped: the openssl command is not available to make test certificates");
         return;
     };

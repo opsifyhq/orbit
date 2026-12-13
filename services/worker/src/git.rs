@@ -224,12 +224,12 @@ fn redirect_setting(policy: &orbit_security::OutboundPolicy) -> Option<&'static 
 /// listed, is refused here instead of being tried. Open mode checks nothing, as before.
 /// The check resolves the name once and git resolves it again; NetworkPolicy is what
 /// holds between the two.
-async fn checked_repository_url(
+async fn repository_url(
     connection: &WorkerConnection,
     repo: &str,
     policy: &orbit_security::OutboundPolicy,
 ) -> anyhow::Result<String> {
-    let url = repository_url(connection, repo);
+    let url = unchecked_repository_url(connection, repo);
     if policy.is_allowlist_only() {
         orbit_security::check_outbound_url(&url, policy)
             .await
@@ -331,8 +331,9 @@ fn push_command(workspace: &Path, url: &str, branch: &str, source: &str) -> Comm
     command
 }
 
-/// The HTTPS URL of `repo` on the connection's host, the same one the clone uses.
-fn repository_url(connection: &WorkerConnection, repo: &str) -> String {
+/// The HTTPS URL of `repo` on the connection's host, before the policy check. Only
+/// [`repository_url`] may call this, so no git call can skip the check.
+fn unchecked_repository_url(connection: &WorkerConnection, repo: &str) -> String {
     let clone_base = connection
         .connection
         .config
@@ -638,7 +639,7 @@ async fn checkout_repository(
     if let Some(branch) = branch.filter(|branch| !branch.is_empty()) {
         command.args(["--branch", branch]);
     }
-    let url = checked_repository_url(
+    let url = repository_url(
         &connection,
         repo,
         &orbit_security::OutboundPolicy::from_env(),
@@ -792,7 +793,7 @@ pub async fn push(
         .map(|secret| secret.value.clone())
         .ok_or_else(|| anyhow::anyhow!("connection has no token"))?;
     ensure_safe_repo_config(workspace, cancel).await?;
-    let url = checked_repository_url(
+    let url = repository_url(
         &connection,
         &repo,
         &orbit_security::OutboundPolicy::from_env(),
@@ -909,7 +910,7 @@ mod tests {
         let listed = orbit_security::OutboundPolicy::new(true, "192.0.2.10").allowlist_only();
         // Left on the default, GitLab and GitHub both go to a public host: refused.
         for slug in ["gitlab", "github"] {
-            let error = checked_repository_url(
+            let error = repository_url(
                 &test_connection(slug, serde_json::json!({})),
                 "acme/app",
                 &listed,
@@ -924,7 +925,7 @@ mod tests {
             serde_json::json!({ "cloneBaseUrl": "https://192.0.2.10/git/" }),
         );
         assert_eq!(
-            checked_repository_url(&internal, "group/app", &listed)
+            repository_url(&internal, "group/app", &listed)
                 .await
                 .unwrap(),
             "https://192.0.2.10/git/group/app.git"
@@ -932,7 +933,7 @@ mod tests {
         // Open mode checks nothing, as before.
         let open = orbit_security::OutboundPolicy::default();
         assert_eq!(
-            checked_repository_url(
+            repository_url(
                 &test_connection("github", serde_json::json!({})),
                 "acme/app",
                 &open

@@ -132,7 +132,8 @@ hosts in `outbound.allowedHosts`, and NetworkPolicy holds the rest.
 | Layer | What it refuses | Where it runs |
 |---|---|---|
 | Application check | Any host not listed by name or inside a listed range: a public address, an internal one nobody listed, and a default such as `https://gitlab.com/api/v4`. Addresses that are never allowed (cloud metadata) stay refused even inside a listed range. | API and every worker. The launcher hands `ORBIT_OUTBOUND_*` to each worker it starts and refuses a worker profile that sets them. |
-| Save-time check | A connection that leaves out a URL whose manifest default is not listed (GitHub `baseUrl` and `cloneBaseUrl`, GitLab `baseUrl` and `cloneBaseUrl`, X `baseUrl`). A provider whose endpoint does not pass, Anthropic's default included. The 422 names the field. | API, on create, update and import |
+| Save-time check | A connection that leaves out a URL whose manifest default is not listed (GitHub `baseUrl` and `cloneBaseUrl`, GitLab `baseUrl` and `cloneBaseUrl`, X `baseUrl`, Kubernetes `apiServer`). A provider whose endpoint does not pass, Anthropic's default included. The 422 names the field. A Kubernetes connection with a kubeconfig credential ignores `apiServer` but is still asked for it: set it to the cluster's address, or list `kubernetes.default.svc`. | API, on create, update and import |
+| Run-time provider check | A platform provider whose endpoint is off the list, checked when each run's model is resolved. This catches providers saved before the mode was switched. | API, before the worker gets the run |
 | Git | A repository URL off the list, before clone or push. Git follows no redirect. | Worker |
 | Redirects | A redirect to another host is returned, not followed. This was already true in open mode. | Every guarded client |
 | NetworkPolicy | Everything else in the pods. The chart refuses allowlist mode without it, with an empty list, or with a worker rule for `0.0.0.0/0` or `::/0`. | Cluster CNI |
@@ -148,7 +149,8 @@ firewall keep them inside:
 - **Operator-set endpoints:** the identity provider, `ORBIT_API_URL` and the launcher URL.
 
 A connection saved before the mode was switched is not checked again until it is
-edited. When it is used, the application check refuses it.
+edited. When it is used, the application check refuses it. A platform provider is
+checked before every run.
 
 Trust:
 - **One bundle for every workload:** the bundle comes from `caCertificates` and is
@@ -159,9 +161,17 @@ Trust:
     `NODE_EXTRA_CA_CERTS`.
   - Git reads `GIT_SSL_CAINFO` in launched Jobs.
   - Node reads `NODE_EXTRA_CA_CERTS`.
-- **No trust bypass:** no code or chart template sets `danger_accept_invalid_certs`,
-  `GIT_SSL_NO_VERIFY` or `NODE_TLS_REJECT_UNAUTHORIZED`. Git is not handed
-  `GIT_SSL_NO_VERIFY`, and refuses repository config that changes `http.sslVerify`.
+- **No setting turns off verification.** A case-insensitive search of the Rust, web,
+  script, chart and Docker sources for `insecure`, `accept_invalid`, `danger`,
+  `skip…verify`, `rejectUnauthorized`, `GIT_SSL_NO_VERIFY` and
+  `NODE_TLS_REJECT_UNAUTHORIZED` found:
+  - **Kubernetes connector:** it refuses a kubeconfig with `insecure-skip-tls-verify`.
+  - **Git:** it is never handed `GIT_SSL_NO_VERIFY`, and it refuses repository config
+    that changes `http.sslVerify`.
+  - **SMTP outputs:** they offer `security: none`, a plain connection chosen per
+    output. It is not a way to accept an untrusted certificate.
+
+  Nothing else matched.
 - **Rotation needs a restart:**
   - The bundle is mounted with `subPath`, so a changed Secret reaches a pod only when it
     starts, and a client keeps the certificates it read when it was built.
@@ -173,7 +183,7 @@ Trust:
 | Shown | Not shown |
 |---|---|
 | Unit tests of allowlist mode in `orbit-security`: refusals, listed names and ranges, subpath base URLs, a refused redirect to another host, a followed redirect on the same host, a mode typo failing closed | An enforcing CNI, and DNS and connection logs kept outside ORBIT (T5) |
-| API test: save-time refusals for GitLab, GitHub, OpenAI-compatible and Anthropic, and the same documents saved in open mode | Public egress cut off on a real cluster |
+| API tests: save-time refusals for GitLab, GitHub, Kubernetes, OpenAI-compatible and Anthropic, the same documents saved in open mode, and a provider stored before the switch refused before its run | Public egress cut off on a real cluster |
 | Worker test: the repository URL is checked and git follows no redirect | GitLab and inference reached on a real internal network |
 | Launcher test: the policy reaches Jobs and Docker containers, and a profile cannot override it | Rotation on running pods. Registry pulls with a private CA, which the node runtime does, not ORBIT |
 | Real TLS on loopback with `openssl`-made CAs: the bundle is trusted, an unknown CA is refused with no fallback, and both CAs in one bundle let clients work through a rotation | The web app's and the harnesses' trust, which belong to Node and the harness |

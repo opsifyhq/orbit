@@ -1023,6 +1023,16 @@ async fn allowlist_mode_refuses_implicit_and_unlisted_endpoints_at_save() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(paths(&body), ["cloneBaseUrl"]);
 
+    // The Kubernetes connector's in-cluster default is caught too, even for a kubeconfig
+    // credential that ignores it: set apiServer or list kubernetes.default.svc.
+    let (status, body) = send(
+        &app.router,
+        post("/api/v1/connections", connection("kubernetes", json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(paths(&body).contains(&"apiServer".to_string()), "{body}");
+
     // Named, but off the list.
     let (status, body) = send(
         &app.router,
@@ -5232,6 +5242,70 @@ async fn queued_execution(
         .await
         .unwrap();
     execution.id
+}
+
+/// #707: a provider saved before allowlist mode was switched on is refused when a run's
+/// model is resolved, since the harness, not ORBIT, makes the model calls.
+#[tokio::test]
+async fn allowlist_mode_refuses_a_stored_provider_endpoint_before_the_run() {
+    let Some(mut f) = provider_fixture().await else {
+        return;
+    };
+    let issued = orbit_security::issue_worker_token();
+    let token = f
+        .app
+        .store
+        .create_worker_token(
+            f.app.org_id,
+            None,
+            "allowlist",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    let definition: orbit_domain::AgentDefinition =
+        serde_json::from_value(provider_definition("platform", &f.provider_name)).unwrap();
+    let (agent, _) = f
+        .app
+        .store
+        .create_agent(f.app.org_id, Some(f.owner.id), &definition)
+        .await
+        .unwrap();
+    let context = |id: Uuid| format!("/api/v1/worker/executions/{id}/context");
+
+    // The fixture's endpoint (127.0.0.1) is not on the list.
+    f.app.state.outbound =
+        orbit_security::OutboundPolicy::new(true, "192.0.2.0/24").allowlist_only();
+    f.app.router = build_router(f.app.state.clone());
+    let refused = queued_execution(&f, agent.id, Some(f.owner.id), json!({}), token.id).await;
+    let (status, body) = send(
+        &f.app.router,
+        worker_request("GET", &context(refused), &issued.token, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.to_string().contains("endpoint refused (not_listed)"),
+        "{body}"
+    );
+    assert!(!body.to_string().contains("sk-victim-secret"));
+
+    // Listed: the run gets its model as before.
+    f.app.state.outbound = orbit_security::OutboundPolicy::new(true, "127.0.0.1").allowlist_only();
+    f.app.router = build_router(f.app.state.clone());
+    let allowed = queued_execution(&f, agent.id, Some(f.owner.id), json!({}), token.id).await;
+    let (status, body) = send(
+        &f.app.router,
+        worker_request("GET", &context(allowed), &issued.token, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["model"]["endpoint"]["baseUrl"], "http://127.0.0.1:9/v1",
+        "{body}"
+    );
 }
 
 #[tokio::test]
