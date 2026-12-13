@@ -1,0 +1,196 @@
+# Provider conformance
+
+One scenario table, run against GitHub and GitLab by the same code, shows that ORBIT
+applies the same rules to pull requests and merge requests: claims, review, checks,
+push, linkage, completion, issue synchronisation and recovery (#704).
+
+**A pass here is a fixture pass.** Every row runs against stand-ins of the two code
+hosts. It shows what ORBIT sends and decides. It does not show that GitHub or a GitLab
+instance accepts it, and it does not make a GitLab result verified: live support is
+shown by the release exercise (#679), not here.
+
+## Run it
+
+From the repository root, with Docker running and loopback ports 13304 and 18304 free:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm --filter @orbit/web build
+cargo build --locked --bin orbit-api --bin orbit-worker
+./scripts/review/test.sh
+```
+
+`scripts/review/test.sh` installs Playwright's Chromium and runs every review
+journey, the conformance suite last. To run only the suite, with a Chromium and
+`playwright-core` of your own:
+
+```sh
+CHROME=<chrome-headless-shell> NODE_PATH=<dir>/node_modules node scripts/review/conformance.cjs
+```
+
+`MATRIX=<file>` also writes the matrix below as Markdown, `SHOTS=<dir>` keeps the
+screenshots, and `OBSERVE=1` prints what each row left behind without judging it.
+The rules that need no process run with the workspace tests:
+
+```sh
+cargo test -p orbit-domain --test provider_conformance
+```
+
+No credential and no network beyond loopback is used once the dependencies are
+installed. The Review journey workflow (`.github/workflows/review.yml`) runs
+`test.sh` on pull requests to `main`. The suite takes about six minutes on a
+laptop.
+
+## What runs
+
+`scripts/review/conformance.cjs` starts PostgreSQL in a throwaway container, the API
+with its dispatcher and background loops, one worker with the scripted Claude Code
+stand-in (`scripts/review/claude`, case `conform`), the web app, and four stand-ins
+from `scripts/review/code-hosts.cjs`: a GitHub and a GitLab one, and a second
+instance of each that serves a repository of the same path and the same id.
+
+Each stand-in serves a real bare Git repository over smart HTTP and the API calls
+ORBIT makes for a policy run. It refuses every request without the connection's
+credential, keeps every request, and can lose or refuse the next write of a kind
+(push, change request, label, note): before it is stored, after it is stored, or
+with a 403. The suite uses: a push refused and a push stored with its answer lost;
+a change request refused, lost before it is stored and lost after; a label refused;
+a note stored with its answer lost.
+
+A row is written once and runs on each code host. The scripted agent makes the same
+commit for both and is told which two broker tools to call. A row is judged by what
+the stand-in holds afterwards, not by ORBIT's records: the refs of its repository,
+its change requests, the labels and notes of the issue, and the count of writes it
+received. For every row that has a delivery result, the suite also compares the
+state of every requirement between the two code hosts: they must be equal.
+
+## Matrix
+
+From a run on the head of the change that added this page. `Pass (result)` names the
+delivery result of the row.
+
+| Row | Area | Scenario | GitHub | GitLab |
+| --- | --- | --- | --- | --- |
+| `delivered` | review, checks, push, linkage, completion, sync | A reviewed change is pushed once and proposed once, and closes the issue | Pass (`completed`) | Pass (`unverified`) |
+| `unlinked` | linkage, completion | A change request that does not close the issue completes nothing | Pass (`partial`) | Pass (`partial`) |
+| `rejected` | review | A push the reviewer rejects reaches the code host zero times | Pass (`rejected`) | Pass (`rejected`) |
+| `lost-answer` | write boundary, recovery | The change request is created and its answer is lost: one exists, nothing is repeated | Pass (`completed`) | Pass (`unverified`) |
+| `lost-request` | write boundary, recovery | The change request never arrives: none exists, and the attempt is released only once the branch is gone | Pass (`uncertain`) | Pass (`uncertain`) |
+| `refused` | negative capability | The code host refuses the change request (403): no change request, no completion | Pass (`uncertain`) | Pass (`uncertain`) |
+| `double-start` | race | Two starts of one item at the same moment: one run, one push, one change request | Pass (`completed`) | Pass (`unverified`) |
+| `push-refused` | negative capability, write boundary | The code host refuses the push (403): no branch, no change request, no completion | Pass (`uncertain`) | Pass (`uncertain`) |
+| `push-lost` | write boundary, recovery | The push is stored and its answer is lost: the branch exists, no change request is made, nothing completes | Pass (`uncertain`) | Pass (`uncertain`) |
+| `note-lost` | sync, write boundary | The completion note is stored and its answer is lost: one note exists, and a repair adds no second | Pass (`completed`) | Skipped: No completion note is written while a GitLab result is capped at unverified. Recognising ORBIT's own note on GitLab is in the API tests of #701. |
+| `sync-fault` | sync, write boundary | The code host refuses the outcome label once: it is not applied, and one repair applies it once | Pass (`rejected`) | Pass (`rejected`) |
+| `claim` | claims | A poll claims an offered issue once, a later poll claims nothing again, and cancelling gives the claim up | Pass | Pass |
+| `run-again` | recovery | A person runs a completed run again: the new attempt asks for its own review, and rejected it writes nothing and leaves the completed work as it was | Pass (`rejected`) | Skipped: No GitLab run completes while its result is capped. |
+| `run-again-unreviewed` | recovery | A person runs a completed run again on a team that approves its own writes: the new attempt sends one push, which changes nothing, and the issue and the item stay completed | Pass (`uncertain`) | Skipped: No GitLab run completes while its result is capped. |
+| `twin-claim` | identity, claims | An issue one team owns is not claimed through a second connection to the same instance, and is claimed on a second instance under the same path, id and number | Pass | Pass |
+| `twin` | identity | Work on a second instance under the same repository path and issue number writes only there | Pass (`completed`) | Pass (`unverified`) |
+| `web` | web | The run page of the delivered change at 1280 and 360 px speaks of its own code host only and does not scroll sideways | Pass | Pass |
+
+Where the two columns differ, the reason is one of two:
+
+- **The cap.** GitLab's adapter declares no guarantee
+  (`orbit_domain::guarantees::adapter_guarantees`), so a result that the same
+  evidence completes on GitHub is `unverified` on GitLab: the item is held for a
+  person, gets the failed label, and no completion note. The suite asserts that the
+  cap is the only difference: every requirement is in the same state on both.
+- **Label requests.** GitHub adds a label and removes one in two requests, GitLab
+  changes both in one. The suite counts them per code host and compares the labels
+  the issue ends with.
+
+## The same rules without a process
+
+`crates/orbit-domain/tests/provider_conformance.rs` runs one table over
+`CodeHostKind::ALL`:
+
+| Rule | What is asserted for every code host |
+| --- | --- |
+| One evaluator | Eleven sets of evidence get the same result and the same requirement states. Only the proven change completes; an exit code never does |
+| The cap | A code host whose adapter is short never completes; the cap lowers a result to `unverified` or leaves it; one whose adapter is not short is untouched |
+| Identity | The same path, id and number on another instance is other work; a renamed repository is the same by id; a recreated one is not; without an id the answer is unknown and there is no ownership key |
+| The worker | Every policy asks for `broker_only_writes`; a worker that declares nothing covers none |
+
+The API tests in `crates/orbit-api/tests/api_integration.rs` run these rows per
+code host against PostgreSQL and a counting stand-in:
+
+| Area | GitHub | GitLab |
+| --- | --- | --- |
+| Competing pollers claim each issue once | `competing_pollers_claim_each_issue_once_for_one_team` | `gitlab_competing_pollers_claim_each_issue_once_for_one_team` |
+| An interrupted claim is neither started nor lost | `interrupted_source_claims_are_neither_started_nor_lost` | `gitlab_interrupted_source_claims_are_neither_started_nor_lost` |
+| Unconfirmed claims are bounded and left to the operator | `unconfirmed_source_claims_are_bounded_and_left_to_the_operator` | `gitlab_unconfirmed_source_claims_are_bounded_and_left_to_the_operator` |
+| Automatic start waits for a confirmed claim | `automatic_start_waits_for_a_confirmed_source_claim` | `gitlab_automatic_start_waits_for_a_confirmed_source_claim` |
+| Claims and releases keep other labels | `github_claims_and_releases_keep_other_labels` | `gitlab_claims_and_releases_keep_other_labels` |
+| A cancelled claim is released or kept with a reason | `github_cancelled_claims_are_released_or_kept_with_a_reason` | `gitlab_cancelled_claims_are_released_or_kept_with_a_reason` |
+| One owner per issue across connections | `github_work_has_one_owner_across_connections` | `gitlab_work_has_one_owner_across_connections` |
+| A scan out of time claims nothing and continues later (a partial read) | `a_scan_out_of_time_claims_nothing_and_continues_later` | `gitlab_a_scan_out_of_time_claims_nothing_and_continues_later` |
+| Proposals are reviewed as exact objects and used once | `github_proposals_require_review_and_single_use` | `gitlab_proposals_are_bound_to_the_project_and_attempt_and_used_once` |
+| Check receipts are bound and replayed once | `github_check_receipts_are_bound_to_the_claim_and_replay_once` | In `gitlab-checks.cjs` and the worker's tests |
+| The delivery is read back from the code host | `github_delivery_is_verified_against_the_remote_before_it_counts` | `gitlab_delivery_is_verified_by_project_id_and_never_written` |
+| Issue synchronisation per operation | `github_issue_sync_is_reconciled_per_operation` | `gitlab_issue_sync_is_reconciled_per_operation` |
+| Runs without a policy keep the single pass | `github_runs_without_a_policy_keep_the_single_pass` | `gitlab_runs_without_a_policy_keep_the_single_pass` |
+| Rows stored by earlier releases are read as before | `stored_github_and_legacy_gitlab_runs_are_read_as_before` | The same test |
+| Holds and operator recovery | `held_queue_items_start_nothing_until_resolved_once` (store), the `HOLD=1` journey | `gitlab_writes_hold_the_item_until_resolved_or_closed`, `a_closure_keeps_the_hold_and_bound_runs_are_held` (store, with the rows migration `0100` holds) |
+| A worker that does not guarantee broker-only access gets no policy work | `policy_work_waits_for_a_worker_that_guarantees_broker_only_access` | `gitlab_readiness_and_the_issue_only_profile`, `broker-only.cjs` |
+
+The browser journeys per code host stay as they are: `browser.cjs` (also with
+`RECOVERY=1` and `HOLD=1`) for GitHub, the `gitlab-*.cjs` journeys for GitLab, and
+`broker-only.cjs` for both. They hold the web flows at 1280 and 360 px: the review
+of a change, the recovery view, the claim states, the issue repair and readiness.
+
+## Skipped cases and limits
+
+Each case names where it is tracked, or says that it is not.
+
+| Case | State | Tracked |
+| --- | --- | --- |
+| A GitLab result that is `completed` | Not produced. GitLab's adapter declares nothing until a run against a live instance shows what the stand-ins assume | #679 |
+| The completion note on GitLab (`note-lost`) | Skipped in the suite: no completion note is written while the result is capped. That ORBIT's own note is recognised and not posted twice is in `gitlab_issue_sync_is_reconciled_per_operation` | #679 |
+| Running a completed run again on GitLab (`run-again`, `run-again-unreviewed`) | Skipped: no GitLab run completes while its result is capped | #679 |
+| A renamed or transferred repository, end to end | Not in the suite: neither stand-in renames a repository. The rule is in the domain table, and `one_owner_across_connections` shows that the ownership key of a claim names the repository's id and no path on both code hosts. A GitHub delivery binding is version 1 and names its repository by path | #679 |
+| A fork as the source of a change request | Not modelled: both stand-ins serve one repository | Not tracked |
+| Races beyond two starts of one item | In the API tests (competing pollers, interrupted claims) | #674 |
+| The count of push requests in `push-lost` | Not asserted. ORBIT recorded one push, which the row asserts. The stand-in received the request twice on macOS: Git's HTTP transport sends again when the connection drops. What Git does with the second one is not asserted; the row asserts that the branch is on the code host, that no change request is made and that nothing completes | Not tracked |
+| Malformed answers of the code host | A lost answer, a lost request and a 403 at the writes are in the suite; a scan that runs out of time is in the API tests. Other malformed bodies are not covered | Not tracked |
+| Rate limits, secondary limits and pagination of large lists | Not covered by the suite. Source pagination has its own tests (#660) | #674 for limits under load |
+| Rows stored by earlier releases | Not in the suite, which starts from an empty database. In `stored_github_and_legacy_gitlab_runs_are_read_as_before` and the store tests named above. An upgrade of a real installation is not shown | #679 |
+| Web flows per row | The suite opens the run page of the delivered change at both widths. The other web flows are in the journeys named above | |
+
+One thing the suite found and did not change: a completed run is not held, so
+`POST /api/v1/team-runs/{id}/rerun` starts a second run for its queue item, while
+the queue's own run, retry and requeue refuse a finished item.
+
+- With a team whose writes a person reviews, the new attempt asks for its own
+  review and writes nothing before it. Rejected, it leaves everything as it was
+  (`run-again`).
+- With a team that approves its own writes, the new attempt writes. In the suite
+  it sends one push; the scripted agent commits again for a branch that exists,
+  so the branch does not move, and no second change request is made. The new run
+  ends `uncertain`. The issue keeps its done label and one note, and the item
+  stays succeeded and is not held (`run-again-unreviewed`). An agent that picked
+  another branch name could open a second change request; the suite does not
+  show that.
+
+Whether a finished item should be startable this way is a product decision. The
+code path is the same for both code hosts; it is shown on GitHub only, because
+no GitLab run completes.
+
+Version limits:
+
+- No GitLab version is modelled. The GitLab stand-in answers `0.0.0-stand-in` and
+  serves the documented shape of the endpoints ORBIT calls; nothing is known from
+  this about a particular GitLab release, self-managed or not.
+- The GitHub stand-in serves the REST calls and the one GraphQL query ORBIT uses.
+  GitHub Enterprise Server is not modelled apart from the base address.
+- The worker runs the scripted stand-in of the Claude Code adapter. No model runs.
+- The matrix above is from a run on macOS. `test.sh` is what the Review journey
+  workflow runs on `ubuntu-24.04`; a run of the suite there is not shown on this
+  page.
+
+What remains, and where it is tracked:
+
+- Live GitHub and a disconnected self-managed GitLab, fresh installs and upgrades,
+  and with them GitLab's adapter guarantees: #679.
+- Load, contention, several API replicas and workers, and an interruption at each
+  durable boundary under load: #674.
