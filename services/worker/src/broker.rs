@@ -33,6 +33,8 @@ mod github_proposal;
 mod github_receipt;
 #[path = "gitlab_proposal.rs"]
 mod gitlab_proposal;
+#[path = "gitlab_receipt.rs"]
+mod gitlab_receipt;
 use crate::gitlab::{self, GitLabClientConfig};
 use crate::x::{self, XClientConfig};
 use orbit_kubernetes::KubernetesClientConfig;
@@ -1239,6 +1241,55 @@ async fn call_tool(
         )
         .await;
     }
+    // A GitLab push or merge request, reviewed or not, is recorded by project id before
+    // any network I/O (#698). A target that cannot be named or an intent the control
+    // plane refuses stops the write.
+    let bound = if state.binding(tool).slug == "gitlab"
+        && matches!(
+            tool.capability.as_str(),
+            "repo.push" | "merge_requests.create"
+        ) {
+        let target = gitlab_receipt::intent(
+            &state,
+            tool,
+            &call.arguments,
+            reviewed.and_then(|p| match p {
+                orbit_contracts::proposal::Proposal::V2(p) => Some(p),
+                orbit_contracts::proposal::Proposal::V1(_) => None,
+            }),
+            approval_id,
+            write_id,
+        )
+        .await;
+        let Ok(target) = target else {
+            return tool_error(
+                &state,
+                tool,
+                &call.arguments,
+                "Cannot resolve the GitLab write target. Check the project, branch and commit.",
+            )
+            .await;
+        };
+        let reserved = state
+            .client
+            .bound_write(
+                state.execution.id,
+                &orbit_contracts::delivery::BoundWriteReceipt::Intent(target.intent.clone()),
+            )
+            .await;
+        if reserved.is_err() {
+            return tool_error(
+                &state,
+                tool,
+                &call.arguments,
+                "Cannot reserve GitLab write. Inspect earlier writes of this run before retrying.",
+            )
+            .await;
+        }
+        Some(target)
+    } else {
+        None
+    };
 
     let result = if matches!(tool.capability.as_str(), "repo.commit" | "repo.push") {
         let repository = call.arguments.get("repository").and_then(Value::as_str);
@@ -1279,11 +1330,15 @@ async fn call_tool(
                         receipt
                             .as_ref()
                             .map(|intent| intent.repository.as_str())
+                            .or(bound.as_ref().map(|t| t.intent.repository.as_str()))
                             .or(target_repository.as_deref()),
                         &state.execution.input,
                         &workspace,
                         branch,
-                        receipt.as_ref().and_then(|intent| intent.sha.as_deref()),
+                        receipt
+                            .as_ref()
+                            .and_then(|intent| intent.sha.as_deref())
+                            .or(bound.as_ref().map(|t| t.intent.sha.as_str())),
                         reviewed.map(|p| (p, &connection.config)),
                         &state.cancel,
                     )
@@ -1292,15 +1347,11 @@ async fn call_tool(
                 None => Err(anyhow::anyhow!("branch is required")),
             }
         };
-        // A reviewed GitLab push is confirmed on the reviewed project, read by id.
-        let outcome = match (outcome, reviewed) {
-            (Ok(value), Some(orbit_contracts::proposal::Proposal::V2(bound)))
-                if tool.capability == "repo.push" =>
-            {
-                gitlab_proposal::confirm_push(&state, tool, bound)
-                    .await
-                    .map(|()| value)
-            }
+        // A GitLab push is confirmed on the recorded project, read by id.
+        let outcome = match (outcome, &bound) {
+            (Ok(value), Some(target)) => gitlab_receipt::confirm_push(&state, tool, &target.intent)
+                .await
+                .map(|()| value),
             (outcome, _) => outcome,
         };
         outcome.map_err(|error| error.to_string())
@@ -1316,12 +1367,22 @@ async fn call_tool(
                     github::invoke(&state.http, config, &tool.capability, &args).await
                 }
             }
-            ConnectorClient::Gitlab(config) => match reviewed {
-                Some(orbit_contracts::proposal::Proposal::V2(p)) => {
-                    gitlab::reviewed_merge_request(&state.http, config, &call.arguments, p).await
+            ConnectorClient::Gitlab(config) => match (&bound, reviewed) {
+                // Reviewed or not, a merge request is opened by project id for exactly
+                // the two commits that were recorded, and read back.
+                (Some(target), _) => match target.merge() {
+                    Some(merge) => {
+                        gitlab::exact_merge_request(&state.http, config, &call.arguments, &merge)
+                            .await
+                    }
+                    None => Err("wrong write target".into()),
+                },
+                (None, Some(orbit_contracts::proposal::Proposal::V2(p))) => {
+                    let merge = gitlab::MergeTarget::reviewed(p);
+                    gitlab::exact_merge_request(&state.http, config, &call.arguments, &merge).await
                 }
-                Some(_) => Err("wrong proposal".into()),
-                None => {
+                (None, Some(_)) => Err("wrong proposal".into()),
+                (None, None) => {
                     gitlab::invoke(&state.http, config, &tool.capability, &call.arguments).await
                 }
             },
@@ -1373,6 +1434,40 @@ async fn call_tool(
             "GitHub write unconfirmed. Inspect the remote branch and PRs before retrying.",
         )
         .await;
+    }
+    // The confirmation is stored once, from what the instance answered by project id.
+    // A write that failed, or whose result is not the recorded one, stays unconfirmed:
+    // nobody knows what the instance holds until it is read.
+    if let Some(target) = &bound {
+        let confirmed = match &result {
+            Ok(value) => match gitlab_receipt::confirmation(&target.intent, value) {
+                Some(confirmation) => state
+                    .client
+                    .bound_write(
+                        state.execution.id,
+                        &orbit_contracts::delivery::BoundWriteReceipt::Confirmation(confirmation),
+                    )
+                    .await
+                    .is_ok(),
+                None => false,
+            },
+            Err(_) => false,
+        };
+        if !confirmed {
+            let detail = match &result {
+                Err(error) => format!(" {}.", error.trim_end_matches('.')),
+                Ok(_) => String::new(),
+            };
+            return tool_error(
+                &state,
+                tool,
+                &call.arguments,
+                &format!(
+                    "GitLab write unconfirmed.{detail} Inspect the branch and merge requests of the project before retrying."
+                ),
+            )
+            .await;
+        }
     }
     match result {
         Ok(result) => {
@@ -3255,6 +3350,10 @@ mod tests {
                 post(control_plane_github_write),
             )
             .route(
+                "/api/v1/worker/executions/{id}/bound-writes",
+                post(control_plane_github_write),
+            )
+            .route(
                 "/api/v1/worker/approvals",
                 post(control_plane_create_approval),
             )
@@ -4149,6 +4248,8 @@ mod tests {
         /// A branch the API reports at another commit than the repository holds, as
         /// after somebody else's push or a project that moved under the path.
         misreported: std::sync::Mutex<Option<String>>,
+        /// Create the merge request and then fail the answer, as a dropped reply.
+        drop_create_reply: std::sync::atomic::AtomicBool,
     }
 
     const GITLAB_PROJECT: &str = "acme/platform/app";
@@ -4282,6 +4383,9 @@ mod tests {
             if let Some(change) = change {
                 change();
             }
+            if api.drop_create_reply.load(SeqCst) {
+                return StatusCode::BAD_GATEWAY.into_response();
+            }
             let answer = merge_request(iid, &body, !api.late_sha.load(SeqCst));
             return (StatusCode::CREATED, Json(answer)).into_response();
         }
@@ -4297,6 +4401,19 @@ mod tests {
     /// the stand-in's project with one commit on `orbit/12` that is not pushed yet.
     async fn start_gitlab_broker(
         bound_to: Option<u64>,
+    ) -> (
+        BrokerHandle,
+        Arc<MockControlPlane>,
+        Arc<MockGitlab>,
+        tempfile::TempDir,
+    ) {
+        start_gitlab_broker_at(bound_to, 3).await
+    }
+
+    /// At level 4 policy allows the writes without a review.
+    async fn start_gitlab_broker_at(
+        bound_to: Option<u64>,
+        level: u8,
     ) -> (
         BrokerHandle,
         Arc<MockControlPlane>,
@@ -4346,6 +4463,7 @@ mod tests {
             late_sha: Default::default(),
             on_create: Default::default(),
             misreported: Default::default(),
+            drop_create_reply: Default::default(),
         });
         let app = Router::new()
             .fallback(gitlab_stand_in)
@@ -4375,7 +4493,7 @@ mod tests {
                 "connectionId": connection_id,
                 "capabilities": ["repo.commit", "repo.push", "merge_requests.create"]
             }],
-            "autonomy": { "level": 3, "approvalMode": "auto" }
+            "autonomy": { "level": level, "approvalMode": "auto" }
         }))
         .unwrap();
         let attempt = bound_to.map(|repository_id| orbit_contracts::binding::AttemptRef {
@@ -4734,6 +4852,240 @@ mod tests {
             .unwrap()
             .contains("GitLab review evidence"));
         assert_eq!((asked(), spent(), gitlab.count("git-receive-pack")), before);
+    }
+
+    /// #698: a GitLab push or merge request that policy allows without a review is
+    /// still recorded before any network I/O, for the project by id and the run's
+    /// attempt, and confirmed only from what the instance answers by id. A refused
+    /// intent stops the write, and a dropped reply leaves the write unconfirmed and is
+    /// never repeated.
+    #[tokio::test]
+    async fn gitlab_writes_are_recorded_before_io_and_confirmed_from_the_instance() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (handle, api, gitlab, root) = start_gitlab_broker_at(Some(4711), 4).await;
+        let workspace = root.path().join("checkout");
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        // Every ref the remote holds, with its commit.
+        let refs = || {
+            git(
+                &gitlab.bare(),
+                &["for-each-ref", "--format=%(refname) %(objectname)"],
+            )
+        };
+        let head = git(&workspace, &["rev-parse", "HEAD"]);
+        let base = gitlab.head("main").unwrap();
+        let receipts = || api.receipts.lock().unwrap().clone();
+        let sent = |what: &str| gitlab.count(what);
+        const PACK: &str = "POST /acme/platform/app.git/git-receive-pack";
+        const CREATE: &str = "POST /api/v4/projects/4711/merge_requests";
+        let text = |result: &Value| result["content"][0]["text"].as_str().unwrap().to_owned();
+
+        // The control plane refuses the intent: nothing reaches the instance.
+        let before = refs();
+        api.refuse_receipts.store(true, SeqCst);
+        let refused = broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/12"})).await;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert!(
+            text(&refused).contains("Cannot reserve GitLab write"),
+            "{refused}"
+        );
+        assert_eq!(
+            (sent(PACK), refs(), receipts().len()),
+            (0, before.clone(), 0)
+        );
+        api.refuse_receipts.store(false, SeqCst);
+
+        // The push: recorded first, then exactly the recorded commit on exactly that
+        // ref of the remote, then confirmed by the branch read by project id.
+        let pushed = broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/12"})).await;
+        assert_eq!(pushed["isError"], false, "{pushed}");
+        assert!(
+            api.approvals.lock().unwrap().is_empty(),
+            "no review was needed"
+        );
+        assert_eq!(
+            refs(),
+            format!("{before}\nrefs/heads/orbit/12 {head}"),
+            "the remote holds one new ref and nothing else changed"
+        );
+        let recorded = receipts();
+        assert_eq!(recorded.len(), 2);
+        let intent = &recorded[0];
+        assert_eq!(
+            json!([
+                intent["phase"],
+                intent["version"],
+                intent["capability"],
+                intent["repositoryId"],
+                intent["repository"],
+                intent["instance"]["kind"],
+                intent["attemptDigest"],
+                intent["branch"],
+                intent["sha"],
+                intent.get("base"),
+                intent.get("approvalId")
+            ]),
+            json!([
+                "intent",
+                2,
+                "repo.push",
+                4711,
+                GITLAB_PROJECT,
+                "gitlab",
+                "d".repeat(64),
+                "orbit/12",
+                head,
+                null,
+                null
+            ])
+        );
+        assert_eq!(
+            recorded[1],
+            json!({"phase": "confirmation", "writeId": intent["writeId"], "capability": "repo.push",
+                "repositoryId": 4711, "branch": "orbit/12", "sha": head})
+        );
+        assert!(sent("GET /api/v4/projects/4711/repository/branches/orbit%2F12") >= 1);
+
+        // The merge request: the source head is read from the instance before it is
+        // recorded, and the confirmation carries the instance's own identities.
+        let merge = json!({"sourceBranch": "orbit/12", "title": "Fix the intro"});
+        let created = broker_call(&handle, "gitlab_merge_requests_create", merge.clone()).await;
+        assert_eq!(created["isError"], false, "{created}");
+        let recorded = receipts();
+        assert_eq!((recorded.len(), sent(CREATE)), (4, 1));
+        assert_eq!(
+            json!([
+                recorded[2]["phase"],
+                recorded[2]["capability"],
+                recorded[2]["repositoryId"],
+                recorded[2]["branch"],
+                recorded[2]["base"],
+                recorded[2]["sha"]
+            ]),
+            json!([
+                "intent",
+                "merge_requests.create",
+                4711,
+                "orbit/12",
+                "main",
+                head
+            ])
+        );
+        assert_eq!(
+            recorded[3],
+            json!({"phase": "confirmation", "writeId": recorded[2]["writeId"],
+                "capability": "merge_requests.create", "repositoryId": 4711,
+                "branch": "orbit/12", "sha": head,
+                "changeRequest": {"number": 1, "id": 9001, "base": "main", "baseSha": base,
+                    "sourceRepositoryId": 4711, "targetRepositoryId": 4711}})
+        );
+        assert_eq!(
+            gitlab.merge_requests.lock().unwrap()[0],
+            json!({"title": "Fix the intro", "source_branch": "orbit/12", "target_branch": "main"})
+        );
+
+        // A refused intent stops a merge request too.
+        api.refuse_receipts.store(true, SeqCst);
+        let refused = broker_call(&handle, "gitlab_merge_requests_create", merge.clone()).await;
+        assert!(
+            text(&refused).contains("Cannot reserve GitLab write"),
+            "{refused}"
+        );
+        assert_eq!((receipts().len(), sent(CREATE)), (4, 1));
+        api.refuse_receipts.store(false, SeqCst);
+
+        // The reply to the creation is lost: the merge request exists, the write is
+        // recorded without a confirmation, and nothing is sent again.
+        gitlab.drop_create_reply.store(true, SeqCst);
+        let lost = broker_call(&handle, "gitlab_merge_requests_create", merge.clone()).await;
+        assert_eq!(lost["isError"], true, "{lost}");
+        assert!(text(&lost).contains("GitLab write unconfirmed"), "{lost}");
+        let recorded = receipts();
+        assert_eq!((recorded.len(), sent(CREATE)), (5, 2));
+        assert_eq!(recorded[4]["phase"], "intent");
+        assert_eq!(gitlab.merge_requests.lock().unwrap().len(), 2);
+        gitlab.drop_create_reply.store(false, SeqCst);
+
+        // The branch cannot be confirmed after a push: recorded, pushed once, and
+        // left without a confirmation.
+        std::fs::write(workspace.join("README.md"), "# App\n\nSecond change.\n").unwrap();
+        git(&workspace, &["commit", "-qam", "second"]);
+        let second = git(&workspace, &["rev-parse", "HEAD"]);
+        *gitlab.misreported.lock().unwrap() = Some("orbit/13".into());
+        let packs = sent(PACK);
+        let unread = broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/13"})).await;
+        assert_eq!(unread["isError"], true, "{unread}");
+        assert!(
+            text(&unread).contains("unconfirmed GitLab push"),
+            "{unread}"
+        );
+        let recorded = receipts();
+        assert_eq!((recorded.len(), sent(PACK)), (6, packs + 1));
+        assert_eq!(
+            json!([
+                recorded[5]["phase"],
+                recorded[5]["branch"],
+                recorded[5]["sha"]
+            ]),
+            json!(["intent", "orbit/13", second])
+        );
+        assert_eq!(gitlab.head("orbit/13").as_deref(), Some(second.as_str()));
+        *gitlab.misreported.lock().unwrap() = None;
+
+        // The path now names another project: the target cannot be named, so nothing
+        // is recorded and nothing is sent.
+        gitlab.project_id.store(4712, SeqCst);
+        let before = (receipts().len(), sent(PACK), refs());
+        let swapped = broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/14"})).await;
+        assert!(
+            text(&swapped).contains("Cannot resolve the GitLab write target"),
+            "{swapped}"
+        );
+        assert_eq!((receipts().len(), sent(PACK), refs()), before);
+    }
+
+    /// #698: a run bound to another project cannot write through the automatic route
+    /// either, and a reviewed write is recorded with its approval and proposal.
+    #[tokio::test]
+    async fn gitlab_receipts_follow_the_binding_and_the_review() {
+        let (handle, api, gitlab, _root) = start_gitlab_broker_at(Some(4712), 4).await;
+        let refused = broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/12"})).await;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert!(api.receipts.lock().unwrap().is_empty());
+        assert_eq!(gitlab.count("git-receive-pack"), 0);
+
+        // With a review, the receipt names the approval that was spent for it.
+        let (handle, api, _gitlab, _root) = start_gitlab_broker(Some(4711)).await;
+        let pushed = broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/12"})).await;
+        assert_eq!(pushed["isError"], false, "{pushed}");
+        let receipts = api.receipts.lock().unwrap().clone();
+        let action = api.approvals.lock().unwrap()[0]["action"].clone();
+        assert_eq!(
+            json!([
+                receipts[0]["phase"],
+                receipts[0]["proposalDigest"],
+                receipts[0]["sha"]
+            ]),
+            json!([
+                "intent",
+                action["proposalDigest"],
+                action["proposal"]["change"]["head"]
+            ])
+        );
+        assert!(receipts[0]["approvalId"].is_string());
+        assert_eq!(receipts[0]["writeId"], receipts[1]["writeId"]);
+        assert_eq!(receipts[1]["phase"], "confirmation");
+        // The intent is stored after the approval was spent and before the push.
+        assert_eq!(api.consumed.lock().unwrap().len(), 1);
     }
 
     /// #697: a run that is not held to a delivery binding still names the project by

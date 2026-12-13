@@ -268,19 +268,41 @@ pub(crate) fn merge_request_branches(args: &Value) -> Result<(String, String), S
     Ok((source.to_owned(), target.to_owned()))
 }
 
-/// Open exactly the reviewed merge request (#697): the project by id, both branches
-/// where the reviewer saw them, and the result confirmed against the instance. A
-/// merge request that cannot be confirmed is reported as unconfirmed, with its
-/// reference, never as created.
-pub(crate) async fn reviewed_merge_request(
+/// One merge request to open: the project by id and both branches with the commits
+/// they pointed at when the request was reviewed (#697) or recorded (#698).
+pub(crate) struct MergeTarget<'a> {
+    pub repository_id: u64,
+    pub repository: &'a str,
+    pub branch: &'a str,
+    pub base: &'a str,
+    pub head: &'a str,
+    pub base_sha: &'a str,
+}
+
+impl<'a> MergeTarget<'a> {
+    pub(crate) fn reviewed(p: &'a orbit_contracts::proposal::BoundProposal) -> Self {
+        Self {
+            repository_id: p.repository_id,
+            repository: &p.change.repository,
+            branch: &p.change.branch,
+            base: &p.change.base,
+            head: &p.change.head,
+            base_sha: &p.change.base_sha,
+        }
+    }
+}
+
+/// Open exactly this merge request: the project by id, both branches where they were
+/// seen, and the result confirmed against the instance. A merge request that cannot
+/// be confirmed is reported as unconfirmed, with its reference, never as created.
+pub(crate) async fn exact_merge_request(
     client: &reqwest::Client,
     config: &GitLabClientConfig,
     args: &Value,
-    p: &orbit_contracts::proposal::BoundProposal,
+    change: &MergeTarget<'_>,
 ) -> Result<Value, String> {
     let stale = "merge request target changed or could not be verified";
-    let change = &p.change;
-    let id = p.repository_id;
+    let id = change.repository_id;
     // The project is the reviewed one, by id. A project argument must still name it.
     let named = match ["project", "projectId"]
         .into_iter()
@@ -293,18 +315,17 @@ pub(crate) async fn reviewed_merge_request(
         .as_str()
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| "merge request title is required".to_string())?;
-    if change.operation != "merge_requests.create"
-        || merge_request_branches(args)? != (change.branch.clone(), change.base.clone())
+    if merge_request_branches(args)? != (change.branch.to_owned(), change.base.to_owned())
         || resolve_project(client, config, &named)
             .await
             .map_err(|_| stale)?
-            != (id, change.repository.clone())
-        || !config.allows(id, &change.repository)
-        || branch_head(client, config, id, &change.base)
+            != (id, change.repository.to_owned())
+        || !config.allows(id, change.repository)
+        || branch_head(client, config, id, change.base)
             .await
             .map_err(|_| stale)?
             != change.base_sha
-        || branch_head(client, config, id, &change.branch)
+        || branch_head(client, config, id, change.branch)
             .await
             .map_err(|_| stale)?
             != change.head
@@ -375,14 +396,11 @@ pub(crate) async fn reviewed_merge_request(
     }
     // Both branches are read again: a branch that moved while the merge request was
     // opened makes it a request for something nobody reviewed.
-    for (branch, expected) in [
-        (&change.base, &change.base_sha),
-        (&change.branch, &change.head),
-    ] {
+    for (branch, expected) in [(change.base, change.base_sha), (change.branch, change.head)] {
         let head = branch_head(client, config, id, branch)
             .await
             .map_err(|_| unconfirmed("its branches could not be read back"))?;
-        if &head != expected {
+        if head != expected {
             return Err(unconfirmed("a branch moved while it was opened"));
         }
     }
@@ -391,6 +409,9 @@ pub(crate) async fn reviewed_merge_request(
     result["baseSha"] = json!(change.base_sha);
     result["projectId"] = json!(id);
     result["project"] = json!(change.repository);
+    // The projects the instance itself names, for the write receipt (#698).
+    result["sourceProjectId"] = mr["source_project_id"].clone();
+    result["targetProjectId"] = mr["target_project_id"].clone();
     Ok(result)
 }
 

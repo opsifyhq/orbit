@@ -514,6 +514,20 @@ impl WorkerClient {
         .await
     }
 
+    /// Record one half of a version 2 write receipt (#698). An error means: do not
+    /// write.
+    pub async fn bound_write(
+        &self,
+        execution_id: Uuid,
+        receipt: &orbit_contracts::delivery::BoundWriteReceipt,
+    ) -> anyhow::Result<()> {
+        self.post_empty(
+            &format!("/api/v1/worker/executions/{execution_id}/bound-writes"),
+            receipt,
+        )
+        .await
+    }
+
     pub async fn await_approval(
         &self,
         execution_id: Uuid,
