@@ -115,6 +115,21 @@ pub struct RepositorySpec {
     pub branch: Option<String>,
 }
 
+/// Why this source cannot be polled as configured, when the listing would cover more
+/// than the operator selected. Checked when the team is saved and again before every
+/// poll, so a definition stored before the check existed is not polled either.
+pub fn unsupported_selection(source: &WorkSourceDefinition) -> Option<&'static str> {
+    // Only GitLab has boards. A GitHub source never read the field, so a value left
+    // behind by switching providers in the form must not stop a working team.
+    if source.provider == "gitlab" && source.board_id.is_some() {
+        return Some(
+            "boardId is not supported: the issue listing is not narrowed to a board, so \
+             issues outside it would be claimed. Remove boardId and select issues with labels",
+        );
+    }
+    None
+}
+
 pub fn validate_work_source(source: &WorkSourceDefinition) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
     if !matches!(source.provider.as_str(), "github" | "gitlab") {
@@ -124,12 +139,6 @@ pub fn validate_work_source(source: &WorkSourceDefinition) -> Vec<ValidationIssu
         ));
     }
     if let Some(policy) = &source.completion_policy {
-        if source.provider != "github" {
-            issues.push(ValidationIssue::new(
-                "workSource.completionPolicy",
-                "only GitHub supports completion policies",
-            ));
-        }
         if let Err(message) = policy.validate() {
             issues.push(ValidationIssue::new("workSource.completionPolicy", message));
         }
@@ -142,6 +151,9 @@ pub fn validate_work_source(source: &WorkSourceDefinition) -> Vec<ValidationIssu
             "workSource.connectionId",
             "an enabled work source requires a connection",
         ));
+    }
+    if let Some(reason) = unsupported_selection(source) {
+        issues.push(ValidationIssue::new("workSource.boardId", reason));
     }
     match source.provider.as_str() {
         "github" => {
@@ -560,6 +572,9 @@ pub struct IssuePage {
     pub records: Vec<String>,
     /// Fewer records than requested: the source has no further page.
     pub last: bool,
+    /// Records that do not say which project they belong to. They are never queued:
+    /// an issue number alone would be shared by every project of a group.
+    pub unidentified: usize,
 }
 
 /// Why a page could not be read. Neither case is retried within the same poll.
@@ -764,9 +779,23 @@ pub async fn gitlab_issue_page(
                 .and_then(|references| references.get("full"))
                 .and_then(serde_json::Value::as_str)
                 .and_then(|reference| reference.split('#').next())
+                .map(str::trim)
+                .filter(|project| !project.is_empty())
                 .map(str::to_string)
         });
-        let key = format!("{}#{iid}", project.as_deref().unwrap_or("gitlab-issue"));
+        let Some(project) = project else {
+            // A group listing without the project reference: the IID alone repeats in
+            // every project, so this record cannot be owned. Count it for the
+            // repeated-page check under its global id and leave it out.
+            let id = item.get("id").and_then(serde_json::Value::as_u64);
+            result
+                .records
+                .push(format!("?{}#{iid}", id.unwrap_or_default()));
+            result.unidentified += 1;
+            continue;
+        };
+        let project = Some(project);
+        let key = format!("{}#{iid}", project.as_deref().unwrap_or_default());
         result.records.push(key.clone());
         result.issues.push(ExternalIssue {
             key,
@@ -846,6 +875,30 @@ pub async fn get_github_issue(
             .and_then(serde_json::Value::as_str)
             .is_some_and(|state| state == "closed"),
     })
+}
+
+/// A GitLab project as the instance knows it now: its id, which survives a rename or
+/// a transfer, and its full path. `project` is a path or an id.
+pub async fn get_gitlab_project(
+    client: &reqwest::Client,
+    base_url: &str,
+    token: Option<&str>,
+    project: &str,
+) -> anyhow::Result<(u64, String)> {
+    let url = format!(
+        "{}/projects/{}",
+        base_url.trim_end_matches('/'),
+        encode_gitlab_segment(project)
+    );
+    let item = http_json(client, reqwest::Method::GET, &url, token, None, "gitlab").await?;
+    let id = item.get("id").and_then(serde_json::Value::as_u64);
+    let path = item
+        .get("path_with_namespace")
+        .and_then(serde_json::Value::as_str);
+    match (id, path) {
+        (Some(id), Some(path)) if id > 0 && !path.is_empty() => Ok((id, path.to_string())),
+        _ => anyhow::bail!("the project record has no id or no path"),
+    }
 }
 
 pub async fn get_gitlab_issue(
@@ -1088,6 +1141,41 @@ mod tests {
         source.connection_id = Some(Uuid::now_v7());
         source.repository = Some("acme/orbit".into());
         assert!(validate_work_source(&source).is_empty());
+    }
+
+    #[test]
+    fn a_board_selection_is_refused_while_the_source_is_enabled() {
+        let mut source = WorkSourceDefinition {
+            provider: "gitlab".into(),
+            enabled: true,
+            connection_id: Some(Uuid::now_v7()),
+            project: Some("acme/platform/api".into()),
+            board_id: Some(3),
+            ..Default::default()
+        };
+        let issues = validate_work_source(&source);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].path, "workSource.boardId");
+        assert!(unsupported_selection(&source).is_some());
+        // A source that is switched off is not polled, so it may keep the value until
+        // its owner removes it.
+        source.enabled = false;
+        assert!(validate_work_source(&source).is_empty());
+        source.enabled = true;
+        source.board_id = None;
+        assert!(validate_work_source(&source).is_empty());
+        assert!(unsupported_selection(&source).is_none());
+        // GitHub has no boards and never read the field: a stale value changes nothing.
+        let github = WorkSourceDefinition {
+            provider: "github".into(),
+            enabled: true,
+            connection_id: Some(Uuid::now_v7()),
+            repository: Some("acme/app".into()),
+            board_id: Some(3),
+            ..Default::default()
+        };
+        assert!(validate_work_source(&github).is_empty());
+        assert!(unsupported_selection(&github).is_none());
     }
 
     #[test]

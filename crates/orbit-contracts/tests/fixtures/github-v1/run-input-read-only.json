@@ -1,0 +1,10 @@
+{
+  "task": "Summarize the issue",
+  "externalKey": "acme/app#13",
+  "completionSnapshot": {
+    "connectionId": "0196f6a0-0000-7000-8000-0000000000c1",
+    "repository": "acme/app",
+    "issue": 13,
+    "policy": { "version": "v1", "goal": { "kind": "read_only" } }
+  }
+}

@@ -32,6 +32,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DeliveryBadge } from "@/components/teams/delivery-result";
+import { resultCodeHost } from "@/lib/delivery-result";
 import { ExecutionStatusBadge } from "@/components/ui/status-badge";
 import { TagList } from "@/components/ui/tag-list";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -395,7 +396,11 @@ export default function AgentTeamPage() {
                           {String(run.input.task ?? "") || "Agent team run"}
                         </Link>
                         {run.delivery && run.delivery.result !== "completed" ? (
-                          <DeliveryBadge result={run.delivery.result} className="mt-1" />
+                          <DeliveryBadge
+                            result={run.delivery.result}
+                            codeHost={resultCodeHost(run.delivery)}
+                            className="mt-1"
+                          />
                         ) : null}
                         {run.error ? <p className="line-clamp-1 text-[13px] text-destructive">{run.error}</p> : null}
                       </div>

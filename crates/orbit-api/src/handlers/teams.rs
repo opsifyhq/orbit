@@ -1275,12 +1275,29 @@ async fn rerun_checked(
     if let Some(object) = input.as_object_mut() {
         object.insert("rerunOf".into(), serde_json::json!(original.id));
     }
+    // A rerun is another attempt on the same frozen work (ADR 0020): the binding of a
+    // version 2 run is carried over for the new run's id, so evidence of the first
+    // attempt is not evidence of the second. A contract that does not read back is
+    // refused; it is never rerun as work without a policy.
+    let run_id = orbit_domain::new_id();
+    if original.input.get("deliveryBinding").is_some() {
+        let binding =
+            orbit_contracts::binding::DeliveryBinding::from_run_input(original.id, &original.input)
+                .and_then(|binding| binding.ok_or("missing delivery binding"))
+                .map_err(|reason| {
+                    ApiError::conflict(format!(
+                        "the original run's delivery binding cannot be read: {reason}"
+                    ))
+                })?;
+        input["deliveryBinding"] = serde_json::json!(binding.for_attempt(run_id));
+    }
     let idempotency_key = format!("rerun:{}:{}", original.id, Uuid::now_v7());
     let run = state
         .store
-        .create_team_run_with_key(
+        .create_team_run_as(
             auth.org_id,
             original.team_id,
+            run_id,
             &input,
             Some(auth.user_id),
             Some(&idempotency_key),

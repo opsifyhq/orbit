@@ -18,7 +18,7 @@ async function run() {
   const mode = process.argv
     .join(" ")
     .match(
-      /case-(restart|lost-response|lost-worker|refuse-shell|refuse-push|web-push|web-binary|web-moved|policy)/,
+      /case-(restart|lost-response|lost-worker|refuse-shell|refuse-push|web-push|web-binary|web-moved|policy|checks-fix|checks-stale)/,
     )?.[1];
   if (mode === "refuse-shell") {
     const response = await fetch(process.env.ORBIT_BROKER_URL + "/policy", {
@@ -33,6 +33,24 @@ async function run() {
       }),
     });
     if (response.status !== 403) throw Error();
+  } else if (mode === "checks-fix" || mode === "checks-stale") {
+    // #696: a fix committed in the worker's checkout. "stale" then edits the tested
+    // file without committing, so the tree is no longer the commit's.
+    const fs = require("node:fs");
+    if (!fs.existsSync(".git")) throw Error("no checkout");
+    const git = (...args) =>
+      require("node:child_process").execFileSync(
+        "git",
+        ["-c", "user.email=test@example.org", "-c", "user.name=test", ...args],
+        { stdio: "ignore" },
+      );
+    fs.writeFileSync(
+      "sum.test.js",
+      'require("node:test")("adds", () => require("node:assert").equal(1 + 1, 2));\n',
+    );
+    git("add", "-A");
+    git("commit", "-qm", "fix");
+    if (mode === "checks-stale") fs.writeFileSync("sum.test.js", "// edited after the commit\n");
   } else if (mode === "policy") {
     // A tested change under a completion policy (#663): commit, push, open the pull
     // request for the issue. Whatever happens to the answers is the fixture's doing.

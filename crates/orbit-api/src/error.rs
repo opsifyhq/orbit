@@ -42,6 +42,9 @@ pub struct ApiError {
     transient: bool,
 }
 
+/// The code of [`ApiError::upstream_unavailable`].
+pub const UPSTREAM_UNAVAILABLE: &str = "upstream_unavailable";
+
 impl ApiError {
     pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
         Self {
@@ -105,6 +108,14 @@ impl ApiError {
 
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message)
+    }
+
+    /// A service ORBIT depends on for this request did not answer, or answered with a
+    /// failure of its own. Nothing about the request is wrong, so a retry may succeed.
+    pub fn upstream_unavailable(message: impl Into<String>) -> Self {
+        let mut error = Self::new(StatusCode::BAD_GATEWAY, UPSTREAM_UNAVAILABLE, message);
+        error.transient = true;
+        error
     }
 
     pub fn status(&self) -> StatusCode {

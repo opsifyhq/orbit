@@ -561,6 +561,31 @@ impl Store {
         Ok(result.rows_affected() == 1)
     }
 
+    /// A claimed item whose start could not be prepared for a reason that may pass,
+    /// before any run existed (#695): back to `pending` with the reason, consuming an
+    /// attempt, or `failed` when that was the last one. Nothing ran, so nothing is held.
+    pub async fn requeue_unstarted_team_queue_item(
+        &self,
+        org_id: Uuid,
+        item_id: Uuid,
+        error: &str,
+    ) -> StoreResult<bool> {
+        let result = sqlx::query(
+            r#"
+            UPDATE team_queue_items
+            SET status = CASE WHEN attempts + 1 < max_attempts THEN 'pending' ELSE 'failed' END,
+                attempts = attempts + 1, error = $3, team_run_id = NULL, updated_at = now()
+            WHERE org_id = $1 AND id = $2 AND status = 'running' AND team_run_id IS NULL
+            "#,
+        )
+        .bind(org_id)
+        .bind(item_id)
+        .bind(error)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     /// Items claimed (`running`) that never got a run attached, e.g. the process died
     /// between the claim and run creation. Returns them to `pending`.
     pub async fn release_stale_team_queue_claims(&self, older_than_secs: i64) -> StoreResult<u64> {

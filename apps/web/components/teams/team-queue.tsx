@@ -179,8 +179,10 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                     {`, updated ${relativeTime(item.updatedAt)}`}{item.attempts > 1 ? `, attempt ${item.attempts} of ${item.maxAttempts}` : ""}
                   </p>
                   {item.error ? <p className="break-words text-[13px] text-destructive">{item.error}</p> : null}
-                  {item.status !== "pending" && nextStep(item.nextAction) ? (
-                    <p className="break-words text-[13px] text-muted-foreground">{nextStep(item.nextAction)}</p>
+                  {item.status !== "pending" && nextStep(item.nextAction, false, source?.provider, item.delivery) ? (
+                    <p className="break-words text-[13px] text-muted-foreground">
+                      {nextStep(item.nextAction, false, source?.provider, item.delivery)}
+                    </p>
                   ) : null}
                   {holdLine(item) ? (
                     <p className="break-words text-[13px] text-destructive">{holdLine(item)}</p>
@@ -200,7 +202,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                 <div className="flex shrink-0 flex-wrap items-center gap-2">
                   <ExecutionStatusBadge status={item.status} />
                   {item.status === "succeeded" || item.status === "running" ? null : (
-                    <DeliveryBadge result={item.delivery} />
+                    <DeliveryBadge result={item.delivery} codeHost={source?.provider} />
                   )}
                   {queueSyncBadge(item.syncState) ? (
                     <Badge variant={queueSyncBadge(item.syncState)!.tone}>{queueSyncBadge(item.syncState)!.label}</Badge>
