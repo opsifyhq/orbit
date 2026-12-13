@@ -185,27 +185,32 @@ pub fn refuse_names<'a>(
     }
 }
 
-/// Refuse a variable, whatever its name, whose value is the credential of the run's
-/// own code-host connection.
+/// Refuse a variable, whatever its name, whose value is the credential of a
+/// connection of the run's code host: the run's own or any other of the organization.
 pub fn refuse_values<'a>(
     policy: &RunPolicy,
     values: impl IntoIterator<Item = (&'a str, &'a str)>,
-    credential: &str,
+    credentials: &[String],
     origin: &str,
 ) -> Result<(), ApiError> {
-    if credential.is_empty() {
-        return Ok(());
-    }
-    match values.into_iter().find(|(_, value)| *value == credential) {
-        Some((name, _)) => Err(ApiError::conflict(format!(
-            "This work is held to a completion policy, so its harness gets no {host} \
-             credential and every write goes through the broker. {origin} sets {name} to \
-             the credential of the {host} connection. Remove that variable, or remove \
-             the completion policy from the work source.",
-            host = host_name(policy.host),
-        ))),
+    match values.into_iter().find(|(_, value)| {
+        !value.is_empty() && credentials.iter().any(|credential| credential == value)
+    }) {
+        Some((name, _)) => Err(connection_variable(policy, name, origin)),
         None => Ok(()),
     }
+}
+
+/// The refusal for a variable that carries the credential of a connection of the
+/// run's code host.
+pub fn connection_variable(policy: &RunPolicy, name: &str, origin: &str) -> ApiError {
+    ApiError::conflict(format!(
+        "This work is held to a completion policy, so its harness gets no {host} \
+         credential and every write goes through the broker. {origin} sets {name} to \
+         the credential of a {host} connection. Remove that variable, or remove the \
+         completion policy from the work source.",
+        host = host_name(policy.host),
+    ))
 }
 
 #[cfg(test)]
@@ -270,15 +275,17 @@ mod tests {
         let refused = refuse_values(
             &gitlab,
             [("NPM_TOKEN", "other"), ("DEPLOY_KEY", "s3cr3t")],
-            "s3cr3t",
+            // The run's own connection and a second one of the same code host.
+            &["first".to_string(), "s3cr3t".to_string()],
             "The worker profile",
         )
         .unwrap_err();
         assert!(refused.message.contains("DEPLOY_KEY"));
         // The message names the variable and never the value.
         assert!(!refused.message.contains("s3cr3t"));
-        assert!(refuse_values(&gitlab, [("A", "")], "", "The team").is_ok());
-        assert!(refuse_values(&gitlab, [("A", "x")], "y", "The team").is_ok());
+        assert!(refuse_values(&gitlab, [("A", "")], &[String::new()], "The team").is_ok());
+        assert!(refuse_values(&gitlab, [("A", "x")], &["y".to_string()], "The team").is_ok());
+        assert!(refuse_values(&gitlab, [("A", "x")], &[], "The team").is_ok());
     }
 
     #[test]

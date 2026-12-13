@@ -170,6 +170,16 @@ pub async fn read_gitlab(
     {
         return Err(invalid("This guide requires an allowed issues.get read on an Observe agent with no other grants"));
     }
+    // The connection names its instance. Without a `baseUrl` the public gitlab.com
+    // would be asked, with the credential of what is more often another instance.
+    if !conn.config["baseUrl"]
+        .as_str()
+        .is_some_and(|url| !url.trim().is_empty())
+    {
+        return Err(invalid(
+            "Set the API URL of your GitLab instance on the connection (baseUrl)",
+        ));
+    }
     let config = crate::gitlab::GitLabClientConfig::from_connection(
         &conn.config,
         row.credential.map(|c| c.value),
@@ -196,20 +206,27 @@ pub async fn read_gitlab(
     }))
 }
 
-/// Whether what GitLab returned is issue `number` of `project` at this instance: its
-/// number, a title, and exactly that project's issue address below the instance's
-/// web root. A suffix would not do: `sub/app` is not `group/sub/app`.
+/// Whether what GitLab returned is issue `number` of `project`: its number, a title,
+/// and the project's own reference to it (`group/project#7`, `references.full`).
+/// The reference does not depend on which address the instance is reached at, so it
+/// holds when the API is asked at an internal address and links use the external
+/// one. An answer without a reference (GitLab before 12.10) is accepted only when
+/// its web address is exactly that issue below the instance's web root; a suffix
+/// would not do, `sub/app` is not `group/sub/app`.
 fn matches_gitlab(issue: &Value, root: &str, project: &str, number: u32) -> bool {
-    let expected = format!(
-        "{}/{}/-/issues/{number}",
-        root.trim_end_matches('/'),
-        project.trim_matches('/')
-    );
-    issue["iid"].as_u64() == Some(u64::from(number))
-        && issue["title"].is_string()
-        && issue["url"]
-            .as_str()
-            .is_some_and(|url| url.eq_ignore_ascii_case(&expected))
+    let project = project.trim_matches('/');
+    if issue["iid"].as_u64() != Some(u64::from(number)) || !issue["title"].is_string() {
+        return false;
+    }
+    match issue["references"]["full"].as_str() {
+        Some(reference) => reference.eq_ignore_ascii_case(&format!("{project}#{number}")),
+        None => {
+            let expected = format!("{}/{project}/-/issues/{number}", root.trim_end_matches('/'));
+            issue["url"]
+                .as_str()
+                .is_some_and(|url| url.eq_ignore_ascii_case(&expected))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -275,6 +292,20 @@ mod tests {
         ));
         let untitled = json!({"iid": 7, "url": issue["url"]});
         assert!(!matches_gitlab(&untitled, root, "group/sub/app", 7));
+        // The project's own reference decides when GitLab sends one, whatever host
+        // the link names: an instance reached at an internal address answers with
+        // links to its external one.
+        let external = json!({"iid": 7, "title": "T",
+            "url": "https://gitlab.public.example/group/sub/app/-/issues/7",
+            "references": {"short": "#7", "relative": "#7", "full": "Group/Sub/App#7"}});
+        let internal = "http://gitlab.internal:8080";
+        assert!(matches_gitlab(&external, internal, "group/sub/app", 7));
+        assert!(!matches_gitlab(&external, internal, "sub/app", 7));
+        assert!(!matches_gitlab(&external, internal, "group/sub/app", 17));
+        // A reference to another project is not outvoted by a matching address.
+        let other = json!({"iid": 7, "title": "T", "url": issue["url"],
+            "references": {"full": "group/other#7"}});
+        assert!(!matches_gitlab(&other, root, "group/sub/app", 7));
         // An instance below a path keeps that path in its root.
         let below = json!({"iid": 7, "title": "T", "url": "https://host.example/gitlab/group/app/-/issues/7"});
         assert!(matches_gitlab(

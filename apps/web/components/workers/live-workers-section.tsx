@@ -14,7 +14,7 @@ import { Status } from "@/components/ui/status";
 import { api } from "@/lib/api";
 import { useMeta, useMe, useWorkers, queryKeys, unwrap } from "@/lib/queries";
 import { brandName } from "@/lib/presentation";
-import { brokerOnlyHosts, codeHostName, findingLabel } from "@/lib/readiness";
+import { brokerOnlyHosts, codeHostName, credentialFindings, findingLabel, keepsInstances } from "@/lib/readiness";
 import { relativeTime } from "@/lib/utils";
 import { workerVersionState } from "@/lib/worker-versions";
 import { toolSummary } from "@/lib/worker-tools";
@@ -161,14 +161,19 @@ export function LiveWorkersSection({
                       for it in the agent&apos;s reach
                     </p>
                   ) : null}
-                  {worker.isolation?.length ? (
+                  {credentialFindings(worker.isolation ?? []).length ? (
                     <p className="mt-0.5 break-words text-xs text-warning">
-                      Found {worker.isolation.map(findingLabel).join(", ")} where an agent can read it. This worker
-                      takes no work under a completion policy for{" "}
-                      {[...new Set(worker.isolation.flatMap((finding) => finding.codeHosts))]
+                      Found {credentialFindings(worker.isolation ?? []).map(findingLabel).join(", ")} where an agent
+                      can read it. This worker takes no work under a completion policy for{" "}
+                      {[...new Set(credentialFindings(worker.isolation ?? []).flatMap((finding) => finding.codeHosts))]
                         .map(codeHostName)
                         .join(" and ")}
                       .
+                    </p>
+                  ) : null}
+                  {keepsInstances(worker.isolation ?? []) ? (
+                    <p className="mt-0.5 break-words text-xs text-warning">
+                      Keeps long-running harness instances. This worker takes no work under a completion policy.
                     </p>
                   ) : null}
                 </div>

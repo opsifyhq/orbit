@@ -35,17 +35,18 @@ pub struct Isolation {
 static INSPECTED: OnceLock<Isolation> = OnceLock::new();
 
 /// Inspect once and keep the result for every heartbeat and claim.
-pub fn inspect_and_remember() -> &'static Isolation {
+pub fn inspect_and_remember(hosts_instances: bool) -> &'static Isolation {
     INSPECTED.get_or_init(|| {
         let home = std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from);
         let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-        let findings = inspect(
+        let mut findings = inspect(
             &|name| std::env::var(name).ok(),
             home.as_deref(),
             config.as_deref(),
         );
+        findings.extend(instances_finding(hosts_instances));
         let declaration = declare(&findings);
         for finding in &findings {
             tracing::warn!(
@@ -70,6 +71,17 @@ pub fn remembered() -> &'static Isolation {
     INSPECTED
         .get()
         .unwrap_or_else(|| NONE.get_or_init(Isolation::default))
+}
+
+/// A worker that keeps long-running harness instances starts a harness once and
+/// runs many executions on it. Such a harness is not given a run's Git settings, so
+/// the worker does not claim to keep credentials from it.
+pub fn instances_finding(hosts_instances: bool) -> Option<IsolationFinding> {
+    hosts_instances.then(|| IsolationFinding {
+        kind: "harness_instances".into(),
+        code_hosts: both(),
+        location: "ORBIT_WORKER_INSTANCES".into(),
+    })
 }
 
 fn both() -> Vec<String> {
@@ -323,6 +335,25 @@ mod tests {
         assert_eq!(
             declaration,
             WorkerGuarantees::of_this_build(CodeHostKind::ALL)
+        );
+    }
+
+    #[test]
+    fn a_worker_that_hosts_instances_does_not_declare_broker_only_access() {
+        assert_eq!(instances_finding(false), None);
+        let finding = instances_finding(true).unwrap();
+        assert!(orbit_contracts::ISOLATION_FINDING_KINDS.contains(&finding.kind.as_str()));
+        let declaration = declare(&[finding]);
+        for host in CodeHostKind::ALL {
+            assert!(!covers(&declaration, host, GoalKind::ReadOnly));
+            assert!(!covers(&declaration, host, GoalKind::TestedChange));
+        }
+        // Everything else it does is still declared.
+        assert_eq!(
+            declaration,
+            WorkerGuarantees::of_this_build(CodeHostKind::ALL)
+                .without(CodeHostKind::Github, Guarantee::BrokerOnlyWrites)
+                .without(CodeHostKind::Gitlab, Guarantee::BrokerOnlyWrites)
         );
     }
 

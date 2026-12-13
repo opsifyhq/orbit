@@ -33705,8 +33705,7 @@ async fn a_launched_worker_that_does_not_cover_the_policy_is_handed_nothing() {
         );
     }
 
-    // One that covers it gets the context, and its declaration is kept. Fetching the
-    // context again needs no second declaration.
+    // One that covers it gets the context, and its declaration is kept.
     let (_, covered) = start_policy_item(&app, team, "acme/app#23").await;
     store
         .claim_execution_for_launch(covered, "launched", token_id)
@@ -33725,8 +33724,27 @@ async fn a_launched_worker_that_does_not_cover_the_policy_is_handed_nothing() {
         current_guarantees(),
         "{body}"
     );
-    let (status, body) = send(&app.router, context_declaring(&token, covered, None)).await;
+    let (status, body) = send(
+        &app.router,
+        context_declaring(&token, covered, Some(current_guarantees())),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    // Every fetch declares. With the docker driver the worker that claimed is not the
+    // one whose harness runs: a container that declares nothing gets nothing, though
+    // a declaration is already on record, and the run ends with the reason.
+    let (status, body) = send(&app.router, context_declaring(&token, covered, None)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.get("spec").is_none() && body.get("env").is_none(),
+        "{body}"
+    );
+    let state: String = sqlx::query_scalar("SELECT status FROM executions WHERE id = $1")
+        .bind(covered)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "failed");
 }
 
 /// #703: a run under a completion policy is given no credential for its code host.
@@ -33760,12 +33778,43 @@ async fn a_policy_run_is_refused_a_code_host_credential_in_its_environment() {
         )
         .await
         .unwrap();
-    let by_value = store
+    // A second GitHub connection of the organization, with its own credential: a
+    // token for the same code host, whichever connection the run is bound to.
+    const OTHER: &str = "ghp-not-a-real-credential-703-other";
+    let github = store
+        .get_connector_by_slug(org, "github")
+        .await
+        .unwrap()
+        .unwrap();
+    let other = store
+        .create_connection(
+            org,
+            github.id,
+            &format!("second-{}", Uuid::now_v7()),
+            &json!({}),
+            &[],
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .id;
+    give_credential(&app, other, OTHER).await;
+    let by_connection = store
         .create_env_mapping(
             org,
             "deploy key",
             "",
-            &json!([{"envVar": "DEPLOY_KEY", "connectionId": connection}]),
+            &json!([{"envVar": "DEPLOY_KEY", "connectionId": other}]),
+        )
+        .await
+        .unwrap();
+    let by_value = store
+        .create_env_mapping(
+            org,
+            "pasted key",
+            "",
+            &json!([{"envVar": "PASTED_KEY", "value": OTHER}]),
         )
         .await
         .unwrap();
@@ -33809,8 +33858,29 @@ async fn a_policy_run_is_refused_a_code_host_credential_in_its_environment() {
     assert_eq!(state, "failed", "{reason:?}");
     assert!(reason.unwrap().contains("GH_TOKEN"));
 
-    // By value: the name says nothing, so the start passes. The context is refused
-    // and the run fails with the reason; the worker is handed nothing.
+    // By what it is mapped to: a variable of any name that carries the credential
+    // of a GitHub connection, here not even the run's own. Refused at the start.
+    set_mappings(json!([by_connection.id])).await;
+    let (status, body, _) = run_queue_item(&app, team, "acme/app#34", json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(
+            "An environment mapping of the team sets DEPLOY_KEY to the credential of a GitHub \
+             connection"
+        ),
+        "{message}"
+    );
+    let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM team_runs WHERE team_id = $1")
+        .bind(team)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(runs, 0);
+
+    // By value: a credential pasted as a literal. Neither the name nor the mapping
+    // says anything, so the start passes. The context is refused and the run fails
+    // with the reason; the worker is handed nothing.
     set_mappings(json!([by_value.id])).await;
     let (_, execution) = start_policy_item(&app, team, "acme/app#32").await;
     let token = worker_token(store, org, "value-worker").await;
@@ -33822,10 +33892,13 @@ async fn a_policy_run_is_refused_a_code_host_credential_in_its_environment() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     let message = body["error"]["message"].as_str().unwrap();
     assert!(
-        message.contains("sets DEPLOY_KEY to the credential of the GitHub connection"),
+        message.contains("sets PASTED_KEY to the credential of a GitHub connection"),
         "{message}"
     );
-    assert!(!body.to_string().contains(SECRET), "{body}");
+    assert!(
+        !body.to_string().contains(SECRET) && !body.to_string().contains(OTHER),
+        "{body}"
+    );
     let (state, error): (String, Value) =
         sqlx::query_as("SELECT status, error FROM executions WHERE id = $1")
             .bind(execution)
@@ -33833,14 +33906,14 @@ async fn a_policy_run_is_refused_a_code_host_credential_in_its_environment() {
             .await
             .unwrap();
     assert_eq!(state, "failed");
-    assert!(error.to_string().contains("DEPLOY_KEY") && !error.to_string().contains(SECRET));
+    assert!(error.to_string().contains("PASTED_KEY") && !error.to_string().contains(OTHER));
     let events: Vec<Value> =
         sqlx::query_scalar("SELECT data FROM execution_events WHERE execution_id = $1")
             .bind(execution)
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert!(!json!(events).to_string().contains(SECRET));
+    assert!(!json!(events).to_string().contains(OTHER));
 
     // The same team without a policy runs as before: the variable is handed over.
     let mut plain = definition.clone();
@@ -34285,9 +34358,10 @@ async fn github_readiness_reports_repository_access_and_scope() {
     const SECRET: &str = "ghp-not-a-real-credential-703b";
     let access = Arc::new(std::sync::Mutex::new(json!({"pull": true, "push": false})));
     let seen: Arc<std::sync::Mutex<Vec<(String, String, bool)>>> = Arc::default();
-    let (shared, record) = (access.clone(), seen.clone());
+    let revoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (shared, record, gone) = (access.clone(), seen.clone(), revoked.clone());
     let mock = axum::Router::new().fallback(move |request: axum::extract::Request| {
-        let (shared, record) = (shared.clone(), record.clone());
+        let (shared, record, gone) = (shared.clone(), record.clone(), gone.clone());
         async move {
             let authorized = request
                 .headers()
@@ -34299,7 +34373,18 @@ async fn github_readiness_reports_repository_access_and_scope() {
                 request.uri().path().to_owned(),
                 authorized,
             ));
-            axum::Json(json!({"full_name": "acme/app", "permissions": *shared.lock().unwrap()}))
+            if gone.load(std::sync::atomic::Ordering::SeqCst) {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(json!({"message": "Bad credentials"})),
+                );
+            }
+            (
+                StatusCode::OK,
+                axum::Json(
+                    json!({"full_name": "acme/app", "permissions": *shared.lock().unwrap()}),
+                ),
+            )
         }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -34384,9 +34469,21 @@ async fn github_readiness_reports_repository_access_and_scope() {
     *access.lock().unwrap() = Value::Null;
     let view = readiness().await;
     assert_eq!(view["permission"]["status"], "unknown");
+    // A grant GitHub no longer accepts is named as refused, with what to do.
+    revoked.store(true, std::sync::atomic::Ordering::SeqCst);
+    let view = readiness().await;
+    assert_eq!(view["permission"]["status"], "refused", "{view}");
+    assert!(
+        view["permission"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("revoked or expired"),
+        "{view}"
+    );
+    assert_eq!(view["ready"], false, "{view}");
     // Every request was one read of the repository, with the connection's credential.
     let seen = seen.lock().unwrap().clone();
-    assert_eq!(seen.len(), 3);
+    assert_eq!(seen.len(), 4);
     assert!(seen.iter().all(|(method, path, authorized)| method == "GET"
         && path == "/repos/acme/app"
         && *authorized));

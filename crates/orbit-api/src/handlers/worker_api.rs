@@ -640,24 +640,25 @@ pub async fn context(
 ) -> Result<Json<WorkerExecutionContext>, ApiError> {
     let mut execution = ensure_execution(&state, &auth, execution_id).await?;
     let profile = active_profile(&state, &auth).await?;
+    // Whoever fetches the context of a run under a policy declares, each time (#703).
     // A worker started for this one execution never sent a claim, so the claim's
-    // filter never saw it (#703). It declares here, before anything is handed out;
-    // one that does not cover the policy gets nothing and the run ends with the reason.
+    // filter never saw it; with the docker driver the worker that claimed is not the
+    // one whose harness runs. One that does not cover the policy gets nothing and
+    // the run ends with the reason.
+    let declared = headers
+        .get(orbit_contracts::WORKER_GUARANTEES_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| {
+            serde_json::from_str::<orbit_domain::guarantees::WorkerGuarantees>(value).ok()
+        });
+    let credited = credited_declaration(&state, profile.as_ref(), declared.as_ref()).await?;
+    let missing = crate::broker_only::missing(&execution.required_guarantees, credited.as_ref());
+    if !missing.is_empty() {
+        let message = crate::broker_only::launch_refusal(&missing);
+        fail_claimed(&state, &execution, &message).await;
+        return Err(ApiError::conflict(message));
+    }
     if execution.worker_guarantees.is_none() {
-        let declared = headers
-            .get(orbit_contracts::WORKER_GUARANTEES_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| {
-                serde_json::from_str::<orbit_domain::guarantees::WorkerGuarantees>(value).ok()
-            });
-        let credited = credited_declaration(&state, profile.as_ref(), declared.as_ref()).await?;
-        let missing =
-            crate::broker_only::missing(&execution.required_guarantees, credited.as_ref());
-        if !missing.is_empty() {
-            let message = crate::broker_only::launch_refusal(&missing);
-            fail_claimed(&state, &execution, &message).await;
-            return Err(ApiError::conflict(message));
-        }
         if let Some(credited) = credited {
             let credited = serde_json::json!(credited);
             state
@@ -925,30 +926,30 @@ async fn refuse_code_host_credentials(
         }
         None => Vec::new(),
     };
-    let reference = match state
-        .store
-        .get_connection_with_connector(org_id, policy.connection_id)
-        .await
-    {
-        Ok(row) => row.connection.credential_ref,
-        Err(StoreError::NotFound(_)) => None,
-        Err(error) => return Err(error.into()),
-    };
-    let Some(reference) = reference else {
-        return Ok(());
-    };
-    let Some(secret) = state
-        .store
-        .get_secret_value_for_org(org_id, &reference)
-        .await?
-    else {
-        return Ok(());
-    };
+    // Every credential of that code host in the organization, not only the run's
+    // own connection: a token of a second GitHub or GitLab connection writes to the
+    // same host just as well.
+    let mut credentials = Vec::new();
+    for row in state.store.list_connections(org_id, None).await? {
+        if row.connector_slug != policy.host.as_str() {
+            continue;
+        }
+        let Some(reference) = row.connection.credential_ref else {
+            continue;
+        };
+        if let Some(secret) = state
+            .store
+            .get_secret_value_for_org(org_id, &reference)
+            .await?
+        {
+            credentials.push(secret.expose().to_string());
+        }
+    }
     refuse_values(
         policy,
         env.iter()
             .map(|item| (item.env_var.as_str(), item.value.as_str())),
-        secret.expose(),
+        &credentials,
         RUN,
     )?;
     refuse_values(
@@ -956,7 +957,7 @@ async fn refuse_code_host_credentials(
         profile_env
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_str())),
-        secret.expose(),
+        &credentials,
         PROFILE,
     )
 }
@@ -2591,6 +2592,38 @@ pub(crate) async fn team_env_names(
         );
     }
     Ok(names)
+}
+
+/// The first variable of a team's mappings that is mapped to a connection of the
+/// given connector, so that it would carry that connection's credential.
+pub(crate) async fn team_env_connection_variable(
+    state: &AppState,
+    org_id: Uuid,
+    mapping_ids: &[Uuid],
+    connector: &str,
+) -> Result<Option<String>, ApiError> {
+    for id in mapping_ids {
+        let mapping = match state.store.get_env_mapping(org_id, *id).await {
+            Ok(mapping) => mapping,
+            Err(StoreError::NotFound(_)) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        for item in parse_env_mappings(&mapping.name, mapping.mappings)? {
+            let Some(connection_id) = item.connection_id else {
+                continue;
+            };
+            match state
+                .store
+                .get_connection_with_connector(org_id, connection_id)
+                .await
+            {
+                Ok(row) if row.connector_slug == connector => return Ok(Some(item.env_var)),
+                Ok(_) | Err(StoreError::NotFound(_)) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn parse_env_mappings(owner: &str, value: serde_json::Value) -> Result<Vec<EnvMapping>, ApiError> {

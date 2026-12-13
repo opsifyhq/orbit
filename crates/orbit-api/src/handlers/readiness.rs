@@ -478,6 +478,24 @@ pub async fn get_readiness(
         ) {
             view.problems
                 .push(problem("team_environment", true, error.message));
+        } else if let Some(name) = super::worker_api::team_env_connection_variable(
+            &state,
+            auth.org_id,
+            &def.env_mapping_ids,
+            host.as_str(),
+        )
+        .await?
+        {
+            view.problems.push(problem(
+                "team_environment",
+                true,
+                crate::broker_only::connection_variable(
+                    &policy,
+                    &name,
+                    "An environment mapping of the team",
+                )
+                .message,
+            ));
         }
     }
 

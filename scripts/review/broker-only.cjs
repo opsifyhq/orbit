@@ -225,19 +225,28 @@ const gitlab = createServer(async (req, res) => {
     title: "Fixture issue " + iid,
     state: "opened",
     labels: labels.get(iid),
-    web_url: "http://127.0.0.1:" + gitlab.address().port + "/" + PROJECT + "/-/issues/" + iid,
+    references: { short: "#" + iid, relative: "#" + iid, full: PROJECT + "#" + iid },
+    // Issue 10 answers as an instance does that people reach at another address
+    // than ORBIT: its links name the external host.
+    web_url:
+      (iid === 10 ? "https://gitlab.public.example" : "http://127.0.0.1:" + gitlab.address().port) +
+      "/" +
+      PROJECT +
+      "/-/issues/" +
+      iid,
   });
 });
 
 // GitHub: one repository's issues. Git over HTTP is refused without the credential
 // and has no repository behind it.
 const issues = new Map();
+let hubRevoked = false;
 const github = createServer(async (req, res) => {
   const input = (await body(req)).toString();
   const url = new URL(req.url, "http://localhost");
   const smart = url.pathname.startsWith("/sample/docs.git/");
   const sent = smart ? basic(req) : (req.headers.authorization ?? "").replace(/^(Bearer|token) /i, "");
-  const ok = sent === GITHUB_TOKEN;
+  const ok = !hubRevoked && sent === GITHUB_TOKEN;
   const read = req.method === "GET" || url.pathname === "/graphql";
   seen.push({
     host: "github",
@@ -768,6 +777,24 @@ async function main() {
   assert.match(refusedStart.body.error.message, /Remove that variable/);
   assert.equal(sql("select count(*) from team_runs where team_id='" + mapped.id + "'"), "0");
   console.log("   a token variable: " + refusedStart.body.error.message);
+  // A variable of any name that is mapped to a connection of the same code host.
+  const renamed = await created("env-mappings", {
+    name: "Deploy key",
+    mappings: [{ envVar: "DEPLOY_KEY", connectionId: connection.id }],
+  });
+  const carrying = await team(
+    "GitLab with a mapped credential",
+    writer.id,
+    { provider: "gitlab", connectionId: connection.id, project: PROJECT, completionPolicy: change },
+    { envMappingIds: [renamed.id] },
+  );
+  view = await readiness(carrying.id);
+  assert.ok(codes(view).includes("team_environment!"), JSON.stringify(view.problems));
+  const carriedStart = await begin(carrying, 7, "case-mr-full mr-branch=orbit/issue-7");
+  assert.equal(carriedStart.status, 409, JSON.stringify(carriedStart.body));
+  assert.match(carriedStart.body.error.message, /sets DEPLOY_KEY to the credential of a GitLab connection/);
+  assert.equal(sql("select count(*) from team_runs where team_id='" + carrying.id + "'"), "0");
+  console.log("   a mapped credential: " + carriedStart.body.error.message);
   const unnamed = await created("connections", {
     name: "GitLab without a host",
     connectorSlug: "gitlab",
@@ -815,6 +842,17 @@ async function main() {
     await page.close();
   }
   revoked = false;
+  // GitHub: the same, from the repository read.
+  hubRevoked = true;
+  view = await readiness(hubAssessments.id);
+  assert.equal(view.permission.status, "refused");
+  assert.match(view.permission.detail, /GitHub refused the credential \(401\)/);
+  assert.ok(codes(view).includes("permission!"));
+  assert.equal(view.ready, false);
+  console.log("   readiness on GitHub: " + view.permission.detail);
+  hubRevoked = false;
+  view = await readiness(hubAssessments.id);
+  assert.equal(view.ready, true, JSON.stringify(view.problems));
   // With too little access the report says how much is needed.
   level = 20;
   view = await readiness(changes.id);
@@ -832,7 +870,10 @@ async function main() {
     // A link on another instance is not read against this one.
     await page.getByLabel("GitLab issue URL").fill("https://gitlab.com/" + PROJECT + "/-/issues/9");
     await page.getByText(/Paste an issue link from/).waitFor();
-    await page.getByLabel("GitLab issue URL").fill(origin + "/" + PROJECT + "/-/issues/" + (width === 360 ? 9 : 10));
+    // A link on the instance, or the project's own reference, which names no host.
+    await page
+      .getByLabel("GitLab issue URL")
+      .fill(width === 360 ? origin + "/" + PROJECT + "/-/issues/9" : PROJECT + "#10");
     await page.getByText("Read only · " + PROJECT + " #" + (width === 360 ? 9 : 10)).waitFor();
     await page.getByRole("button", { name: /Read issue$|read issue$/ }).click();
     await page.getByRole("heading", { name: "Fixture issue " + (width === 360 ? 9 : 10) }).waitFor();

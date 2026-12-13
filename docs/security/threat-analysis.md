@@ -336,8 +336,8 @@ These are known gaps. They are not mitigated by ORBIT today:
   that is given a credential another way (a prompt, a skill, a file in the repository)
   can use it. It does not inspect operating system keychains, where `gh`, `glab` and
   some Git helpers keep logins. A process running as the worker's user can read the
-  worker's environment and memory while it holds a credential. Long-running harness
-  instances do not get the per-run Git settings. Run workers for policy work from the
+  worker's environment and memory while it holds a credential. A worker that keeps
+  long-running harness instances takes no policy work. Run workers for policy work from the
   container image, one execution per container where the work is sensitive. Work
   without a completion policy is not covered at all: `allowGh`, `allowGlab` and
   environment mappings hand it tokens as before.

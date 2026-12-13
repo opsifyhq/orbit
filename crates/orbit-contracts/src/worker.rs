@@ -15,8 +15,11 @@ pub const BROKER_CONNECTORS: &[&str] = &["github", "gitlab", "kubernetes", "x", 
 /// sends a claim, where the declaration travels otherwise.
 pub const WORKER_GUARANTEES_HEADER: &str = "x-orbit-worker-guarantees";
 
-/// Kinds of place a worker looks for a code-host credential its harness could reach
-/// without the broker (#703). The names are the wire format.
+/// What keeps a worker from guaranteeing broker-only access (#703): the kinds of
+/// place it found a code-host credential its harness could reach without the broker,
+/// and `harness_instances` for a worker that keeps long-running harness instances,
+/// which are started once and not given a run's Git settings. The names are the wire
+/// format.
 pub const ISOLATION_FINDING_KINDS: &[&str] = &[
     "environment",
     "netrc",
@@ -24,6 +27,7 @@ pub const ISOLATION_FINDING_KINDS: &[&str] = &[
     "ssh_key",
     "gh_login",
     "glab_login",
+    "harness_instances",
 ];
 
 pub const MAX_ISOLATION_FINDINGS: usize = 32;

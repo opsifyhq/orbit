@@ -320,14 +320,17 @@ Work under a completion policy is taken only by a worker that keeps the code hos
 credential out of the agent's reach. A worker says so itself, after looking for a
 token in its environment and for a netrc file, stored Git credentials, an SSH key or
 a `gh` or `glab` login in its home directory. A worker that found one, an older
-worker, and a worker whose profile gives `gh` or `glab` a token do not take the work;
+worker, a worker that keeps long-running harness instances
+(`ORBIT_WORKER_INSTANCES`), and a worker whose profile gives `gh` or `glab` a token
+do not take the work;
 it stays queued and the run says why. Workers started from the worker images with no
 extra credentials qualify. A worker run by hand from a developer's home directory
 usually does not.
 
 A team environment mapping that sets a token variable for the code host (`GH_TOKEN`,
-`GITHUB_TOKEN`, `GITLAB_TOKEN` and their variants), or any variable whose value is the
-connection's credential, refuses the run with the variable's name. Remove the
+`GITHUB_TOKEN`, `GITLAB_TOKEN` and their variants), or any variable that carries the
+credential of a connection of that code host (the run's own or another one of the
+organization), refuses the run with the variable's name. Remove the
 variable or the completion policy.
 
 What this does not cover is in

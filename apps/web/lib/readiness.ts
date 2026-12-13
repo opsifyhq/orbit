@@ -129,6 +129,21 @@ const FINDINGS: Record<string, string> = {
   glab_login: "a GitLab CLI login",
 };
 
+/** A worker that keeps harness instances reports that as a finding of its own kind. */
+const INSTANCES = "harness_instances";
+
+export const INSTANCES_REASON =
+  "It keeps long-running harness instances, which are not given a run's Git settings. Use a worker without ORBIT_WORKER_INSTANCES for this work.";
+
+/** The findings that are a credential in reach. */
+export function credentialFindings(findings: IsolationFinding[]): IsolationFinding[] {
+  return findings.filter((finding) => finding.kind !== INSTANCES);
+}
+
+export function keepsInstances(findings: IsolationFinding[]): boolean {
+  return findings.some((finding) => finding.kind === INSTANCES);
+}
+
 /** One finding, as "an SSH key (~/.ssh/id_ed25519)". */
 export function findingLabel(finding: IsolationFinding): string {
   return `${FINDINGS[finding.kind] ?? finding.kind} (${finding.location})`;
@@ -145,9 +160,13 @@ export function workerReason(worker: WorkerReadiness, host: string | null | unde
       `Its profile gives the agent a ${name} token. Turn that off in the profile, or use another worker for this work.`,
     );
   } else if (worker.isolation.length) {
-    reasons.push(
-      `It found ${list(worker.isolation.map(findingLabel))} where the agent can read it. Run the worker in a home directory without it.`,
-    );
+    const found = credentialFindings(worker.isolation);
+    if (found.length) {
+      reasons.push(
+        `It found ${list(found.map(findingLabel))} where the agent can read it. Run the worker in a home directory without it.`,
+      );
+    }
+    if (keepsInstances(worker.isolation)) reasons.push(INSTANCES_REASON);
   } else if (worker.missingGuarantees.length) {
     reasons.push(
       worker.missingGuarantees.length >= 4

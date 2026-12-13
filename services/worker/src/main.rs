@@ -208,7 +208,7 @@ async fn main() -> anyhow::Result<()> {
     // The tools on PATH do not change while the process runs; every heartbeat reports them.
     tools::detect_and_remember().await;
     // Nor do the places a harness could find a code-host credential (#703).
-    isolation::inspect_and_remember();
+    isolation::inspect_and_remember(instances.is_some());
 
     let state = runner::WorkerState {
         worker_id: config.worker_id.clone(),

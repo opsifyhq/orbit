@@ -7,7 +7,7 @@ import { errorMessage } from "@orbit/api-client";
 import { api } from "@/lib/api";
 import { randomId } from "@/lib/browser";
 import { toAgentDefinitionBody } from "@/lib/agent-body";
-import { gitlabProjectInScope, gitlabWebRoot, parseGitlabIssueLink } from "@/lib/gitlab-issue-link";
+import { gitlabProjectInScope, gitlabWebRoot, parseGitlabIssueTarget } from "@/lib/gitlab-issue-link";
 import { unwrap, useAllAgents, useConnections, useExecution, useWorkers, useMe } from "@/lib/queries";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -61,8 +61,9 @@ export default function GitlabGuide() {
   const connection =
     options.find((c) => c.id === selected) ?? (!selected && options.length === 1 ? options[0] : undefined);
   // The link is read against the instance the connection points at, never another.
-  const root = connection ? gitlabWebRoot(connection.config) : "";
-  const issue = connection ? parseGitlabIssueLink(target, root) : null;
+  // A connection that names no instance reads nothing.
+  const root = connection ? gitlabWebRoot(connection.config) : null;
+  const issue = root ? parseGitlabIssueTarget(target, root) : null;
   const scoped = !!issue && gitlabProjectInScope(connection?.config, issue.project);
   const online = workers.data?.some((w) => w.live && w.harnesses.includes("mock"));
   const reader = agents.data?.items.find(
@@ -180,22 +181,33 @@ export default function GitlabGuide() {
             ))}
           </Select>
         </Field>
-        {connection && <p className="break-all text-[13px] text-muted-foreground">Instance: {root}</p>}
-        <Field label="GitLab issue URL">
+        {connection && root && <p className="break-all text-[13px] text-muted-foreground">Instance: {root}</p>}
+        {connection && !root && (
+          <p role="alert" className="break-words text-sm">
+            This connection names no GitLab instance, so nothing is read. Set the API URL of your instance
+            (baseUrl) on the connection.
+          </p>
+        )}
+        <Field label="GitLab issue URL or reference">
           <Input
-            type="url"
+            type="text"
+            inputMode="url"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             placeholder={(root || "https://gitlab.example.com") + "/group/project/-/issues/42"}
             value={target}
-            disabled={!ready || busy || !!active}
+            disabled={!ready || busy || !!active || (!!connection && !root)}
             onChange={(e) => {
               edit();
               setTarget(e.target.value);
             }}
           />
         </Field>
-        {target && connection && !issue && (
+        {target && root && !issue && (
           <p role="alert" className="break-words text-sm">
-            Paste an issue link from {root}, such as {root}/group/project/-/issues/42.
+            Paste an issue link from {root}, such as {root}/group/project/-/issues/42. If you reach GitLab at
+            another address, enter the issue as group/project#42.
           </p>
         )}
         {issue && scoped && (

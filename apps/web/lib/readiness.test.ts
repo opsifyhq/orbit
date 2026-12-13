@@ -117,6 +117,17 @@ test("a worker that may not take the work says why and what to change", () => {
     ),
     /declares none of what this work needs/,
   );
+  // A worker that keeps harness instances says that, not that it found a credential.
+  const instances = workerReason(
+    {
+      ...worker,
+      missingGuarantees: ["broker_only_writes"],
+      isolation: [{ kind: "harness_instances", codeHosts: ["github", "gitlab"], location: "ORBIT_WORKER_INSTANCES" }],
+    },
+    "github",
+  );
+  assert.match(instances, /keeps long-running harness instances/);
+  assert.doesNotMatch(instances, /It found/);
   const stale = workerReason({ ...worker, live: false, missingTools: ["cargo", "node"] }, "github");
   assert.match(stale, /heartbeat stopped/);
   assert.match(stale, /lacks cargo and node/);

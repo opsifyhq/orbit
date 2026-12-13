@@ -192,6 +192,7 @@ host. It is not a sandbox; the limits are listed below.
 | `ssh_key` | A private key in `~/.ssh` |
 | `gh_login` | `gh`'s `hosts.yml` |
 | `glab_login` | `glab`'s `config.yml` with a token |
+| `harness_instances` | The worker keeps long-running harness instances (`ORBIT_WORKER_INSTANCES`): a harness is started once for many executions and is not given a run's Git settings |
 
 A finding carries its kind, the code hosts it reaches and a variable name or a
 path written with `~`. Never a value. At most 32 are reported.
@@ -199,8 +200,10 @@ path written with `~`. Never a value. At most 32 are reported.
 **What the worker declares.** All four worker guarantees for both code hosts,
 minus `broker_only_writes` for a code host a finding reaches. It sends the
 declaration and the findings with each heartbeat, the declaration with each
-claim, and, when it was started for one execution and never claims, in the
-`x-orbit-worker-guarantees` header when it fetches that execution's context.
+claim, and in the `x-orbit-worker-guarantees` header each time it fetches an
+execution's context. The header is what covers a worker that was started for
+one execution and never claims, and the container of the Docker driver, whose
+harness runs elsewhere than the worker that claimed.
 
 **What the control plane credits.** Less than declared when it would itself
 hand the harness a credential: a worker profile with `allowGh` or `allowGlab`,
@@ -214,19 +217,21 @@ the run input), copied to each of its executions (`requiredGuarantees`), and a
 claim takes an execution only when the worker's credited declaration covers
 all of them. The credited declaration is stored on the execution it takes
 (`workerGuarantees`), and the evaluator uses the intersection over the run's
-executions. A launched worker that does not cover the requirement is handed
-nothing: the execution fails with the missing guarantees before a task, a
-grant or a credential leaves the API.
+executions. A worker that fetches the context of an execution and does not
+cover its requirement is handed nothing: the execution fails with the missing
+guarantees before a task, a grant or a credential leaves the API.
 
 Only the worker's side is a dispatch filter. A worker that lacks a guarantee
 is replaceable, so the work waits. The adapter's side is the same for every
 worker, so waiting would never end; it caps the result instead.
 
 **Environment.** A team environment mapping that sets one of the variables
-above refuses the start of a policy run, and the build of the execution
-context refuses it again. A variable of any name whose value equals the bound
-connection's credential refuses the context. Both name the variable and what
-to change; nothing is stripped in silence, and no value is repeated.
+above, or that maps a variable of any name to a connection of the run's code
+host, refuses the start of a policy run, and the build of the execution
+context refuses it again. A variable of any name whose value equals the
+credential of a connection of that code host, the run's own or any other of
+the organization, refuses the context. Each names the variable and what to
+change; nothing is stripped in silence, and no value is repeated.
 
 **Profiles of a run.** From the goal: `issue_read` for a read-only goal,
 `supervised_change` otherwise (`brokerOnly` in the execution context). Under
@@ -255,7 +260,10 @@ and it does not repeat a credential.
 A GitLab completion policy is not started on a connection without a
 `baseUrl`: the public default would be sent the credential of what is far more
 often a self-managed instance nobody named. GitHub keeps GitHub.com as its
-documented default and readiness says when it is in use.
+documented default and readiness says when it is in use. The GitLab issue
+guide follows the same rule, in the page and in the worker, and recognises
+the issue it asked for by the project's own reference (`group/project#7`),
+which does not depend on the address the instance is reached at.
 
 **Existing work.** Enforcement applies to executions with a non-empty
 `requiredGuarantees`. Executions queued before the upgrade have none and run
@@ -275,7 +283,10 @@ worker is now also a condition for being claimed.
   process that reads the worker's memory or environment (`/proc/<pid>/environ`
   of the same user) can find what the worker holds while it holds it.
 - A long-running harness instance (`ORBIT_WORKER_INSTANCES`) is started once
-  and is not given the per-run Git environment.
+  and is not given the per-run Git environment. A worker that keeps instances
+  therefore does not declare `broker_only_writes` and takes no policy work.
+- A credential mounted outside the worker's home, and the operating system's
+  keychain, are not inspected.
 - The inventory runs at worker start. A credential placed in the home later is
   found at the next start.
 - Check runtimes are reported in readiness. They are not a claim filter:
