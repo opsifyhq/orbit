@@ -9428,15 +9428,21 @@ async fn policy_work_waits_for_a_worker_that_guarantees_broker_only_access() {
     // A worker from before the declaration, one from before #703, one that declares
     // for another code host, one that claims an adapter's guarantee as well as an
     // unknown version, and one whose home held a GitHub login.
-    let receipts_only = json!({"version": 1, "codeHosts": {
+    let receipts_only = json!({"version": 2, "codeHosts": {
         "github": ["check_receipts", "exact_review", "write_receipts"]}});
     let gitlab_only = json!(orbit_domain::guarantees::WorkerGuarantees::of_this_build([
         orbit_domain::work::CodeHostKind::Gitlab
     ]));
     let mut future = current.clone();
     future["version"] = json!(9);
+    // #703: a worker built before the keychain test declares every name, under the
+    // declaration version before. The API cannot know that it tested less, so it
+    // credits nothing of it.
+    let mut before_keychain_test = current.clone();
+    before_keychain_test["version"] = json!(1);
     for (worker, declared) in [
         ("old", None),
+        ("before-keychain-test", Some(before_keychain_test)),
         ("pre-703", Some(receipts_only.clone())),
         ("gitlab-only", Some(gitlab_only)),
         ("future", Some(future)),
@@ -9594,7 +9600,7 @@ async fn gitlab_policy_work_waits_for_a_worker_that_guarantees_broker_only_acces
     let unique = Uuid::now_v7().simple().to_string();
     let current = current_guarantees();
     let token = worker_token(store, org, "undeclared-gitlab").await;
-    let receipts_only = json!({"version": 1, "codeHosts": {
+    let receipts_only = json!({"version": 2, "codeHosts": {
         "gitlab": ["check_receipts", "exact_review", "write_receipts"]}});
     let github_only = json!(orbit_domain::guarantees::WorkerGuarantees::of_this_build([
         orbit_domain::work::CodeHostKind::Github
@@ -9753,7 +9759,7 @@ async fn a_launched_worker_that_does_not_cover_the_policy_is_handed_nothing() {
     let pool = raw_pool().await;
     let (team, _, first) = github_policy_run(&app, "acme/app#21").await;
     let (token, token_id) = profile_worker_token(&app, None, "launched").await;
-    let receipts_only = json!({"version": 1, "codeHosts": {
+    let receipts_only = json!({"version": 2, "codeHosts": {
         "github": ["check_receipts", "exact_review", "write_receipts"]}});
 
     for (execution, declared, lacks) in [
@@ -10159,7 +10165,7 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
         json!([]),
     )
     .await;
-    let reachable = json!({"version": 1, "codeHosts": {
+    let reachable = json!({"version": 2, "codeHosts": {
         "github": ["check_receipts", "exact_review", "write_receipts"],
         "gitlab": ["check_receipts", "exact_review", "write_receipts"]}});
     heartbeat_declaring(
@@ -10221,14 +10227,74 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
         json!(["check_receipts", "exact_review", "write_receipts"])
     );
 
+    // #703, an upgrade of the API before its workers: a worker of the declaration
+    // version before is online. Readiness says that it is older, not that it found
+    // something or declares nothing, and it is not eligible. The workers above are
+    // of this version.
+    let outdated_id = format!("outdated-{run}");
+    let outdated = worker_token(store, org, "outdated-worker").await;
+    let mut version_before = current_guarantees();
+    version_before["version"] = json!(1);
+    heartbeat_declaring(
+        &app,
+        &outdated,
+        outdated_id.as_str(),
+        &["git", "node"],
+        Some(version_before.clone()),
+        json!([]),
+    )
+    .await;
+    let worker_view = |view: &Value, id: &str| {
+        view["workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|worker| worker["workerId"] == id)
+            .cloned()
+            .unwrap()
+    };
+    let view = readiness().await;
+    let shown = worker_view(&view, &outdated_id);
+    assert_eq!(shown["declaration"], "older", "{shown}");
+    assert_eq!(shown["eligible"], false, "{shown}");
+    assert_eq!(shown["missingGuarantees"], json!(["broker_only_writes"]));
+    assert_eq!(shown["isolation"], json!([]));
+    assert_eq!(worker_view(&view, &clean_id)["declaration"], "current");
+    assert_eq!(worker_view(&view, &reachable_id)["declaration"], "current");
+
     // The run: the clean worker takes it, and its harness is offered the read only.
     let (_, execution) = start_policy_item(&app, team, &format!("{project}#7")).await;
+    // The older worker asks first and is handed nothing: the run stays queued.
+    let (status, body) = send(
+        &app.router,
+        claim_declaring(&outdated, outdated_id.as_str(), Some(version_before)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["execution"].is_null(), "{body}");
+    assert_eq!(
+        store.get_execution(org, execution).await.unwrap().status,
+        "queued"
+    );
+    // Replaced by a worker of this version under the same name: eligible.
+    heartbeat_declaring(
+        &app,
+        &outdated,
+        outdated_id.as_str(),
+        &["git", "node"],
+        Some(current_guarantees()),
+        json!([]),
+    )
+    .await;
+    let shown = worker_view(&readiness().await, &outdated_id);
+    assert_eq!(shown["declaration"], "current", "{shown}");
+    assert_eq!(shown["eligible"], true, "{shown}");
     let (status, body) = send(
         &app.router,
         claim_declaring(
             &other,
             reachable_id.as_str(),
-            Some(json!({"version": 1, "codeHosts": {
+            Some(json!({"version": 2, "codeHosts": {
             "gitlab": ["check_receipts", "exact_review", "write_receipts"]}})),
         ),
     )

@@ -103,6 +103,10 @@ pub struct WorkerReadiness {
     pub eligible: bool,
     /// Guarantees the work needs that the worker is not credited with.
     pub missing_guarantees: Vec<String>,
+    /// Where the worker's declaration stands against the version this API credits:
+    /// `none`, `older` (replace the worker), `current` or `newer` (upgrade the API).
+    #[schema(value_type = String)]
+    pub declaration: orbit_domain::guarantees::DeclarationAge,
     /// Check runtimes the worker did not report.
     pub missing_tools: Vec<String>,
     /// Where the worker found a code-host credential within its harness's reach.
@@ -565,6 +569,7 @@ pub async fn get_readiness(
             live,
             profile: profile.map(|profile| profile.name),
             missing_guarantees,
+            declaration: WorkerGuarantees::age(declared.as_ref()),
             missing_tools,
             isolation: isolation
                 .into_iter()

@@ -38,13 +38,14 @@ const worker: WorkerReadiness = {
   live: true,
   eligible: false,
   missingGuarantees: [],
+  declaration: "current",
   missingTools: [],
   isolation: [],
   profileHandsOutToken: false,
 };
 
 const current = {
-  version: 1,
+  version: 2,
   codeHosts: {
     github: ["check_receipts", "exact_review", "write_receipts", "broker_only_writes"],
     gitlab: ["check_receipts", "exact_review", "write_receipts"],
@@ -135,6 +136,16 @@ test("a worker that may not take the work says why and what to change", () => {
   );
   assert.match(instances, /keeps long-running harness instances/);
   assert.doesNotMatch(instances, /It found/);
+  // #703: a worker of the declaration version before is told to be replaced, not that
+  // it declares nothing.
+  const outdated = workerReason(
+    { ...worker, declaration: "older", missingGuarantees: ["check_receipts", "exact_review", "write_receipts", "broker_only_writes"] },
+    "github",
+  );
+  assert.match(outdated, /built before this ORBIT version/);
+  assert.match(outdated, /Replace it with a worker of this version/);
+  assert.doesNotMatch(outdated, /declares none/);
+  assert.match(workerReason({ ...worker, declaration: "newer", missingGuarantees: ["broker_only_writes"] }, "github"), /Upgrade the API first/);
   // #703: a keychain in reach is named as what it is, with where the worker found it.
   const keychain = workerReason(
     {
@@ -174,8 +185,10 @@ test("problems are shown without internal names where the card has the detail", 
 test("a worker's declaration is read per code host", () => {
   assert.deepEqual(brokerOnlyHosts({ live: true, guarantees: current }), ["github"]);
   assert.deepEqual(brokerOnlyHosts({ live: true }), []);
-  assert.deepEqual(brokerOnlyHosts({ live: true, guarantees: { ...current, version: 2 } }), []);
-  assert.deepEqual(brokerOnlyHosts({ live: true, guarantees: { version: 1, codeHosts: { github: "all" } } }), []);
+  // #703: the version before (no keychain test) and a version this build does not know.
+  assert.deepEqual(brokerOnlyHosts({ live: true, guarantees: { ...current, version: 1 } }), []);
+  assert.deepEqual(brokerOnlyHosts({ live: true, guarantees: { ...current, version: 3 } }), []);
+  assert.deepEqual(brokerOnlyHosts({ live: true, guarantees: { version: 2, codeHosts: { github: "all" } } }), []);
 });
 
 test("a queued run under a policy says what it waits for", () => {
@@ -188,6 +201,17 @@ test("a queued run under a policy says what it waits for", () => {
   const waiting = guaranteeWait(required, [{ live: true }, { live: false, guarantees: current }])!;
   assert.match(waiting.need, /keeps GitHub credentials out of the agent's reach/);
   assert.match(waiting.waiting!, /No online worker declares that/);
+  // #703, during an upgrade: every declaring worker online is of the version before.
+  const older = guaranteeWait(required, [{ live: true, guarantees: { ...current, version: 1 } }, { live: true }])!;
+  assert.match(older.waiting!, /built before this ORBIT version/);
+  assert.match(older.waiting!, /waits until a worker of this version is online/);
+  // One current worker online ends the wait.
+  assert.equal(
+    guaranteeWait(required, [{ live: true, guarantees: { ...current, version: 1 } }, { live: true, guarantees: current }])!.waiting,
+    null,
+  );
+  const newer = guaranteeWait(required, [{ live: true, guarantees: { ...current, version: 3 } }])!;
+  assert.match(newer.waiting!, /Upgrade the API first/);
   // The same worker does not cover GitLab work.
   const gitlab = guaranteeWait(["gitlab:broker_only_writes"], [{ live: true, guarantees: current }])!;
   assert.match(gitlab.waiting!, /no GitLab token/);

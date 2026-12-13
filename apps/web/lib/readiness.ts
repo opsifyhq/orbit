@@ -176,6 +176,10 @@ export function workerReason(worker: WorkerReadiness, host: string | null | unde
       );
     }
     if (keepsInstances(worker.isolation)) reasons.push(INSTANCES_REASON);
+  } else if (worker.missingGuarantees.length && worker.declaration === "older") {
+    reasons.push(OLDER_WORKER_REASON);
+  } else if (worker.missingGuarantees.length && worker.declaration === "newer") {
+    reasons.push(NEWER_WORKER_REASON);
   } else if (worker.missingGuarantees.length) {
     reasons.push(
       worker.missingGuarantees.length >= 4
@@ -191,9 +195,25 @@ export function workerReason(worker: WorkerReadiness, host: string | null | unde
 
 type DeclaringWorker = { live: boolean; guarantees?: unknown };
 
+/**
+ * The declaration version this ORBIT credits: `WORKER_GUARANTEES_VERSION` in
+ * `orbit-domain`. Version 2 added the keychain test (#703). Only this version counts.
+ */
+export const WORKER_GUARANTEES_VERSION = 2;
+
+const OLDER_WORKER_REASON =
+  "It was built before this ORBIT version and has not run its isolation tests, so what it declares does not count. Replace it with a worker of this version. Work under a completion policy waits until then.";
+const NEWER_WORKER_REASON =
+  "It is newer than this API, which cannot read what it declares. Upgrade the API first, then the workers.";
+
+function declarationVersion(worker: DeclaringWorker): number | null {
+  const version = (worker.guarantees as { version?: unknown } | null | undefined)?.version;
+  return typeof version === "number" ? version : null;
+}
+
 function declares(worker: DeclaringWorker, host: string, guarantee: string): boolean {
   const declared = worker.guarantees as { version?: unknown; codeHosts?: Record<string, unknown> } | null | undefined;
-  const names = declared?.version === 1 ? declared.codeHosts?.[host] : undefined;
+  const names = declared?.version === WORKER_GUARANTEES_VERSION ? declared.codeHosts?.[host] : undefined;
   return Array.isArray(names) && names.includes(guarantee);
 }
 
@@ -221,6 +241,19 @@ export function guaranteeWait(
   if (!live.length) return { need, waiting: null };
   const covering = live.filter((worker) => entries.every(([code, guarantee]) => declares(worker, code, guarantee)));
   if (covering.length) return { need, waiting: null };
+  // During an upgrade: workers are online, and all that declare anything are of
+  // another version. Say which side to upgrade instead of the general hint.
+  const versions = live.map(declarationVersion).filter((version): version is number => version !== null);
+  if (versions.length && versions.every((version) => version < WORKER_GUARANTEES_VERSION)) {
+    return {
+      need,
+      waiting:
+        "The online workers were built before this ORBIT version, so what they declare does not count. This run waits until a worker of this version is online. Replace the workers.",
+    };
+  }
+  if (versions.length && versions.every((version) => version > WORKER_GUARANTEES_VERSION)) {
+    return { need, waiting: "The online workers are newer than this API. Upgrade the API first; this run waits until then." };
+  }
   return {
     need,
     waiting: `No online worker declares that. A worker declares it when it is current and finds no ${host} token, stored login or SSH key in its home directory. The team's page shows each worker under Readiness.`,
