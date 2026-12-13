@@ -122,15 +122,19 @@ pub enum OutboundError {
          see ORBIT_OUTBOUND_ALLOWED_HOSTS"
     )]
     Blocked,
+    /// Allowlist mode only: the host is neither listed by name nor inside a listed range.
+    #[error("outbound host is not listed in ORBIT_OUTBOUND_ALLOWED_HOSTS (ORBIT_OUTBOUND_MODE=allowlist)")]
+    NotListed,
 }
 
 impl OutboundError {
-    /// Short machine category: `invalid`, `dns` or `blocked`.
+    /// Short machine category: `invalid`, `dns`, `blocked` or `not_listed`.
     pub fn category(&self) -> &'static str {
         match self {
             Self::Invalid => "invalid",
             Self::Dns => "dns",
             Self::Blocked => "blocked",
+            Self::NotListed => "not_listed",
         }
     }
 }
@@ -201,10 +205,16 @@ fn prefix_eq(a: &[u8], b: &[u8], bits: u8) -> bool {
 /// * `ORBIT_OUTBOUND_ALLOWED_HOSTS`: comma-separated hostnames, IPs or CIDRs that are exempt
 ///   (for example `localhost,10.0.0.0/8,ollama.internal`). This is the only way to permit
 ///   loopback or link-local targets. Cloud metadata endpoints can never be allowed.
+/// * `ORBIT_OUTBOUND_MODE` (#707): `open` (the default) applies the rules above. `allowlist`
+///   lets through only hosts in `ORBIT_OUTBOUND_ALLOWED_HOSTS`, by name or by address
+///   range, so a public address or an unlisted internal one is refused before any
+///   connection; the addresses that are never allowed stay refused. Any other value is
+///   read as `allowlist`, so a typo fails closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboundPolicy {
     allow_private: bool,
     allowed: Vec<AllowEntry>,
+    allowlist_only: bool,
 }
 
 impl Default for OutboundPolicy {
@@ -212,6 +222,7 @@ impl Default for OutboundPolicy {
         Self {
             allow_private: true,
             allowed: Vec::new(),
+            allowlist_only: false,
         }
     }
 }
@@ -221,7 +232,24 @@ impl OutboundPolicy {
         Self {
             allow_private,
             allowed: allowed.split(',').filter_map(AllowEntry::parse).collect(),
+            allowlist_only: false,
         }
+    }
+
+    /// Only the listed hosts and ranges pass (`ORBIT_OUTBOUND_MODE=allowlist`).
+    pub fn allowlist_only(mut self) -> Self {
+        self.allowlist_only = true;
+        self
+    }
+
+    pub fn is_allowlist_only(&self) -> bool {
+        self.allowlist_only
+    }
+
+    /// Whether `ORBIT_OUTBOUND_MODE` asks for allowlist mode: empty or `open` does not;
+    /// `allowlist`, and anything unrecognised, does.
+    pub fn mode_is_allowlist(value: &str) -> bool {
+        !matches!(value.trim().to_ascii_lowercase().as_str(), "" | "open")
     }
 
     pub fn from_env() -> Self {
@@ -229,11 +257,35 @@ impl OutboundPolicy {
             .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no"))
             .unwrap_or(true);
         let allowed = std::env::var("ORBIT_OUTBOUND_ALLOWED_HOSTS").unwrap_or_default();
-        Self::new(allow_private, &allowed)
+        let policy = Self::new(allow_private, &allowed);
+        match std::env::var("ORBIT_OUTBOUND_MODE") {
+            Ok(mode) if Self::mode_is_allowlist(&mode) => policy.allowlist_only(),
+            _ => policy,
+        }
     }
 
     fn host_allowed(&self, host: &str) -> bool {
         self.allowed.iter().any(|entry| entry.matches_host(host))
+    }
+
+    /// Whether `url`'s host is on the list as written: a listed name, or an address
+    /// literal inside a listed range. Nothing is resolved, so a name that is not listed
+    /// is not on the list even if it would resolve into a listed range.
+    pub fn lists_url(&self, url: &str) -> bool {
+        let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+            return false;
+        };
+        let Some(host) = parsed.host_str() else {
+            return false;
+        };
+        let literal = host.trim_start_matches('[').trim_end_matches(']');
+        match literal.parse::<IpAddr>() {
+            Ok(ip) => {
+                let ip = ip.to_canonical();
+                !is_hard_blocked(ip) && self.allowed.iter().any(|e| e.matches_ip(ip))
+            }
+            Err(_) => self.host_allowed(host),
+        }
     }
 
     /// Check a resolved address. `host_exempt` is true when the hostname was allowlisted.
@@ -245,6 +297,9 @@ impl OutboundPolicy {
         let explicitly_allowed = host_exempt || self.allowed.iter().any(|e| e.matches_ip(ip));
         if explicitly_allowed {
             return Ok(());
+        }
+        if self.allowlist_only {
+            return Err(OutboundError::NotListed);
         }
         if is_loopback_or_link_local(ip) {
             return Err(OutboundError::Blocked);
@@ -603,6 +658,124 @@ mod tests {
             .unwrap_err();
         let text = describe_request_error(&error);
         assert!(text.contains("blocked"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn allowlist_mode_passes_only_listed_hosts_and_ranges() {
+        let listed = OutboundPolicy::new(true, "localhost,192.0.2.0/24").allowlist_only();
+        // Public and private addresses that are not listed are refused, before any
+        // connection and without a fallback.
+        for url in [
+            "http://203.0.113.7/",
+            "http://10.1.2.3/",
+            "http://198.51.100.1/api/v4",
+        ] {
+            assert_eq!(
+                check_outbound_url(url, &listed).await,
+                Err(OutboundError::NotListed),
+                "{url}"
+            );
+        }
+        // A listed range and a listed name pass, including a base URL on a subpath.
+        assert!(
+            check_outbound_url("https://192.0.2.10/gitlab/api/v4", &listed)
+                .await
+                .is_ok()
+        );
+        assert!(
+            check_outbound_url("http://localhost:9/gitlab/api/v4", &listed)
+                .await
+                .is_ok()
+        );
+        // Addresses that are never allowed stay refused even inside a listed range.
+        let metadata = OutboundPolicy::new(true, "169.254.0.0/16").allowlist_only();
+        assert_eq!(
+            check_outbound_url("http://169.254.169.254/", &metadata).await,
+            Err(OutboundError::Blocked)
+        );
+        // Open mode is unchanged: public and private addresses pass.
+        let open = OutboundPolicy::new(true, "localhost,192.0.2.0/24");
+        assert!(check_outbound_url("http://203.0.113.7/", &open)
+            .await
+            .is_ok());
+        assert!(check_outbound_url("http://10.1.2.3/", &open).await.is_ok());
+        assert!(!open.is_allowlist_only());
+        assert_eq!(OutboundError::NotListed.category(), "not_listed");
+    }
+
+    #[test]
+    fn allowlist_mode_reads_the_list_as_written() {
+        let policy = OutboundPolicy::new(true, "gitlab.site.example,192.0.2.0/24").allowlist_only();
+        assert!(policy.lists_url("https://gitlab.site.example/api/v4"));
+        assert!(policy.lists_url("https://GITLAB.site.example:8443/sub/path"));
+        assert!(policy.lists_url("https://192.0.2.10/"));
+        assert!(!policy.lists_url("https://gitlab.com/api/v4"));
+        assert!(!policy.lists_url("https://198.51.100.1/"));
+        assert!(!policy.lists_url("not a url"));
+        assert!(!OutboundPolicy::new(true, "169.254.0.0/16").lists_url("http://169.254.169.254/"));
+    }
+
+    #[test]
+    fn an_unrecognised_mode_fails_closed() {
+        for open in ["", "open", " OPEN "] {
+            assert!(!OutboundPolicy::mode_is_allowlist(open), "{open}");
+        }
+        for closed in ["allowlist", "Allowlist", "allow-list", "strict"] {
+            assert!(OutboundPolicy::mode_is_allowlist(closed), "{closed}");
+        }
+    }
+
+    /// A listed host that redirects elsewhere: the redirect is returned, never followed,
+    /// so a request cannot leave the list through a 302. A redirect on the same listed
+    /// host (a subpath) is followed.
+    #[tokio::test]
+    async fn allowlist_mode_does_not_follow_a_redirect_off_the_list() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                let reply: &[u8] = if request.starts_with("GET /away") {
+                    b"HTTP/1.1 302 Found\r\nLocation: http://203.0.113.7/x\r\nContent-Length: 0\r\n\r\n"
+                } else if request.starts_with("GET /moved") {
+                    b"HTTP/1.1 301 Moved\r\nLocation: /gitlab/api/v4/version\r\nContent-Length: 0\r\n\r\n"
+                } else {
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+                };
+                let _ = sock.write_all(reply).await;
+            }
+        });
+        let client = guarded_client_with_policy(
+            Duration::from_secs(5),
+            OutboundPolicy::new(true, "localhost").allowlist_only(),
+        );
+        let away = client
+            .get(format!("http://localhost:{port}/away"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(away.status().as_u16(), 302);
+        let moved = client
+            .get(format!("http://localhost:{port}/moved"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(moved.status().as_u16(), 200);
+        assert_eq!(moved.url().path(), "/gitlab/api/v4/version");
+        // With only another address listed, the same server is refused at resolution.
+        let unlisted = guarded_client_with_policy(
+            Duration::from_secs(5),
+            OutboundPolicy::new(true, "192.0.2.1").allowlist_only(),
+        );
+        let error = unlisted
+            .get(format!("http://localhost:{port}/"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(describe_request_error(&error).contains("not_listed"));
     }
 
     #[test]

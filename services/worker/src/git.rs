@@ -205,7 +205,37 @@ pub(crate) fn git_command(workspace: &Path) -> Command {
     for setting in GIT_HARDENING_CONFIG {
         command.arg("-c").arg(setting);
     }
+    if let Some(setting) = redirect_setting(&orbit_security::OutboundPolicy::from_env()) {
+        command.arg("-c").arg(setting);
+    }
     command
+}
+
+/// #707: git is not behind the HTTP guard, so in allowlist mode it follows no redirect
+/// at all; a listed Git host cannot send a clone or push to another one.
+fn redirect_setting(policy: &orbit_security::OutboundPolicy) -> Option<&'static str> {
+    policy
+        .is_allowlist_only()
+        .then_some("http.followRedirects=false")
+}
+
+/// The repository URL, checked against the outbound policy in allowlist mode before git
+/// runs (#707): a connection left on the public default, or naming a host that is not
+/// listed, is refused here instead of being tried. Open mode checks nothing, as before.
+/// The check resolves the name once and git resolves it again; NetworkPolicy is what
+/// holds between the two.
+async fn checked_repository_url(
+    connection: &WorkerConnection,
+    repo: &str,
+    policy: &orbit_security::OutboundPolicy,
+) -> anyhow::Result<String> {
+    let url = repository_url(connection, repo);
+    if policy.is_allowlist_only() {
+        orbit_security::check_outbound_url(&url, policy)
+            .await
+            .map_err(|error| anyhow::anyhow!("repository URL refused: {error}"))?;
+    }
+    Ok(url)
 }
 
 /// True when a config key can make git execute a program or load more config from a
@@ -608,7 +638,13 @@ async fn checkout_repository(
     if let Some(branch) = branch.filter(|branch| !branch.is_empty()) {
         command.args(["--branch", branch]);
     }
-    command.arg(repository_url(&connection, repo)).arg(".");
+    let url = checked_repository_url(
+        &connection,
+        repo,
+        &orbit_security::OutboundPolicy::from_env(),
+    )
+    .await?;
+    command.arg(url).arg(".");
     if let Some(token) = &token {
         command.env("ORBIT_GIT_TOKEN", token);
     }
@@ -756,13 +792,14 @@ pub async fn push(
         .map(|secret| secret.value.clone())
         .ok_or_else(|| anyhow::anyhow!("connection has no token"))?;
     ensure_safe_repo_config(workspace, cancel).await?;
+    let url = checked_repository_url(
+        &connection,
+        &repo,
+        &orbit_security::OutboundPolicy::from_env(),
+    )
+    .await?;
     let askpass = write_askpass()?;
-    let mut command = push_command(
-        workspace,
-        &repository_url(&connection, &repo),
-        branch,
-        &source,
-    );
+    let mut command = push_command(workspace, &url, branch, &source);
     command.env("GIT_NO_REPLACE_OBJECTS", "1");
     command.env("ORBIT_GIT_TOKEN", &token);
     apply_git_auth(&mut command, askpass.as_ref(), &username);
@@ -824,6 +861,91 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::write(path, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn test_connection(slug: &str, config: serde_json::Value) -> WorkerConnection {
+        let now = chrono::Utc::now();
+        serde_json::from_value(serde_json::json!({
+            "connection": orbit_store::Connection {
+                id: uuid::Uuid::now_v7(),
+                org_id: uuid::Uuid::now_v7(),
+                owner_user_id: None,
+                owner_team_id: None,
+                visibility: "org".into(),
+                connector_id: uuid::Uuid::now_v7(),
+                name: slug.into(),
+                status: "active".into(),
+                credential_ref: None,
+                config,
+                scopes: vec![],
+                created_by: None,
+                last_checked_at: None,
+                last_check_message: None,
+                created_at: now,
+                updated_at: now,
+            },
+            "connector": orbit_store::ConnectorRecord {
+                id: uuid::Uuid::now_v7(),
+                org_id: None,
+                slug: slug.into(),
+                name: slug.into(),
+                version: "1".into(),
+                description: String::new(),
+                auth: serde_json::json!({}),
+                capabilities: serde_json::json!([]),
+                config_schema: serde_json::json!({}),
+                webhooks: false,
+                builtin: true,
+                docs_url: None,
+                created_at: now,
+            },
+            "credential": null,
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn allowlist_mode_refuses_a_repository_off_the_list_before_git_runs() {
+        let listed = orbit_security::OutboundPolicy::new(true, "192.0.2.10").allowlist_only();
+        // Left on the default, GitLab and GitHub both go to a public host: refused.
+        for slug in ["gitlab", "github"] {
+            let error = checked_repository_url(
+                &test_connection(slug, serde_json::json!({})),
+                "acme/app",
+                &listed,
+            )
+            .await
+            .unwrap_err();
+            assert!(error.to_string().contains("not listed"), "{error}");
+        }
+        // A listed internal host on a subpath passes and keeps the path.
+        let internal = test_connection(
+            "gitlab",
+            serde_json::json!({ "cloneBaseUrl": "https://192.0.2.10/git/" }),
+        );
+        assert_eq!(
+            checked_repository_url(&internal, "group/app", &listed)
+                .await
+                .unwrap(),
+            "https://192.0.2.10/git/group/app.git"
+        );
+        // Open mode checks nothing, as before.
+        let open = orbit_security::OutboundPolicy::default();
+        assert_eq!(
+            checked_repository_url(
+                &test_connection("github", serde_json::json!({})),
+                "acme/app",
+                &open
+            )
+            .await
+            .unwrap(),
+            "https://github.com/acme/app.git"
+        );
+        assert_eq!(
+            redirect_setting(&listed),
+            Some("http.followRedirects=false")
+        );
+        assert_eq!(redirect_setting(&open), None);
     }
 
     #[test]
