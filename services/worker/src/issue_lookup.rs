@@ -178,7 +178,13 @@ pub async fn read_gitlab(
     let issue = crate::gitlab::invoke(&http, &config, "issues.get", &args)
         .await
         .map_err(|_| invalid("Check GitLab issue number, project scope and read access"))?;
-    if !matches_gitlab(&issue, &target.project, target.number.get()) {
+    // The instance's web address: the clone root when set, else the API root
+    // without its `/api/v4`.
+    let root = conn.config["cloneBaseUrl"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| config.base_url.trim_end_matches("/api/v4").to_owned());
+    if !matches_gitlab(&issue, &root, &target.project, target.number.get()) {
         return Err(invalid("GitLab returned no matching issue"));
     }
     Ok(json!({
@@ -190,15 +196,20 @@ pub async fn read_gitlab(
     }))
 }
 
-/// Whether what GitLab returned is issue `number` of `project`: its number, a title,
-/// and a web address that ends in that project's issue path.
-fn matches_gitlab(issue: &Value, project: &str, number: u32) -> bool {
-    let path = format!("/{}/-/issues/{number}", project.trim_matches('/')).to_lowercase();
+/// Whether what GitLab returned is issue `number` of `project` at this instance: its
+/// number, a title, and exactly that project's issue address below the instance's
+/// web root. A suffix would not do: `sub/app` is not `group/sub/app`.
+fn matches_gitlab(issue: &Value, root: &str, project: &str, number: u32) -> bool {
+    let expected = format!(
+        "{}/{}/-/issues/{number}",
+        root.trim_end_matches('/'),
+        project.trim_matches('/')
+    );
     issue["iid"].as_u64() == Some(u64::from(number))
         && issue["title"].is_string()
         && issue["url"]
             .as_str()
-            .is_some_and(|url| url.to_lowercase().ends_with(&path))
+            .is_some_and(|url| url.eq_ignore_ascii_case(&expected))
 }
 
 #[cfg(test)]
@@ -248,15 +259,34 @@ mod tests {
         ));
 
         let issue = json!({"iid": 7, "title": "T", "url": "https://gitlab.example/Group/Sub/App/-/issues/7"});
-        assert!(matches_gitlab(&issue, "group/sub/app", 7));
-        assert!(matches_gitlab(&issue, "/group/sub/app/", 7));
-        // Another project's issue with the same number, and another number.
-        assert!(!matches_gitlab(&issue, "group/app", 7));
-        assert!(!matches_gitlab(&issue, "sub/app", 7));
-        assert!(!matches_gitlab(&issue, "group/sub/app", 17));
+        let root = "https://gitlab.example/";
+        assert!(matches_gitlab(&issue, root, "group/sub/app", 7));
+        assert!(matches_gitlab(&issue, root, "/group/sub/app/", 7));
+        // Another project's issue with the same number, another number, another
+        // instance, and an answer without a title.
+        assert!(!matches_gitlab(&issue, root, "group/app", 7));
+        assert!(!matches_gitlab(&issue, root, "sub/app", 7));
+        assert!(!matches_gitlab(&issue, root, "group/sub/app", 17));
         assert!(!matches_gitlab(
-            &json!({"iid": 7, "url": issue["url"]}),
+            &issue,
+            "https://other.example",
             "group/sub/app",
+            7
+        ));
+        let untitled = json!({"iid": 7, "url": issue["url"]});
+        assert!(!matches_gitlab(&untitled, root, "group/sub/app", 7));
+        // An instance below a path keeps that path in its root.
+        let below = json!({"iid": 7, "title": "T", "url": "https://host.example/gitlab/group/app/-/issues/7"});
+        assert!(matches_gitlab(
+            &below,
+            "https://host.example/gitlab",
+            "group/app",
+            7
+        ));
+        assert!(!matches_gitlab(
+            &below,
+            "https://host.example",
+            "group/app",
             7
         ));
         // The payload is strict: nothing but the three fields.
