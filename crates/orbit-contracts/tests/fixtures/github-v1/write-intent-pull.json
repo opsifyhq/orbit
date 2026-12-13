@@ -1,0 +1,11 @@
+{
+  "phase": "intent",
+  "version": 1,
+  "writeId": "0196f6a0-0000-7000-8000-0000000000a2",
+  "capability": "pulls.create",
+  "dispatchedAt": "2026-11-02T09:15:00Z",
+  "connectionId": "0196f6a0-0000-7000-8000-0000000000c1",
+  "repository": "acme/app",
+  "branch": "orbit/issue-12",
+  "base": "main"
+}

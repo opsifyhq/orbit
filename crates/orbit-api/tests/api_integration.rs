@@ -21692,12 +21692,22 @@ async fn work_source_scan_pages_past_ineligible_records_within_bounds() {
 /// item of an issue that was claimed at the source.
 #[tokio::test]
 async fn interrupted_source_claims_are_neither_started_nor_lost() {
+    Box::pin(interrupted_source_claims("github")).await;
+}
+
+/// The same scenario against the GitLab issue API (#699).
+#[tokio::test]
+async fn gitlab_interrupted_source_claims_are_neither_started_nor_lost() {
+    Box::pin(interrupted_source_claims("gitlab")).await;
+}
+
+async fn interrupted_source_claims(provider: &'static str) {
     let Some(app) = test_app_allowing_loopback().await else {
         return;
     };
     let store = &app.store;
     let org = app.org_id;
-    let fixture = ClaimFixture::start().await;
+    let fixture = ClaimFixture::start(provider).await;
     let connection = fixture.connection(&app).await;
     let team_id = fixture.team(&app, connection, false).await;
     let team = store.get_agent_team(org, team_id).await.unwrap();
@@ -21737,6 +21747,25 @@ async fn interrupted_source_claims_are_neither_started_nor_lost() {
     // the claim was written, from the labels read at that moment.
     assert_eq!(fixture.labels(1), ["agent-in-progress", "keep"]);
     assert_eq!(fixture.writes(), [1, 2]);
+    // Each claim is one request to the issue itself. GitLab changes labels by name, so
+    // no other label on the issue can be overwritten.
+    let claim_writes = fixture.write_requests();
+    assert_eq!(claim_writes.len(), 2);
+    if provider == "gitlab" {
+        for (number, (method, path, body)) in [1, 2].into_iter().zip(&claim_writes) {
+            assert_eq!(
+                (method.as_str(), path.as_str()),
+                (
+                    "PUT",
+                    format!("/projects/acme%2Fapp/issues/{number}").as_str()
+                )
+            );
+            assert_eq!(
+                body,
+                &json!({"add_labels": "agent-in-progress", "remove_labels": "ready"})
+            );
+        }
+    }
     assert_eq!(items[0].claim_state.as_deref(), Some("claimed"));
     // Window B's item waits: not startable by hand or by auto-run, and the operator
     // sees why.
@@ -21828,13 +21857,23 @@ async fn interrupted_source_claims_are_neither_started_nor_lost() {
 /// bounded, and nothing is taken or dropped while the source cannot be used.
 #[tokio::test]
 async fn unconfirmed_source_claims_are_bounded_and_left_to_the_operator() {
+    Box::pin(unconfirmed_source_claims("github")).await;
+}
+
+/// The same scenario against the GitLab issue API (#699).
+#[tokio::test]
+async fn gitlab_unconfirmed_source_claims_are_bounded_and_left_to_the_operator() {
+    Box::pin(unconfirmed_source_claims("gitlab")).await;
+}
+
+async fn unconfirmed_source_claims(provider: &'static str) {
     let Some(app) = test_app_allowing_loopback().await else {
         return;
     };
     let store = &app.store;
     let org = app.org_id;
     let pool = raw_pool().await;
-    let fixture = ClaimFixture::start().await;
+    let fixture = ClaimFixture::start(provider).await;
     let connection = fixture.connection(&app).await;
     let team_id = fixture.team(&app, connection, false).await;
     let team = store.get_agent_team(org, team_id).await.unwrap();
@@ -22085,12 +22124,22 @@ async fn unconfirmed_source_claims_are_bounded_and_left_to_the_operator() {
 /// #661: competing pollers. One replica per team at a time, and one team per issue.
 #[tokio::test]
 async fn competing_pollers_claim_each_issue_once_for_one_team() {
+    Box::pin(competing_pollers("github")).await;
+}
+
+/// The same scenario against the GitLab issue API (#699).
+#[tokio::test]
+async fn gitlab_competing_pollers_claim_each_issue_once_for_one_team() {
+    Box::pin(competing_pollers("gitlab")).await;
+}
+
+async fn competing_pollers(provider: &'static str) {
     let Some(app) = test_app_allowing_loopback().await else {
         return;
     };
     let store = &app.store;
     let org = app.org_id;
-    let fixture = ClaimFixture::start().await;
+    let fixture = ClaimFixture::start(provider).await;
     let connection = fixture.connection(&app).await;
     let first = fixture.team(&app, connection, false).await;
     let second = fixture.team(&app, connection, false).await;
@@ -22188,10 +22237,12 @@ async fn competing_pollers_claim_each_issue_once_for_one_team() {
     assert_eq!(item.status, "cancelled");
 }
 
-/// A GitHub fixture for claim tests: issues with labels, a counted label write that
-/// can lose its answer or refuse, and a counted issue read.
-#[derive(Clone, Default)]
+/// A code host fixture for claim tests that speaks the GitHub or the GitLab issue API:
+/// issues with labels, a counted label write that can lose its answer or refuse, and a
+/// counted issue read. Every request is recorded, so a scenario can state its bounds.
+#[derive(Clone)]
 struct ClaimFixture {
+    provider: &'static str,
     state: Arc<std::sync::Mutex<ClaimFixtureState>>,
     addr: Arc<std::sync::OnceLock<std::net::SocketAddr>>,
 }
@@ -22205,29 +22256,77 @@ struct ClaimFixtureState {
     refuse_writes: Option<u16>,
     /// Answer every read (list and issue) with this status.
     fail_reads: Option<u16>,
+    /// Hold every listing answer back this long.
+    listing_delay: Option<std::time::Duration>,
     writes: Vec<u64>,
     reads: usize,
+    /// Method, raw path, query and body of every request, in order.
+    requests: Vec<(String, String, String, String)>,
 }
 
 impl ClaimFixture {
-    async fn start() -> Self {
-        let fixture = Self::default();
+    /// The one repository (GitHub) or project (GitLab) the fixture serves.
+    const TARGET: &'static str = "acme/app";
+
+    fn listing_path(provider: &str) -> &'static str {
+        match provider {
+            "gitlab" => "/projects/acme%2Fapp/issues",
+            _ => "/repos/acme/app/issues",
+        }
+    }
+
+    async fn start(provider: &'static str) -> Self {
+        let fixture = Self {
+            provider,
+            state: Arc::default(),
+            addr: Arc::default(),
+        };
         let shared = fixture.state.clone();
         let mock = axum::Router::new().fallback(move |request: axum::extract::Request| {
             let shared = shared.clone();
             async move {
+                let gitlab = provider == "gitlab";
                 let method = request.method().clone();
                 let path = request.uri().path().to_string();
+                let query = request.uri().query().unwrap_or_default().to_string();
                 let body = axum::body::to_bytes(request.into_body(), 1 << 20)
                     .await
                     .unwrap_or_default();
+                let listing = Self::listing_path(provider);
+                let delay = {
+                    let mut state = shared.lock().unwrap();
+                    state.requests.push((
+                        method.to_string(),
+                        path.clone(),
+                        query.clone(),
+                        String::from_utf8_lossy(&body).into_owned(),
+                    ));
+                    state.listing_delay.filter(|_| path == listing)
+                };
+                if let Some(delay) = delay {
+                    tokio::time::sleep(delay).await;
+                }
                 let mut state = shared.lock().unwrap();
                 let record = |number: u64, labels: &[String], closed: bool| {
-                    json!({"number": number, "title": format!("t{number}"),
-                        "state": if closed { "closed" } else { "open" },
-                        "html_url": format!("https://example.test/{number}"),
-                        "labels": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()})
+                    if gitlab {
+                        json!({"iid": number, "id": 9000 + number, "title": format!("t{number}"),
+                            "state": if closed { "closed" } else { "opened" },
+                            "web_url": format!("https://example.test/{number}"),
+                            "references": {"full": format!("{}#{number}", Self::TARGET)},
+                            "labels": labels})
+                    } else {
+                        json!({"number": number, "title": format!("t{number}"),
+                            "state": if closed { "closed" } else { "open" },
+                            "html_url": format!("https://example.test/{number}"),
+                            "labels": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()})
+                    }
                 };
+                // Anything but the listing and one issue is a request the dispatcher
+                // must not make.
+                let number = path
+                    .strip_prefix(listing)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .and_then(|number| number.parse::<u64>().ok());
                 if method == axum::http::Method::GET {
                     state.reads += 1;
                     if let Some(status) = state.fail_reads {
@@ -22236,7 +22335,18 @@ impl ClaimFixture {
                             axum::Json(json!({"message": "unavailable"})),
                         );
                     }
-                    if path == "/repos/acme/app/issues" {
+                    if path == listing {
+                        if gitlab {
+                            for expected in [
+                                "state=opened",
+                                "order_by=created_at",
+                                "sort=asc",
+                                "per_page=50",
+                                "labels=ready",
+                            ] {
+                                assert!(query.split('&').any(|pair| pair == expected), "{query}");
+                            }
+                        }
                         let listed: Vec<Value> = state
                             .issues
                             .iter()
@@ -22247,11 +22357,22 @@ impl ClaimFixture {
                             .collect();
                         return (StatusCode::OK, axum::Json(json!(listed)));
                     }
-                    let number: u64 = path.rsplit('/').next().unwrap().parse().unwrap();
+                    let Some(number) = number else {
+                        return (
+                            StatusCode::NOT_FOUND,
+                            axum::Json(json!({"message": format!("the fixture has no {path}")})),
+                        );
+                    };
                     let (labels, closed) = state.issues[&number].clone();
                     return (StatusCode::OK, axum::Json(record(number, &labels, closed)));
                 }
-                let number: u64 = path.rsplit('/').next().unwrap().parse().unwrap();
+                let expected = if gitlab { "PUT" } else { "PATCH" };
+                let (Some(number), true) = (number, method.as_str() == expected) else {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        axum::Json(json!({"message": format!("the fixture has no {method} {path}")})),
+                    );
+                };
                 state.writes.push(number);
                 if let Some(status) = state.refuse_writes {
                     return (
@@ -22259,12 +22380,35 @@ impl ClaimFixture {
                         axum::Json(json!({"message": "refused"})),
                     );
                 }
-                let labels: Vec<String> = serde_json::from_slice::<Value>(&body).unwrap()["labels"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|l| l.as_str().unwrap().to_string())
-                    .collect();
+                let body = serde_json::from_slice::<Value>(&body).unwrap();
+                let labels: Vec<String> = if gitlab {
+                    // GitLab changes labels by name; the others stay as they are.
+                    let list = |field: &str| -> Vec<String> {
+                        body[field]
+                            .as_str()
+                            .unwrap_or_default()
+                            .split(',')
+                            .filter(|label| !label.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    };
+                    let (add, remove) = (list("add_labels"), list("remove_labels"));
+                    let mut labels: Vec<String> = state.issues[&number]
+                        .0
+                        .iter()
+                        .filter(|label| !remove.contains(label) && !add.contains(label))
+                        .cloned()
+                        .collect();
+                    labels.extend(add);
+                    labels
+                } else {
+                    body["labels"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|l| l.as_str().unwrap().to_string())
+                        .collect()
+                };
                 state.issues.get_mut(&number).unwrap().0 = labels;
                 if state.lose_answer == Some(number) {
                     state.lose_answer = None;
@@ -22273,7 +22417,8 @@ impl ClaimFixture {
                         axum::Json(json!({"message": "bad gateway"})),
                     );
                 }
-                (StatusCode::OK, axum::Json(json!({"number": number})))
+                let id = if gitlab { "iid" } else { "number" };
+                (StatusCode::OK, axum::Json(json!({ id: number })))
             }
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -22283,16 +22428,16 @@ impl ClaimFixture {
     }
 
     async fn connection(&self, app: &TestApp) -> Uuid {
-        let github = app
+        let connector = app
             .store
-            .get_connector_by_slug(app.org_id, "github")
+            .get_connector_by_slug(app.org_id, self.provider)
             .await
             .unwrap()
             .unwrap();
         app.store
             .create_connection(
                 app.org_id,
-                github.id,
+                connector.id,
                 &format!("claims-{}", Uuid::now_v7()),
                 &json!({ "baseUrl": format!("http://{}", self.addr.get().unwrap()) }),
                 &[],
@@ -22307,12 +22452,17 @@ impl ClaimFixture {
     /// A team on the fixture's repository that only this test polls: created disabled
     /// and marked as just polled, so another test's global tick leaves it alone.
     async fn team(&self, app: &TestApp, connection: Uuid, auto_run: bool) -> Uuid {
+        let target = if self.provider == "gitlab" {
+            "project"
+        } else {
+            "repository"
+        };
         let team = make_team(
             app,
             vec![app.agent_id],
             json!({ "workSource": {
-                "provider": "github", "enabled": false, "connectionId": connection,
-                "repository": "acme/app", "labels": ["ready"], "maxItems": 5,
+                "provider": self.provider, "enabled": false, "connectionId": connection,
+                target: Self::TARGET, "labels": ["ready"], "maxItems": 5,
                 "pollSeconds": 86400, "autoRun": auto_run
             } }),
         )
@@ -22328,6 +22478,11 @@ impl ClaimFixture {
         team
     }
 
+    /// The queue key of an issue: the same shape for both code hosts.
+    fn key(&self, number: u64) -> String {
+        format!("{}#{number}", Self::TARGET)
+    }
+
     fn issue(&self, number: u64, labels: &[&str]) {
         self.state.lock().unwrap().issues.insert(
             number,
@@ -22335,8 +22490,11 @@ impl ClaimFixture {
         );
     }
 
+    /// The issue's labels, sorted: GitHub replaces the list, GitLab edits it by name.
     fn labels(&self, number: u64) -> Vec<String> {
-        self.state.lock().unwrap().issues[&number].0.clone()
+        let mut labels = self.state.lock().unwrap().issues[&number].0.clone();
+        labels.sort();
+        labels
     }
 
     fn lose_answer_for(&self, number: u64) {
@@ -22349,6 +22507,24 @@ impl ClaimFixture {
 
     fn reads(&self) -> usize {
         self.state.lock().unwrap().reads
+    }
+
+    /// Method, path and body of every request that was not a read.
+    fn write_requests(&self) -> Vec<(String, String, Value)> {
+        self.state
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .filter(|(method, ..)| method != "GET")
+            .map(|(method, path, _, body)| {
+                (
+                    method.clone(),
+                    path.clone(),
+                    serde_json::from_str(body).unwrap_or(Value::Null),
+                )
+            })
+            .collect()
     }
 
     fn close(&self, number: u64) {
@@ -22369,6 +22545,10 @@ impl ClaimFixture {
         self.state.lock().unwrap().refuse_writes = status;
     }
 
+    fn delay_listing(&self, delay: Option<std::time::Duration>) {
+        self.state.lock().unwrap().listing_delay = delay;
+    }
+
     /// Window A: store the item as the dispatcher does, then stop before the label
     /// write, as a crash or a cancelled task would.
     async fn interrupt_claim(
@@ -22378,21 +22558,15 @@ impl ClaimFixture {
         connection: Uuid,
         number: u64,
     ) {
-        let interrupted = tokio::time::timeout(
-            std::time::Duration::from_millis(50),
-            orbit_api::dispatcher::enqueue_then_claim(
-                &app.store,
-                team,
-                connection,
-                &format!("acme/app#{number}"),
-                Some("acme/app"),
-                &json!({ "task": format!("t{number}"), "number": number }),
-                1,
-                std::future::pending::<anyhow::Result<()>>,
-            ),
+        interrupt_source_claim(
+            &app.store,
+            team,
+            connection,
+            &self.key(number),
+            Self::TARGET,
+            number,
         )
         .await;
-        assert!(interrupted.is_err(), "the claim was interrupted");
     }
 
     async fn make_claims_due(&self, team: Uuid) {
@@ -22404,6 +22578,1020 @@ impl ClaimFixture {
         .await
         .unwrap();
     }
+}
+
+/// Store a source item and stop exactly before its claim is written, as a process
+/// that dies there would. The claim step reports that it was reached and then never
+/// finishes; a wall-clock timeout in its place raced the insert on a slow database.
+async fn interrupt_source_claim(
+    store: &orbit_store::Store,
+    team: &orbit_store::models::AgentTeam,
+    connection: Uuid,
+    key: &str,
+    target: &str,
+    number: u64,
+) {
+    let (reached, at_claim) = tokio::sync::oneshot::channel::<()>();
+    let payload = json!({ "task": format!("t{number}"), "number": number });
+    let claim = orbit_api::dispatcher::enqueue_then_claim(
+        store,
+        team,
+        connection,
+        key,
+        Some(target),
+        &payload,
+        1,
+        move || async move {
+            let _ = reached.send(());
+            std::future::pending::<anyhow::Result<()>>().await
+        },
+    );
+    tokio::pin!(claim);
+    tokio::select! {
+        _ = &mut claim => panic!("the claim finished; it was to be interrupted"),
+        stored = at_claim => stored.expect("the item was stored and its claim begun"),
+    }
+}
+
+/// Team runs started for a team: the attempts that actually began.
+async fn started_runs(team: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM team_runs WHERE team_id = $1")
+        .bind(team)
+        .fetch_one(&raw_pool().await)
+        .await
+        .unwrap()
+}
+
+/// Key, status, claim state and whether a run is attached, for every item of a team.
+async fn queue_states(app: &TestApp, team: Uuid) -> Vec<(String, String, Option<String>, bool)> {
+    let mut items: Vec<_> = app
+        .store
+        .list_team_queue(app.org_id, team, 100, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|item| {
+            (
+                item.external_key,
+                item.status,
+                item.claim_state,
+                item.team_run_id.is_some(),
+            )
+        })
+        .collect();
+    items.sort();
+    items
+}
+
+/// A claim fixture team that starts work on its own, as its owner.
+async fn auto_start_team(app: &TestApp, fixture: &ClaimFixture, connection: Uuid) -> Uuid {
+    let team = fixture.team(app, connection, true).await;
+    let owner = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("autostart-{}@test.local", Uuid::now_v7()),
+            "Owner",
+            UserRole::Owner,
+        )
+        .await
+        .unwrap();
+    app.store
+        .assign_resource_owner(app.org_id, "agent_teams", team, owner.id)
+        .await
+        .unwrap();
+    team
+}
+
+/// #699: with automatic start, no run begins for an issue whose claim is not confirmed
+/// at the source, and each issue gets one label write and one run.
+#[tokio::test]
+async fn automatic_start_waits_for_a_confirmed_source_claim() {
+    Box::pin(automatic_start("github")).await;
+}
+
+#[tokio::test]
+async fn gitlab_automatic_start_waits_for_a_confirmed_source_claim() {
+    Box::pin(automatic_start("gitlab")).await;
+}
+
+async fn automatic_start(provider: &'static str) {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let fixture = ClaimFixture::start(provider).await;
+    let connection = fixture.connection(&app).await;
+    let team_id = auto_start_team(&app, &fixture, connection).await;
+    let team = app.store.get_agent_team(app.org_id, team_id).await.unwrap();
+    let poll = || orbit_api::dispatcher::dispatch_team_now(&app.state, team.clone());
+    let state = |key: u64, status: &str, claim: &str, run: bool| {
+        (
+            fixture.key(key),
+            status.to_string(),
+            Some(claim.to_string()),
+            run,
+        )
+    };
+
+    // One clean claim, and one whose answer is lost after the source applied it.
+    fixture.issue(30, &["ready"]);
+    fixture.issue(31, &["ready"]);
+    fixture.lose_answer_for(31);
+    poll().await.unwrap();
+    assert_eq!(
+        queue_states(&app, team_id).await,
+        [
+            state(30, "running", "claimed", true),
+            state(31, "pending", "claiming", false)
+        ]
+    );
+    assert_eq!(started_runs(team_id).await, 1);
+    // Polling again before the check is due starts nothing.
+    poll().await.unwrap();
+    assert_eq!(started_runs(team_id).await, 1);
+
+    // A claim interrupted before its label write is settled first and then started;
+    // the lost answer is still waiting.
+    fixture.issue(32, &["ready"]);
+    fixture.interrupt_claim(&app, &team, connection, 32).await;
+    assert_eq!(started_runs(team_id).await, 1);
+    poll().await.unwrap();
+    assert_eq!(
+        queue_states(&app, team_id).await,
+        [
+            state(30, "running", "claimed", true),
+            state(31, "pending", "claiming", false),
+            state(32, "running", "claimed", true)
+        ]
+    );
+    assert_eq!(started_runs(team_id).await, 2);
+
+    // Once due, one read confirms the lost claim and the same poll starts it.
+    fixture.make_claims_due(team_id).await;
+    poll().await.unwrap();
+    assert_eq!(
+        queue_states(&app, team_id).await,
+        [
+            state(30, "running", "claimed", true),
+            state(31, "running", "claimed", true),
+            state(32, "running", "claimed", true)
+        ]
+    );
+    assert_eq!(started_runs(team_id).await, 3);
+    let mut writes = fixture.writes();
+    writes.sort();
+    assert_eq!(writes, [30, 31, 32], "one label write per issue");
+    for number in [30, 31, 32] {
+        assert_eq!(fixture.labels(number), ["agent-in-progress"]);
+    }
+    // Nothing further happens on later polls.
+    poll().await.unwrap();
+    assert_eq!(started_runs(team_id).await, 3);
+    assert_eq!(fixture.writes().len(), 3);
+}
+
+/// #699: the scan's time budget. A poll that runs out of time claims nothing, says
+/// where it continues, and leaves open claims for the next poll.
+#[tokio::test]
+async fn a_scan_out_of_time_claims_nothing_and_continues_later() {
+    Box::pin(scan_time_budget("github")).await;
+}
+
+#[tokio::test]
+async fn gitlab_a_scan_out_of_time_claims_nothing_and_continues_later() {
+    Box::pin(scan_time_budget("gitlab")).await;
+}
+
+async fn scan_time_budget(provider: &'static str) {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let fixture = ClaimFixture::start(provider).await;
+    let connection = fixture.connection(&app).await;
+    let team_id = fixture.team(&app, connection, false).await;
+    let team = store.get_agent_team(org, team_id).await.unwrap();
+    let within = |budget: u64| {
+        orbit_api::dispatcher::dispatch_team_within(
+            &app.state,
+            team.clone(),
+            std::time::Duration::from_millis(budget),
+        )
+    };
+    let after = || async {
+        let team = store.get_agent_team(org, team_id).await.unwrap();
+        (
+            team.last_poll_error.unwrap_or_default(),
+            team.work_source_page,
+        )
+    };
+
+    // The listing answers after the budget has passed: the page was read, and the
+    // claim that would follow is not started.
+    fixture.issue(40, &["ready"]);
+    fixture.delay_listing(Some(std::time::Duration::from_millis(400)));
+    within(100).await.unwrap();
+    assert_eq!((fixture.reads(), fixture.writes().len()), (1, 0));
+    assert!(queue_states(&app, team_id).await.is_empty());
+    let (note, cursor) = after().await;
+    assert!(
+        note.contains("ran out of time on page 1 after 1 records") && note.contains("next poll"),
+        "{note}"
+    );
+    assert_eq!(cursor, 1);
+
+    // No time at all: nothing is requested, and a claim that is due is not checked.
+    fixture.delay_listing(None);
+    fixture.issue(41, &["ready"]);
+    fixture.interrupt_claim(&app, &team, connection, 41).await;
+    within(0).await.unwrap();
+    assert_eq!((fixture.reads(), fixture.writes().len()), (1, 0));
+    let (note, cursor) = after().await;
+    assert!(note.contains("Inspected 0 records on 0 pages"), "{note}");
+    assert_eq!(cursor, 1);
+    assert_eq!(
+        queue_states(&app, team_id).await,
+        [(
+            fixture.key(41),
+            "pending".to_string(),
+            Some("claiming".to_string()),
+            false
+        )]
+    );
+
+    // The next poll with the normal budget does the work that was left.
+    orbit_api::dispatcher::dispatch_team_now(&app.state, team.clone())
+        .await
+        .unwrap();
+    let states = queue_states(&app, team_id).await;
+    assert_eq!(
+        states
+            .iter()
+            .map(|(key, _, claim, _)| (key.clone(), claim.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (fixture.key(40), Some("claimed".to_string())),
+            (fixture.key(41), Some("claimed".to_string()))
+        ]
+    );
+    let mut writes = fixture.writes();
+    writes.sort();
+    assert_eq!(writes, [40, 41]);
+    assert_eq!(after().await, (String::new(), 1));
+}
+
+/// #699: the credential loses its rights at the source. Nothing is started on a claim
+/// that could not be written or read back, and work resumes when access returns.
+#[tokio::test]
+async fn lost_source_access_starts_nothing() {
+    Box::pin(lost_access("github")).await;
+}
+
+#[tokio::test]
+async fn gitlab_lost_source_access_starts_nothing() {
+    Box::pin(lost_access("gitlab")).await;
+}
+
+async fn lost_access(provider: &'static str) {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let fixture = ClaimFixture::start(provider).await;
+    let connection = fixture.connection(&app).await;
+    let team_id = auto_start_team(&app, &fixture, connection).await;
+    let team = store.get_agent_team(org, team_id).await.unwrap();
+    let poll = || orbit_api::dispatcher::dispatch_team_now(&app.state, team.clone());
+    let note = || async {
+        store
+            .get_agent_team(org, team_id)
+            .await
+            .unwrap()
+            .last_poll_error
+            .unwrap_or_default()
+    };
+
+    // The credential may still list issues but no longer change them.
+    fixture.issue(50, &["ready"]);
+    fixture.refuse_writes(Some(403));
+    poll().await.unwrap();
+    assert!(
+        queue_states(&app, team_id).await.is_empty(),
+        "a refused claim leaves no item behind"
+    );
+    assert_eq!(fixture.labels(50), ["ready"]);
+    assert!(note().await.contains("403"), "{}", note().await);
+    assert_eq!(started_runs(team_id).await, 0);
+
+    // The project is hidden from the credential altogether: reads and writes answer
+    // 404. An open claim stays blocked, with a bounded number of requests.
+    fixture.issue(51, &["ready"]);
+    fixture.interrupt_claim(&app, &team, connection, 51).await;
+    fixture.refuse_writes(Some(404));
+    fixture.fail_reads(Some(404));
+    let (reads, writes) = (fixture.reads(), fixture.writes().len());
+    let polled = poll().await;
+    assert_eq!(
+        (fixture.reads(), fixture.writes().len()),
+        (reads + 2, writes),
+        "one issue read and one listing read, no write: {polled:?} {}",
+        note().await
+    );
+    let items = store.list_team_queue(org, team_id, 10, None).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        (items[0].claim_state.as_deref(), items[0].claim_attempts),
+        (Some("claiming"), 1)
+    );
+    assert!(items[0]
+        .claim_error
+        .as_deref()
+        .unwrap()
+        .contains("could not read the issue"));
+    assert!(store
+        .claim_team_queue_item(org, items[0].id)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(started_runs(team_id).await, 0);
+
+    // Access is restored: both issues are claimed, confirmed and only then started.
+    fixture.refuse_writes(None);
+    fixture.fail_reads(None);
+    fixture.make_claims_due(team_id).await;
+    poll().await.unwrap();
+    let states = queue_states(&app, team_id).await;
+    assert_eq!(
+        states,
+        [50, 51].map(|number| (
+            fixture.key(number),
+            "running".to_string(),
+            Some("claimed".to_string()),
+            true
+        ))
+    );
+    assert_eq!(started_runs(team_id).await, 2);
+}
+
+/// #699: a counting GitLab stand-in with several projects, served under `/api/v4` as
+/// the real API is. It records every listing (scope and page) and every label write
+/// (project and IID), and refuses a path whose project or group is not one encoded
+/// segment.
+#[derive(Clone, Default)]
+struct GitlabSource {
+    state: Arc<std::sync::Mutex<GitlabSourceState>>,
+    addr: Arc<std::sync::OnceLock<std::net::SocketAddr>>,
+}
+
+#[derive(Default)]
+struct GitlabSourceState {
+    /// In creation order: project path, IID, labels, and whether the record carries
+    /// its project reference.
+    records: Vec<(String, u64, Vec<String>, bool)>,
+    /// Numeric project ids GitLab accepts in place of a path.
+    project_ids: std::collections::BTreeMap<String, String>,
+    /// Scope (`groups/<path>` or `projects/<path or id>`) and page of every listing.
+    listings: Vec<(String, u32)>,
+    /// Project as addressed, IID, added and removed labels of every label write.
+    writes: Vec<(String, u64, String, String)>,
+    /// Project as addressed and IID of every single-issue read.
+    reads: Vec<(String, u64)>,
+    /// Answer listings with this status and these headers.
+    throttle: Option<(u16, Vec<(&'static str, &'static str)>)>,
+    ignore_page: bool,
+    requests: usize,
+}
+
+impl GitlabSource {
+    async fn start() -> Self {
+        let fixture = Self::default();
+        let shared = fixture.state.clone();
+        let mock = axum::Router::new().fallback(move |request: axum::extract::Request| {
+            let shared = shared.clone();
+            async move {
+                use axum::response::IntoResponse;
+                let method = request.method().clone();
+                let path = request.uri().path().to_string();
+                let query = request.uri().query().unwrap_or_default().to_string();
+                let body = axum::body::to_bytes(request.into_body(), 1 << 20)
+                    .await
+                    .unwrap_or_default();
+                let mut state = shared.lock().unwrap();
+                state.requests += 1;
+                let decode = |value: &str| value.replace("%2F", "/").replace("%2C", ",");
+                let missing = || {
+                    (
+                        StatusCode::NOT_FOUND,
+                        axum::Json(json!({"message": format!("404 no {method} {path}")})),
+                    )
+                        .into_response()
+                };
+                let Some(rest) = path.strip_prefix("/api/v4/") else {
+                    return missing();
+                };
+                // `<kind>/<one encoded segment>/issues[/<iid>]`: a nested path that is
+                // not encoded has more segments and is refused, as GitLab would.
+                let segments: Vec<&str> = rest.split('/').collect();
+                let (kind, scope, iid) = match segments.as_slice() {
+                    [kind @ ("groups" | "projects"), scope, "issues"] => (*kind, decode(scope), None),
+                    ["projects", scope, "issues", iid] => {
+                        ("projects", decode(scope), iid.parse::<u64>().ok())
+                    }
+                    _ => return missing(),
+                };
+                let project = state
+                    .project_ids
+                    .get(&scope)
+                    .cloned()
+                    .unwrap_or_else(|| scope.clone());
+                if let Some(iid) = iid {
+                    let Some(at) = state
+                        .records
+                        .iter()
+                        .position(|record| record.0 == project && record.1 == iid)
+                    else {
+                        return missing();
+                    };
+                    if method == axum::http::Method::PUT {
+                        let body = serde_json::from_slice::<Value>(&body).unwrap();
+                        let field = |name: &str| body[name].as_str().unwrap_or_default().to_string();
+                        let (add, remove) = (field("add_labels"), field("remove_labels"));
+                        let labels = &mut state.records[at].2;
+                        labels.retain(|label| !remove.split(',').any(|removed| removed == label));
+                        for label in add.split(',').filter(|label| !label.is_empty()) {
+                            if !labels.iter().any(|existing| existing == label) {
+                                labels.push(label.to_string());
+                            }
+                        }
+                        state.writes.push((scope, iid, add, remove));
+                        return axum::Json(json!({"iid": iid})).into_response();
+                    }
+                    state.reads.push((scope, iid));
+                    let record = &state.records[at];
+                    return axum::Json(json!({"iid": iid, "state": "opened", "title": "t",
+                        "labels": record.2, "references": {"full": format!("{}#{iid}", record.0)}}))
+                    .into_response();
+                }
+                let value = |name: &str| {
+                    query
+                        .split('&')
+                        .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+                        .map(decode)
+                        .unwrap_or_default()
+                };
+                assert_eq!(
+                    (value("state"), value("order_by"), value("sort"), value("per_page")),
+                    ("opened".into(), "created_at".into(), "asc".into(), "50".into()),
+                    "{query}"
+                );
+                let page: u32 = value("page").parse().unwrap();
+                state.listings.push((format!("{kind}/{scope}"), page));
+                if let Some((status, headers)) = state.throttle.clone() {
+                    let mut response = (
+                        StatusCode::from_u16(status).unwrap(),
+                        axum::Json(json!({"message": "Retry later"})),
+                    )
+                        .into_response();
+                    for (name, value) in headers {
+                        response
+                            .headers_mut()
+                            .insert(name, axum::http::HeaderValue::from_static(value));
+                    }
+                    return response;
+                }
+                let wanted: Vec<String> = value("labels")
+                    .split(',')
+                    .filter(|label| !label.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                let page = if state.ignore_page { 1 } else { page } as usize;
+                let listed: Vec<Value> = state
+                    .records
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (path, _, labels, _))| {
+                        let in_scope = if kind == "groups" {
+                            path.starts_with(&format!("{scope}/"))
+                        } else {
+                            *path == project
+                        };
+                        in_scope && wanted.iter().all(|label| labels.contains(label))
+                    })
+                    .skip((page - 1) * 50)
+                    .take(50)
+                    .map(|(at, (path, iid, labels, named))| {
+                        let mut record = json!({"id": 1000 + at, "iid": iid, "state": "opened",
+                            "title": format!("{path} {iid}"), "labels": labels,
+                            "web_url": format!("https://gitlab.example.test/{path}/-/issues/{iid}")});
+                        if *named {
+                            record["references"] = json!({"full": format!("{path}#{iid}")});
+                        }
+                        record
+                    })
+                    .collect();
+                axum::Json(json!(listed)).into_response()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        fixture.addr.set(listener.local_addr().unwrap()).unwrap();
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        fixture
+    }
+
+    async fn connection(&self, app: &TestApp, allowed_projects: &[&str]) -> Uuid {
+        let gitlab = app
+            .store
+            .get_connector_by_slug(app.org_id, "gitlab")
+            .await
+            .unwrap()
+            .unwrap();
+        let mut config =
+            json!({ "baseUrl": format!("http://{}/api/v4", self.addr.get().unwrap()) });
+        if !allowed_projects.is_empty() {
+            config["allowedProjects"] = json!(allowed_projects);
+        }
+        app.store
+            .create_connection(
+                app.org_id,
+                gitlab.id,
+                &format!("gitlab-{}", Uuid::now_v7()),
+                &config,
+                &[],
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .id
+    }
+
+    /// A team that only this test polls (see `ClaimFixture::team`). `target` is the
+    /// `project` or `groupId` part of the work source.
+    async fn team(&self, app: &TestApp, connection: Uuid, target: Value, max_items: i64) -> Uuid {
+        let mut source = json!({
+            "provider": "gitlab", "enabled": false, "connectionId": connection,
+            "labels": ["ready"], "maxItems": max_items, "pollSeconds": 86400
+        });
+        for (key, value) in target.as_object().unwrap() {
+            source[key] = value.clone();
+        }
+        let team = make_team(app, vec![app.agent_id], json!({ "workSource": source })).await;
+        sqlx::query(
+            "UPDATE agent_teams SET last_poll_at = now(),
+             definition = jsonb_set(definition, '{workSource,enabled}', 'true') WHERE id = $1",
+        )
+        .bind(team)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+        team
+    }
+
+    fn set(&self, records: Vec<(String, u64, Vec<String>, bool)>) {
+        let mut state = self.state.lock().unwrap();
+        state.records = records;
+        state.writes.clear();
+        state.reads.clear();
+    }
+
+    fn labels(&self, project: &str, iid: u64) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap()
+            .records
+            .iter()
+            .find(|record| record.0 == project && record.1 == iid)
+            .unwrap()
+            .2
+            .clone()
+    }
+
+    fn writes(&self) -> Vec<(String, u64, String, String)> {
+        self.state.lock().unwrap().writes.clone()
+    }
+
+    /// One poll: the listings it requested, and the team's note and cursor afterwards.
+    async fn poll(&self, app: &TestApp, team: Uuid) -> (Vec<(String, u32)>, Option<String>, i32) {
+        self.state.lock().unwrap().listings.clear();
+        let record = app.store.get_agent_team(app.org_id, team).await.unwrap();
+        orbit_api::dispatcher::dispatch_team_now(&app.state.clone(), record)
+            .await
+            .unwrap();
+        let after = app.store.get_agent_team(app.org_id, team).await.unwrap();
+        let listings = self.state.lock().unwrap().listings.clone();
+        (listings, after.last_poll_error, after.work_source_page)
+    }
+}
+
+async fn queue_keys(app: &TestApp, team: Uuid) -> Vec<String> {
+    queue_states(app, team)
+        .await
+        .into_iter()
+        .map(|(key, ..)| key)
+        .collect()
+}
+
+/// #699: GitLab project and nested group sources through the real dispatcher: page
+/// boundaries, ineligible pages, the per-poll bound, the cursor after a restart,
+/// throttling, repeated IIDs and records without a project.
+#[tokio::test]
+async fn gitlab_scan_covers_projects_and_nested_groups_within_bounds() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let pool = raw_pool().await;
+    let gitlab = GitlabSource::start().await;
+    const API: &str = "acme/platform/api";
+    const CLI: &str = "acme/platform/tools/cli";
+    let ready = |project: &str, iid: u64| {
+        (
+            project.to_string(),
+            iid,
+            vec!["ready".to_string(), "keep".to_string()],
+            true,
+        )
+    };
+    let pages = |scope: &str, pages: &[u32]| -> Vec<(String, u32)> {
+        pages
+            .iter()
+            .map(|page| (scope.to_string(), *page))
+            .collect()
+    };
+    let claim = |project: &str, iid: u64| {
+        (
+            project.to_string(),
+            iid,
+            "agent-in-progress".to_string(),
+            "ready".to_string(),
+        )
+    };
+
+    // A project source, addressed by its nested path as one encoded segment.
+    let open = gitlab.connection(&app, &[]).await;
+    let project_scope = format!("projects/{API}");
+    let team = gitlab.team(&app, open, json!({ "project": API }), 1).await;
+    // Exactly one full page, every issue finished earlier and labelled again: the poll
+    // reads the page and the empty one after it, queues nothing and starts over.
+    gitlab.set((1..=50).map(|iid| ready(API, iid)).collect());
+    for iid in 1..=50 {
+        let item = store
+            .try_enqueue_team_item(org, team, &format!("{API}#{iid}"), Some(API), &json!({}), 3)
+            .await
+            .unwrap()
+            .unwrap();
+        sqlx::query("UPDATE team_queue_items SET status='succeeded' WHERE id=$1")
+            .bind(item.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        gitlab.poll(&app, team).await,
+        (pages(&project_scope, &[1, 2]), None, 1)
+    );
+    assert_eq!(queue_keys(&app, team).await.len(), 50);
+    assert!(gitlab.writes().is_empty());
+    // One more issue lands on the second page: it is found, claimed by name and the
+    // cursor stays on its page.
+    gitlab.state.lock().unwrap().records.push(ready(API, 51));
+    assert_eq!(
+        gitlab.poll(&app, team).await,
+        (pages(&project_scope, &[1, 2]), None, 2)
+    );
+    assert!(queue_keys(&app, team).await.contains(&format!("{API}#51")));
+    assert_eq!(gitlab.writes(), [claim(API, 51)]);
+    assert_eq!(gitlab.labels(API, 51), ["keep", "agent-in-progress"]);
+    // The claimed issue left the listing. The next poll covers the page it stopped on
+    // and the one before it once, then starts over; nothing is claimed twice.
+    assert_eq!(
+        gitlab.poll(&app, team).await,
+        (pages(&project_scope, &[2, 1]), None, 1)
+    );
+    assert_eq!(gitlab.writes(), [claim(API, 51)]);
+
+    // A nested group: issues of every project below it, and none of another group.
+    // The same IID in two projects is two issues, each written in its own project.
+    let group_scope = "groups/acme/platform";
+    let group = gitlab
+        .team(&app, open, json!({ "groupId": "acme/platform" }), 5)
+        .await;
+    gitlab.set(vec![
+        ready(API, 7),
+        ready(CLI, 7),
+        ready("acme/other/site", 7),
+    ]);
+    assert_eq!(
+        gitlab.poll(&app, group).await,
+        (pages(group_scope, &[1]), None, 1)
+    );
+    assert_eq!(
+        queue_keys(&app, group).await,
+        [format!("{API}#7"), format!("{CLI}#7")]
+    );
+    assert_eq!(gitlab.writes(), [claim(API, 7), claim(CLI, 7)]);
+    assert_eq!(gitlab.labels("acme/other/site", 7), ["ready", "keep"]);
+    for item in store.list_team_queue(org, group, 10, None).await.unwrap() {
+        assert_eq!(item.claim_state.as_deref(), Some("claimed"));
+        assert_eq!(
+            item.repository.as_deref(),
+            item.external_key.split('#').next()
+        );
+    }
+
+    // A record that does not name its project is never queued: its IID alone would be
+    // shared by every project of the group. The poll says so and takes the rest.
+    gitlab.set(vec![
+        (API.to_string(), 9, vec!["ready".to_string()], false),
+        ready(CLI, 9),
+    ]);
+    let (_, note, _) = gitlab.poll(&app, group).await;
+    assert!(
+        note.as_deref()
+            .is_some_and(|note| note.contains("1 issue(s) on page 1 do not name their project")),
+        "{note:?}"
+    );
+    assert_eq!(
+        queue_keys(&app, group).await,
+        [format!("{API}#7"), format!("{CLI}#7"), format!("{CLI}#9")]
+    );
+    assert_eq!(gitlab.writes(), [claim(CLI, 9)]);
+    assert_eq!(gitlab.labels(API, 9), ["ready"]);
+
+    // Claim recovery inside a group. The claim of `tools/cli#12` was interrupted before
+    // its label write, and another project of the group has an issue 12 of its own.
+    // The check reads and writes the issue in the item's project, and only there.
+    gitlab.set(vec![
+        (API.to_string(), 12, vec!["later".to_string()], true),
+        ready(CLI, 12),
+    ]);
+    let group_team = store.get_agent_team(org, group).await.unwrap();
+    interrupt_source_claim(store, &group_team, open, &format!("{CLI}#12"), CLI, 12).await;
+    assert!(gitlab.writes().is_empty());
+    gitlab.poll(&app, group).await;
+    assert_eq!(gitlab.state.lock().unwrap().reads, [(CLI.to_string(), 12)]);
+    assert_eq!(gitlab.writes(), [claim(CLI, 12)]);
+    assert_eq!(gitlab.labels(CLI, 12), ["keep", "agent-in-progress"]);
+    assert_eq!(gitlab.labels(API, 12), ["later"]);
+    let recovered = store
+        .list_team_queue(org, group, 20, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| item.external_key == format!("{CLI}#12"))
+        .unwrap();
+    assert_eq!(recovered.claim_state.as_deref(), Some("claimed"));
+
+    // Ineligible pages: the connection may only write to one project of the group, and
+    // 260 older issues of another project come first. Each poll reads at most five
+    // pages and writes nothing outside the allowlist.
+    let limited = gitlab.connection(&app, &[CLI]).await;
+    let narrow = gitlab
+        .team(&app, limited, json!({ "groupId": "acme/platform" }), 1)
+        .await;
+    gitlab.set(
+        (1..=260)
+            .map(|iid| ready(API, iid))
+            .chain([ready(CLI, 20)])
+            .collect(),
+    );
+    let (listed, note, cursor) = gitlab.poll(&app, narrow).await;
+    assert_eq!((listed, cursor), (pages(group_scope, &[1, 2, 3, 4, 5]), 6));
+    assert!(
+        note.as_deref()
+            .is_some_and(|note| note.contains("allowedProjects")),
+        "{note:?}"
+    );
+    assert!(queue_keys(&app, narrow).await.is_empty());
+    assert!(gitlab.writes().is_empty());
+    // The cursor is durable: a poll after a restart continues on page six, where the
+    // one eligible issue is. It was not starved by the 260 before it.
+    assert_eq!(gitlab.poll(&app, narrow).await.0, pages(group_scope, &[6]));
+    assert_eq!(queue_keys(&app, narrow).await, [format!("{CLI}#20")]);
+    assert_eq!(gitlab.writes(), [claim(CLI, 20)]);
+
+    // Throttled with a delay: one request, no retry, and nothing is asked again
+    // before the delay has passed.
+    let wait = |team: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, f64>(
+                "SELECT extract(epoch FROM work_source_not_before - now())::float8 FROM agent_teams WHERE id = $1",
+            )
+            .bind(team)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let clear = |team: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query("UPDATE agent_teams SET work_source_not_before = now() WHERE id = $1")
+                .bind(team)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    gitlab.state.lock().unwrap().throttle = Some((429, vec![("retry-after", "120")]));
+    let (listed, note, cursor) = gitlab.poll(&app, narrow).await;
+    assert_eq!((listed, cursor), (pages(group_scope, &[6]), 6));
+    let note = note.unwrap();
+    assert!(
+        note.contains("throttled") && note.contains("120 seconds"),
+        "{note}"
+    );
+    assert!(gitlab.poll(&app, narrow).await.0.is_empty());
+    assert!((100.0..=120.0).contains(&wait(narrow).await));
+    // Throttled without a delay, as GitLab does when the limit counter is at zero: the
+    // default wait applies.
+    clear(narrow).await;
+    gitlab.state.lock().unwrap().throttle = Some((429, vec![("ratelimit-remaining", "0")]));
+    assert_eq!(gitlab.poll(&app, narrow).await.0, pages(group_scope, &[6]));
+    assert!((40.0..=60.0).contains(&wait(narrow).await));
+    gitlab.state.lock().unwrap().throttle = None;
+    clear(narrow).await;
+
+    // A source that repeats one page forever is read twice, then left for the next poll.
+    gitlab.state.lock().unwrap().ignore_page = true;
+    sqlx::query("UPDATE agent_teams SET work_source_page = 1 WHERE id = $1")
+        .bind(narrow)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (listed, _, cursor) = gitlab.poll(&app, narrow).await;
+    assert_eq!((listed, cursor), (pages(group_scope, &[1, 2]), 1));
+    gitlab.state.lock().unwrap().ignore_page = false;
+
+    // Known limit, tracked in #695: a project given by its numeric id is keyed by that
+    // id, not by its path. The same issue seen through a group source has another key.
+    gitlab
+        .state
+        .lock()
+        .unwrap()
+        .project_ids
+        .insert("42".into(), API.into());
+    let by_id = gitlab.team(&app, open, json!({ "project": "42" }), 1).await;
+    gitlab.set(vec![ready(API, 11)]);
+    assert_eq!(gitlab.poll(&app, by_id).await.0, pages("projects/42", &[1]));
+    assert_eq!(queue_keys(&app, by_id).await, ["42#11"]);
+    assert_eq!(gitlab.writes(), [claim("42", 11)]);
+}
+
+/// #699: the GitLab issue listing is not narrowed to a board, so a source that names
+/// one would claim issues outside it. It is refused when saved and never polled.
+#[tokio::test]
+async fn gitlab_board_selection_is_refused_before_polling() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let gitlab = GitlabSource::start().await;
+    let connection = gitlab.connection(&app, &[]).await;
+    let source = |enabled: bool, board: Value| {
+        json!({
+            "provider": "gitlab", "enabled": enabled, "connectionId": connection,
+            "project": "acme/platform/api", "labels": ["ready"], "boardId": board
+        })
+    };
+    let request = |source: Value| {
+        json!({
+            "name": format!("board-{}", Uuid::now_v7()),
+            "mode": "pipeline", "instructions": "do the work",
+            "steps": [{ "agentId": app.agent_id }],
+            "workSource": source
+        })
+    };
+    // Enabled with a board: refused, and the field is named.
+    let (status, body) = send(
+        &app.router,
+        post("/api/v1/agent-teams", request(source(true, json!(3)))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body["error"]["details"]
+            .as_array()
+            .is_some_and(|details| details.iter().any(|detail| detail["path"]
+                == "workSource.boardId"
+                && detail["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("not narrowed to a board")))),
+        "{body}"
+    );
+    // Without a board the same source is accepted, and a switched-off source may keep
+    // the value so its owner can open the team and clear it.
+    for accepted in [source(true, Value::Null), source(false, json!(3))] {
+        let (status, body) =
+            send(&app.router, post("/api/v1/agent-teams", request(accepted))).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        // Keep the global tick of other tests away from this team.
+        sqlx::query(
+            "UPDATE agent_teams SET definition = jsonb_set(definition, '{workSource,enabled}', 'false') WHERE id = $1",
+        )
+        .bind(Uuid::parse_str(body["id"].as_str().unwrap()).unwrap())
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    }
+    assert_eq!(gitlab.state.lock().unwrap().requests, 0);
+
+    // A definition stored before this rule existed: not one request, a visible
+    // reason, and nothing queued.
+    gitlab.set(vec![(
+        "acme/platform/api".to_string(),
+        1,
+        vec!["ready".to_string()],
+        true,
+    )]);
+    let team = gitlab
+        .team(
+            &app,
+            connection,
+            json!({ "project": "acme/platform/api", "boardId": 3 }),
+            5,
+        )
+        .await;
+    let stored = store.get_agent_team(org, team).await.unwrap();
+    let refused = orbit_api::dispatcher::dispatch_team_now(&app.state, stored).await;
+    assert!(refused.is_err());
+    assert_eq!(gitlab.state.lock().unwrap().requests, 0);
+    let note = store
+        .get_agent_team(org, team)
+        .await
+        .unwrap()
+        .last_poll_error
+        .unwrap();
+    assert!(
+        note.contains("not polled") && note.contains("boardId is not supported"),
+        "{note}"
+    );
+    assert!(queue_keys(&app, team).await.is_empty());
+    // With the board removed the same team polls and claims.
+    sqlx::query(
+        "UPDATE agent_teams SET definition = definition #- '{workSource,boardId}' WHERE id = $1",
+    )
+    .bind(team)
+    .execute(&raw_pool().await)
+    .await
+    .unwrap();
+    gitlab.poll(&app, team).await;
+    assert_eq!(queue_keys(&app, team).await, ["acme/platform/api#1"]);
+
+    // The same request is saved through the update path, with the same answer.
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/agent-teams/{team}"),
+            request(source(true, json!(3))),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.to_string().contains("workSource.boardId"), "{body}");
+
+    // GitHub has no boards and never read the field. A value left on a GitHub source,
+    // as the form kept it when the provider was switched, changes nothing: the source
+    // is saved, polled and claims as before.
+    let github = ClaimFixture::start("github").await;
+    let github_connection = github.connection(&app).await;
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            request(json!({
+                "provider": "github", "enabled": true, "connectionId": github_connection,
+                "repository": ClaimFixture::TARGET, "labels": ["ready"], "boardId": 3
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    sqlx::query(
+        "UPDATE agent_teams SET definition = jsonb_set(definition, '{workSource,enabled}', 'false') WHERE id = $1",
+    )
+    .bind(Uuid::parse_str(body["id"].as_str().unwrap()).unwrap())
+    .execute(&raw_pool().await)
+    .await
+    .unwrap();
+    let github_team = github.team(&app, github_connection, false).await;
+    sqlx::query("UPDATE agent_teams SET definition = jsonb_set(definition, '{workSource,boardId}', '3') WHERE id = $1")
+        .bind(github_team)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    github.issue(60, &["ready"]);
+    let stored = store.get_agent_team(org, github_team).await.unwrap();
+    orbit_api::dispatcher::dispatch_team_now(&app.state, stored)
+        .await
+        .unwrap();
+    assert_eq!(queue_keys(&app, github_team).await, [github.key(60)]);
+    assert_eq!(github.writes(), [60]);
 }
 
 /// #657: receipts recorded by the broker are compared with GitHub by one read-only
@@ -24319,6 +25507,14 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     );
     first.unwrap();
     second.unwrap();
+    // The schedule pass is global. One started by another test may hold this row for
+    // a moment after both of ours returned, so wait for the row to settle.
+    for _ in 0..100 {
+        if queue_item(change_team, item_id).await["syncState"] == "synchronized" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
     let (labels, comments, reads) = writes(issue);
     assert_eq!((reads, comments.len()), (0, 1), "{comments:?}");
     assert_eq!(labels, vec!["agent-done".to_string()]);
@@ -24686,10 +25882,13 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     let refused_everywhere = |item: Uuid, run: Uuid| {
         let (app, pool) = (&app, &pool);
         Box::pin(async move {
-            let runs_before: i64 = sqlx::query_scalar("SELECT count(*) FROM team_runs")
-                .fetch_one(pool)
-                .await
-                .unwrap();
+            // This team's runs only: other tests start runs in the same database.
+            let runs_before: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM team_runs WHERE team_id=$1")
+                    .bind(change_team)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
             for path in [
                 format!("/api/v1/agent-teams/{change_team}/queue/{item}/run"),
                 format!("/api/v1/agent-teams/{change_team}/queue/{item}/retry"),
@@ -24709,10 +25908,12 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
                 .unwrap()
                 .is_none());
             let _ = orbit_api::dispatcher::dispatch_tick(&app.state).await;
-            let runs_after: i64 = sqlx::query_scalar("SELECT count(*) FROM team_runs")
-                .fetch_one(pool)
-                .await
-                .unwrap();
+            let runs_after: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM team_runs WHERE team_id=$1")
+                    .bind(change_team)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
             assert_eq!(runs_before, runs_after, "a held item started a run");
         })
     };
