@@ -52,6 +52,33 @@ pub fn command(id: &str) -> Option<&'static [&'static str]> {
     }
 }
 
+/// How a worker sees whether the toolchain of a check is ready, before the check runs.
+/// It runs in the same environment as the check. If the probe cannot start or exits
+/// non-zero, the check reports [`ResultKind::Missing`]: an absent toolchain is never a
+/// test failure and never a pass (#709).
+pub fn toolchain(id: &str) -> Option<&'static [&'static str]> {
+    match id {
+        "node-test-v1" => Some(&["node", "--version"]),
+        "cargo-test-v1" => Some(&["cargo", "--version"]),
+        "python-unittest-v1" => Some(&["python3", "-I", "--version"]),
+        _ => None,
+    }
+}
+
+/// The whole environment of a check process besides `PATH`, `HOME` (an empty directory
+/// per check) and, when the worker has one, `RUSTUP_HOME`. A check never fetches: these
+/// keep package managers and toolchain installers that a check starts from going to the
+/// network, and `rustup` from installing a toolchain (#709). Inputs come from the
+/// committed tree and the image.
+pub const CHECK_OFFLINE_ENV: [(&str, &str); 6] = [
+    ("CARGO_NET_OFFLINE", "true"),
+    ("RUSTUP_AUTO_INSTALL", "0"),
+    ("npm_config_offline", "true"),
+    ("YARN_ENABLE_NETWORK", "0"),
+    ("PIP_NO_INDEX", "1"),
+    ("UV_OFFLINE", "1"),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
@@ -276,6 +303,18 @@ impl BoundCheckReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_check_has_a_toolchain_probe_and_nothing_else_does() {
+        for id in ["node-test-v1", "cargo-test-v1", "python-unittest-v1"] {
+            let probe = toolchain(id).unwrap();
+            assert_eq!(probe[0], command(id).unwrap()[0], "{id}");
+        }
+        assert!(toolchain("false || true").is_none());
+        assert!(CHECK_OFFLINE_ENV
+            .iter()
+            .all(|(name, _)| *name != "PATH" && *name != "HOME"));
+    }
     #[test]
     fn only_a_known_final_process_exit_on_the_same_revision_counts() {
         let mut plan = CheckPlan {
