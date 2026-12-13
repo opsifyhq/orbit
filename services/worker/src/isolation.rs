@@ -119,14 +119,22 @@ impl Platform {
 /// `None` when it could not be run at all.
 pub type Probe<'a> = &'a dyn Fn(&str, &[&str], Option<&Path>) -> Option<(bool, String)>;
 
+/// Time a probe gets. A probe that does not answer rules nothing out.
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Run a probe as a harness would run a tool: with a cleared environment and the
-/// worker's home. It reads names, never a secret.
+/// worker's home. It reads names, never a secret. A probe that cannot be started or
+/// does not end in time gives no answer.
 fn run_probe(program: &str, args: &[&str], home: Option<&Path>) -> Option<(bool, String)> {
+    use std::io::Read;
+    use std::process::Stdio;
     let mut command = std::process::Command::new(program);
     command
         .args(args)
         .env_clear()
-        .stdin(std::process::Stdio::null());
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     for name in ["PATH", "XDG_RUNTIME_DIR"] {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
@@ -135,11 +143,27 @@ fn run_probe(program: &str, args: &[&str], home: Option<&Path>) -> Option<(bool,
     if let Some(home) = home {
         command.env("HOME", home);
     }
-    let output = command.output().ok()?;
-    Some((
-        output.status.success(),
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-    ))
+    let mut child = command.spawn().ok()?;
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < PROBE_TIMEOUT => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    // The answers are a line or a short list of names; anything longer is cut.
+    let mut said = String::new();
+    if let Some(stdout) = child.stdout.take() {
+        let _ = stdout.take(64 * 1024).read_to_string(&mut said);
+    }
+    Some((status.success(), said))
 }
 
 const SECRET_SERVICE: &str = "org.freedesktop.secrets";
@@ -188,6 +212,7 @@ pub fn keychain_finding(
             let ask = |method: &str, argument: Option<&str>| {
                 let mut args = vec![
                     "--session",
+                    "--reply-timeout=2000",
                     "--print-reply",
                     "--dest=org.freedesktop.DBus",
                     "/org/freedesktop/DBus",
@@ -614,6 +639,25 @@ mod tests {
         assert_eq!(
             orbit_contracts::sanitize_isolation(std::slice::from_ref(&finding)),
             vec![finding]
+        );
+    }
+
+    /// A probe that does not end is stopped and gives no answer, and one that
+    /// cannot be started gives none either.
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_is_bounded_and_runs_with_the_given_home() {
+        let started = std::time::Instant::now();
+        assert_eq!(run_probe("/bin/sh", &["-c", "sleep 30"], None), None);
+        assert!(started.elapsed() < PROBE_TIMEOUT + std::time::Duration::from_secs(2));
+        assert_eq!(run_probe("/nonexistent/orbit-probe", &[], None), None);
+        assert_eq!(
+            run_probe(
+                "/bin/sh",
+                &["-c", "printf %s \"$HOME\"; exit 3"],
+                Some(Path::new("/tmp/probe-home"))
+            ),
+            Some((false, "/tmp/probe-home".to_owned()))
         );
     }
 
