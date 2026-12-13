@@ -31164,6 +31164,8 @@ struct IssueHostState {
     touched: std::collections::BTreeMap<u64, usize>,
     /// Times the host was asked which account a token belongs to.
     account_reads: usize,
+    /// GitLab issue requests that named the project by its path, not its id.
+    by_path: usize,
     unexpected: Vec<String>,
 }
 
@@ -31178,6 +31180,8 @@ impl IssueHost {
     const ROTATED: u64 = 42;
     const HIDDEN: u64 = 43;
     const STRANGER: u64 = 77;
+    /// The GitLab project's id. A recorded operation names the project by it.
+    const PROJECT_ID: u64 = 4712;
 
     async fn start(gitlab: bool) -> Self {
         let state: Arc<std::sync::Mutex<IssueHostState>> = Arc::default();
@@ -31236,7 +31240,9 @@ impl IssueHost {
                 let parts: Vec<&str> = path.split('/').collect();
                 let at = parts.iter().position(|part| *part == "issues");
                 let expected = if gitlab {
-                    path.starts_with("/projects/acme%2Fplatform%2Fapi/issues/")
+                    let by_path = path.starts_with("/projects/acme%2Fplatform%2Fapi/issues/");
+                    state.by_path += usize::from(by_path);
+                    by_path || path.starts_with("/projects/4712/issues/")
                 } else {
                     path.starts_with("/repos/acme/app/issues/")
                 };
@@ -31659,7 +31665,8 @@ async fn plan_sync(
                 queue_item_id: Uuid::now_v7(),
                 provider,
                 instance,
-                repository_id: None,
+                // As the product plans it: a GitLab run is bound to the project's id.
+                repository_id: host.gitlab().then_some(IssueHost::PROJECT_ID),
                 repository: host.repository(),
                 issue,
                 replace: false,
@@ -32233,6 +32240,8 @@ async fn issue_sync_is_reconciled_per_operation(gitlab: bool) {
     // or repeated by any of the repairs: each still has the one execution it began
     // with.
     assert_eq!(host.state.lock().unwrap().unexpected, Vec::<String>::new());
+    // Every recorded GitLab operation named the project by its id.
+    assert_eq!(host.state.lock().unwrap().by_path, 0);
     for run in runs {
         assert_eq!(
             app.store
