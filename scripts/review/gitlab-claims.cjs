@@ -1,4 +1,4 @@
-// Claim recovery with a GitLab work source, in the browser (#699).
+// Claim recovery and release with a GitLab work source, in the browser (#699, #700).
 //
 // Run from the repository root with a built API (`target/debug/orbit-api`) and a
 // production build of the web app:
@@ -26,6 +26,7 @@ const db = docker("run", "--rm", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_
 // The stand-in: one project with issues, served under /api/v4.
 const issues = new Map();
 const lose = new Set(); // apply the next label write to these issues, then answer 502
+const refuse = new Set(); // answer label writes to these issues with 403, unapplied
 const log = { listings: 0, boardListings: 0, reads: 0, writes: [] };
 const sql = (query) => docker("exec", db, "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-c", query);
 const json = (res, status, value) => {
@@ -35,6 +36,8 @@ const json = (res, status, value) => {
 const record = (iid) => ({
   id: 7000 + iid,
   iid,
+  // The project's stable id: what an owner of the issue is recorded under (#700).
+  project_id: 77,
   title: "Fixture issue " + iid,
   state: "opened",
   labels: issues.get(iid),
@@ -66,6 +69,7 @@ const gitlab = createServer((req, res) => {
       const change = JSON.parse(body);
       const list = (value) => (value ? value.split(",") : []);
       const [add, remove] = [list(change.add_labels), list(change.remove_labels)];
+      if (refuse.has(iid)) return json(res, 403, { message: "403 Forbidden" });
       issues.set(iid, [...issues.get(iid).filter((label) => !remove.includes(label) && !add.includes(label)), ...add]);
       log.writes.push({ iid, add: change.add_labels ?? "", remove: change.remove_labels ?? "" });
       if (lose.delete(iid)) return json(res, 502, { message: "bad gateway" });
@@ -275,6 +279,32 @@ async function main() {
     assert.ok(run.status < 300, JSON.stringify(run.body));
     assert.deepEqual(await state(), { 1: "claimed", 2: "claimed", 3: "claimed" });
     console.log("label writes per issue: " + JSON.stringify(log.writes.map((write) => write.iid)) + ", listings: " + log.listings);
+
+    // #700: cancelling an item that never ran gives its claim up at the source. The
+    // request names the claim label and nothing else. When the source refuses, the
+    // label stays and the queue says why, at both widths.
+    const cancel = async (iid) => request("agent-teams/" + id + "/queue/" + (await item(iid)).id + "/cancel", {});
+    const released = await cancel(1);
+    assert.equal(released.body.releaseState, "released", JSON.stringify(released.body));
+    assert.deepEqual(issues.get(1), ["docs"]);
+    assert.deepEqual(log.writes.at(-1), { iid: 1, add: "", remove: "agent-in-progress" });
+    refuse.add(3);
+    const applied = log.writes.length;
+    const kept = await cancel(3);
+    assert.equal(kept.body.status, "cancelled", JSON.stringify(kept.body));
+    assert.equal(kept.body.releaseState, "kept", JSON.stringify(kept.body));
+    assert.deepEqual(issues.get(3), ["agent-in-progress"]);
+    assert.equal(log.writes.length, applied);
+    for (const width of [1280, 360]) {
+      const view = await open(width);
+      await view
+        .getByText(/The label agent-in-progress stays on the issue: the source refused to remove the label/)
+        .first()
+        .waitFor();
+      await shot(view, width + "-label-kept");
+      await view.close();
+    }
+    console.log("cancelled items: issue 1 released with one request for one label, issue 3 kept with its reason on screen");
 
     // A team stored with a board, as a release before #699 accepted it. It is not
     // polled, the team page says why, and the form lets its owner remove the board.

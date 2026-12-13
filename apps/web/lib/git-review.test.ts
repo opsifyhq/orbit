@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  decisionSentence,
   checkView,
   endedEarly,
   fileGap,
@@ -129,4 +130,11 @@ test("an approval that ended before its deadline was withdrawn", () => {
   assert.equal(endedEarly({ status: "expired", decidedAt: at(1), expiresAt: at(5) }), true);
   assert.equal(endedEarly({ status: "expired", decidedAt: at(5), expiresAt: at(5) }), false);
   assert.equal(endedEarly({ status: "rejected", decidedAt: at(1), expiresAt: at(5) }), false);
+});
+
+test("the decision names a merge request on GitLab and a pull request on GitHub", () => {
+  const target = { branch: "orbit/7", base: "main", repository: "acme/platform/app" };
+  assert.match(decisionSentence({ ...target, operation: "merge_requests.create" }), /opens a merge request from orbit\/7 into main on acme\/platform\/app\. It does not merge it\./);
+  assert.match(decisionSentence({ ...target, operation: "pulls.create" }), /opens a pull request from orbit\/7 into main/);
+  assert.match(decisionSentence({ ...target, operation: "repo.push" }), /pushes exactly this commit to orbit\/7/);
 });

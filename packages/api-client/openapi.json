@@ -8032,7 +8032,7 @@
         "tags": [
           "agent-teams"
         ],
-        "summary": "The stored comparison of this run's GitHub write receipts with the remote state.",
+        "summary": "The stored comparison of this run's write receipts with the code host: GitHub\nfor a run with a completion snapshot, GitLab for a run held to a delivery binding.",
         "operationId": "get_run_delivery",
         "parameters": [
           {
@@ -8084,7 +8084,7 @@
         "tags": [
           "agent-teams"
         ],
-        "summary": "Read GitHub again and replace the stored result. Read-only: it never pushes,\ncreates, closes or merges anything, and it does not change the run or its issue.",
+        "summary": "Read the code host again and replace the stored result. Read-only: it never pushes,\ncreates, closes or merges anything, and it does not change the run or its issue.",
         "operationId": "verify_run_delivery",
         "parameters": [
           {
@@ -12002,12 +12002,13 @@
       },
       "ApprovalReview": {
         "type": "object",
-        "description": "Everything a reviewer needs to decide one GitHub change request in the web app.",
+        "description": "Everything a reviewer needs to decide one proposed Git change (a commit, a push,\nor a pull request or merge request) in the web app.",
         "required": [
           "approvalId",
           "executionId",
           "status",
           "operation",
+          "codeHost",
           "agentName",
           "repository",
           "branch",
@@ -12041,6 +12042,10 @@
           },
           "checks": {
             "$ref": "#/components/schemas/ReviewChecks"
+          },
+          "codeHost": {
+            "type": "string",
+            "description": "The kind of code host the change is for: `github` or `gitlab`."
           },
           "connectionName": {
             "type": [
@@ -12087,13 +12092,28 @@
           "head": {
             "type": "string"
           },
+          "instance": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The instance and the repository's id on it, for a proposal that names them\n(GitLab). Absent for GitHub proposals, which name the repository by path."
+          },
           "operation": {
             "type": "string",
-            "description": "`repo.commit`, `repo.push` or `pulls.create`."
+            "description": "`repo.commit`, `repo.push`, and `pulls.create` on GitHub or\n`merge_requests.create` on GitLab."
           },
           "repository": {
             "type": "string",
             "description": "The repository the broker resolved, not the one the agent named."
+          },
+          "repositoryId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
           },
           "requestedBy": {
             "type": [
@@ -17806,6 +17826,19 @@
                     }
                   ]
                 },
+                "releaseError": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "releaseState": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Giving up the claim label of an item that was cancelled before it ran (#700):\n`pending`, `released` (the label is off, or was never on) or `kept` (the label\nstays; `releaseError` says why). Absent when there was nothing to give up."
+                },
                 "repository": {
                   "type": [
                     "string",
@@ -20558,6 +20591,19 @@
                 "type": "null"
               }
             ]
+          },
+          "releaseError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "releaseState": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Giving up the claim label of an item that was cancelled before it ran (#700):\n`pending`, `released` (the label is off, or was never on) or `kept` (the label\nstays; `releaseError` says why). Absent when there was nothing to give up."
           },
           "repository": {
             "type": [

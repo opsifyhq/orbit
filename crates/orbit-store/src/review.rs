@@ -1,4 +1,5 @@
 //! Review evidence for Git proposals (#659): the diff a worker uploads for a reviewer.
+use orbit_contracts::proposal::Proposal;
 use orbit_contracts::review::{ReviewEvidence, ReviewUpload};
 use uuid::Uuid;
 
@@ -13,12 +14,29 @@ impl Store {
         token: Uuid,
         upload: &ReviewUpload,
     ) -> StoreResult<()> {
-        let (p, evidence) = (&upload.proposal, &upload.evidence);
-        if !p.valid() || !evidence.valid_for(p) {
+        self.record_proposal_evidence(
+            execution,
+            token,
+            &Proposal::V1(upload.proposal.clone()),
+            &upload.evidence,
+        )
+        .await
+    }
+
+    /// [`Self::record_review_evidence`] for a proposal of either version (#697).
+    pub async fn record_proposal_evidence(
+        &self,
+        execution: &ExecutionRecord,
+        token: Uuid,
+        proposal: &Proposal,
+        evidence: &ReviewEvidence,
+    ) -> StoreResult<()> {
+        if !proposal.valid() || !evidence.valid_for_proposal(proposal) {
             return Err(StoreError::Invalid(
                 "review evidence does not match its proposal".into(),
             ));
         }
+        let p = proposal.git();
         let mut tx = self.pool.begin().await?;
         let active: Option<Uuid> = sqlx::query_scalar(
             "SELECT id FROM executions WHERE id=$1 AND org_id=$2 AND worker_token_id=$3

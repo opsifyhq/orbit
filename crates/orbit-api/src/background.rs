@@ -139,6 +139,10 @@ pub fn spawn(state: AppState) -> Vec<JoinHandle<()>> {
                 ok = false;
                 tracing::warn!(%error, "delivery verification retry failed");
             }
+            if let Err(error) = crate::gitlab_delivery::retry_unreadable(&team_state).await {
+                ok = false;
+                tracing::warn!(%error, "GitLab delivery verification retry failed");
+            }
             tick.done(ok);
         }
     }));

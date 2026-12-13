@@ -760,6 +760,7 @@ async fn run_execution_inner(
             &context.tool_policies,
             pause.clone(),
             cancel.clone(),
+            context.delivery_attempt.clone(),
         )
         .await
         {
@@ -1722,6 +1723,7 @@ mod tests {
         let context = crate::client::WorkerExecutionContext {
             check_plan: None,
             bound_check_plan: None,
+            delivery_attempt: None,
             execution,
             spec,
             model: None,
@@ -1802,6 +1804,7 @@ mod tests {
         let context = crate::client::WorkerExecutionContext {
             check_plan: None,
             bound_check_plan: None,
+            delivery_attempt: None,
             execution,
             spec,
             model: None,
@@ -1899,6 +1902,7 @@ mod cleanup_tests {
         WorkerExecutionContext {
             check_plan: None,
             bound_check_plan: None,
+            delivery_attempt: None,
             execution,
             spec,
             model: None,

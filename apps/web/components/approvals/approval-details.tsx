@@ -94,7 +94,7 @@ function actionRows(
     }
   };
   // Where it happens comes first: the same action on another repository is another decision.
-  // A reviewed GitHub change shows the repository the broker resolved instead (#659).
+  // A reviewed Git change shows the repository the broker resolved instead (#659, #697).
   if (!resolved) push("repository", [args.owner, args.repo ?? args.project].filter(Boolean).join("/"));
   if (capability === "repo.commit") push("message", args.message);
   if (capability === "repo.push") push("branch", args.branch);
@@ -102,6 +102,12 @@ function actionRows(
     push("title", args.title);
     push("head", args.head);
     push("base", args.base);
+    push("draft", args.draft);
+  }
+  if (capability === "merge_requests.create") {
+    push("title", args.title);
+    push("source branch", args.sourceBranch ?? args.source_branch);
+    push("target branch", args.targetBranch ?? args.target_branch);
     push("draft", args.draft);
   }
   if (capability?.startsWith("issues.")) push("number", args.number);

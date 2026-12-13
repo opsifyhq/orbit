@@ -128,6 +128,32 @@ contain repository content. It is stored apart from the approval, is deleted
 with the execution, is shown only to people who may decide the request, and is
 never copied into events, the audit log or the approvals list.
 
+### GitLab changes
+
+`repo.commit`, `repo.push` and `merge_requests.create` on a GitLab connection
+are reviewed the same way. The card names the project by its path, its numeric
+id and the instance the connection points at, so a project that was moved or
+recreated under the same path is not mistaken for the reviewed one. A merge
+request request shows the source and target branch and the diff between them.
+
+- Approving a merge request opens it. It does not merge it, approve it on
+  GitLab or start a pipeline.
+- If the source or target branch moves after the agent asked, the approval is
+  not used and the agent has to ask again.
+- If GitLab's answer after the write does not match what you reviewed, or
+  never arrives, the agent is told the write is unconfirmed and nothing is
+  retried. The write stays on record without a result, and the run cannot
+  push or open a merge request again. Check the project before running the
+  work again.
+- Workers older than this feature cannot ask for these approvals: the request
+  is refused and the tool call fails. Upgrade the workers. A request recorded
+  before the upgrade can only be rejected.
+- For a self-managed instance the Git remote is `cloneBaseUrl`, or the host of
+  `baseUrl` when it is not set.
+
+This was checked against a GitLab stand-in with real Git repositories, not
+against a live GitLab.
+
 ### In a checkout
 
 Use this when the web app cannot show the whole change.
