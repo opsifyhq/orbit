@@ -7841,6 +7841,103 @@ async fn work_has_one_owner_across_connections_and_releases_are_recorded() {
         .unwrap()
         .unwrap();
     assert_eq!(manual.release_state, None);
+    // The requeued item still holds its label (the release above ended `kept`), so a
+    // second cancellation tries again. Once a release took the label off, the label
+    // is no longer the item's: a third cancellation has nothing to give up.
+    let cancelled = store
+        .cancel_team_queue_item(org, item.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cancelled.release_state.as_deref(), Some("pending"));
+    assert!(store
+        .finish_claim_release(item.id, true, None)
+        .await
+        .unwrap());
+    store
+        .requeue_team_queue_item(org, item.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let cancelled = store
+        .cancel_team_queue_item(org, item.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (cancelled.claim_state.as_deref(), cancelled.release_state),
+        (Some("claimed"), None)
+    );
+    // A run takes the labels over: after it, a retried item has nothing to give up.
+    let SourceEnqueue::Stored(ran) = enqueue(
+        first,
+        "old/path#9",
+        format!("{org}:gitlab:https://gitlab.test:42#9"),
+    )
+    .await
+    else {
+        panic!("stored");
+    };
+    assert!(store.confirm_source_claim(ran.id).await.unwrap());
+    store
+        .claim_team_queue_item(org, ran.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let run = store
+        .create_team_run(org, first, &payload, Some(user))
+        .await
+        .unwrap();
+    assert!(store
+        .attach_team_run_to_queue_item(org, ran.id, run.id)
+        .await
+        .unwrap());
+    store
+        .close_team_queue_item_by_run(run.id, "failed", Some("step failed"))
+        .await
+        .unwrap();
+    let retried = store
+        .retry_team_queue_item(org, ran.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (retried.status.as_str(), retried.claim_state.as_deref()),
+        ("pending", Some("claimed"))
+    );
+    let cancelled = store
+        .cancel_team_queue_item(org, ran.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cancelled.release_state, None);
+    // An operator's confirmation counts like the dispatcher's.
+    let SourceEnqueue::Stored(vouched) = enqueue(
+        first,
+        "old/path#10",
+        format!("{org}:gitlab:https://gitlab.test:42#10"),
+    )
+    .await
+    else {
+        panic!("stored");
+    };
+    store
+        .resolve_source_claim(org, vouched.id, true)
+        .await
+        .unwrap()
+        .unwrap();
+    let cancelled = store
+        .cancel_team_queue_item(org, vouched.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cancelled.release_state.as_deref(), Some("pending"));
+    assert!(cancelled.claim_held);
+    assert!(store
+        .finish_claim_release(vouched.id, true, None)
+        .await
+        .unwrap());
+
     // A claim that lands after the cancellation is given up at the next poll.
     let SourceEnqueue::Stored(late) = enqueue(
         second,

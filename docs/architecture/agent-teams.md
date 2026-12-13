@@ -313,19 +313,25 @@ The start is refused in the database, for the Run button, the API and auto-run a
     `lastPollError` says so without naming anyone. Two organizations or installations
     that read the same issue in the same moment can still both claim it. Use
     different claim labels, or one organization per repository, where that matters.
+  - The instance in the key is the origin of the connection's `baseUrl`. Connections
+    that reach one instance under two addresses that ORBIT does not know to be the
+    same (an in-cluster service name next to the ingress host, for example) get two
+    keys, and then only the claim label keeps their teams apart. Give every
+    connection to one instance the same `baseUrl`.
   - Items stored by a release before #700 have no owner key. They keep the earlier
     rule (one owner per connection and issue), and their claim label keeps other
     teams away as described above.
 - **Release.** Cancelling an item that never ran gives its claim up at the source
-  (#700). The issue is read, and the claim label is removed only when this
-  installation confirmed that it wrote it. The request names that one label; no other
-  label changes, and the ready labels are not put back. The item records the result
-  as `releaseState`:
+  (#700). The issue is read, and the claim label is removed only when it is still
+  that item's: the dispatcher confirmed writing it, or an operator confirmed the
+  claim, and neither a run nor an earlier release has taken the label over since.
+  The request names that one label; no other label changes, and the ready labels are
+  not put back. The item records the result as `releaseState`:
 
   | `releaseState` | Meaning |
   |---|---|
-  | absent | Nothing to give up: a manual item, or an item that ran (its labels follow the outcome) |
-  | `pending` | Not settled yet; tried again at the team's polls after 1, 5, 30 and 120 minutes |
+  | absent | Nothing to give up: a manual item, an item that has had a run (its labels follow the run's outcome), a claim that was released before, or an item claimed before the upgrade to this release |
+  | `pending` | Not settled yet; tried again when the team's work source is polled, after 1, 5, 30 and 120 minutes |
   | `released` | The claim label is off the issue, or was not on it |
   | `kept` | The label stays; `releaseError` says why |
 
@@ -333,9 +339,13 @@ The start is refused in the database, for the Run button, the API and auto-run a
   installation's), when the source refuses the removal or the read, when the work
   source now uses another connection, or when the attempts run out. It is left alone
   without an error when another team took the issue in the meantime. The cancellation
-  itself never waits for the source. A claim that is confirmed after its item was
-  cancelled is released at the next poll. Retrying or requeueing the item forgets the
-  release and does not claim the issue again.
+  does not depend on the source: it waits at most five seconds for the release, and
+  whatever is not settled by then stays `pending`. A pending release is taken up by
+  the team's polls only, so it waits while the work source is disabled. A claim that
+  is confirmed after its item was cancelled is released at the next poll. Retrying or
+  requeueing the item forgets the release and does not claim the issue again.
+  A pending item that already had a run keeps its label when it is cancelled, as
+  before.
 - **Operator.** `claimState`, `claimAttempts`, `claimNextAt` and `claimError` are on
   every queue item, the queue shows them, and `lastPollError` counts the items that
   wait for a decision. `POST …/queue/{itemId}/claim` with `{"action": "recheck"}`

@@ -11,7 +11,7 @@ export function claimReleaseLine(
   const reason = (item.releaseError ?? "").trim().replace(/\.$/, "");
   if (item.releaseState === "pending") {
     return {
-      text: `${label} is still on the issue. ORBIT removes it at the team's next poll${reason ? ` (last attempt: ${reason})` : ""}.`,
+      text: `${label} is still on the issue. ORBIT tries again the next time the team's work source is polled${reason ? ` (last attempt: ${reason})` : ""}.`,
       attention: false,
     };
   }

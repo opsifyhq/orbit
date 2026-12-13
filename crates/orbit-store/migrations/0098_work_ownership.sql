@@ -12,6 +12,11 @@ ALTER TABLE team_queue_items
     -- stays and an operator decides).
     ADD COLUMN IF NOT EXISTS release_state text
         CHECK (release_state IN ('pending', 'released', 'kept')),
+    -- The claim label on the issue is this item's: its write was confirmed (by the
+    -- dispatcher or by an operator), and neither a release nor a run has taken the
+    -- label over since. Only such a label is removed when the item is cancelled.
+    -- Items claimed before this migration start at false and keep their label.
+    ADD COLUMN IF NOT EXISTS claim_held boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS release_attempts integer NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS release_next_at timestamptz,
     ADD COLUMN IF NOT EXISTS release_error text;

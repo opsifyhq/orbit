@@ -12,12 +12,12 @@ test("a released or never claimed item says nothing", () => {
 
 test("a pending release names the label and the last attempt", () => {
   assert.deepEqual(claimReleaseLine({ status: "cancelled", releaseState: "pending" }, "agent-in-progress"), {
-    text: "The label agent-in-progress is still on the issue. ORBIT removes it at the team's next poll.",
+    text: "The label agent-in-progress is still on the issue. ORBIT tries again the next time the team's work source is polled.",
     attention: false,
   });
   assert.equal(
     claimReleaseLine({ status: "cancelled", releaseState: "pending", releaseError: "connector returned 502." })?.text,
-    "The claim label is still on the issue. ORBIT removes it at the team's next poll (last attempt: connector returned 502).",
+    "The claim label is still on the issue. ORBIT tries again the next time the team's work source is polled (last attempt: connector returned 502).",
   );
 });
 

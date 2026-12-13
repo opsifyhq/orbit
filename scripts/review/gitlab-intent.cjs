@@ -34,6 +34,8 @@ const json = (res, status, value) => {
 const record = (iid) => ({
   id: 7000 + iid,
   iid,
+  // As GitLab's issue records carry it; without it the issue is not claimed (#700).
+  project_id: PROJECT_ID,
   title: "Fixture issue " + iid,
   state: "opened",
   labels: issues.get(iid),

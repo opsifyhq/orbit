@@ -352,18 +352,10 @@ pub async fn cancel(
             .await;
     }
     // An item cancelled before it ran may have left its claim label on the issue
-    // (#700). It is given up now when that can be settled, and at the team's next
-    // polls otherwise. The item is cancelled either way.
-    let updated = if updated.release_state.as_deref() == Some("pending") {
-        let team = state.store.get_agent_team(auth.org_id, team_id).await?;
-        crate::dispatcher::release_claim(&state, &team, &updated).await;
-        state
-            .store
-            .get_team_queue_item(auth.org_id, item_id)
-            .await?
-    } else {
-        updated
-    };
+    // (#700). It is given up now when that can be settled within a few seconds, and
+    // at the team's next polls otherwise. The item is cancelled either way, and
+    // nothing here can fail the request.
+    let updated = crate::dispatcher::release_cancelled(&state, updated).await;
     audit_item(&state, &auth, "team_queue.cancelled", &updated, run_id).await;
     Ok(Json(updated))
 }

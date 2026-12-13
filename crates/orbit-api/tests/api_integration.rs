@@ -24662,8 +24662,8 @@ async fn make_claims_due(team: Uuid) {
     .unwrap();
 }
 
-/// #700: an issue has one owner in an organization whatever connection and credential
-/// reach it, with every replica of every team polling at once.
+/// #700: an issue has one owner and one start in an organization whatever connection
+/// and credential reach it, with every replica of every team polling at once.
 #[tokio::test]
 async fn github_work_has_one_owner_across_connections() {
     Box::pin(one_owner_across_connections("github")).await;
@@ -24686,8 +24686,10 @@ async fn one_owner_across_connections(provider: &'static str) {
     let b = fixture
         .connection_for(&app, org, Some("credential-b"))
         .await;
-    let first = fixture.team_for(&app, org, a).await;
-    let second = fixture.team_for(&app, org, b).await;
+    // Both teams start their work on their own, so a second owner would show as a
+    // second run.
+    let first = auto_start_team(&app, &fixture, a).await;
+    let second = auto_start_team(&app, &fixture, b).await;
     for number in 20..=23 {
         fixture.issue(number, &["ready", "keep"]);
     }
@@ -24753,7 +24755,17 @@ async fn one_owner_across_connections(provider: &'static str) {
         assert!(removals.is_empty(), "{removals:?}");
         assert_eq!(fixture.state.lock().unwrap().repository_reads, 0);
     }
-    assert_eq!(started_runs(first).await + started_runs(second).await, 0);
+    // One start per issue: four runs, each attached to the one item of its issue.
+    assert_eq!(started_runs(first).await + started_runs(second).await, 4);
+    let started: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT owner_key) FROM team_queue_items
+         WHERE team_id = ANY($1) AND status = 'running' AND team_run_id IS NOT NULL",
+    )
+    .bind(vec![first, second])
+    .fetch_one(&raw_pool().await)
+    .await
+    .unwrap();
+    assert_eq!(started, 4);
 }
 
 /// #700: claims and releases change labels by name, so an edit somebody makes at the
@@ -24817,7 +24829,6 @@ async fn claims_and_releases_keep_other_labels(provider: &'static str) {
         );
     }
     assert_eq!(fixture.removals().last().unwrap().0, 30);
-    // The audit trail of the cancellation says how the release ended.
     assert_eq!(fixture.writes().len(), before.0, "a release adds nothing");
 
     // The issue is free: the second team claims it with its own credential.
@@ -24975,6 +24986,27 @@ async fn cancelled_claims(provider: &'static str) {
     );
     assert_eq!(fixture.labels(42), ["keep"]);
     assert_eq!(claim_removals(), [40, 42]);
+    // The item is requeued, and somebody else puts a claim label on the issue. That
+    // label was never this item's: cancelling again reads and removes nothing.
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team}/queue/{}/requeue", released.id),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (body["status"].as_str(), body["claimState"].as_str()),
+        (Some("pending"), Some("claimed"))
+    );
+    fixture.issue(42, &["agent-in-progress", "keep"]);
+    let requests = fixture.state.lock().unwrap().requests.len();
+    let cancelled = cancel_source_item(&app, team, released.id).await;
+    assert!(cancelled.get("releaseState").is_none(), "{cancelled}");
+    assert_eq!(fixture.state.lock().unwrap().requests.len(), requests);
+    assert_eq!(fixture.labels(42), ["agent-in-progress", "keep"]);
 
     // 43: the source refuses the removal. Asking again would not change that.
     if provider == "github" {

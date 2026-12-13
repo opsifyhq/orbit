@@ -68,6 +68,11 @@ pub struct TeamQueueItem {
     #[sqlx(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_state: Option<String>,
+    /// The claim label on the issue is this item's to remove: its write was confirmed
+    /// and neither a release nor a run has taken the label over since. Internal.
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub claim_held: bool,
     #[sqlx(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_error: Option<String>,
@@ -401,6 +406,8 @@ impl Store {
             r#"
             UPDATE team_queue_items
             SET release_state = CASE WHEN $2 THEN 'released' ELSE 'kept' END,
+                -- Released: the label is no longer this item's, whoever puts one on later.
+                claim_held = claim_held AND NOT $2,
                 release_error = $3, release_next_at = NULL, updated_at = now()
             WHERE id = $1 AND status = 'cancelled' AND release_state = 'pending'
             "#,
@@ -445,7 +452,7 @@ impl Store {
             r#"
             UPDATE team_queue_items
             SET claim_state = 'claimed', claim_next_at = NULL, claim_error = NULL,
-                updated_at = now(),
+                claim_held = true, updated_at = now(),
                 -- The item was cancelled while its claim was being written: the label
                 -- that just landed is given up at the next poll (#700).
                 release_state = CASE WHEN status = 'cancelled' THEN 'pending' ELSE release_state END,
@@ -555,6 +562,8 @@ impl Store {
             SET claim_state = CASE WHEN $3 THEN 'claimed' ELSE 'claiming' END,
                 claim_attempts = 0, claim_next_at = NULL,
                 claim_error = CASE WHEN $3 THEN NULL ELSE claim_error END,
+                -- The operator vouches that the claim on the issue is this team's.
+                claim_held = $3,
                 updated_at = now()
             WHERE org_id = $1 AND id = $2 AND status = 'pending'
               AND claim_state IN ('claiming', 'ambiguous')
@@ -648,7 +657,9 @@ impl Store {
         let result = sqlx::query(
             r#"
             UPDATE team_queue_items
-            SET team_run_id = $3, updated_at = now()
+            SET team_run_id = $3, updated_at = now(),
+                -- From here on the issue's labels follow the run's outcome (#700).
+                claim_held = false
             WHERE org_id = $1 AND id = $2 AND status = 'running' AND team_run_id IS NULL
             "#,
         )
@@ -1064,11 +1075,15 @@ impl Store {
             SET status = 'cancelled', error = $3, updated_at = now(),
                 -- An item cancelled before it ran may have left its claim label at the
                 -- source. A running item's labels are written with its outcome, and a
-                -- failed item's were written when it failed.
+                -- failed item's were written when it failed. A confirmed claim whose
+                -- label was released or handed to a run before has nothing left to
+                -- give up: a claim label on the issue now is somebody else's.
                 release_state = CASE WHEN status = 'pending' AND claim_state IS NOT NULL
+                        AND (claim_held OR claim_state <> 'claimed')
                     THEN 'pending' ELSE release_state END,
                 release_attempts = 0, release_error = NULL,
                 release_next_at = CASE WHEN status = 'pending' AND claim_state IS NOT NULL
+                        AND (claim_held OR claim_state <> 'claimed')
                     THEN now() ELSE NULL END
             WHERE org_id = $1 AND id = $2 AND status IN ('pending', 'running', 'failed')
             RETURNING *

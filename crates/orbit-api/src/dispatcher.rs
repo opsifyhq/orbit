@@ -704,7 +704,7 @@ async fn try_release(
         }
         Err(error) => return Err(error),
     };
-    let confirmed = item.claim_state.as_deref() == Some("claimed");
+    let confirmed = item.claim_held && item.claim_state.as_deref() == Some("claimed");
     match check_release(
         confirmed,
         has_label(&issue.labels, &source.claim_label, github),
@@ -774,12 +774,35 @@ async fn record_release(state: &AppState, item: &TeamQueueItem, ended: anyhow::R
     }
 }
 
-/// Release the claim of an item right after it was cancelled. Best effort: whatever
-/// cannot be settled now stays `pending` and is taken up by the team's next polls.
-pub(crate) async fn release_claim(state: &AppState, team: &AgentTeam, item: &TeamQueueItem) {
+/// Time the cancellation of an item waits for its claim to be released.
+const INLINE_RELEASE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Release the claim of an item right after it was cancelled, and return the item as
+/// it stands. Best effort and bounded: whatever is not settled within
+/// [`INLINE_RELEASE`], or fails, stays `pending` for the team's next polls. A request
+/// cut off here is harmless: the next attempt starts from a fresh read of the issue.
+pub(crate) async fn release_cancelled(state: &AppState, item: TeamQueueItem) -> TeamQueueItem {
     if item.release_state.as_deref() != Some("pending") {
-        return;
+        return item;
     }
+    let attempt = async {
+        match state.store.get_agent_team(item.org_id, item.team_id).await {
+            Ok(team) => release_claim(state, &team, &item).await,
+            Err(error) => {
+                tracing::warn!(%error, queue_item = %item.id, "claim release deferred to the next poll");
+            }
+        }
+    };
+    if tokio::time::timeout(INLINE_RELEASE, attempt).await.is_err() {
+        tracing::info!(queue_item = %item.id, "claim release continues at the next poll");
+    }
+    match state.store.get_team_queue_item(item.org_id, item.id).await {
+        Ok(current) => current,
+        Err(_) => item,
+    }
+}
+
+async fn release_claim(state: &AppState, team: &AgentTeam, item: &TeamQueueItem) {
     let source = parse_definition(team)
         .ok()
         .and_then(|definition| definition.work_source);
