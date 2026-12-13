@@ -129,7 +129,7 @@ const written = (f) => Object.fromEntries(["push", "change", "label", "note"].ma
 
 // One queue item of a team: the scripted agent commits a change, pushes it and opens
 // a change request, all through the broker.
-async function begin(p, team, { unlinked = false } = {}) {
+async function begin(p, team, { unlinked = false, twice = false } = {}) {
   p.issue += 1;
   const issue = p.issue;
   const branch = "orbit/issue-" + issue;
@@ -138,9 +138,12 @@ async function begin(p, team, { unlinked = false } = {}) {
   const before = written(p.f);
   const added = await created(team.queue, { items: [{ externalKey: p.f.key(issue), repository: p.f.path, payload: { task } }] });
   const item = (added.items ?? added)[0].id;
-  const started = await request(team.queue + "/" + item + "/run", {});
-  assert.ok(started.status < 300, JSON.stringify(started.body));
-  return { p, team, run: started.body.run.id, item, issue, branch, before };
+  // Once, or twice at the same moment.
+  const answers = await Promise.all(Array.from({ length: twice ? 2 : 1 }, () => request(team.queue + "/" + item + "/run", {})));
+  const started = answers.find((answer) => answer.status < 300);
+  assert.ok(started, JSON.stringify(answers.map((answer) => answer.body)));
+  const starts = [answers.filter((answer) => answer.status < 300).length, answers.filter((answer) => answer.status === 409).length];
+  return { p, team, run: started.body.run.id, item, issue, branch, before, starts };
 }
 const dump = (run) => {
   console.error(sql("select status, error->>'code', left(error->>'message', 200) from executions where team_run_id='" + run + "'"));
@@ -261,7 +264,6 @@ async function restarts(t) {
 // The table. `run` returns what happened; `expect` is that, per code host. `differs`
 // says why the two columns are not the same, where they are not.
 const UNVERIFIED = "GitLab's adapter guarantees nothing yet, so a result that would be completed is unverified (#679 flips it on a live instance).";
-const SATISFIED = { execution: "satisfied", pull_request: "satisfied", ["check:" + CHECK]: "satisfied" };
 const table = [
   {
     id: "delivered",
@@ -345,6 +347,19 @@ const table = [
     },
   },
   {
+    id: "double-start",
+    area: "race",
+    title: "Two starts of one item at the same moment: one run, one push, one change request",
+    differs: UNVERIFIED,
+    async run(p) {
+      const t = await begin(p, p.automatic, { twice: true });
+      const seen = await observed(t, await ended(t));
+      seen.starts = t.starts;
+      seen.runs = Number(sql("select count(*) from team_runs where input->>'queueItemId'='" + t.item + "'"));
+      return seen;
+    },
+  },
+  {
     id: "push-refused",
     area: "negative capability, write boundary",
     title: "The code host refuses the push (403): no branch, no change request, no completion",
@@ -352,6 +367,22 @@ const table = [
       p.f.lose("push", "refuse");
       const t = await begin(p, p.automatic);
       const seen = await observed(t, await ended(t));
+      seen.restart = await restarts(t);
+      return seen;
+    },
+  },
+  {
+    id: "push-lost",
+    area: "write boundary, recovery",
+    title: "The push is stored and its answer is lost: the branch exists, no change request is made, nothing completes",
+    async run(p) {
+      p.f.lose("push", "after");
+      const t = await begin(p, p.automatic);
+      const seen = await observed(t, await ended(t));
+      // The worker runs one push. Git's HTTP transport may send the request again
+      // when the connection drops; the second is refused, as the branch exists. So
+      // the count of requests is Git's, and the row judges what the code host holds.
+      seen.pushes = seen.pushes >= 1 ? "arrived" : "none";
       seen.restart = await restarts(t);
       return seen;
     },
@@ -554,8 +585,20 @@ const EXPECT = {
     absenceWithoutBranch: 200,
     after: [null, "absence"],
   }),
+  "double-start": (kind) => ({
+    pushes: 1,
+    changeRequestsSent: 1,
+    changeRequests: ["closes the issue"],
+    branch: "on the code host",
+    requirements: FULL,
+    ...verdict(kind, "write_attempted"),
+    // One accepted, one refused.
+    starts: [1, 1],
+    runs: 1,
+  }),
   refused: () => ({ pushes: 1, changeRequestsSent: 1, changeRequests: [], branch: "on the code host", ...unconfirmed }),
   "push-refused": () => ({ pushes: 1, changeRequestsSent: 0, changeRequests: [], branch: "absent", ...unconfirmed }),
+  "push-lost": () => ({ pushes: "arrived", changeRequestsSent: 0, changeRequests: [], branch: "on the code host", ...unconfirmed }),
   "note-lost": () => ({ result: "completed", notes: 1, operation: ["pending"], repair: 200, notesAfterRepair: 1, noteWritesSent: 1 }),
   "sync-fault": (kind) => ({
     result: "rejected",

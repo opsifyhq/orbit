@@ -186,7 +186,13 @@ exports.github = () => {
       if (smart) return res.writeHead(401, { "WWW-Authenticate": 'Basic realm="GitHub"' }).end();
       return json(res, 401, { message: "Bad credentials" });
     }
-    if (push && fate("push") === "refuse") return res.writeHead(403).end();
+    const pushed = push ? fate("push") : null;
+    if (pushed === "refuse") return res.writeHead(403).end();
+    if (pushed === "after") {
+      // The repository takes the push; the answer never leaves.
+      state.repo.serve(req, { setHeader() {}, end() {} }, url, input);
+      return req.socket.destroy();
+    }
     if (smart) return state.repo.serve(req, res, url, input);
     const body = input.length ? JSON.parse(input.toString()) : null;
     const base = "/repos/" + PATH;
@@ -360,7 +366,13 @@ exports.gitlab = () => {
       if (smart) return res.writeHead(401, { "WWW-Authenticate": 'Basic realm="GitLab"' }).end();
       return json(res, 401, { message: "401 Unauthorized" });
     }
-    if (push && fate("push") === "refuse") return res.writeHead(403).end();
+    const pushed = push ? fate("push") : null;
+    if (pushed === "refuse") return res.writeHead(403).end();
+    if (pushed === "after") {
+      // The repository takes the push; the answer never leaves.
+      state.repo.serve(req, { setHeader() {}, end() {} }, url, input);
+      return req.socket.destroy();
+    }
     if (smart) return state.repo.serve(req, res, url, input);
     const body = input.length ? JSON.parse(input.toString()) : {};
     if (url.pathname === "/api/v4/version") return json(res, 200, { version: "0.0.0-stand-in", revision: "fixture" });

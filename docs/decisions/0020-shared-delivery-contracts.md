@@ -466,16 +466,22 @@ and the changes after it.
   records; `adapter_guarantees(Gitlab)` is still empty, so the result stays
   capped. See
   [ADR 0019](0019-github-completion.md#write-receipts-and-reading-the-delivery-back-698).
-- #701 and #702 add the remaining guarantees for GitLab with their version 2
-  evidence, and `stable_identity` for both providers is declared with them.
+- #701 and #702 add the version 2 evidence for issue synchronisation and
+  recovery on GitLab. They declare no guarantee: `adapter_guarantees(Gitlab)`
+  stays empty, and `stable_identity` is declared for neither provider.
 - #700 uses `ownership_key`: one owner per issue across connections, label
   changes by name, and the release of a cancelled claim.
 - #703 sends the worker declaration, enforces the worker's side of
   `negotiate` at claim and at the launch path, adds `broker_only_writes` and
   shows the result as provider readiness. Done; see
   [Broker-only access](#broker-only-access-703).
-- #704 runs one conformance suite over both adapters, starting from the tests
-  above.
+- #704 runs one conformance suite over both adapters
+  ([Provider conformance](../development/provider-conformance.md)). Done,
+  against stand-ins. It shows that the same evidence gets the same decision
+  on both code hosts, and that the cap is the only difference. It declares no
+  guarantee for GitLab: a stand-in pass is not a GitLab that was asked (a
+  decision taken on the maintainer's behalf). The guarantees are declared by
+  the change that shows them against a live instance (#679).
 
 ## Limits
 

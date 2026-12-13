@@ -160,6 +160,8 @@ sections:
         title: Testing
       - path: development/ui-test-plan.md
         title: UI test plan
+      - path: development/provider-conformance.md
+        title: Provider conformance
       - path: development/design-system.md
         title: Design system
       - path: assets/brand/README.md
