@@ -14,12 +14,14 @@ tests on this page have passed on such a cluster.
 |---|---|
 | `deploy/offline/bill-of-materials.json` | The inventory: topology, images, pinned components, build inputs, every dependency with its class, owner and test, the tests and the export boundary. The tables on this page are generated from it. |
 | `deploy/helm/orbit/values-offline.example.yaml` | The chart values of the reference profile, with placeholder hosts. |
-| `scripts/offline-bom.mjs` | Keeps the two files, the Dockerfiles and this page in step. |
+| `scripts/offline-bom.mjs` | Keeps the two files, the Dockerfiles and this page in step, and checks an evidence summary against the export boundary. |
+| `deploy/offline/evidence-summary.example.json` | The format of the one thing that may leave a site: a redacted summary of a test. The values are made up. |
 
 ```bash
 node scripts/offline-bom.mjs            # inventory against its sources; part of pnpm docs:check
 node scripts/offline-bom.mjs render     # render the profile with helm and check the result
 node scripts/offline-bom.mjs resolve    # the inventory with every version filled in
+node scripts/offline-bom.mjs summary <file> --site-values <file>   # a summary against the export boundary
 node scripts/offline-bom.mjs write      # regenerate the tables below after editing the inventory
 ```
 
@@ -433,8 +435,47 @@ Other things found while reading:
 
 - **Harness.** Pi 1.5.2 is the one harness of the profile. OpenCode and Claude Code are outside it for the reasons in the harness
   table. The choice still has to hold in T6 on a site.
-- **Export boundary.** The lists at the end of this page are a proposal. They need
-  approval before any result leaves a site.
+
+## What may leave a site
+
+The maintainer adopted the export boundary at the end of this page on 13 December 2026
+(#705). That decision fixes what ORBIT's own tooling and tests assume. It approves no
+export: the owner of the site approves each one.
+
+- **Stays inside:** raw logs, prompts and model output, source code and diffs,
+  credentials and licence contents, the site's layout (names, addresses, ranges) and
+  incident records.
+- **May leave:** one summary per test, in the format of
+  `deploy/offline/evidence-summary.example.json`: the test, the day, the result,
+  versions and digests from the inventory, the platform's products and versions, counts
+  of DNS questions and outbound attempts, the public names something tried to reach,
+  and one line about the failing step.
+
+Before a summary leaves:
+
+1. Write it inside the site. Replace site values with the placeholders of the inventory
+   (`site.example`, `192.0.2.0/24`).
+2. Put the site's own names and addresses in a file, one per line, and run the check
+   inside the site. The file stays there.
+
+   ```bash
+   node scripts/offline-bom.mjs summary summary.json --site-values site-values.txt
+   ```
+
+3. The owner of the site reads the summary and records the approval in it as
+   `"review": { "approved": true, "by": "site owner", "date": "…" }`. The role is
+   recorded, not the person's name.
+
+The check refuses a field outside the format, a destination that is not public, a
+failure line with an address outside the placeholder range or a name outside the
+placeholder domain, an e-mail address, anything shaped like a key, token or
+certificate, any of the site values given, and a summary without the approval. A
+refusal names the field and the kind of value, never the value. It errs towards
+refusing: a file name such as `values.yaml` in the failure line reads as a host name.
+
+Passing the check is necessary, not sufficient. It cannot know a customer's name that
+is not in the list of site values, and it does not replace the reading in step 3.
+No summary has left a site: nothing has been observed on one yet.
 
 ## Inventory
 
@@ -645,13 +686,17 @@ May leave the site:
 
 Stays inside:
 
-- Host names, addresses, address ranges, cluster, node and namespace names
+- Host names, addresses, address ranges, cluster, node and namespace names, and anything else that describes how the site is laid out
 - Names and e-mail addresses of people, repository and project names
+- Source code and repository contents
 - Issue text, prompts, model output, diffs and run transcripts
 - Raw logs, packet captures and browser recordings
+- Incident records, alerts and their timelines
 - Certificates, tokens, keys and licence contents, including the customer name
 
-A named person at the site reads each summary before it leaves. Anything not on the first list stays inside.
+Only a redacted summary leaves, in the format of deploy/offline/evidence-summary.example.json. The owner of the site reads each summary and approves it before it leaves. Anything not on the first list stays inside.
+
+Adopted on 2026-12-13 by the maintainer. The decision adopts these lists for implementation and approves no export. The owner of the site approves each summary before it leaves.
 
 <!-- offline-bom:end -->
 
