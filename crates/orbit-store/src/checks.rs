@@ -47,6 +47,20 @@ impl Store {
         Ok(())
     }
 
+    /// The delivery binding of the run an execution belongs to, if it has one. An
+    /// invalid binding is an error, never "no binding".
+    pub async fn delivery_binding(
+        &self,
+        execution: &ExecutionRecord,
+    ) -> StoreResult<Option<orbit_contracts::binding::DeliveryBinding>> {
+        let Some(id) = execution.team_run_id else {
+            return Ok(None);
+        };
+        let run = self.get_team_run(execution.org_id, id).await?;
+        orbit_contracts::binding::DeliveryBinding::from_run_input(run.id, &run.input)
+            .map_err(|e| StoreError::Invalid(e.into()))
+    }
+
     /// The plan of an execution whose run is held to a version 2 binding (#696).
     pub async fn bound_check_plan(
         &self,

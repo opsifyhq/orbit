@@ -163,10 +163,11 @@ user-supplied config is covered:
 | `send_telegram` (`crates/orbit-api/src/output_delivery.rs`) | `api.telegram.org`, or `ORBIT_TELEGRAM_API_BASE_URL` set by an operator | Yes, on each send; the token is confined to the URL path |
 | Work-source dispatcher (`crates/orbit-api/src/dispatcher.rs`, `crates/orbit-api/src/work_sources.rs`) | connection `baseUrl` | Yes, before each dispatch |
 | Team outcome delivery (`crates/orbit-api/src/team_outcomes.rs`) | connection `baseUrl` | Yes, on each delivery |
+| Delivery verification (`crates/orbit-api/src/github_delivery.rs`, `crates/orbit-api/src/gitlab_delivery.rs`) | connection `baseUrl`; for GitLab it must still be the instance the run was bound to | Yes, before each read and on every request of the guarded client. Reads only (`POST` to GitHub's GraphQL endpoint for a query, `GET` to GitLab); the credential goes in a header and is never stored with the result |
 | Kubernetes client (`crates/orbit-kubernetes/src/lib.rs`) | API server / kubeconfig `server` | Yes, before each request; only Kubernetes `Status` messages are forwarded, never other response bodies |
 | X context hydration (`services/worker/src/connectors.rs`) | connection `baseUrl` | Yes, on each hydration |
 | GitHub, GitLab and X broker clients (`services/worker/src/{github,gitlab,x}.rs`, using the client from `services/worker/src/broker.rs`) | connection `baseUrl` | Yes: the guarded client checks DNS on every request; the base URL is also checked when the connection is saved |
-| Worker git clone/push (`services/worker/src/git.rs`) | connection `cloneBaseUrl` | Checked when the connection is saved, not again at use time (the request is made by the `git` binary) |
+| Worker git clone/push (`services/worker/src/git.rs`) | connection `cloneBaseUrl`, else the origin of `baseUrl`; the public host only when the connection names no instance | Checked when the connection is saved, not again at use time (the request is made by the `git` binary) |
 
 The remaining HTTP callers use operator-supplied internal URLs, not agent-editable
 config, and are deliberately outside the outbound policy:

@@ -278,7 +278,8 @@ Consequence: repository content is now stored in PostgreSQL in
 is excluded from events, audit entries, logs and the approvals list.
 
 Known limits: a pull request whose commits are not in the worker's checkout has
-no diff here. Rename detection is limited to identical content. A commit
+no diff here (`scripts/review/browser.cjs` covers one whose commits are, since
+#697). Rename detection is limited to identical content. A commit
 request cannot show check results for its own commit.
 
 ## Delivery result (#658)
@@ -837,21 +838,322 @@ passing final check on that commit, and a stale edit that yields no result.
 The GitHub regression for checks in one step and the push in a later step is
 two cases of `delivery_result_decides_labels_comments_history_and_retries`.
 
+### Review of the exact change (#697)
+
+Before #697 a GitLab `repo.commit`, `repo.push` or `merge_requests.create`
+that needed approval was approved as a list of arguments: no proposal, no
+diff, no confirmation of an object, and nothing that stopped the worker from
+writing something other than what the reviewer saw. A self-managed connection
+without `cloneBaseUrl` cloned from and pushed to the public host.
+
+Decision: these three operations are reviewed as GitHub's are, through a
+version 2 proposal. `GitProposal` v1 and its records are not edited.
+
+- `BoundProposal` (version 2) wraps the fields of `GitProposal` and adds the
+  instance, the numeric project id and, for a run held to a delivery binding,
+  the attempt digest. Its digest covers all of them. One reader
+  (`Proposal::read`) returns the version an approval carries.
+- **Fail closed.** A GitLab commit, push or merge request approval without a
+  valid version 2 proposal cannot be created by a current API, and one that
+  exists (recorded before the upgrade) can be rejected but not approved,
+  awaited or spent. A decision taken on the maintainer's behalf: see the
+  rollout note below.
+- The worker resolves the project named by the checkout or the arguments to
+  its id and current path on the instance, checks the connection's allowlist,
+  and refuses when the checkout's project is now known under another path, or
+  when the run is bound to another project. Arguments that name a project
+  must name that one, by path or id. Conflicting spellings of the source
+  branch are refused.
+- The API compares what it can without calling GitLab: the instance against
+  the connection's `baseUrl`, the allowlist, the policy and argument hashes,
+  and for a bound run the attempt digest, instance, project id, connection,
+  base branch and head prefix of the frozen binding. A run without a binding
+  must not claim an attempt.
+- Review evidence, the confirmation `reviewed <object ID>`, single use and
+  expiry work as in #656 and #659. The approval names the project by path, id
+  and instance, and the web app says "merge request", "source branch" and
+  "target branch".
+- A merge request is created by project id. Before the approval is spent the
+  worker reads both branch heads by id again; a moved target or source leaves
+  the approval unspent. After creation it reads the merge request and both
+  branches: project ids, branches and the head commit must be the reviewed
+  ones. If they are not, the tool result says `unconfirmed GitLab merge
+  request identity` with the merge request's number, and nothing is retried.
+  `diff_refs` is empty right after creation on a real instance, so it is
+  compared only when present and the base is taken from the branch read.
+- After a reviewed push the worker reads the branch by project id and
+  requires the reviewed commit (`unconfirmed GitLab push` otherwise).
+- The Git remote is the connection's own instance: `cloneBaseUrl`, else the
+  origin of `baseUrl`. The public host is used only when the connection names
+  no instance. This also applies to GitHub Enterprise connections.
+- Approving a merge request opens it. It grants no merge, no approval of the
+  merge request on GitLab and no pipeline; ORBIT calls none of these.
+
+Rollout: upgrade workers before or together with the API. A worker from
+before #697 sends GitLab approvals without a proposal; a current API refuses
+them with 409, so its commit, push and merge request tools fail when an
+approval is required, instead of asking for an unbound one. Calls that policy
+allows without approval are unchanged. A newer worker with an older API was
+not run. From the code of the older API: it stores the request as a plain
+approval without reading the proposal, a person can approve it, and it then
+refuses to let the worker spend it, so the newer worker writes nothing and
+the tool call fails after the approval.
+
+```sh
+cargo test --locked -p orbit-contracts proposal
+cargo test --locked -p orbit-contracts review
+cargo test --locked -p orbit-worker gitlab_
+cargo test --locked -p orbit-worker the_git_remote
+cargo test --locked -p orbit-store --test store_integration gitlab_and_github
+cargo test --locked -p orbit-api --test api_integration gitlab_proposals
+pnpm --filter @orbit/web test
+node scripts/review/gitlab-review.cjs
+node scripts/review/browser.cjs
+```
+
+The worker tests use a real bare repository served over smart HTTP by `git
+http-backend` and a counting GitLab stand-in: a push that leaves exactly the
+reviewed commit on the remote, a binary file that is withheld, a file too
+large to show, a push the instance reports at another commit (spent, pushed
+once, reported as unconfirmed), conflicting branch arguments, a merge request whose `sha` arrives late, a target that
+moves while the request waits, a source that moves during creation, a
+rejected and an expired request, HEAD moved while pending, and a project
+whose id changed under the same path. `gitlab-review.cjs` runs the real API,
+PostgreSQL, worker and web app with a scripted harness: commit, push and
+merge request approved in a browser at 1280 and 360 pixels with the actual
+diff of the merge request, a refusal, changed HEAD, changed target branch,
+two reviewers at once, expiry and an API restart (a worker lost while a
+GitLab request waits is not exercised). `browser.cjs` gained a
+GitHub pull request between two commits the remote holds, so the reviewer
+reads its real diff (the fixture gap left by #688).
+
+Limits of #697:
+
+- Checked against a GitLab stand-in and local Git repositories. No live
+  GitLab, connected or self-managed.
+- GitLab's branch and commit endpoints return no tree id. The tree of a merge
+  request proposal comes from the commit object in the worker's checkout, so
+  a merge request for a commit that is not in the checkout cannot be reviewed
+  and is refused.
+- Git addresses a project by path. The push goes to the path that resolved to
+  the reviewed id immediately before; a project moved in between is caught by
+  the read after the push, not prevented.
+- No write receipt is recorded and nothing is reserved before the write. An
+  unconfirmed write is reported to the agent and in the execution's events,
+  and is not evidence the evaluator reads. Closed by #698, below.
+- A project id given as a JSON number in the arguments (`projectId: 4711`) is
+  refused; the id is accepted as a string.
+- The worker does not yet declare `exact_review` for GitLab (#703), and a
+  GitLab policy run is still capped at `unverified`.
+
+### Write receipts and reading the delivery back (#698)
+
+Before #698 a GitLab push or merge request left no record the control plane
+could read: nothing was reserved before the write, an unconfirmed write was
+only text in a tool result, and nothing compared the run's claims with the
+instance. A write that policy allowed without approval was not created by
+project id and was not read back.
+
+Decision: GitLab pushes and merge requests get version 2 write receipts, and
+the delivery is compared with the instance by the rules GitHub's is compared
+by. Version 1 receipts, results and tables are not edited or reused.
+
+**Receipts.** `BoundWriteIntent`, `BoundWriteConfirmation` and
+`ChangeRequestIdentity` (`orbit_contracts::delivery`, version 2) name the
+instance, the numeric project id, the path at that moment, the connection,
+the branch, the commit, and for a run held to a binding the attempt digest.
+The commit is always known: a push names the checkout's `HEAD`, a merge
+request the source head the instance reports. The worker sends them to
+`POST /api/v1/worker/executions/{id}/bound-writes`; rows live in
+`bound_write_receipts`.
+
+- Both routes are recorded: a write a person approved (the intent carries the
+  approval and the proposal digest, and must equal the reviewed proposal) and
+  a write policy allows without approval. On the second route the worker
+  resolves the project to its id as a review would, takes the commit from the
+  checkout or the branch heads from the instance, and creates the merge
+  request by id for exactly those two commits.
+- The intent is stored before any network I/O. The API accepts it only from
+  the worker of the current dispatch, for the project, instance, connection
+  and attempt of the run's frozen binding (a run without a binding must name
+  no attempt), with an approval that was spent for exactly this proposal when
+  it names one, and only while no earlier write of the run is without a
+  result. A refused intent stops the write: the tool call fails with `Cannot
+  reserve GitLab write` and nothing is sent. A target that cannot be named
+  fails with `Cannot resolve the GitLab write target`.
+- After a push the worker reads the branch by project id. After a merge
+  request it reads the merge request and both branches. Only then is the
+  confirmation stored, once: project ids on both sides, branch, commit, and
+  the merge request's number and global id as the instance gave them. A
+  failed call, a lost answer or a mismatch stores no confirmation; the tool
+  result says `GitLab write unconfirmed` and nothing is retried. The run
+  cannot start another push or merge request after that.
+- No `github.write.*` execution event is written for GitLab, and the queue
+  item is not held (holds and recovery are #702).
+
+**Reading GitLab.** `crates/orbit-api/src/gitlab_delivery.rs` reads the
+instance the run is bound to with `GET` requests only, through the guarded
+client and the API's outbound policy, and addresses the project by its numeric
+id in every request:
+
+| Request | Used for |
+| --- | --- |
+| `GET /projects/:id` | The id answers, with the path, `default_branch` and `autoclose_referenced_issues` |
+| `GET /projects/:id/repository/branches/:branch` | Head of the attempt's branch |
+| `GET /projects/:id/merge_requests?state=all&source_branch=…` | Every merge request of the branch, open, closed, merged or locked |
+| `GET /projects/:id/merge_requests/:iid/closes_issues` | The issues GitLab would close on merge, per candidate |
+| `GET /version` | Recorded with the result; not used for any decision |
+
+- Pagination is offset based, 100 per page, at most three pages. The next
+  page is read from `x-next-page`, because totals are not always sent. More
+  pages than are read, or more than five candidates, is `ambiguous`.
+- A merge request counts only if `source_project_id` and `target_project_id`
+  both equal the bound project id, and its number and global id are the ones
+  the receipt names. The same number in another project, a fork's branch of
+  the same name and a merge request with another global id are not it.
+- `state: locked` (GitLab is merging) and a missing `sha` (the merge request
+  is still being prepared) are not answers. The result is `unreadable` and is
+  read again.
+- **Unreadable is not missing.** 401, 403, 404, 5xx, a timeout, an incomplete
+  body, a connection that now points at another instance, a connection
+  without a usable credential and an outbound refusal are `unreadable`. ORBIT
+  never reads anonymously: an instance that hides merge requests from the
+  public would answer with an empty list, which reads as an absence. A project the token cannot see answers 404 like
+  one that does not exist, so a 404 for the project says nothing. A branch
+  404 means the branch is gone only because the project was read by id just
+  before.
+- **Issue relation.** `closes_issues` is documented as the issues "that would
+  close when a merge request is merged". It counts only when GitLab would act
+  on it: the merge request targets the project's `default_branch` and
+  `autoclose_referenced_issues` is true. The entry must carry `project_id`
+  equal to the bound project and `iid` equal to the issue. Unknown, never
+  missing: an entry without them (an external tracker), a second page, either
+  project field absent, and the empty list of a merged merge request, which
+  the documentation does not define. `related_issues` and text in titles or
+  descriptions are not read.
+- The comparison is `orbit_domain::delivery::verify_delivery_on`, the rules of
+  [Remote verification](#remote-verification-657) with GitLab's words.
+  The result is stored in `bound_delivery_verifications` with the same
+  statuses and the same bounded re-read of `unreadable` results, served by
+  the existing `GET /team-runs/{id}/delivery` and `POST …/delivery/verify`.
+  A run has one contract, so it has a row in one of the two tables. A run
+  whose delivery binding does not parse is read by neither path:
+  `POST …/delivery/verify` answers 409 and nothing is asked of a code host.
+
+**Result.** `decide_bound` now reads these records instead of counting
+approvals:
+
+- An intent without a confirmation is an uncertain write, unless the verified
+  merge request shows what became of it (a lost answer to a creation, or a
+  push whose commit is the verified head).
+- An approved push or merge request that was spent, or that predates reviewed
+  proposals, and has no receipt is counted as a write nobody recorded. That is
+  a worker from before #698, or an approval that was spent on an intent the
+  API then refused, so that nothing was sent. The two cannot be told apart
+  from the records, and the result is `uncertain`.
+- While the instance cannot be read, or a mismatch is younger than the settle
+  time of #658, the result is `pending` with next action `wait`: no label and
+  no comment is written. The bounded re-reads of an `unreadable` result then
+  decide it. When they run out, the run is decided on what is known (a pushed
+  branch and no verified merge request is `partial`, `inspect_remote`), and a
+  later manual read does not change the stored result.
+- The authorized and pushed commit come from the push receipt. A check
+  receipt (#696) counts only on the commit the instance confirmed as pushed;
+  every receipt is still listed.
+- The verified merge request, its branches, head and issue relation fill the
+  evaluator's requirements.
+- **Still capped.** `adapter_guarantees(Gitlab)` stays empty and no worker
+  declares guarantees (#703), so a run whose every requirement is met ends
+  `unverified` with next action `inspect_remote`, and is never started again
+  on its own. A decision taken on the maintainer's behalf: these paths have
+  only been run against a stand-in, and rule 6 does not let a stand-in make
+  an adapter "available". The run page shows each requirement as met and
+  names the guarantees that are not declared.
+
+Rollout: upgrade the API and the workers together. A worker with #698 needs
+`POST …/bound-writes`; against an older API the call fails and its GitLab
+pushes and merge requests are refused before anything is sent. A worker from
+before #698 against a current API writes without receipts: reviewed writes
+are then counted as unrecorded and the result is `uncertain`; writes that
+policy allowed without approval leave nothing, and the result says no merge
+request was recorded. Neither combination was run; both are read from the
+code. Migration `0097_bound_delivery.sql` adds two tables and changes none.
+
+```sh
+cargo test --locked -p orbit-domain delivery
+cargo test --locked -p orbit-contracts delivery
+cargo test --locked -p orbit-worker gitlab_
+cargo test --locked -p orbit-store --test store_integration bound_write_receipts
+cargo test --locked -p orbit-api --test api_integration gitlab_delivery
+cargo test --locked -p orbit-api --test api_integration github_delivery
+node scripts/review/gitlab-delivery.cjs
+```
+
+The worker tests use a real bare repository over smart HTTP: the full ref
+list of the remote before and after a push differs by exactly the recorded
+ref at the recorded commit; a refused intent sends nothing; a lost answer to
+a creation and an unreadable branch after a push leave an intent without a
+confirmation and no second request; a project whose id changed under the
+same path is not written to. The API test drives one finished run through
+some thirty answers of a stand-in (pages, states, forks, other projects,
+retargeting, a moved head, each kind of issue relation, refusals, outages, a
+re-pointed connection) and counts the stand-in's requests: every one is a
+`GET` by project id. `gitlab-delivery.cjs` runs the real API, PostgreSQL,
+worker and web app with a scripted harness: a reviewed and an automatic
+delivery, a merge request that names no issue, a lost answer, an API
+restart, repeated verification and an outage with the automatic re-read. The
+stand-in looks into the database when a write arrives, and finds exactly that
+write recorded without a result.
+
+Limits of #698:
+
+- Checked against a GitLab stand-in and local Git repositories. No live
+  GitLab, connected or self-managed, and no statement about a minimum GitLab
+  version: the endpoints and fields are taken from GitLab's REST
+  documentation.
+- What `closes_issues` returns after a merge, for a non-default target branch
+  and with pagination is not documented. Those cases are treated as unknown
+  or not counted, as described above, and were not observed on a real
+  instance.
+- A merge request merged before the first read can therefore end `ambiguous`
+  even though it closed the issue.
+- No hold and no recovery for GitLab (#702): Retry and Requeue are not
+  refused after a write. An unconfirmed write blocks further writes of the
+  same run only.
+- Every GitLab push and merge request is recorded this way, also for an
+  execution without a completion policy. A write that failed for certain (a
+  push Git rejected, a 4xx answer to the creation) leaves an intent without a
+  confirmation like a lost answer does: the run cannot push or open a merge
+  request again and, under a policy, ends `uncertain`. GitHub writes are
+  guarded the same way (`GitHub write outcome unknown`). Telling a definite failure from an unknown one is
+  left for #702.
+- A write that needed no approval and came from a worker older than #698
+  leaves no record.
+- Git addresses a project by path. The push goes to the path that resolved to
+  the id immediately before, and is confirmed by id afterwards; a project
+  moved in between is detected, not prevented.
+- A GitHub write by a run that is held to a GitLab binding is still recorded
+  as a version 1 receipt and is not part of this comparison.
+- A connection without a credential is never verified: the result waits for
+  the bounded re-reads and is then decided without a verified merge request.
+- The run page says "ORBIT cannot verify this on GitLab yet" above
+  requirements that are met. The wording follows the cap and changes with it.
+
 ### Limits
 
-- No verified completion on GitLab. Check receipts are recorded and bound
-  (#696) but satisfy no requirement until the delivered commit is read from
-  GitLab (#698). Review of the exact change is #697, write receipts and
-  reading the merge request back #698, issue sync #701, holds and recovery
-  #702, refusal before dispatch #703.
+- No verified completion on GitLab. Check receipts (#696), exact review
+  (#697), write receipts and the comparison with the instance (#698) fill the
+  requirements of a result, and the result is still capped at `unverified`:
+  the adapter declares no guarantee until these paths have run against a real
+  GitLab. Issue sync is #701, holds and recovery #702, worker declarations
+  and refusal before dispatch #703.
 - Check receipts were exercised against a GitLab stand-in and local Git
   repositories. No live GitLab, connected or self-managed, and no real
   air-gapped worker image.
 - A worker from before #696 does not know `boundCheckPlan` and runs no checks
   for a GitLab policy run. Nothing is then proven for that run.
-- A GitLab write that needed no approval leaves no record the evaluator
-  reads. The result is `unverified`, not `uncertain`, although something may
-  have been written.
+- A GitLab write by a worker from before #698 that needed no approval leaves
+  no record the evaluator reads.
 - A GitLab policy run that wrote and did not complete is not held. Retry and
   rerun are not refused for it as they are for GitHub.
 - A project that was renamed or moved after its issue was claimed does not
