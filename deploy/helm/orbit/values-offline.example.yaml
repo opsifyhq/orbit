@@ -1,0 +1,151 @@
+# Reference profile for a cluster with no route to the internet (#705, tracker #693).
+#
+# Status: defined and rendered in CI. It has NOT been installed on a disconnected cluster
+# yet; see docs/development/disconnected-kubernetes.md for what is still unproven and
+# deploy/offline/bill-of-materials.json for everything this profile depends on.
+#
+# Every host below is a placeholder under the reserved `.example` domain and every address
+# is from the documentation range 192.0.2.0/24. Replace them on site; never commit the
+# real values. `node scripts/offline-bom.mjs render` fails when a render of this file names
+# an image or a URL outside these placeholders.
+
+# All ORBIT images come from the site registry. The value includes the repository path.
+imageRegistry: registry.site.example/orbit
+imagePullPolicy: IfNotPresent
+imagePullSecrets:
+  - name: orbit-registry
+
+api:
+  image: orbit-api
+  replicas: 1
+  autoMigrate: true
+
+web:
+  image: orbit-web
+  replicas: 1
+
+# Work runs in Jobs the launcher creates. The fixed worker Deployments stay off.
+worker:
+  enabled: false
+opencodeWorker:
+  enabled: false
+piWorker:
+  enabled: false
+mcp:
+  enabled: false
+
+launcher:
+  enabled: true
+  image: orbit-launcher
+  # The one pull secret the launcher may attach to the Jobs it creates.
+  imagePullSecret: orbit-registry
+  tools:
+    allowed: "utility"
+    image: orbit-worker-tools
+  admissionPolicy:
+    enabled: true
+
+# The application-level outbound policy cannot refuse public hosts; the NetworkPolicy
+# below and the site boundary do that. Private targets must stay allowed: GitLab and the
+# model server are on private addresses.
+outbound:
+  allowPrivate: true
+  allowedHosts: ""
+
+networkPolicy:
+  enabled: true
+  worker:
+    # No general egress. The chart default (every public address, no private one) is
+    # the opposite of what a disconnected site needs.
+    egressCidrs: []
+    egressExcept: []
+    extraEgress:
+      # Internal GitLab (API and Git over HTTPS).
+      - to: [{ ipBlock: { cidr: 192.0.2.10/32 } }]
+        ports: [{ protocol: TCP, port: 443 }]
+      # Internal inference endpoint.
+      - to: [{ ipBlock: { cidr: 192.0.2.20/32 } }]
+        ports: [{ protocol: TCP, port: 443 }]
+  api:
+    extraEgress:
+      # Internal GitLab (work source polling, labels, comments).
+      - to: [{ ipBlock: { cidr: 192.0.2.10/32 } }]
+        ports: [{ protocol: TCP, port: 443 }]
+      # Internal inference endpoint (provider test and model list).
+      - to: [{ ipBlock: { cidr: 192.0.2.20/32 } }]
+        ports: [{ protocol: TCP, port: 443 }]
+      # Internal identity provider (OIDC discovery, token exchange, JWKS).
+      - to: [{ ipBlock: { cidr: 192.0.2.30/32 } }]
+        ports: [{ protocol: TCP, port: 443 }]
+
+# Metrics on their own port, which workers cannot reach. Pull only; nothing is pushed.
+monitoring:
+  port: 9090
+
+# Site CA bundle, mounted into the API, the web app and every launched Job.
+caCertificates:
+  enabled: true
+  secretName: orbit-ca
+  key: ca-bundle.crt
+
+# Offline licence: a signed token in a Secret, verified without any network call.
+license:
+  existingSecret: orbit-license
+  key: license.jwt
+
+auth:
+  mode: oidc
+  oidc:
+    issuer: https://idp.site.example
+    audience: orbit
+    clientId: orbit
+    redirectUri: https://orbit.site.example/auth/callback
+    jwksUrl: https://idp.site.example/keys
+
+# Created on site with the keys master-key, database-url and oidc-client-secret.
+# database-url names the bundled PostgreSQL service and carries its password.
+secrets:
+  create: false
+  existingSecret: orbit-secrets
+  masterKey: ""
+  databaseUrl: ""
+
+# Bundled PostgreSQL and NATS. These two keys take a full image reference and ignore
+# `imageRegistry`, so the mirror must be named here. Pin a digest on site.
+# The chart refuses the default database password in production and takes it as a plain
+# value, so pass it at install time and keep it out of this file:
+#   --set postgresql.password=<generated on site>
+postgresql:
+  enabled: true
+  image: registry.site.example/mirror/postgres:17-alpine
+  storage: 5Gi
+  storageClassName: ""
+nats:
+  enabled: true
+  image: registry.site.example/mirror/nats:2.11-alpine
+  storage: 2Gi
+  storageClassName: ""
+
+platform:
+  environment: production
+  seedDemo: false
+  seedWorkerProfile: false
+  logFormat: json
+  corsOrigins: "https://orbit.site.example"
+  publicBaseUrl: "https://orbit.site.example"
+
+vault:
+  enabled: false
+
+ingress:
+  enabled: true
+  host: orbit.site.example
+  ingressClassName: nginx
+  tls:
+    enabled: true
+    secretName: orbit-tls
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-body-size: "4m"
