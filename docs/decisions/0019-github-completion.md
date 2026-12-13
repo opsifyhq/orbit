@@ -1163,7 +1163,11 @@ requests differ:
 GitLab's notes list has no filter by time, so it is read newest first, 100 a
 page, at most 10 pages. System notes (GitLab writes one for a label change)
 are not comments and are skipped, also on an instance that does not know
-`activity_filter`. Label names are compared without regard to case on both.
+`activity_filter`. ORBIT compares label names without regard to case on both
+code hosts when it decides what is left to change: a label that differs only
+in case counts as present and is not written again. That is ORBIT's choice,
+as for GitHub since #662; GitLab's documentation does not say how it compares
+label names on an issue update.
 
 A GitLab policy run now takes this path: its queue item closes on the stored
 decision, and the labels follow as their own operation with their own state,
@@ -1201,12 +1205,17 @@ then update the issue), and `POST …/issue-sync/retry` reads the issue again.
 `hold` is part of `IssueSync`, so the web app shows the reason alone instead
 of the wording for a write in doubt.
 
-**Pinned to the code host and instance.** An operation is attempted only
-while the team's work source is of the row's provider and its connection
-points at the row's instance (the origin ADR 0020 defines). Otherwise it
-stops with a reason and sends nothing: a project of the same name on another
-instance is another project. Rows from before the migration have no instance;
-it is recorded with their next write.
+**Pinned to the code host, the instance and the project.** An operation is
+attempted only while the team's work source is of the row's provider and its
+connection points at the row's instance (the origin ADR 0020 defines).
+Otherwise it stops with a reason and sends nothing: a project of the same
+name on another instance is another project. For a run bound to a repository
+the instance and the repository's stable id come from the run's binding, read
+from the code host when the run started. A GitLab operation of such a run is
+addressed by project id (`/projects/{id}/issues/{iid}`), never by a path that
+may name another project by the time of a retry. GitHub is addressed by
+`owner/repo`, which GitHub keeps answering for after a rename. Rows from
+before the migration have no instance; it is recorded with their next write.
 
 **Not taken by another pass.** A new plan and an operator's retry are not due
 for the scheduled pass for one minute. The planner attempts them at once
@@ -1223,10 +1232,27 @@ pass whose label update fails is repeated with its comment
 Limits of this part:
 
 - Checked against stand-ins that count every request, with PostgreSQL, the
-  real API and the web app. Not against GitHub.com or a GitLab instance. That
-  the marker (an HTML comment) survives GitLab's storage of a note, the
-  shape of `GET /user` for project and group access tokens, and the status
-  GitLab answers without access are taken from GitLab's documentation.
+  real API and the web app. Not against GitHub.com or a GitLab instance.
+  PostgreSQL itself was restarted in the GitLab journey only; the API tests
+  cover a replaced API process, not a restarted database.
+- Unverified assumptions about GitLab, to settle against a real instance
+  (#704, #679): that the marker, an HTML comment, comes back unchanged in a
+  note's `body`; that `GET /user` answers with an `id` for project and group
+  access tokens, whose notes carry that id as `author.id`; and that an
+  instance without `activity_filter` ignores the parameter. GitLab's
+  documentation states the parameters of the notes list, `author.id` and
+  `system` on a note, `add_labels` and `remove_labels`, and a 404 for a
+  private project the caller is not a member of. It does not state the rest.
+- The product plans no GitLab note today, because no GitLab result is
+  `completed`. The note operation was driven in tests by planning it through
+  the store, on the same code path a completed result will take.
+- An operation is tied to the instance origin as the connection spelled it. A
+  connection whose `baseUrl` is changed to another spelling of the same
+  instance (an in-cluster service name instead of the ingress host) stops its
+  outstanding operations, as it gives new claims another owner key (#700).
+  Restore the spelling and retry.
+- A GitLab operation of a run without a binding (none today: unbound GitLab
+  runs take the single pass) would be addressed by path.
 - A credential whose account the code host does not reveal can still write.
   After a lost answer its comment cannot be attributed and is held.
 - An operation whose comment write was sent before the upgrade keeps the

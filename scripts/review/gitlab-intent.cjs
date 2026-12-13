@@ -46,7 +46,12 @@ const gitlab = createServer((req, res) => {
   let body = "";
   req.on("data", (chunk) => (body += chunk));
   req.on("end", () => {
-    const [path, query = ""] = req.url.split("?");
+    const [asked, query = ""] = req.url.split("?");
+    // Issue operations of a bound run address the project by its id (#701).
+    const numbered = "/api/v4/projects/" + PROJECT_ID + "/issues";
+    const path = asked.startsWith(numbered)
+      ? "/api/v4/projects/" + encodeURIComponent(PROJECT) + "/issues" + asked.slice(numbered.length)
+      : asked;
     const project = "/api/v4/projects/" + encodeURIComponent(PROJECT);
     if (req.method === "GET" && path === project) {
       log.lookups++;

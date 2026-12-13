@@ -16,8 +16,10 @@ pub struct IssueSyncTarget<'a> {
     pub queue_item_id: Uuid,
     /// The code host the issue is on: `github` or `gitlab`.
     pub provider: &'a str,
-    /// The origin of that code host's instance, when the connection could be read.
+    /// The origin of that code host's instance, when it is known at planning time.
     pub instance: Option<&'a str>,
+    /// The code host's stable id of the repository, when the run is bound to one.
+    pub repository_id: Option<u64>,
     pub repository: &'a str,
     pub issue: u64,
     /// Replace the run's earlier plan in the same transaction. Only for an attempt an
@@ -61,6 +63,7 @@ pub struct IssueSyncRow {
     pub claim: Option<Uuid>,
     pub provider: String,
     pub instance: Option<String>,
+    pub repository_id: Option<i64>,
     /// The code host's ids of the accounts the write requests went out as.
     pub writer_ids: Vec<i64>,
     /// A request went out with a credential whose account was not revealed.
@@ -134,7 +137,8 @@ pub enum SyncAttempt<'a> {
 
 const COLUMNS: &str = "team_run_id, operation, org_id, team_id, queue_item_id, repository, issue, \
     outcome, state, marker, body, add_labels, remove_labels, attempts, write_sent_at, \
-    last_attempt_at, next_attempt_at, reason, remote_id, claim, provider, instance, writer_ids, \
+    last_attempt_at, next_attempt_at, reason, remote_id, claim, provider, instance, repository_id, \
+    writer_ids, \
     writer_unknown, hold, created_at, updated_at";
 
 impl Store {
@@ -151,6 +155,7 @@ impl Store {
             queue_item_id,
             provider,
             instance,
+            repository_id,
             repository,
             issue,
             replace,
@@ -183,8 +188,9 @@ impl Store {
                 // If the caller never gets that far, the schedule picks it up.
                 "INSERT INTO team_issue_sync (team_run_id, operation, org_id, team_id, queue_item_id,
                      repository, issue, outcome, marker, body, add_labels, remove_labels,
-                     provider, instance, next_attempt_at)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14, now() + interval '1 minute')
+                     provider, instance, repository_id, next_attempt_at)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,
+                         now() + interval '1 minute')
                  ON CONFLICT (team_run_id, operation) DO NOTHING",
             )
             .bind(team_run_id)
@@ -201,6 +207,7 @@ impl Store {
             .bind(op.remove_labels)
             .bind(provider)
             .bind(instance)
+            .bind(repository_id.map(|id| id as i64))
             .execute(&mut *tx)
             .await?;
         }

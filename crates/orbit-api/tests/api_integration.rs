@@ -7180,6 +7180,11 @@ impl GitlabIntentFixture {
                     }
                     (verb, [issues, iid]) if issues == "issues" => {
                         let iid: u64 = iid.parse().unwrap();
+                        // An issue addressed by the project's id is the same issue.
+                        let project = match state.projects.get(&project) {
+                            Some(Some((_, path))) => path.clone(),
+                            _ => project.clone(),
+                        };
                         let labels = state
                             .labels
                             .entry((project.clone(), iid))
@@ -8132,9 +8137,14 @@ async fn gitlab_policy_is_frozen_evaluated_and_never_verified() {
     assert_eq!(item.error.as_deref(), Some(reason));
     assert_eq!(gitlab.labels(7), ["keep", "agent-failed"]);
     let label_writes = gitlab.writes();
-    assert!(label_writes
-        .iter()
-        .all(|(method, path, _)| method == "PUT" && path.ends_with("/issues/7")));
+    // By the project's id, as the run's binding names it, not by a path that could
+    // name another project by now.
+    assert!(label_writes.iter().all(|(method, path, _)| method == "PUT"
+        && path
+            == &format!(
+                "/api/v4/projects/{}/issues/7",
+                GitlabIntentFixture::PROJECT_ID
+            )));
     // #701: the labels got there through a recorded operation of their own, planned
     // for this code host and instance: one request that names what to add and what
     // to remove, and no completion comment for a result that is not a completion.
@@ -8166,14 +8176,22 @@ async fn gitlab_policy_is_frozen_evaluated_and_never_verified() {
         ),
         "{sync}"
     );
-    let planned: (String, Option<String>) = sqlx::query_as(
-        "SELECT provider, instance FROM team_issue_sync WHERE team_run_id = $1 AND operation = 'labels'",
+    let planned: (String, Option<String>, Option<i64>) = sqlx::query_as(
+        "SELECT provider, instance, repository_id FROM team_issue_sync
+         WHERE team_run_id = $1 AND operation = 'labels'",
     )
     .bind(first)
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(planned, ("gitlab".to_string(), Some(gitlab.origin())));
+    assert_eq!(
+        planned,
+        (
+            "gitlab".to_string(),
+            Some(gitlab.origin()),
+            Some(GitlabIntentFixture::PROJECT_ID as i64)
+        )
+    );
     // A repair has nothing to do, and says so without touching the issue.
     let (status, _) = send(
         &app.router,
@@ -31641,6 +31659,7 @@ async fn plan_sync(
                 queue_item_id: Uuid::now_v7(),
                 provider,
                 instance,
+                repository_id: None,
                 repository: host.repository(),
                 issue,
                 replace: false,

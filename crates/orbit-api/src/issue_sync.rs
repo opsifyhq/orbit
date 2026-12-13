@@ -53,7 +53,24 @@ pub(crate) async fn plan(
     let Some(repository) = item.repository.clone().or(configured) else {
         return Ok(());
     };
-    let instance = crate::team_outcomes::source_instance(state, run, source).await;
+    // A run bound to a repository (ADR 0020) names its instance and the repository's
+    // stable id. Both were read from the code host when the run started, so they are
+    // what the operation is planned for. Other runs take the connection as it is now.
+    let bound = orbit_contracts::binding::DeliveryBinding::from_run_input(run.id, &run.input)
+        .ok()
+        .flatten()
+        .map(|binding| binding.work.repository)
+        .filter(|repository| repository.instance.kind.as_str() == source.provider);
+    let instance = match &bound {
+        Some(repository) => Some(repository.instance.origin.clone()),
+        None => crate::team_outcomes::source_instance(state, run, source).await,
+    };
+    // GitHub answers for a renamed repository under its old name; a GitLab path can
+    // come to name another project, so GitLab is addressed by id.
+    let repository_id = bound
+        .as_ref()
+        .filter(|_| source.provider == "gitlab")
+        .and_then(|repository| repository.id);
     // A policy run cannot start for a key that names no issue, so this does not
     // happen. If it ever does, there is nothing to update and the item must still close.
     let Ok(number) = crate::team_outcomes::parse_number(&item.external_key) else {
@@ -97,6 +114,7 @@ pub(crate) async fn plan(
                 queue_item_id: item.id,
                 provider: &source.provider,
                 instance: instance.as_deref(),
+                repository_id,
                 repository: &repository,
                 issue: number,
                 replace,
@@ -408,19 +426,22 @@ impl Remote<'_> {
     /// of this call succeeded before the one that failed.
     async fn change(&self, change: &LabelChange) -> Result<(), (Failed, bool)> {
         match self.host {
-            // One request names both lists.
-            Host::Gitlab => self
-                .on_issue(
-                    Method::PUT,
-                    "",
-                    Some(json!({
-                        "add_labels": change.add.join(","),
-                        "remove_labels": change.remove.join(","),
-                    })),
-                )
-                .await
-                .map(|_| ())
-                .map_err(|failed| (failed, false)),
+            // One request names both lists; an empty list is left out.
+            Host::Gitlab => {
+                let mut body = serde_json::Map::new();
+                for (name, labels) in [
+                    ("add_labels", &change.add),
+                    ("remove_labels", &change.remove),
+                ] {
+                    if !labels.is_empty() {
+                        body.insert(name.into(), json!(labels.join(",")));
+                    }
+                }
+                self.on_issue(Method::PUT, "", Some(Value::Object(body)))
+                    .await
+                    .map(|_| ())
+                    .map_err(|failed| (failed, false))
+            }
             Host::Github => {
                 let mut wrote = false;
                 if !change.add.is_empty() {
@@ -509,10 +530,13 @@ async fn attempt(state: &AppState, row: &IssueSyncRow) -> Ended {
                 connector.base_url, row.issue
             )
         }
+        // By id when the run was bound to the project, by path otherwise.
         Host::Gitlab => format!(
             "{}/projects/{}/issues/{}",
             connector.base_url,
-            crate::work_sources::encode_segment(&row.repository),
+            row.repository_id
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| crate::work_sources::encode_segment(&row.repository)),
             row.issue
         ),
     };

@@ -163,7 +163,7 @@ impl MarkerHold {
         match self {
             Self::Duplicate => "The completion comment is on the issue more than once. Remove the extra one, then update the issue.",
             Self::ForeignAuthor => "A comment by another author carries this run's marker, and ORBIT's own comment is not on the issue. Remove that comment or the marker in it, then update the issue.",
-            Self::UnknownWriter => "A comment carries this run's marker, but the connection's credential does not show which account it posts as, so ORBIT cannot tell whether the comment is its own.",
+            Self::UnknownWriter => "A comment carries this run's marker, but the connection's credential does not show which account it posts as, so ORBIT cannot tell whether the comment is its own. If it is, nothing is missing. To have ORBIT post it again, remove that comment, then update the issue.",
         }
     }
 }

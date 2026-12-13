@@ -167,8 +167,11 @@ const gitlab = createServer(async (req, res) => {
     return json(res, 200, shown(Number(iid)));
   }
   const base = project + "/issues";
-  if (req.method === "GET" && url.pathname === base) return json(res, 200, []);
-  const match = url.pathname.startsWith(base + "/") ? url.pathname.slice(base.length + 1).split("/") : [];
+  // Issue operations of a bound run address the project by its id (#701).
+  const numbered = "/api/v4/projects/" + PROJECT_ID + "/issues";
+  const pathname = url.pathname.startsWith(numbered) ? base + url.pathname.slice(numbered.length) : url.pathname;
+  if (req.method === "GET" && pathname === base) return json(res, 200, []);
+  const match = pathname.startsWith(base + "/") ? pathname.slice(base.length + 1).split("/") : [];
   const iid = Number(match[0]);
   if (!iid) return json(res, 404, { message: "404 Not found" });
   if (!labels.has(iid)) labels.set(iid, ["ready", "agent-in-progress"]);

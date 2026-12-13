@@ -8352,6 +8352,7 @@ async fn issue_sync_is_claimed_once_bounded_and_mirrored() {
                         queue_item_id: item.id,
                         provider: "gitlab",
                         instance: Some("https://gitlab.example.test"),
+                        repository_id: Some(4711),
                         repository: "acme/app",
                         issue: 9,
                         replace: false,
@@ -8451,6 +8452,7 @@ async fn issue_sync_is_claimed_once_bounded_and_mirrored() {
         (comment.provider.as_str(), comment.instance.as_deref()),
         ("gitlab", Some("https://gitlab.example.test"))
     );
+    assert_eq!(comment.repository_id, Some(4711));
     assert!(comment.writer_ids.is_empty() && !comment.writer_unknown);
     // The accounts the comment goes out as accumulate across attempts and
     // credentials, each once, and an unknown account is remembered.

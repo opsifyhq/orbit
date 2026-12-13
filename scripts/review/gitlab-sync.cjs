@@ -50,7 +50,12 @@ const gitlab = createServer((req, res) => {
   let body = "";
   req.on("data", (chunk) => (body += chunk));
   req.on("end", () => {
-    const [path, query = ""] = req.url.split("?");
+    const [asked, query = ""] = req.url.split("?");
+    // Issue operations of a bound run address the project by its id (#701).
+    const numbered = "/api/v4/projects/" + PROJECT_ID + "/issues";
+    const path = asked.startsWith(numbered)
+      ? "/api/v4/projects/" + encodeURIComponent(PROJECT) + "/issues" + asked.slice(numbered.length)
+      : asked;
     if (req.method === "GET" && path === "/api/v4/user") {
       log.accountReads++;
       return json(res, 200, { id: 51 });
@@ -75,6 +80,8 @@ const gitlab = createServer((req, res) => {
       // The claim is written when the issue is picked up. Outcome labels are refused
       // until the operator's access is restored.
       const outcome = (change.add_labels ?? "").includes("agent-failed");
+      // By the project's id, as the run's binding names it.
+      if (outcome) assert.equal(asked, numbered + "/1");
       if (outcome && refuseLabels) {
         log.refused++;
         return json(res, 403, { message: "403 Forbidden" });
@@ -309,6 +316,7 @@ async function main() {
   assert.deepEqual(issues.get(1), ["keep", "urgent", "agent-failed"]);
   assert.ok(log.refused >= 2);
   assert.equal(log.notes, 0);
+  assert.equal(log.accountReads, 0, "a label operation has no author to establish");
   assert.deepEqual(log.other, [], "nothing but the issue was written");
   // Nothing else moved: the same decision, the same run, the same attempt, and a
   // second repair has nothing to do.
