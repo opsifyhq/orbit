@@ -28789,6 +28789,65 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
     assert_eq!(verify(down_run).await["status"], "verified");
     assert_eq!(delivery_of(down_run).await["result"], "partial");
 
+    // ---- Run G: a lost answer, and GitLab cannot be read when the run ends ----
+    // The write may have landed. Nothing is concluded until the instance is read.
+    let (blind_run, blind_execution, dispatched, digest) = begin(13).await;
+    assert!(post_as(
+        &token,
+        blind_execution,
+        "bound-checks",
+        passed(&dispatched, &digest, SHA)
+    )
+    .await
+    .0
+    .is_success());
+    let push = intent(&dispatched, &digest, "repo.push", "orbit/issue-13", SHA);
+    let create = intent(
+        &dispatched,
+        &digest,
+        "merge_requests.create",
+        "orbit/issue-13",
+        SHA,
+    );
+    for body in [push.clone(), confirmed(&push, None), create] {
+        let (status, answer) = post_as(&token, blind_execution, "bound-writes", body).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+    }
+    {
+        let mut state = gitlab.state.lock().unwrap();
+        state.branches.insert("orbit/issue-13".into(), SHA.into());
+        state.merge_requests.push(listed(
+            13,
+            "orbit/issue-13",
+            SHA,
+            "opened",
+            chrono::Utc::now(),
+        ));
+        state.closes.insert(13, closing(13, ID));
+        state.fail = Some(("/projects/4711".into(), 503));
+    }
+    finish(blind_run, blind_execution).await;
+    let blind = delivery_of(blind_run).await;
+    assert_eq!(
+        json!([blind["result"], blind["nextAction"], blind["reason"]]),
+        json!(["pending", "wait",
+            "A GitLab write has no confirmed result yet. ORBIT reads the code host again before deciding."]),
+        "{blind}"
+    );
+    gitlab.state.lock().unwrap().fail = None;
+    due(blind_run).await;
+    let seen = delivery_of(blind_run).await;
+    assert_eq!(
+        json!([
+            seen["result"],
+            seen["evidence"]["writes"]["settledByCodeHost"],
+            seen["evidence"]["writes"]["unconfirmed"],
+            seen["evidence"]["pull"]["number"]
+        ]),
+        json!(["unverified", 1, 0, 13]),
+        "{seen}"
+    );
+
     // A binding that cannot be read is an error. The run is not read as a GitHub run,
     // and nothing is asked of any code host.
     sqlx::query(
@@ -28810,7 +28869,7 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert_eq!(gitlab.state.lock().unwrap().reads.len(), asked);
 
-    // None of the six runs was started again: every item ran once and waits for a
+    // None of the seven runs was started again: every item ran once and waits for a
     // person.
     let items: Vec<String> =
         sqlx::query_scalar("SELECT status FROM team_queue_items WHERE team_id=$1")
@@ -28818,7 +28877,7 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(items.len(), 6);
+    assert_eq!(items.len(), 7);
     assert!(
         !items
             .iter()
@@ -28830,5 +28889,5 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(runs, 6);
+    assert_eq!(runs, 7);
 }

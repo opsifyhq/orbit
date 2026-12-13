@@ -667,7 +667,10 @@ pub async fn retry_unreadable(state: &AppState) -> anyhow::Result<()> {
                 continue;
             }
         };
-        let Ok(Some(binding)) = DeliveryBinding::from_run_input(run.id, &run.input) else {
+        // The classifier every other caller uses. A binding that no longer parses is
+        // not read; the row comes up again at the claim's interval and stays as it is.
+        let Reader::Bound(binding) = reader(&run) else {
+            tracing::warn!(%run_id, "delivery verification is due for a run without a readable binding");
             continue;
         };
         if let Err(error) = verify_run(state, &run, &binding).await {
