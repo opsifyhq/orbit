@@ -4,7 +4,8 @@ use crate::{broker::BrokerHandle, git, runner::WorkerState};
 use chrono::Utc;
 use orbit_contracts::{
     checks::{
-        command, BoundCheckPlan, BoundCheckReport, CheckPlan, CheckReport, Phase, ResultKind,
+        command, toolchain, BoundCheckPlan, BoundCheckReport, CheckPlan, CheckReport, Phase,
+        ResultKind, CHECK_OFFLINE_ENV,
     },
     PauseClock,
 };
@@ -97,13 +98,46 @@ impl Drop for ProcessGroup {
     }
 }
 
-async fn process(argv: &[&str], dir: &Path) -> anyhow::Result<std::process::ExitStatus> {
+/// The environment of every check process, besides its own empty `HOME`: the worker's
+/// `PATH`, where the worker keeps its Rust toolchains (`RUSTUP_HOME`, or the worker's own
+/// `~/.rustup` when that exists), and the offline settings of the contract. Nothing else
+/// of the worker, profile or run reaches a check: no credential, proxy, registry, cargo
+/// home or package cache (#709).
+fn check_environment(
+    read: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let mut env = vec![("PATH".into(), read("PATH").unwrap_or_default())];
+    let rustup = read("RUSTUP_HOME")
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            let home = read("HOME").filter(|value| !value.is_empty())?;
+            let default = Path::new(&home).join(".rustup");
+            default.is_dir().then(|| default.into_os_string())
+        });
+    if let Some(rustup) = rustup {
+        env.push(("RUSTUP_HOME".into(), rustup));
+    }
+    env.extend(
+        CHECK_OFFLINE_ENV
+            .iter()
+            .map(|(name, value)| ((*name).into(), (*value).into())),
+    );
+    env
+}
+
+type CheckEnv = [(std::ffi::OsString, std::ffi::OsString)];
+
+async fn process(
+    argv: &[&str],
+    dir: &Path,
+    env: &CheckEnv,
+) -> anyhow::Result<std::process::ExitStatus> {
     let home = tempfile::tempdir()?;
     let mut cmd = Command::new(argv[0]);
     cmd.args(&argv[1..])
         .current_dir(dir)
         .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .envs(env.iter().cloned())
         .env("HOME", home.path())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -128,10 +162,11 @@ where
     Fut: std::future::Future<Output = bool>,
 {
     use ResultKind::*;
-    let Some(argv) = command(&report.check) else {
+    let (Some(argv), Some(probe)) = (command(&report.check), toolchain(&report.check)) else {
         return Missing;
     };
-    inspect_command(root, report, cancel, authorize, argv).await
+    let env = check_environment(|name| std::env::var_os(name));
+    inspect_command(root, report, cancel, authorize, argv, probe, &env).await
 }
 
 /// [`inspect`] for a command that is already resolved. The command of a check never
@@ -143,6 +178,8 @@ async fn inspect_command<F, Fut>(
     cancel: &CancellationToken,
     authorize: F,
     argv: &[&str],
+    probe: &[&str],
+    env: &CheckEnv,
 ) -> ResultKind
 where
     F: FnOnce(String) -> Fut,
@@ -163,7 +200,15 @@ where
     if export(root, &tree, temp.path()).await.is_err() {
         return Missing;
     }
-    let Ok(status) = process(argv, temp.path()).await else {
+    // In the exported tree, so a toolchain file the tree carries is what is probed. A
+    // toolchain that is absent, or that rustup would have to install, is Missing.
+    if !process(probe, temp.path(), env)
+        .await
+        .is_ok_and(|status| status.success())
+    {
+        return Missing;
+    }
+    let Ok(status) = process(argv, temp.path(), env).await else {
         return Missing;
     };
     let code = status.code();
@@ -398,6 +443,280 @@ mod tests {
             .unwrap()
             .success());
     }
+    /// One commit of `files` (path, content) replacing the whole tree.
+    fn commit_tree(root: &Path, files: &[(&str, String)]) {
+        for entry in std::fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.file_name().is_some_and(|name| name != ".git") {
+                if path.is_dir() {
+                    std::fs::remove_dir_all(&path).unwrap();
+                } else {
+                    std::fs::remove_file(&path).unwrap();
+                }
+            }
+        }
+        for (path, content) in files {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-qm", "fixture", "--allow-empty"]);
+    }
+
+    /// Run `check` on the committed tree in `env`.
+    async fn run_check(root: &Path, check: &str, env: &CheckEnv) -> CheckReport {
+        let mut report = report();
+        report.check = check.into();
+        report.phase = Phase::Final;
+        report.result = inspect_command(
+            root,
+            &mut report,
+            &CancellationToken::new(),
+            |_| async { true },
+            command(check).unwrap(),
+            toolchain(check).unwrap(),
+            env,
+        )
+        .await;
+        report
+    }
+
+    fn files(list: &[(&str, &str)]) -> Vec<(&'static str, String)> {
+        list.iter()
+            .map(|(path, content)| {
+                (
+                    &*Box::leak(path.to_string().into_boxed_str()),
+                    content.to_string(),
+                )
+            })
+            .collect()
+    }
+
+    /// #709: a check's dependencies come from the committed tree only. With them it
+    /// passes; without them, or with a lockfile that does not match them, it fails and
+    /// never passes. Each runtime is skipped where it is not installed, except in CI.
+    #[tokio::test]
+    async fn dependencies_come_from_the_committed_tree() {
+        let ci = std::env::var_os("CI").is_some();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]);
+        let host = check_environment(|name| std::env::var_os(name));
+        let available = |tool: &str, env: &CheckEnv| {
+            std::process::Command::new(tool)
+                .arg("--version")
+                .env_clear()
+                .envs(env.iter().cloned())
+                .output()
+                .is_ok_and(|out| out.status.success())
+        };
+
+        // Python: a package vendored in the tree, then the same test without it.
+        if available("python3", &host) {
+            let test = "import unittest, tiny\nclass Case(unittest.TestCase):\n    def test_one(self): self.assertEqual(tiny.one(), 1)\n";
+            commit_tree(
+                root,
+                &files(&[
+                    ("test_dep.py", test),
+                    ("tiny/__init__.py", "def one(): return 1\n"),
+                ]),
+            );
+            let with = run_check(root, "python-unittest-v1", &host).await;
+            assert_eq!(with.result, Passed);
+            commit_tree(root, &files(&[("test_dep.py", test)]));
+            let without = run_check(root, "python-unittest-v1", &host).await;
+            assert_eq!((without.result, without.exit_code), (Failed, Some(1)));
+            assert_ne!(with.commit, without.commit);
+        } else {
+            assert!(!ci, "python3 is missing in CI");
+        }
+
+        // Node: node_modules committed, then not.
+        if available("node", &host) {
+            let test = "const test = require('node:test');\nconst tiny = require('tiny');\ntest('one', () => { if (tiny.one() !== 1) throw new Error('two'); });\n";
+            commit_tree(
+                root,
+                &files(&[
+                    ("package.json", "{\"name\":\"fixture\",\"private\":true}\n"),
+                    ("test/dep.test.js", test),
+                    (
+                        "node_modules/tiny/package.json",
+                        "{\"name\":\"tiny\",\"version\":\"1.0.0\",\"main\":\"index.js\"}\n",
+                    ),
+                    ("node_modules/tiny/index.js", "exports.one = () => 1;\n"),
+                ]),
+            );
+            assert_eq!(run_check(root, "node-test-v1", &host).await.result, Passed);
+            commit_tree(
+                root,
+                &files(&[
+                    ("package.json", "{\"name\":\"fixture\",\"private\":true}\n"),
+                    ("test/dep.test.js", test),
+                ]),
+            );
+            let without = run_check(root, "node-test-v1", &host).await;
+            assert_eq!(without.result, Failed);
+            assert!(without.exit_code.is_some_and(|code| code > 0));
+        } else {
+            assert!(!ci, "node is missing in CI");
+        }
+
+        // Rust: a crate vendored with cargo's source replacement, the same lockfile with
+        // the vendored directory gone, and a lockfile whose checksum does not match.
+        // rustup keeps toolchains in RUSTUP_HOME; a worker image passes it, so does this
+        // test when it runs under rustup.
+        let rust = host.clone();
+        let toolchain_file = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rust-toolchain.toml"),
+        )
+        .unwrap();
+        let sum = "5c".repeat(32);
+        let lock = |checksum: &str| {
+            format!(
+                "version = 4\n\n[[package]]\nname = \"fixture\"\nversion = \"0.1.0\"\ndependencies = [\n \"tiny\",\n]\n\n[[package]]\nname = \"tiny\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{checksum}\"\n"
+            )
+        };
+        let crate_files = |lockfile: String, vendored: bool| {
+            let mut list = files(&[
+                ("rust-toolchain.toml", &toolchain_file),
+                ("Cargo.toml", "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\ntiny = \"1.0\"\n"),
+                ("src/lib.rs", "#[test]\nfn one() { assert_eq!(tiny::one(), 1); }\n"),
+                (".cargo/config.toml", "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"vendor\"\n"),
+            ]);
+            list.push(("Cargo.lock", lockfile));
+            if vendored {
+                list.extend(files(&[
+                    (
+                        "vendor/tiny/Cargo.toml",
+                        "[package]\nname = \"tiny\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+                    ),
+                    ("vendor/tiny/src/lib.rs", "pub fn one() -> u32 { 1 }\n"),
+                ]));
+                list.push((
+                    "vendor/tiny/.cargo-checksum.json",
+                    format!("{{\"files\":{{}},\"package\":\"{sum}\"}}"),
+                ));
+            }
+            list
+        };
+        commit_tree(root, &crate_files(lock(&sum), true));
+        let vendored = run_check(root, "cargo-test-v1", &rust).await;
+        if vendored.result == Missing {
+            assert!(!ci, "cargo is missing in CI");
+            eprintln!("cargo-test-v1 not exercised: no Rust toolchain for checks here");
+            return;
+        }
+        assert_eq!(vendored.result, Passed, "{vendored:?}");
+        commit_tree(root, &crate_files(lock(&sum), false));
+        let no_vendor = run_check(root, "cargo-test-v1", &rust).await;
+        assert_eq!(no_vendor.result, Failed, "{no_vendor:?}");
+        commit_tree(root, &crate_files(lock(&"0d".repeat(32)), true));
+        let mismatch = run_check(root, "cargo-test-v1", &rust).await;
+        assert_eq!(mismatch.result, Failed, "{mismatch:?}");
+
+        // With an empty toolchain store rustup would have to install the pinned
+        // toolchain, which the offline settings forbid: the check is Missing, not Failed.
+        // Where cargo is not rustup's, there is no store to empty.
+        let empty = tempfile::tempdir().unwrap();
+        let mut no_store: Vec<_> = rust
+            .iter()
+            .filter(|(name, _)| name != "RUSTUP_HOME")
+            .cloned()
+            .collect();
+        no_store.push(("RUSTUP_HOME".into(), empty.path().as_os_str().to_owned()));
+        if !available("cargo", &no_store) {
+            commit_tree(root, &crate_files(lock(&sum), true));
+            let refused = run_check(root, "cargo-test-v1", &no_store).await;
+            assert_eq!((refused.result, refused.exit_code), (Missing, None));
+            assert_eq!(
+                std::fs::read_dir(empty.path()).unwrap().count(),
+                0,
+                "nothing was installed"
+            );
+        }
+    }
+
+    #[test]
+    fn a_check_gets_path_toolchains_and_offline_settings_only() {
+        let rustup = tempfile::tempdir().unwrap();
+        let worker = [
+            ("PATH", "/usr/bin"),
+            ("HOME", "/home/orbit"),
+            ("RUSTUP_HOME", rustup.path().to_str().unwrap()),
+            ("CARGO_HOME", "/home/orbit/.cargo"),
+            ("GITLAB_TOKEN", "secret"),
+            ("HTTPS_PROXY", "http://proxy.site.example:3128"),
+            ("npm_config_registry", "https://registry.site.example"),
+            ("SSL_CERT_FILE", "/etc/orbit/ca.pem"),
+        ];
+        let read = |name: &str| {
+            worker
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| std::ffi::OsString::from(value))
+        };
+        let env = check_environment(read);
+        let names: Vec<String> = env
+            .iter()
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
+        let mut expected = vec!["PATH".to_string(), "RUSTUP_HOME".to_string()];
+        expected.extend(CHECK_OFFLINE_ENV.iter().map(|(name, _)| name.to_string()));
+        assert_eq!(names, expected);
+        assert_eq!(env[1].1, rustup.path().as_os_str());
+        // Without RUSTUP_HOME, the worker's own ~/.rustup when it exists, else nothing.
+        let home = tempfile::tempdir().unwrap();
+        let home_str = home.path().to_str().unwrap().to_owned();
+        let read = |name: &str| (name == "HOME").then(|| home_str.clone().into());
+        assert!(check_environment(read)
+            .iter()
+            .all(|(name, _)| name != "RUSTUP_HOME"));
+        std::fs::create_dir(home.path().join(".rustup")).unwrap();
+        assert_eq!(
+            check_environment(read)
+                .iter()
+                .find(|(name, _)| name == "RUSTUP_HOME")
+                .map(|(_, value)| value.clone()),
+            Some(home.path().join(".rustup").into_os_string())
+        );
+    }
+
+    /// #709: the export, the check's HOME and what the check builds there are gone when
+    /// it ends.
+    #[tokio::test]
+    async fn nothing_a_check_used_is_left_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]);
+        let host = check_environment(|name| std::env::var_os(name));
+        if !std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            assert!(std::env::var_os("CI").is_none(), "python3 is missing in CI");
+            return;
+        }
+        let witness = tempfile::tempdir().unwrap();
+        let note = witness.path().join("paths");
+        let test = format!(
+            "import os, unittest\nclass Case(unittest.TestCase):\n    def test_paths(self):\n        os.makedirs('build', exist_ok=True)\n        open('build/out', 'w').close()\n        open({:?}, 'w').write(os.getcwd() + '\\n' + os.environ['HOME'])\n",
+            note.to_str().unwrap()
+        );
+        commit_tree(root, &[("test_paths.py", test)]);
+        assert_eq!(
+            run_check(root, "python-unittest-v1", &host).await.result,
+            Passed
+        );
+        let written = std::fs::read_to_string(&note).unwrap();
+        let mut paths = written.lines();
+        let (export, home) = (paths.next().unwrap(), paths.next().unwrap());
+        assert_ne!(Path::new(export), root);
+        assert!(!Path::new(export).exists(), "export {export} is left");
+        assert!(!Path::new(home).exists(), "HOME {home} is left");
+    }
+
     #[tokio::test]
     async fn failing_baseline_fix_and_dirty_tree() {
         let dir = tempfile::tempdir().unwrap();
@@ -491,6 +810,8 @@ mod tests {
             &cancel,
             yes,
             &["orbit-no-such-runtime-696", "--test"],
+            &["orbit-no-such-runtime-696", "--version"],
+            &check_environment(|name| std::env::var_os(name)),
         )
         .await;
         assert_eq!((missing.result, missing.exit_code), (Missing, None));
@@ -627,9 +948,9 @@ mod tests {
     #[tokio::test]
     async fn quiet_commands_and_cancelled_process_groups() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(process(&["true"], dir.path()).await.unwrap().success());
+        assert!(process(&["true"], dir.path(), &[]).await.unwrap().success());
         assert_eq!(
-            process(&["false"], dir.path()).await.unwrap().code(),
+            process(&["false"], dir.path(), &[]).await.unwrap().code(),
             Some(1)
         );
         let mut masked = report();
@@ -653,6 +974,7 @@ mod tests {
                     "import time; time.sleep(0.3); open('leak','w').close()",
                 ],
                 dir.path(),
+                &check_environment(|name| std::env::var_os(name)),
             ),
         )
         .await;

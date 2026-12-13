@@ -256,6 +256,109 @@ arm64. The image was built locally; its source commit is not recorded.
   - Pi's MCP bridge (`.pi/mcp.json`) was not loaded.
 - **Pi features not run:** the share command and `pi install`.
 
+## Checks and dependency inputs
+
+A fixed check runs its command on an export of the committed tree, never on the
+workspace. **A check never fetches.** Its inputs are the committed tree and the
+toolchain in the worker image.
+
+**Environment.** Each check process gets only:
+- the worker's `PATH`;
+- an empty `HOME` of its own;
+- where the worker keeps its Rust toolchains: `RUSTUP_HOME`, or the worker's own
+  `~/.rustup`;
+- the offline settings in `CHECK_OFFLINE_ENV` (`crates/orbit-contracts/src/checks.rs`):
+  `CARGO_NET_OFFLINE`, `RUSTUP_AUTO_INSTALL=0`, `npm_config_offline`,
+  `YARN_ENABLE_NETWORK=0`, `PIP_NO_INDEX` and `UV_OFFLINE`.
+
+The offline settings are a second line for tools a test starts, not a guarantee: with
+`npm_config_offline=true`, npm 11.21.3 in the Pi image failed `npm ci` at once with
+`ENOTCACHED`, but still made one lookup and one connection to `registry.npmjs.org`
+first (below). What keeps a check off the network is
+that its fixed command installs nothing, and NetworkPolicy. `RUSTUP_AUTO_INSTALL=0` does
+stop rustup from installing a toolchain.
+
+No credential, proxy, registry, cargo home or package cache of the worker reaches a
+check. The export, the check's `HOME` and what it builds there are removed when the check
+ends. `PATH` and the toolchain store are the image's, shared by every run in the pod;
+checks do not write to them, but an agent's task running under the same user could.
+
+**Toolchain probe.** Before the command runs, the worker runs the check's toolchain probe
+(`node --version`, `cargo --version` or `python3 -I --version`) in the exported tree.
+If the probe cannot start or fails, the check reports `Missing`. That covers a toolchain
+that is absent, and one that `rustup` would have to install for the tree's
+`rust-toolchain.toml`. `Missing` never proves anything; only `Passed` on the final commit
+and tree does.
+
+| Check | Toolchain | What the committed tree must hold | In the profile's Pi image |
+|---|---|---|---|
+| `node-test-v1` (`node --test`) | Node.js in the image | Every module the tests import, including `node_modules`. The command installs nothing and does not compare `package-lock.json` with `node_modules`. | Runs |
+| `cargo-test-v1` (`cargo test --locked --offline`) | `cargo` in the image; under rustup, the pinned toolchain in `RUSTUP_HOME` | Vendored crates (`cargo vendor`) with the source replacement in `.cargo/config.toml`, and a `Cargo.lock` that matches them | `Missing`: no Rust toolchain |
+| `python-unittest-v1` (`python3 -I -m unittest discover`) | `python3` in the image | Every module the tests import, inside the tree. `-I` ignores `PYTHONPATH` and user site packages. | `Missing`: no `python3` |
+
+**Not supported:**
+- installing dependencies during a check;
+- a registry mirror or shared cache used by a check;
+- `cargo-test-v1` and `python-unittest-v1` in the Pi image;
+- checking a Node lockfile against `node_modules`.
+
+**Preparing inputs outside the boundary:**
+- **Rust:** run `cargo vendor` on a connected machine. Commit `vendor/`, the
+  `[source.crates-io] replace-with` setting it prints (in `.cargo/config.toml`) and
+  `Cargo.lock`.
+- **Node:** install with `npm ci` on a connected machine and commit `node_modules`. The
+  alternative is tests that import nothing outside the tree.
+- **Python:** commit the packages the tests import inside the tree, or test only with
+  the standard library.
+- **Image toolchains:** a site that needs Rust or Python checks adds those toolchains
+  when the image is built outside the boundary (#706).
+
+**Shown.** `dependencies_come_from_the_committed_tree` in `services/worker/src/checks.rs`
+runs each check through the worker's own code on macOS:
+
+| Check | Inputs in the tree | Result |
+|---|---|---|
+| `python-unittest-v1` | a vendored package | `Passed` |
+| `python-unittest-v1` | none | `Failed` |
+| `node-test-v1` | `node_modules` committed | `Passed` |
+| `node-test-v1` | none | `Failed` |
+| `cargo-test-v1` | a vendored crate | `Passed` |
+| `cargo-test-v1` | the same `Cargo.lock` without `vendor/` | `Failed` |
+| `cargo-test-v1` | a mismatched `Cargo.lock` checksum | `Failed` |
+| `cargo-test-v1` | an empty toolchain store, so rustup would have to install | `Missing`, and the store stays empty |
+
+Other tests in the same file cover:
+- what reaches a check: a token, proxy, `CARGO_HOME` and registry setting do not;
+- the export and `HOME` being gone after a check;
+- a failing baseline, a committed pass and a dirty tree (`Stale`);
+- a check the broker does not allow (`Skipped`);
+- timeout and cancellation;
+- the process group being killed.
+
+**In the Pi image, on a network with no route out.** The commands ran directly in
+`orbit-worker-pi` (arm64, built locally), with the offline settings, on the recorder
+network from #708. They did not run through the worker binary.
+
+| Command | Result | Lookups and connections |
+|---|---|---|
+| `node --test`, `node_modules` in the tree | exit 0 | none |
+| `node --test`, no `node_modules` | exit 1 | none |
+| `python3 -I --version`, `cargo --version` | not found | none |
+| `npm ci` with the offline settings | `ENOTCACHED` at once | 1 lookup and 1 connection, to `registry.npmjs.org` |
+| `npm ci` without them | network error after retries | 8, all to `registry.npmjs.org` |
+
+**Not shown:**
+- a worker Job on a cluster, or T5's records;
+- the checks through the worker binary on Linux;
+- a fixture on an internal GitLab.
+
+**Packages an agent installs during a task (N10).** These are not checks. They run in
+the harness's environment, and nothing in the profile names an internal package source
+yet. As the `npm ci` rows show, a task that runs a package manager tries the public
+registry: the offline settings make it fail sooner, but do not stop every attempt. Until an internal source is set
+through a worker profile environment mapping, such a task fails, and NetworkPolicy is
+what refuses the attempt.
+
 ## Reading the tables
 
 Each dependency has one class:
@@ -302,8 +405,10 @@ Blocking rows, by owner:
   startup network operations and helper downloads are switched off, and the Pi Dockerfile
   now installs the `fd` helper it lacked (N5). What was run, and what was not, is in
   [Harness and inference](#harness-and-inference).
-- **#709 (checks).** No worker image has `cargo` or `python3`, and no internal package
-  source is defined (N9, N10).
+- **#709 (checks).** Checks run offline from the committed tree, and a missing toolchain
+  is reported as `Missing`. In the Pi image only `node-test-v1` can run (N9). No internal
+  package source is defined for what an agent installs during a task (N10). See
+  [Checks and dependency inputs](#checks-and-dependency-inputs).
 - **#710 (Jobs).** Behaviour with the registry down has not been observed (X3).
 - **#711 (lifecycle).** The licence is mounted with `subPath`, so a renewed Secret
   probably needs a restart, against what the licensing guide says (R1). Master key
@@ -471,7 +576,7 @@ The profile runs one harness: **Pi** (pinned at 1.5.2). Pi takes a platform prov
 | N6 | Harness settings from the operator | internal | Harness processes start with a cleared environment and inherit a fixed list (paths and CA variables). Proxy variables and vendor switches reach them only through worker profile environment mappings. | #708 | T6 | code |
 | N7 | Worker tools (yq, kubectl, helm, tofu) | bundled | Copied from the tools image by an init container. Nothing is installed at run time. | #706 | T3 | code |
 | N8 | gh and glab | bundled | Inside the Pi worker image | #706 | T3 | code |
-| N9 | Repository checks | blocking | The fixed commands install nothing, and the Rust one runs offline. The Pi image has Node.js but no cargo or python3, and a project's own dependencies must already be present. | #709 | T8 | code |
+| N9 | Repository checks | bundled | A check runs on an export of the committed tree with an empty HOME, the worker PATH and RUSTUP_HOME, and offline settings for cargo, rustup, npm, yarn, pip and uv; it installs nothing. Dependencies must be in the tree (vendored crates, node_modules, Python packages). A toolchain that is absent or would have to be installed reports Missing. The Pi image runs node-test-v1 only; cargo-test-v1 and python-unittest-v1 report Missing there. | #709 | T8 | code |
 | N10 | Packages an agent installs during a task | blocking | No internal package source is defined yet. A task that runs a package manager fails or tries a public registry. | #709 | T8 | unverified |
 | N11 | Refusing public hosts in the application | internal | outbound.mode=allowlist: only outbound.allowedHosts pass, in the API and in every worker; the launcher hands the policy on and a profile cannot replace it. Model calls, tools and git in a worker pod are outside this check and rest on NetworkPolicy. | #707 | T5 | code |
 | N12 | Worker egress | internal | networkPolicy.worker.egressCidrs emptied; GitLab and inference added in extraEgress. Launched Jobs carry the labels the policy selects. | #707 | T5 | rendered |

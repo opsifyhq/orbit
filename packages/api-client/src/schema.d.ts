@@ -5662,7 +5662,8 @@ export interface components {
             finishedAt?: string | null;
             /**
              * @description `passed` (ran on exactly this commit and tree), `other_revision` (ran, on another
-             *     commit), `missing` (no result for this dispatch), or the result that was recorded:
+             *     commit), `missing` (no result for this dispatch, or the worker reported that it could
+             *     not run the check, for example without its toolchain), or the result that was recorded:
              *     `failed`, `skipped`, `timed_out`, `cancelled`, `stale`, `terminated`.
              */
             state: string;
