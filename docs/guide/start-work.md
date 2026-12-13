@@ -27,6 +27,19 @@ blocks this shortcut. Use the source link to read the full issue and **View run
 history** to inspect the execution. Keep private repository details within the
 appropriate access team.
 
+## Read your first GitLab issue
+
+**Read a GitLab issue** does the same for GitLab. Select a GitLab connection first:
+the page shows the instance the connection points at and reads an issue link only
+from that instance (`<instance>/<group>/<project>/-/issues/<number>`), never from
+another host. Where people reach GitLab at another address than the connection's,
+enter the issue as `group/project#42`, or set the connection's `cloneBaseUrl` to
+that address. A connection without a `baseUrl` reads nothing: no public host stands
+in for your instance. The first run creates an Observe agent with only `issues.get` for
+that connection. A mock worker reads the title and state with one request to your
+instance; pushes, comments and merge requests are not requested. A connection with
+`allowedProjects` reads only those projects.
+
 ## Choose who does the work
 
 To pick the executor, open **Who** and choose **One agent** or **An agent team**. Then pick

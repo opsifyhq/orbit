@@ -10010,3 +10010,148 @@ async fn bound_write_receipts_follow_the_binding_and_are_written_once() {
         .unwrap()
         .is_none());
 }
+
+/// #703: what a run asks of a worker is copied from the run to each of its
+/// executions when they are created, and the claim hands an execution only to a
+/// worker credited with all of it. What the worker was credited with is kept on the
+/// execution, once.
+#[tokio::test]
+async fn an_execution_waits_for_a_worker_credited_with_what_its_run_requires() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Guarantee Agent"))
+        .await
+        .unwrap();
+    let team = store
+        .create_agent_team(
+            org,
+            "Guarantee Team",
+            "",
+            &serde_json::json!({}),
+            Some(user),
+        )
+        .await
+        .unwrap();
+    let needed = ["github:write_receipts", "github:broker_only_writes"];
+    let bound = store
+        .create_team_run(
+            org,
+            team.id,
+            &serde_json::json!({"task": "t", "workerRequirement": needed}),
+            Some(user),
+        )
+        .await
+        .unwrap();
+    let (_, required) = insert_step(
+        &store,
+        org,
+        user,
+        &agent,
+        version.id,
+        bound.id,
+        "guarantee-1",
+    )
+    .await;
+    assert_eq!(required.required_guarantees, needed);
+    assert_eq!(required.worker_guarantees, None);
+    // A run without the key, and one whose key is not a list of text, ask nothing.
+    for (key, input) in [
+        ("guarantee-2", serde_json::json!({"task": "t"})),
+        (
+            "guarantee-3",
+            serde_json::json!({"task": "t", "workerRequirement": {"a": 1}}),
+        ),
+    ] {
+        let run = store
+            .create_team_run(org, team.id, &input, Some(user))
+            .await
+            .unwrap();
+        let (_, execution) = insert_step(&store, org, user, &agent, version.id, run.id, key).await;
+        assert!(execution.required_guarantees.is_empty(), "{key}");
+        sqlx::query("UPDATE executions SET status = 'cancelled' WHERE id = $1")
+            .bind(execution.id)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+
+    let harnesses = ["mock".to_string()];
+    let agents = [agent.id];
+    let claim =
+        |worker: &'static str, guarantees: Vec<String>, declaration: Option<serde_json::Value>| {
+            let store = store.clone();
+            let harnesses = harnesses.clone();
+            async move {
+                store
+                    .claim_next_queued_declared(orbit_store::executions::WorkerClaim {
+                        org_id: org,
+                        worker_id: worker,
+                        harnesses: &harnesses,
+                        target: "local",
+                        agent_ids: &agents,
+                        profile_scoped: false,
+                        team_id: None,
+                        token_id: None,
+                        connectors: &[],
+                        version: None,
+                        tools: &[],
+                        guarantees: &guarantees,
+                        declaration: declaration.as_ref(),
+                    })
+                    .await
+                    .unwrap()
+            }
+        };
+    // Nothing declared, a part of it, and the same guarantee for another host.
+    assert!(claim("none", vec![], None).await.is_none());
+    assert!(claim("part", vec!["github:write_receipts".into()], None)
+        .await
+        .is_none());
+    assert!(claim(
+        "other-host",
+        vec![
+            "gitlab:write_receipts".into(),
+            "gitlab:broker_only_writes".into()
+        ],
+        None
+    )
+    .await
+    .is_none());
+    // The older claim functions declare nothing either.
+    assert!(store
+        .claim_next_queued(org, "legacy", &harnesses, "local", &agents, None, None)
+        .await
+        .unwrap()
+        .is_none());
+    // More than asked covers it. The declaration is kept as given.
+    let declaration = serde_json::json!({"version": 1, "codeHosts": {"github": [
+        "check_receipts", "write_receipts", "broker_only_writes"]}});
+    let taken = claim(
+        "covers",
+        vec![
+            "github:check_receipts".into(),
+            "github:write_receipts".into(),
+            "github:broker_only_writes".into(),
+        ],
+        Some(declaration.clone()),
+    )
+    .await
+    .expect("a worker that covers the requirement takes the execution");
+    assert_eq!(taken.id, required.id);
+    assert_eq!(taken.worker_guarantees, Some(declaration.clone()));
+    // Recording again changes nothing: the first word stands.
+    store
+        .record_worker_guarantees(
+            required.id,
+            &serde_json::json!({"version": 1, "codeHosts": {}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.team_run_worker_guarantees(bound.id).await.unwrap(),
+        vec![Some(declaration)]
+    );
+}

@@ -16,6 +16,11 @@ pub struct GithubPreviewRequest {
     profile_id: Option<Uuid>,
     #[serde(default)]
     auto_approve: bool,
+    /// `github` (the default) or `gitlab` (#703): the same estimate for either code
+    /// host. For GitLab `createPr` is the decision on `merge_requests.create` and
+    /// `repositories` is the connection's `allowedProjects`.
+    #[serde(default)]
+    code_host: Option<String>,
 }
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
@@ -41,6 +46,11 @@ pub async fn preview(
     auth.require(Permission::AgentsRead)?;
     let access = AccessScope::load(&state, &auth).await?;
     let org = auth.org_id;
+    let host = match body.code_host.as_deref() {
+        None | Some("github") => orbit_domain::work::CodeHostKind::Github,
+        Some("gitlab") => orbit_domain::work::CodeHostKind::Gitlab,
+        Some(_) => return Err(ApiError::bad_request("codeHost is github or gitlab")),
+    };
     let (agents, team) = match (body.agent_id, body.team_id) {
         (Some(id), None) => (vec![id], None),
         (None, Some(id)) => {
@@ -89,37 +99,22 @@ pub async fn preview(
         };
     let mut result = Vec::new();
     for id in agents {
-        let agent = state.store.get_agent(org, id).await?;
-        access.require_use(
-            "agent",
-            agent.owner_user_id,
-            agent.owner_team_id,
-            &agent.visibility,
-        )?;
-        let mut spec = super::parse_spec(&state.store.get_current_version(org, &agent).await?)?;
-        preflight::require_spec_references_use(&state, org, &access, &spec).await?;
-        if let Some(def) = &team {
-            merge_connections(&state, org, def.connection_ids.clone(), &mut spec).await;
-            let fixed = team_runs::effective_team_autonomy(
-                &state,
-                org,
-                def,
-                id,
-                &spec,
-                def.mode == "native",
-            )
-            .await?;
-            if body.auto_approve {
-                orbit_domain::apply_approval_override(
-                    &mut spec.autonomy,
-                    Some(orbit_domain::APPROVAL_OVERRIDE_AUTO),
-                );
+        let (agent, spec) = match &team {
+            Some(def) => team_step_spec(&state, org, &access, def, id, body.auto_approve).await?,
+            None => {
+                let agent = state.store.get_agent(org, id).await?;
+                access.require_use(
+                    "agent",
+                    agent.owner_user_id,
+                    agent.owner_team_id,
+                    &agent.visibility,
+                )?;
+                let spec = super::parse_spec(&state.store.get_current_version(org, &agent).await?)?;
+                preflight::require_spec_references_use(&state, org, &access, &spec).await?;
+                (agent, spec)
             }
-            if let Some((policy, _)) = fixed {
-                orbit_domain::apply_team_autonomy(&mut spec.autonomy, Some(&policy));
-            }
-        }
-        result.push(estimate(&state, org, id, agent.name, &spec, profile.as_ref()).await?);
+        };
+        result.push(estimate(&state, org, id, agent.name, &spec, profile.as_ref(), host).await?);
     }
     Ok(Json(result))
 }
@@ -131,31 +126,121 @@ async fn estimate(
     agent: String,
     spec: &AgentSpec,
     profile: Option<&orbit_store::WorkerProfile>,
+    host: orbit_domain::work::CodeHostKind,
 ) -> Result<GithubPreview, ApiError> {
-    let mut view = GithubPreview {
+    use orbit_domain::work::CodeHostKind;
+    let found = code_host_decisions(
+        state,
+        org,
+        id,
+        spec,
+        host.as_str(),
+        match host {
+            CodeHostKind::Github => &["issues.get", "repo.push", "pulls.create"],
+            CodeHostKind::Gitlab => &["issues.get", "repo.push", "merge_requests.create"],
+        },
+    )
+    .await?;
+    Ok(GithubPreview {
         agent,
-        repositories: vec![],
-        bound: false,
+        repositories: found.scope,
+        bound: found.bound,
         profile: profile.map(|p| p.name.clone()),
-        direct_cli: Some(false),
-        read_issue: PolicyDecision::Deny,
-        push: PolicyDecision::Deny,
-        create_pr: PolicyDecision::Deny,
+        direct_cli: if found.credential {
+            profile.map(|p| match host {
+                CodeHostKind::Github => p.allow_gh,
+                CodeHostKind::Gitlab => p.allow_glab,
+            })
+        } else {
+            Some(false)
+        },
+        read_issue: found.decisions[0],
+        push: found.decisions[1],
+        create_pr: found.decisions[2],
+    })
+}
+
+/// What the broker would decide for an agent on one code host (#703): the same
+/// estimate for GitHub and GitLab.
+pub(crate) struct CodeHostDecisions {
+    /// A binding of the code host offers the agent broker tools.
+    pub bound: bool,
+    /// The allow-list of that binding's connection.
+    pub scope: Vec<String>,
+    /// Some binding of the code host has a credential.
+    pub credential: bool,
+    /// One decision per capability asked for, in that order.
+    pub decisions: Vec<PolicyDecision>,
+}
+
+/// The agent's spec as a step of this team runs it: the team's connections merged in
+/// and the team's autonomy applied.
+pub(crate) async fn team_step_spec(
+    state: &AppState,
+    org: Uuid,
+    access: &AccessScope,
+    def: &team_runs::TeamDefinition,
+    agent_id: Uuid,
+    auto_approve: bool,
+) -> Result<(orbit_store::Agent, AgentSpec), ApiError> {
+    let agent = state.store.get_agent(org, agent_id).await?;
+    access.require_use(
+        "agent",
+        agent.owner_user_id,
+        agent.owner_team_id,
+        &agent.visibility,
+    )?;
+    let mut spec = super::parse_spec(&state.store.get_current_version(org, &agent).await?)?;
+    preflight::require_spec_references_use(state, org, access, &spec).await?;
+    merge_connections(state, org, def.connection_ids.clone(), &mut spec).await;
+    let fixed =
+        team_runs::effective_team_autonomy(state, org, def, agent_id, &spec, def.mode == "native")
+            .await?;
+    if auto_approve {
+        orbit_domain::apply_approval_override(
+            &mut spec.autonomy,
+            Some(orbit_domain::APPROVAL_OVERRIDE_AUTO),
+        );
+    }
+    if let Some((policy, _)) = fixed {
+        orbit_domain::apply_team_autonomy(&mut spec.autonomy, Some(&policy));
+    }
+    Ok((agent, spec))
+}
+
+pub(crate) async fn code_host_decisions(
+    state: &AppState,
+    org: Uuid,
+    id: Uuid,
+    spec: &AgentSpec,
+    slug: &str,
+    capabilities: &[&str],
+) -> Result<CodeHostDecisions, ApiError> {
+    let mut view = CodeHostDecisions {
+        bound: false,
+        scope: vec![],
+        credential: false,
+        decisions: vec![PolicyDecision::Deny; capabilities.len()],
+    };
+    let allow_list = if slug == "gitlab" {
+        "allowedProjects"
+    } else {
+        "allowedRepositories"
     };
     let grants = resolve_grants(&state.store, org, spec).await;
     let rules = state.store.effective_tool_policy_rules(org, id).await?;
-    for binding in spec.connectors.iter().filter(|b| b.connector == "github") {
+    for binding in spec.connectors.iter().filter(|b| b.connector == slug) {
         let Some(cid) = binding.connection_id else {
             continue;
         };
         let row = state.store.get_connection_with_connector(org, cid).await?;
         let conn = row.connection;
-        if row.connector_slug != "github" {
+        if row.connector_slug != slug {
             continue;
         }
         let credential = conn.credential_ref.is_some();
         if credential {
-            view.direct_cli = profile.map(|p| p.allow_gh);
+            view.credential = true;
         }
         // Same first tool-bearing binding rule as the worker. Other bindings
         // can still contribute a CLI token even if they expose no broker tools.
@@ -163,7 +248,7 @@ async fn estimate(
             .iter()
             .filter(|g| {
                 g.connection_id == cid
-                    && g.connector == "github"
+                    && g.connector == slug
                     && g.capability != "repo.checkout"
                     && binding.capabilities.contains(&g.capability)
             })
@@ -173,7 +258,7 @@ async fn estimate(
             continue;
         }
         view.bound = true;
-        view.repositories = conn.config["allowedRepositories"]
+        view.scope = conn.config[allow_list]
             .as_array()
             .into_iter()
             .flatten()
@@ -190,7 +275,7 @@ async fn estimate(
                 return PolicyDecision::Deny;
             }
             let call = ToolCall {
-                tool: format!("github_{}", cap.replace('.', "_")),
+                tool: format!("{slug}_{}", cap.replace('.', "_")),
                 capability: Some(cap.to_owned()),
                 effect: Some(grant.effect),
                 connection: Some(conn.name.clone()),
@@ -206,9 +291,7 @@ async fn estimate(
             )
             .decision
         };
-        view.read_issue = decision("issues.get");
-        view.push = decision("repo.push");
-        view.create_pr = decision("pulls.create");
+        view.decisions = capabilities.iter().map(|cap| decision(cap)).collect();
     }
     Ok(view)
 }

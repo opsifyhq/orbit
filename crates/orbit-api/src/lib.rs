@@ -8,6 +8,7 @@ pub mod audit;
 pub mod auth;
 pub mod background;
 pub mod bootstrap;
+pub mod broker_only;
 pub mod changes;
 pub mod config;
 pub mod connectors;

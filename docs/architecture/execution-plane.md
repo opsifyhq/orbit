@@ -33,6 +33,18 @@ adapter and runs the execution. Execution always selects one agent version; the 
 skills, connector grants and the effective tool policies through the token API for each
 execution (`GET /api/v1/worker/executions/{id}/context`).
 
+For work under a completion policy the worker also declares what it guarantees per code
+host ([ADR 0020](../decisions/0020-shared-delivery-contracts.md#broker-only-access-703)):
+`guarantees` and `isolation` (where it found a code-host credential in its harness's
+reach) in the heartbeat, `guarantees` in the claim, and the `x-orbit-worker-guarantees`
+header on every context request: a worker started for one execution never claims, and
+the container of the Docker driver is not the worker that claimed. An execution's
+`requiredGuarantees` must all be covered by what the API credits the worker with, or
+the claim skips it, and a context request that does not cover them fails the execution
+before anything is handed out. The context carries `brokerOnly` (`codeHost`, `profile`); for such a run the
+worker starts the harness without system or global Git configuration and without a
+terminal prompt.
+
 - **Long-lived mode** (the default): a worker polls and runs up to
   `ORBIT_WORKER_CONCURRENCY` executions (default 4).
 - **Single-execution mode**: when `ORBIT_SINGLE_EXECUTION_ID` is set, the worker runs that

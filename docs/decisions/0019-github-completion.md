@@ -635,6 +635,17 @@ cargo test --locked -p orbit-store --test store_integration held_queue_items
 cargo test --locked -p orbit-api --test api_integration delivery_result
 ```
 
+## Broker-only access (#703)
+
+A run under a completion policy, on either code host and for either goal, is
+taken only by a worker that keeps the code host's credential out of its
+harness's reach, and a read-only goal is offered no write by the broker. The
+contract, what a worker inspects and declares, the dispatch rule and the
+limits are in
+[ADR 0020](0020-shared-delivery-contracts.md#broker-only-access-703). For a
+GitHub version 1 run nothing in the decision table changes: the rule decides
+which worker may claim the run, not how its result is read.
+
 ## GitLab policy runs (#695)
 
 A GitLab work source accepts the same `completionPolicy`, validated by the same

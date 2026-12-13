@@ -32,6 +32,27 @@ pub struct EventFilter {
     pub q: Option<String>,
 }
 
+/// One worker's claim, with what the control plane credits it (#703).
+#[derive(Debug, Clone, Copy)]
+pub struct WorkerClaim<'a> {
+    pub org_id: Uuid,
+    pub worker_id: &'a str,
+    pub harnesses: &'a [String],
+    pub target: &'a str,
+    pub agent_ids: &'a [Uuid],
+    /// A profile's worker sees only agents visible to the profile's team.
+    pub profile_scoped: bool,
+    pub team_id: Option<Uuid>,
+    pub token_id: Option<Uuid>,
+    pub connectors: &'a [String],
+    pub version: Option<&'a str>,
+    pub tools: &'a [String],
+    /// `host:guarantee` entries the worker is credited with.
+    pub guarantees: &'a [String],
+    /// The credited declaration, stored on the execution the worker takes.
+    pub declaration: Option<&'a Value>,
+}
+
 pub struct NewExecution<'a> {
     pub org_id: Uuid,
     pub agent_id: Uuid,
@@ -101,8 +122,18 @@ impl Store {
             INSERT INTO executions (id, org_id, agent_id, agent_version_id, agent_name, harness_kind,
                                     trigger_id, trigger_source, placement, status, input, skills,
                                     timeout_seconds, idempotency_key, requested_by,
-                                    team_run_id, team_step_index, session_ref, required_tools)
+                                    team_run_id, team_step_index, session_ref, required_guarantees,
+                                    required_tools)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'queued', $10, $11, $12, $13, $14, $15, $16, $17,
+                    -- What the run's frozen policy asks of a worker (#703). The run
+                    -- exists before its executions, so there is no moment at which the
+                    -- execution is queued without it.
+                    COALESCE(
+                        (SELECT ARRAY(SELECT jsonb_array_elements_text(r.input->'workerRequirement'))
+                         FROM team_runs r
+                         WHERE r.id = $15
+                           AND jsonb_typeof(r.input->'workerRequirement') = 'array'),
+                        '{}'::text[]),
                     -- The agent version's own requirement plus those of every skill the run
                     -- uses (the version's skills and the run's extra ones), sorted once.
                     ARRAY(
@@ -744,6 +775,8 @@ impl Store {
             None,
             None,
             None,
+            &[],
+            None,
         )
         .await
     }
@@ -774,6 +807,8 @@ impl Store {
             worker_token_id,
             None,
             None,
+            None,
+            &[],
             None,
         )
         .await
@@ -809,8 +844,66 @@ impl Store {
             Some(worker_connectors),
             worker_version,
             Some(worker_tools),
+            &[],
+            None,
         )
         .await
+    }
+
+    /// The worker API's claim (#703): as [`Self::claim_next_queued_with_capabilities`],
+    /// and only an execution whose `required_guarantees` the worker's credited
+    /// declaration covers. The declaration is stored on the execution it takes.
+    pub async fn claim_next_queued_declared(
+        &self,
+        claim: WorkerClaim<'_>,
+    ) -> StoreResult<Option<ExecutionRecord>> {
+        self.claim_next_queued_inner(
+            claim.org_id,
+            claim.worker_id,
+            claim.harnesses,
+            claim.target,
+            claim.agent_ids,
+            claim.profile_scoped,
+            claim.team_id,
+            claim.token_id,
+            Some(claim.connectors),
+            claim.version,
+            Some(claim.tools),
+            claim.guarantees,
+            claim.declaration,
+        )
+        .await
+    }
+
+    /// What each worker that took an execution of this run was credited with when it
+    /// took it (#703): one entry per execution a worker picked up, `None` where the
+    /// worker declared nothing.
+    pub async fn team_run_worker_guarantees(&self, run: Uuid) -> StoreResult<Vec<Option<Value>>> {
+        Ok(sqlx::query_scalar(
+            "SELECT worker_guarantees FROM executions
+             WHERE team_run_id = $1 AND worker_id IS NOT NULL ORDER BY created_at",
+        )
+        .bind(run)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Store the declaration of a worker that was started for one execution and so
+    /// never sent a claim (#703). Written once.
+    pub async fn record_worker_guarantees(
+        &self,
+        execution_id: Uuid,
+        declaration: &Value,
+    ) -> StoreResult<()> {
+        sqlx::query(
+            "UPDATE executions SET worker_guarantees = $2
+             WHERE id = $1 AND worker_guarantees IS NULL",
+        )
+        .bind(execution_id)
+        .bind(declaration)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Profile-scoped variant of [`Self::claim_next_queued_with_capabilities`].
@@ -840,6 +933,8 @@ impl Store {
             Some(worker_connectors),
             worker_version,
             Some(worker_tools),
+            &[],
+            None,
         )
         .await
     }
@@ -858,6 +953,8 @@ impl Store {
         worker_connectors: Option<&[String]>,
         worker_version: Option<&str>,
         worker_tools: Option<&[String]>,
+        worker_guarantees: &[String],
+        declaration: Option<&Value>,
     ) -> StoreResult<Option<ExecutionRecord>> {
         let broker_connectors: Vec<String> = orbit_contracts::BROKER_CONNECTORS
             .iter()
@@ -869,7 +966,7 @@ impl Store {
                   AND EXISTS (
                       SELECT 1 FROM agents a
                       WHERE a.id = executions.agent_id
-                        AND (a.visibility = 'org' OR a.owner_team_id = $11)
+                        AND (a.visibility = 'org' OR a.owner_team_id = $13)
                   )
             "#
             }
@@ -887,7 +984,7 @@ impl Store {
             r#"
             UPDATE executions
             SET status = 'dispatched', worker_id = $2, worker_token_id = $6,
-                worker_version = $8,
+                worker_version = $8, worker_guarantees = $12,
                 started_at = COALESCE(started_at, now()), updated_at = now()
             WHERE id = (
                 SELECT executions.id FROM executions
@@ -911,6 +1008,10 @@ impl Store {
                   -- A worker that reported no tools (older versions) claims only runs
                   -- that need none.
                   AND executions.required_tools <@ COALESCE($10::text[], '{{}}'::text[])
+                  -- Work under a completion policy waits for a worker that declared
+                  -- what the policy asks of it (ADR 0020, #703). Work without one has
+                  -- no requirement and every worker covers it.
+                  AND executions.required_guarantees <@ $11::text[]
                   {team_filter}
                 ORDER BY executions.created_at ASC
                 LIMIT 1
@@ -930,7 +1031,9 @@ impl Store {
             .bind(worker_connectors)
             .bind(worker_version)
             .bind(broker_connectors)
-            .bind(worker_tools);
+            .bind(worker_tools)
+            .bind(worker_guarantees)
+            .bind(declaration);
         if visibility_scoped {
             if let Some(team_id) = team_id {
                 query = query.bind(team_id);

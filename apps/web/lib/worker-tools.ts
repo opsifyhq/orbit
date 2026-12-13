@@ -69,6 +69,7 @@ export const REQUIRABLE_TOOLS = [
   { slug: "tofu", label: "OpenTofu (tofu)" },
   { slug: "python3", label: "Python 3" },
   { slug: "node", label: "Node.js" },
+  { slug: "cargo", label: "Cargo (Rust)" },
 ] as const;
 
 /** The selection with `slug` turned on or off, in `REQUIRABLE_TOOLS` order. */

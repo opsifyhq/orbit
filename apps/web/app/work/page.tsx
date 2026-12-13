@@ -494,7 +494,12 @@ export default function WorkPage() {
     <div className="space-y-6 pb-28 lg:pb-0">
       <PageHeader
         title="Start work"
-        actions={<Button asChild variant="outline"><Link href="/work/github">Read a GitHub issue</Link></Button>}
+        actions={
+          <>
+            <Button asChild variant="outline"><Link href="/work/github">Read a GitHub issue</Link></Button>
+            <Button asChild variant="outline"><Link href="/work/gitlab">Read a GitLab issue</Link></Button>
+          </>
+        }
         description="Who does it, what they do, when it starts, where it runs and what happens after. Run it once now, or put it on a schedule."
       />
 

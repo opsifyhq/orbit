@@ -40,6 +40,13 @@ pub enum Guarantee {
     /// Work is bound to the provider's stable repository id, not to a path. New in
     /// version 2; version 1 evidence never has it.
     StableIdentity,
+    /// The harness is handed no credential for the code host, and none is stored
+    /// where its command-line tools look by default: no CLI token in its environment,
+    /// no Git credential helper, stored login or SSH key in its home. A credentialed
+    /// write can then only pass the broker, where it is policed and recorded (#703).
+    /// It is not a sandbox: it says nothing about the network, and nothing about a
+    /// process that reads the worker's own memory.
+    BrokerOnlyWrites,
 }
 
 /// Who has to provide a guarantee.
@@ -53,7 +60,7 @@ pub enum Party {
 }
 
 impl Guarantee {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::FrozenPolicy,
         Self::SourcePagination,
         Self::ClaimRecovery,
@@ -65,6 +72,7 @@ impl Guarantee {
         Self::IssueSync,
         Self::WriteRecovery,
         Self::StableIdentity,
+        Self::BrokerOnlyWrites,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -80,6 +88,7 @@ impl Guarantee {
             Self::IssueSync => "issue_sync",
             Self::WriteRecovery => "write_recovery",
             Self::StableIdentity => "stable_identity",
+            Self::BrokerOnlyWrites => "broker_only_writes",
         }
     }
 
@@ -89,7 +98,10 @@ impl Guarantee {
 
     pub fn party(self) -> Party {
         match self {
-            Self::CheckReceipts | Self::ExactReview | Self::WriteReceipts => Party::Worker,
+            Self::CheckReceipts
+            | Self::ExactReview
+            | Self::WriteReceipts
+            | Self::BrokerOnlyWrites => Party::Worker,
             _ => Party::Adapter,
         }
     }
@@ -169,6 +181,133 @@ impl WorkerGuarantees {
             .map(|set| GuaranteeSet::of(set.iter().filter(|g| g.party() == Party::Worker)))
             .unwrap_or_default()
     }
+
+    /// Everything a worker of this build can guarantee, for the given code hosts.
+    /// The worker sends it only for hosts where it found no ambient credential.
+    pub fn of_this_build(hosts: impl IntoIterator<Item = CodeHostKind>) -> Self {
+        let all = || {
+            GuaranteeSet::of(
+                Guarantee::ALL
+                    .into_iter()
+                    .filter(|g| g.party() == Party::Worker),
+            )
+        };
+        Self {
+            version: WORKER_GUARANTEES_VERSION,
+            code_hosts: hosts
+                .into_iter()
+                .map(|host| (host.as_str().to_owned(), all()))
+                .collect(),
+        }
+    }
+
+    /// The declaration without one guarantee for one code host: what the control
+    /// plane credits when it knows the guarantee cannot hold there, for instance
+    /// because it would itself hand the harness a token for that host.
+    pub fn without(mut self, host: CodeHostKind, guarantee: Guarantee) -> Self {
+        if let Some(set) = self.code_hosts.remove(host.as_str()) {
+            self.code_hosts
+                .insert(host.as_str().to_owned(), set.without(guarantee));
+        }
+        self
+    }
+
+    /// The declaration as `host:guarantee` entries, the form a queued execution's
+    /// requirement is compared with (`worker_requirement`). Only what `for_provider`
+    /// would credit is listed.
+    pub fn entries(declared: Option<&Self>) -> Vec<String> {
+        CodeHostKind::ALL
+            .into_iter()
+            .flat_map(|host| {
+                Self::for_provider(declared, host)
+                    .iter()
+                    .map(move |g| entry(host, g))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+}
+
+fn entry(host: CodeHostKind, guarantee: Guarantee) -> String {
+    format!("{}:{}", host.as_str(), guarantee.as_str())
+}
+
+/// What a worker must have declared before it may be handed an attempt under a
+/// completion policy: the worker-owed part of `required`, as `host:guarantee`
+/// entries. A worker whose declaration covers them may take the work; any other
+/// leaves it queued for one that does (ADR 0020). What the adapter owes is not part
+/// of this: no worker can make up for it, and the evaluator caps the result instead.
+pub fn worker_requirement(
+    host: CodeHostKind,
+    version: ContractVersion,
+    goal: GoalKind,
+) -> Vec<String> {
+    required(version, goal)
+        .iter()
+        .filter(|g| g.party() == Party::Worker)
+        .map(|g| entry(host, g))
+        .collect()
+}
+
+/// How an attempt under a completion policy may touch its code host (#703).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionProfile {
+    /// The task reads the issue and changes nothing: the broker is given the read
+    /// capabilities of the code host only, and a write intent is refused.
+    IssueRead,
+    /// The task ends in a reviewed, tested change request: every write to the code
+    /// host passes the broker, is recorded before it is made and is read back.
+    SupervisedChange,
+}
+
+impl ExecutionProfile {
+    pub fn of(goal: GoalKind) -> Self {
+        match goal {
+            GoalKind::ReadOnly => Self::IssueRead,
+            GoalKind::TestedChange => Self::SupervisedChange,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::IssueRead => "issue_read",
+            Self::SupervisedChange => "supervised_change",
+        }
+    }
+
+    /// Whether the broker may write to the code host at all under this profile.
+    pub fn may_write(self) -> bool {
+        self == Self::SupervisedChange
+    }
+}
+
+/// Environment variable names ORBIT treats as a credential for a code host's
+/// command-line tools. A run under a completion policy is never given one, whatever
+/// it would resolve to: the name alone makes a tool use it. The list is ORBIT's own
+/// and is not claimed to be complete; a secret under another name is caught only
+/// when it is the code-host connection's own credential.
+pub fn ambient_credential_names(host: CodeHostKind) -> &'static [&'static str] {
+    match host {
+        CodeHostKind::Github => &[
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+        ],
+        CodeHostKind::Gitlab => &[
+            "GITLAB_TOKEN",
+            "GITLAB_ACCESS_TOKEN",
+            "OAUTH_TOKEN",
+            "CI_JOB_TOKEN",
+        ],
+    }
+}
+
+pub fn is_ambient_credential_name(host: CodeHostKind, name: &str) -> bool {
+    ambient_credential_names(host)
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(name))
 }
 
 /// What the control plane's adapter for a provider guarantees in this build.
@@ -221,7 +360,15 @@ pub enum ContractVersion {
 
 pub fn required(version: ContractVersion, goal: GoalKind) -> GuaranteeSet {
     use Guarantee::*;
-    let mut set = vec![FrozenPolicy, SourcePagination, ClaimRecovery, IssueSync];
+    // Every goal relies on the broker being the only credentialed way to the code
+    // host: a read-only result means nothing if a shell could have written.
+    let mut set = vec![
+        FrozenPolicy,
+        SourcePagination,
+        ClaimRecovery,
+        IssueSync,
+        BrokerOnlyWrites,
+    ];
     if goal == GoalKind::TestedChange {
         set.extend([
             CheckReceipts,
@@ -343,7 +490,11 @@ impl EvidenceBasis {
     pub fn ceiling(self) -> GuaranteeSet {
         match self {
             Self::Legacy => GuaranteeSet::none(),
-            Self::GithubV1 => GuaranteeSet::of(Guarantee::ALL).without(Guarantee::StableIdentity),
+            // Neither was recorded for a version 1 run: the repository was named by
+            // path, and no worker declared what its harness could reach (#703).
+            Self::GithubV1 => GuaranteeSet::of(Guarantee::ALL)
+                .without(Guarantee::StableIdentity)
+                .without(Guarantee::BrokerOnlyWrites),
         }
     }
 
@@ -389,14 +540,7 @@ mod tests {
     use Guarantee::*;
 
     fn current_worker(provider: CodeHostKind) -> WorkerGuarantees {
-        WorkerGuarantees {
-            version: WORKER_GUARANTEES_VERSION,
-            code_hosts: [(
-                provider.as_str().to_owned(),
-                GuaranteeSet::of([CheckReceipts, ExactReview, WriteReceipts]),
-            )]
-            .into(),
-        }
+        WorkerGuarantees::of_this_build([provider])
     }
 
     #[test]
@@ -466,7 +610,7 @@ mod tests {
                 })
                 .unwrap_or_default()
         };
-        let all = vec![CheckReceipts, ExactReview, WriteReceipts];
+        let all = vec![CheckReceipts, ExactReview, WriteReceipts, BrokerOnlyWrites];
         // An old worker sends no declaration. Its version string is not consulted.
         assert_eq!(worker_missing(None), all);
         // A declaration for another provider.
@@ -483,7 +627,10 @@ mod tests {
             "github".into(),
             GuaranteeSet::of([CheckReceipts, WriteReceipts]),
         );
-        assert_eq!(worker_missing(Some(&partial)), vec![ExactReview]);
+        assert_eq!(
+            worker_missing(Some(&partial)),
+            vec![ExactReview, BrokerOnlyWrites]
+        );
         // A worker cannot declare what only the control plane can do.
         let mut overreach = current_worker(Github);
         overreach
@@ -501,14 +648,21 @@ mod tests {
             .missing
             .iter()
             .any(|m| m.guarantee == RemoteVerification));
-        // A read-only task needs nothing from the worker.
+        // A read-only task needs one thing from the worker (#703): that its harness
+        // has no credentialed way to the code host past the broker. Without it a
+        // "changed nothing" result could not be told from a write nobody recorded.
+        let read_only = required(ContractVersion::V1, GoalKind::ReadOnly);
+        let refusal = negotiate(Github, &read_only, &provided, None).unwrap_err();
         assert_eq!(
-            negotiate(
-                Github,
-                &required(ContractVersion::V1, GoalKind::ReadOnly),
-                &provided,
-                None
-            ),
+            refusal.missing,
+            vec![MissingGuarantee {
+                guarantee: BrokerOnlyWrites,
+                party: Party::Worker
+            }]
+        );
+        assert!(refusal.another_worker_may_do());
+        assert_eq!(
+            negotiate(Github, &read_only, &provided, Some(&current_worker(Github))),
             Ok(())
         );
         // The wire form: absent fields are an empty declaration.
@@ -516,7 +670,9 @@ mod tests {
         assert_eq!(worker_missing(Some(&empty)), all);
         let sent: WorkerGuarantees = serde_json::from_value(serde_json::json!({
             "version": 1,
-            "codeHosts": {"github": ["check_receipts", "exact_review", "write_receipts"]}
+            "codeHosts": {"github": [
+                "check_receipts", "exact_review", "write_receipts", "broker_only_writes"
+            ]}
         }))
         .unwrap();
         assert_eq!(sent, current_worker(Github));
@@ -525,7 +681,10 @@ mod tests {
             "version": 1,
             "codeHosts": {
                 "forgejo": ["write_receipts"],
-                "github": ["check_receipts", "exact_review", "write_receipts", "something_new"]
+                "github": [
+                    "check_receipts", "exact_review", "write_receipts",
+                    "broker_only_writes", "something_new"
+                ]
             }
         }))
         .unwrap();
@@ -624,5 +783,118 @@ mod tests {
             );
         }
         assert!(adapter_guarantees(Gitlab).is_empty());
+    }
+
+    /// #703: what a worker must declare before it is handed policy work, and how its
+    /// declaration is compared with that.
+    #[test]
+    fn policy_work_waits_for_a_worker_that_declares_what_it_needs() {
+        use ContractVersion::*;
+        // An issue-only read needs a worker whose harness cannot write past the
+        // broker, and nothing else of the worker.
+        assert_eq!(
+            worker_requirement(Github, V1, GoalKind::ReadOnly),
+            vec!["github:broker_only_writes"]
+        );
+        // A supervised change needs all four, for its own code host.
+        let change = worker_requirement(Gitlab, V2, GoalKind::TestedChange);
+        assert_eq!(
+            change,
+            vec![
+                "gitlab:check_receipts",
+                "gitlab:exact_review",
+                "gitlab:write_receipts",
+                "gitlab:broker_only_writes"
+            ]
+        );
+        // Nothing the adapter owes is asked of a worker: GitLab work is not kept
+        // from every worker because its adapter declares nothing.
+        assert!(change.iter().all(|entry| {
+            let name = entry.split_once(':').unwrap().1;
+            Guarantee::parse(name).unwrap().party() == Party::Worker
+        }));
+
+        let covers = |declared: Option<&WorkerGuarantees>, needed: &[String]| {
+            let entries = WorkerGuarantees::entries(declared);
+            needed.iter().all(|entry| entries.contains(entry))
+        };
+        let both = WorkerGuarantees::of_this_build(CodeHostKind::ALL);
+        let github_only = WorkerGuarantees::of_this_build([Github]);
+        assert!(covers(Some(&both), &change));
+        assert!(!covers(Some(&github_only), &change));
+        assert!(covers(
+            Some(&github_only),
+            &worker_requirement(Github, V1, GoalKind::TestedChange)
+        ));
+        // No declaration, an unknown version, and an adapter guarantee a worker
+        // claims for itself all count for nothing.
+        assert!(WorkerGuarantees::entries(None).is_empty());
+        let future = WorkerGuarantees {
+            version: 9,
+            ..both.clone()
+        };
+        assert!(WorkerGuarantees::entries(Some(&future)).is_empty());
+        let mut greedy = WorkerGuarantees::of_this_build([Gitlab]);
+        greedy
+            .code_hosts
+            .insert("gitlab".into(), GuaranteeSet::of(Guarantee::ALL));
+        assert_eq!(WorkerGuarantees::entries(Some(&greedy)), change);
+        // A worker from before #703 declares three guarantees and not the fourth:
+        // it gets no policy work of either kind.
+        let mut older = WorkerGuarantees::of_this_build([Github]);
+        older.code_hosts.insert(
+            "github".into(),
+            GuaranteeSet::of([CheckReceipts, ExactReview, WriteReceipts]),
+        );
+        assert!(!covers(
+            Some(&older),
+            &worker_requirement(Github, V1, GoalKind::ReadOnly)
+        ));
+        // Work without a policy has no requirement, so every worker covers it.
+        assert!(covers(None, &[]));
+    }
+
+    #[test]
+    fn a_profile_follows_the_goal_and_only_a_supervised_change_may_write() {
+        assert_eq!(
+            ExecutionProfile::of(GoalKind::ReadOnly),
+            ExecutionProfile::IssueRead
+        );
+        assert_eq!(
+            ExecutionProfile::of(GoalKind::TestedChange),
+            ExecutionProfile::SupervisedChange
+        );
+        assert!(!ExecutionProfile::IssueRead.may_write());
+        assert!(ExecutionProfile::SupervisedChange.may_write());
+        assert_eq!(
+            serde_json::to_string(&ExecutionProfile::IssueRead).unwrap(),
+            "\"issue_read\""
+        );
+        assert_eq!(
+            ExecutionProfile::SupervisedChange.as_str(),
+            "supervised_change"
+        );
+    }
+
+    #[test]
+    fn credential_names_belong_to_their_code_host() {
+        for (host, name) in [
+            (Github, "GH_TOKEN"),
+            (Github, "github_token"),
+            (Gitlab, "GITLAB_TOKEN"),
+        ] {
+            assert!(is_ambient_credential_name(host, name), "{name}");
+        }
+        assert!(!is_ambient_credential_name(Github, "GITLAB_TOKEN"));
+        assert!(!is_ambient_credential_name(Gitlab, "GH_TOKEN"));
+        assert!(!is_ambient_credential_name(Github, "PATH"));
+    }
+
+    #[test]
+    fn version_1_evidence_never_proves_what_no_worker_declared() {
+        let ceiling = EvidenceBasis::GithubV1.ceiling();
+        assert!(!ceiling.has(BrokerOnlyWrites));
+        assert!(!ceiling.has(StableIdentity));
+        assert!(ceiling.has(WriteReceipts));
     }
 }

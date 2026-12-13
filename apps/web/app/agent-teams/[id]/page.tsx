@@ -14,6 +14,7 @@ import { LinkedOutputs } from "@/components/outputs/linked-outputs";
 import { RunTeamDialog } from "@/components/teams/run-team-dialog";
 import { WorkflowView } from "@/components/teams/workflow/workflow-view";
 import { AgentSteps, MODE_HINT, MODE_LABEL, agentLookup, modelLabel, teamMode } from "@/components/teams/team-parts";
+import { ProviderReadinessPanel } from "@/components/teams/provider-readiness";
 import { TeamQueue } from "@/components/teams/team-queue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -306,6 +307,11 @@ export default function AgentTeamPage() {
                   />
                 </CardContent>
               </Card>
+
+              <ProviderReadinessPanel
+                teamId={teamId}
+                enabled={Boolean(source?.enabled && ["github", "gitlab"].includes(source.provider ?? ""))}
+              />
 
               <Card>
                 <CardHeader>

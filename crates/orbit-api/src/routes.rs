@@ -218,6 +218,10 @@ pub fn build_router(state: AppState) -> Router {
             post(handlers::team_queue::resolve_claim),
         )
         .route(
+            "/api/v1/agent-teams/{team_id}/readiness",
+            get(handlers::readiness::get_readiness),
+        )
+        .route(
             "/api/v1/agent-teams/{team_id}/queue/{item_id}/recovery",
             get(crate::recovery::get_recovery),
         )

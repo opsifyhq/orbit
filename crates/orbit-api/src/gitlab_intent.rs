@@ -40,6 +40,23 @@ pub(crate) async fn freeze(
         .map(|(project, _)| project.trim())
         .filter(|project| !project.is_empty())
         .ok_or_else(|| refuse("the item does not name its project and issue".into()))?;
+    // A verified run names its instance (#703). Without a `baseUrl` the public
+    // gitlab.com would be used, which is far more often a self-managed instance
+    // nobody named than what was meant, and it would be sent the credential. Checked
+    // before anything is resolved or sent.
+    let named = crate::work_sources::work_source_connection(state, team, connection_id)
+        .await
+        .map_err(|error| refuse(error.to_string()))?
+        .config["baseUrl"]
+        .as_str()
+        .is_some_and(|url| !url.trim().is_empty());
+    if !named {
+        return Err(refuse(
+            "the GitLab connection sets no baseUrl. Set the API URL of your instance on \
+             the connection (for gitlab.com: https://gitlab.com/api/v4)"
+                .into(),
+        ));
+    }
     let connector = crate::team_outcomes::connector_for_team(state, team, source, connection_id)
         .await
         .map_err(|error| refuse(error.to_string()))?;
@@ -66,7 +83,16 @@ pub(crate) async fn freeze(
         // answer, or a failure of GitLab's own, says nothing about the project: the
         // item stays queued and is tried again, within its attempts.
         if error.is::<crate::work_sources::ProviderRefusal>() {
-            refuse(format!("project {project} could not be resolved ({error})"))
+            // A refused credential is the one answer with a fix on the connection.
+            let hint = if error.to_string().contains("401") {
+                ". GitLab refused the credential: if the token was revoked or expired, \
+                 replace it on the connection"
+            } else {
+                ""
+            };
+            refuse(format!(
+                "project {project} could not be resolved ({error}){hint}"
+            ))
         } else {
             ApiError::upstream_unavailable(format!(
                 "The completion policy cannot be frozen yet: project {project} could not be \

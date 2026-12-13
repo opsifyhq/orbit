@@ -10,6 +10,77 @@ use serde::{Deserialize, Serialize};
 /// covered. Adding a broker client means adding its slug here.
 pub const BROKER_CONNECTORS: &[&str] = &["github", "gitlab", "kubernetes", "x", "s3", "exchange"];
 
+/// Header a worker started for one execution sends when it fetches that execution's
+/// context: its guarantees as compact JSON (ADR 0020, #703). Such a worker never
+/// sends a claim, where the declaration travels otherwise.
+pub const WORKER_GUARANTEES_HEADER: &str = "x-orbit-worker-guarantees";
+
+/// What keeps a worker from guaranteeing broker-only access (#703): the kinds of
+/// place it found a code-host credential its harness could reach without the broker,
+/// and `harness_instances` for a worker that keeps long-running harness instances,
+/// which are started once and not given a run's Git settings. The names are the wire
+/// format.
+pub const ISOLATION_FINDING_KINDS: &[&str] = &[
+    "environment",
+    "netrc",
+    "git_credentials",
+    "ssh_key",
+    "gh_login",
+    "glab_login",
+    "harness_instances",
+];
+
+pub const MAX_ISOLATION_FINDINGS: usize = 32;
+
+/// One place where the worker found a code-host credential that its harness could
+/// use without the broker. It names the place, never a value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IsolationFinding {
+    /// One of [`ISOLATION_FINDING_KINDS`].
+    pub kind: String,
+    /// The code hosts it reaches (`github`, `gitlab`).
+    pub code_hosts: Vec<String>,
+    /// A variable name, or a path below the worker's home directory written with `~`.
+    pub location: String,
+}
+
+/// What the API keeps of a worker's findings: known kinds and code hosts, a short
+/// printable location, at most [`MAX_ISOLATION_FINDINGS`]. The report is the
+/// worker's own and is shown to operators, so it is bounded like any other input.
+pub fn sanitize_isolation(findings: &[IsolationFinding]) -> Vec<IsolationFinding> {
+    findings
+        .iter()
+        .filter(|finding| ISOLATION_FINDING_KINDS.contains(&finding.kind.as_str()))
+        .filter_map(|finding| {
+            let code_hosts: Vec<String> = orbit_domain::work::CodeHostKind::ALL
+                .into_iter()
+                .map(|host| host.as_str().to_owned())
+                .filter(|host| finding.code_hosts.contains(host))
+                .collect();
+            let location = finding.location.trim();
+            let printable = !location.is_empty()
+                && location.chars().count() <= 200
+                && location.chars().all(|c| !c.is_control());
+            (printable && !code_hosts.is_empty()).then(|| IsolationFinding {
+                kind: finding.kind.clone(),
+                code_hosts,
+                location: location.to_owned(),
+            })
+        })
+        .take(MAX_ISOLATION_FINDINGS)
+        .collect()
+}
+
+/// How the worker must run an attempt that is held to a completion policy (#703).
+/// Absent for work without one, which runs as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrokerOnly {
+    pub code_host: orbit_domain::work::CodeHostKind,
+    pub profile: orbit_domain::guarantees::ExecutionProfile,
+}
+
 /// Why a worker container stopped while work might still have been in flight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -187,5 +258,47 @@ mod tests {
         assert_eq!(value["exitCode"], 137);
         let rendered = value.to_string();
         assert!(!rendered.contains("ORBIT_WORKER_TOKEN"));
+    }
+}
+
+#[cfg(test)]
+mod isolation_tests {
+    use super::*;
+
+    #[test]
+    fn findings_are_bounded_and_name_no_unknown_kind_or_host() {
+        let finding = |kind: &str, hosts: &[&str], location: &str| IsolationFinding {
+            kind: kind.into(),
+            code_hosts: hosts.iter().map(|h| h.to_string()).collect(),
+            location: location.into(),
+        };
+        let kept = sanitize_isolation(&[
+            finding("netrc", &["gitlab", "github", "forgejo"], " ~/.netrc "),
+            finding("keychain", &["github"], "login"),
+            finding("ssh_key", &["forgejo"], "~/.ssh/id_ed25519"),
+            finding("environment", &["github"], "GH_TOKEN\n"),
+            finding("environment", &["github"], "GH\u{7}TOKEN"),
+            finding("gh_login", &["github"], &"x".repeat(201)),
+        ]);
+        assert_eq!(
+            kept,
+            vec![
+                finding("netrc", &["github", "gitlab"], "~/.netrc"),
+                finding("environment", &["github"], "GH_TOKEN"),
+            ]
+        );
+        let many: Vec<_> = (0..40)
+            .map(|n| finding("ssh_key", &["github"], &format!("~/.ssh/key{n}")))
+            .collect();
+        assert_eq!(sanitize_isolation(&many).len(), MAX_ISOLATION_FINDINGS);
+    }
+
+    #[test]
+    fn the_broker_only_field_names_host_and_profile() {
+        let value = serde_json::json!({"codeHost": "gitlab", "profile": "issue_read"});
+        let parsed: BrokerOnly = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(parsed.code_host, orbit_domain::work::CodeHostKind::Gitlab);
+        assert!(!parsed.profile.may_write());
+        assert_eq!(serde_json::to_value(parsed).unwrap(), value);
     }
 }
