@@ -1,6 +1,8 @@
-//! Progress of showing a finished run's outcome on its source issue (#662).
+//! Progress of showing a finished run's outcome on its source issue (#662, #701).
 use chrono::{DateTime, Utc};
-use orbit_contracts::issue_sync::{IssueSync, SyncOperation, SyncState, SYNC_BACKOFF_MINUTES};
+use orbit_contracts::issue_sync::{
+    IssueSync, MarkerHold, SyncOperation, SyncState, SYNC_BACKOFF_MINUTES,
+};
 use uuid::Uuid;
 
 use crate::{Store, StoreError, StoreResult};
@@ -12,6 +14,10 @@ pub struct IssueSyncTarget<'a> {
     pub team_id: Uuid,
     pub team_run_id: Uuid,
     pub queue_item_id: Uuid,
+    /// The code host the issue is on: `github` or `gitlab`.
+    pub provider: &'a str,
+    /// The origin of that code host's instance, when the connection could be read.
+    pub instance: Option<&'a str>,
     pub repository: &'a str,
     pub issue: u64,
     /// Replace the run's earlier plan in the same transaction. Only for an attempt an
@@ -53,8 +59,25 @@ pub struct IssueSyncRow {
     pub reason: Option<String>,
     pub remote_id: Option<i64>,
     pub claim: Option<Uuid>,
+    pub provider: String,
+    pub instance: Option<String>,
+    /// The code host's ids of the accounts the write requests went out as.
+    pub writer_ids: Vec<i64>,
+    /// A request went out with a credential whose account was not revealed.
+    pub writer_unknown: bool,
+    pub hold: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// The account a write request is about to go out as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SentAs {
+    /// The operation has no author to compare later (labels).
+    NoAuthor,
+    Account(u64),
+    /// The code host did not say which account the credential belongs to.
+    Unknown,
 }
 
 impl IssueSyncRow {
@@ -82,6 +105,7 @@ impl IssueSyncRow {
             next_attempt_at: self.next_attempt_at,
             reason: self.reason.clone(),
             remote_id: self.remote_id.map(|id| id as u64),
+            hold: self.hold.as_deref().and_then(MarkerHold::parse),
             updated_at: self.updated_at,
         })
     }
@@ -102,11 +126,16 @@ pub enum SyncAttempt<'a> {
     },
     /// A condition that waiting does not change: stop now.
     Stop { reason: &'a str },
+    /// The issue shows this run's marker in a comment that is not taken for ORBIT's
+    /// own. Nothing is written until an operator retries, whether or not a write was
+    /// ever sent.
+    Review { hold: MarkerHold },
 }
 
 const COLUMNS: &str = "team_run_id, operation, org_id, team_id, queue_item_id, repository, issue, \
     outcome, state, marker, body, add_labels, remove_labels, attempts, write_sent_at, \
-    last_attempt_at, next_attempt_at, reason, remote_id, claim, created_at, updated_at";
+    last_attempt_at, next_attempt_at, reason, remote_id, claim, provider, instance, writer_ids, \
+    writer_unknown, hold, created_at, updated_at";
 
 impl Store {
     /// Record the operations for a run's outcome. Planning again changes nothing.
@@ -120,6 +149,8 @@ impl Store {
             team_id,
             team_run_id,
             queue_item_id,
+            provider,
+            instance,
             repository,
             issue,
             replace,
@@ -147,9 +178,13 @@ impl Store {
         }
         for op in operations {
             sqlx::query(
+                // Not due yet: the caller attempts it at once, whatever the schedule
+                // says, and a scheduled pass elsewhere must not take it in between.
+                // If the caller never gets that far, the schedule picks it up.
                 "INSERT INTO team_issue_sync (team_run_id, operation, org_id, team_id, queue_item_id,
-                     repository, issue, outcome, marker, body, add_labels, remove_labels)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+                     repository, issue, outcome, marker, body, add_labels, remove_labels,
+                     provider, instance, next_attempt_at)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14, now() + interval '1 minute')
                  ON CONFLICT (team_run_id, operation) DO NOTHING",
             )
             .bind(team_run_id)
@@ -164,6 +199,8 @@ impl Store {
             .bind(op.body)
             .bind(op.add_labels)
             .bind(op.remove_labels)
+            .bind(provider)
+            .bind(instance)
             .execute(&mut *tx)
             .await?;
         }
@@ -184,15 +221,22 @@ impl Store {
         .await?)
     }
 
-    /// Operations due for an automatic attempt, oldest first.
-    pub async fn due_issue_sync(&self, limit: i64) -> StoreResult<Vec<(Uuid, String)>> {
+    /// Operations due for an automatic attempt, oldest first. `org_id` limits the
+    /// pass to one organization; the scheduler passes none.
+    pub async fn due_issue_sync(
+        &self,
+        limit: i64,
+        org_id: Option<Uuid>,
+    ) -> StoreResult<Vec<(Uuid, String)>> {
         Ok(sqlx::query_as(
             "SELECT team_run_id, operation FROM team_issue_sync
              WHERE state = 'pending' AND next_attempt_at <= now()
                AND (claimed_until IS NULL OR claimed_until < now())
+               AND ($2::uuid IS NULL OR org_id = $2)
              ORDER BY next_attempt_at LIMIT $1",
         )
         .bind(limit.clamp(1, 200))
+        .bind(org_id)
         .fetch_all(&self.pool)
         .await?)
     }
@@ -221,15 +265,33 @@ impl Store {
         .await?)
     }
 
-    /// Written before a request that changes the issue is sent.
-    pub async fn mark_issue_sync_write(&self, row: &IssueSyncRow) -> StoreResult<bool> {
+    /// Written before a request that changes the issue is sent, with the account the
+    /// request goes out as and the instance it goes to. Accounts accumulate, so a
+    /// comment an earlier credential posted is still recognised after a rotation.
+    pub async fn mark_issue_sync_write(
+        &self,
+        row: &IssueSyncRow,
+        sent_as: SentAs,
+        instance: Option<&str>,
+    ) -> StoreResult<bool> {
+        let account = match sent_as {
+            SentAs::Account(id) => Some(id as i64),
+            _ => None,
+        };
         let marked = sqlx::query(
-            "UPDATE team_issue_sync SET write_sent_at = now()
+            "UPDATE team_issue_sync SET write_sent_at = now(),
+                 writer_ids = CASE WHEN $4::bigint IS NULL OR $4 = ANY(writer_ids) THEN writer_ids
+                                   ELSE array_append(writer_ids, $4) END,
+                 writer_unknown = writer_unknown OR $5,
+                 instance = COALESCE(instance, $6)
              WHERE team_run_id = $1 AND operation = $2 AND claim = $3 AND claimed_until > now()",
         )
         .bind(row.team_run_id)
         .bind(&row.operation)
         .bind(row.claim)
+        .bind(account)
+        .bind(sent_as == SentAs::Unknown)
+        .bind(instance)
         .execute(&self.pool)
         .await?;
         Ok(marked.rows_affected() == 1)
@@ -242,8 +304,8 @@ impl Store {
         attempt: SyncAttempt<'_>,
     ) -> StoreResult<()> {
         let mut tx = self.pool.begin().await?;
-        let base =
-            "UPDATE team_issue_sync SET claim = NULL, claimed_until = NULL, updated_at = now(),";
+        let base = "UPDATE team_issue_sync SET claim = NULL, claimed_until = NULL, \
+                    updated_at = now(), hold = NULL,";
         let scope = "WHERE team_run_id = $1 AND operation = $2 AND claim = $3";
         match attempt {
             SyncAttempt::Synchronized { remote_id, note } => {
@@ -296,6 +358,20 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
             }
+            SyncAttempt::Review { hold } => {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "UPDATE team_issue_sync SET claim = NULL, claimed_until = NULL,
+                         updated_at = now(), hold = $5, reason = $4, next_attempt_at = NULL,
+                         state = 'needs_review' {scope}"
+                )))
+                .bind(row.team_run_id)
+                .bind(&row.operation)
+                .bind(row.claim)
+                .bind(hold.reason())
+                .bind(hold.as_str())
+                .execute(&mut *tx)
+                .await?;
+            }
         }
         mirror(&mut tx, row.team_run_id).await?;
         tx.commit().await?;
@@ -324,8 +400,9 @@ impl Store {
     ) -> StoreResult<Vec<String>> {
         let mut tx = self.pool.begin().await?;
         let operations: Vec<String> = sqlx::query_scalar(
-            "UPDATE team_issue_sync SET state = 'pending', attempts = 0, next_attempt_at = now(),
-                 updated_at = now()
+            // Not due yet, as for a new plan: the caller attempts it at once.
+            "UPDATE team_issue_sync SET state = 'pending', attempts = 0, hold = NULL,
+                 next_attempt_at = now() + interval '1 minute', updated_at = now()
              WHERE org_id = $1 AND team_run_id = $2 AND state <> 'synchronized'
                AND (claimed_until IS NULL OR claimed_until < now())
              RETURNING operation",
