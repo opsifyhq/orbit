@@ -131,7 +131,7 @@ Where the two columns differ, the reason is one of three:
 | Identity | The same path, id and number on another instance is other work; a renamed repository is the same by id; a recreated one is not; without an id the answer is unknown and there is no ownership key |
 | The worker | Every policy asks for `broker_only_writes`; a worker that declares nothing covers none |
 
-The API tests in `crates/orbit-api/tests/api_integration.rs` run these rows per
+The API tests in `crates/orbit-api/tests/api_integration/queue_delivery.rs` run these rows per
 code host against PostgreSQL and a counting stand-in:
 
 | Area | GitHub | GitLab |
