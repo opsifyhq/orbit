@@ -178,7 +178,9 @@ GitLab uses the same shape with `project` or `groupId` instead of `repository`. 
 
 The API dispatcher (`dispatcher.rs`) runs every 15s:
 
-1. Takes a per-team Postgres advisory lock (replicas never double-dispatch).
+1. Takes a per-team Postgres advisory lock (replicas never double-dispatch). A scheduled
+   pass skips a team whose lock is held; a poll asked for now waits for it. Holding the
+   lock, it reads the team again and decides from that row whether the team is due.
 2. Scans matching open issues oldest first, page by page, skipping keys already in
    the queue (see [Scanning order and bounds](#scanning-order-and-bounds)).
 3. Stores a `team_queue_item` (unique per `team_id, external_key`) with its claim open,
