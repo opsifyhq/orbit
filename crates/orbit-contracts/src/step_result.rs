@@ -211,13 +211,15 @@ pub fn tool_description(declared: &[String]) -> String {
     )
 }
 
-/// The sentence added to a step's instructions when the broker serves the tool. The
-/// `OUTCOME:` line stays a valid way to report, so a harness that hides the tool
-/// from the model still works.
-pub fn tool_directive(served_as: &str) -> String {
+/// What a step is told when the broker serves the tool, after the instruction for
+/// the `OUTCOME:` line. The line stays a valid way to report, so a harness that hides
+/// the tool from the model still works.
+pub fn tool_directive() -> String {
     format!(
-        "You have the tool `{served_as}`: call it once with your outcome when you are done. \
-         If you call it, the OUTCOME line is not needed."
+        "You also have the ORBIT tool `{REPORT_TOOL}` (shown as `orbit_{REPORT_TOOL}` or \
+         `mcp__orbit__{REPORT_TOOL}`). Call it once with your outcome when your work is \
+         done; that is the preferred way to report it. The first report stands. If you \
+         called it, the OUTCOME line is not needed."
     )
 }
 

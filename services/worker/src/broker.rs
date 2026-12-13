@@ -90,6 +90,9 @@ struct BrokerState {
     /// Actions a person rejected in this run (capability + arguments). The same
     /// action is refused without asking again.
     rejected: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The outcome labels of the workflow step this execution is (#610). Not empty:
+    /// the broker serves `report_outcome`.
+    step_outcomes: Vec<String>,
 }
 
 enum ConnectorClient {
@@ -950,7 +953,14 @@ async fn start_with_http(
     // A harness with native tools (bash, edit, write) always gets the policy endpoint, so
     // autonomy and approval mode apply to those tools even when the agent has no connector
     // tools and the organization no tool policies (#303). The mock harness has none.
-    if tools.is_empty() && tool_policies.is_empty() && !has_native_tools(&execution.harness_kind) {
+    // A workflow step with outcomes gets the broker for its `report_outcome` tool, also
+    // when the agent has no connector tool (#610).
+    let step_outcomes = orbit_contracts::step_result::step_outcomes(&execution.input);
+    if tools.is_empty()
+        && tool_policies.is_empty()
+        && step_outcomes.is_empty()
+        && !has_native_tools(&execution.harness_kind)
+    {
         return Ok(None);
     }
 
@@ -972,6 +982,7 @@ async fn start_with_http(
         cancel: runtime.cancel,
         attempt: runtime.attempt,
         rejected: Default::default(),
+        step_outcomes,
     });
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -1008,13 +1019,22 @@ async fn start_with_http(
         state: state.clone(),
         url: format!("http://{address}"),
         token: state.token.clone(),
-        tool_count: state.tools.len(),
+        tool_count: state.tools.len() + usize::from(state.serves_report_tool()),
         connectors: state
             .bindings
             .iter()
             .map(|binding| binding.slug.clone())
             .collect(),
-        tool_names: state.tools.iter().map(|tool| tool.name.clone()).collect(),
+        tool_names: state
+            .tools
+            .iter()
+            .map(|tool| tool.name.clone())
+            .chain(
+                state
+                    .serves_report_tool()
+                    .then(|| orbit_contracts::step_result::REPORT_TOOL.to_string()),
+            )
+            .collect(),
         task,
     }))
 }
@@ -1030,7 +1050,7 @@ async fn list_tools(
         )
             .into_response();
     }
-    let tools: Vec<Value> = state
+    let mut tools: Vec<Value> = state
         .tools
         .iter()
         .map(|tool| {
@@ -1041,6 +1061,14 @@ async fn list_tools(
             })
         })
         .collect();
+    if state.serves_report_tool() {
+        use orbit_contracts::step_result::{tool_description, tool_input_schema, REPORT_TOOL};
+        tools.push(json!({
+            "name": REPORT_TOOL,
+            "description": tool_description(&state.step_outcomes),
+            "inputSchema": tool_input_schema(&state.step_outcomes),
+        }));
+    }
     (StatusCode::OK, Json(json!({ "tools": tools }))).into_response()
 }
 
@@ -1062,6 +1090,12 @@ async fn call_tool(
             Json(json!({ "error": "unauthorized" })),
         )
             .into_response();
+    }
+    // The platform's own tool: no connector, no credential and nothing outside ORBIT
+    // changes, so connector policy and approvals do not apply. It is checked by the
+    // API against the run and recorded as an event of the execution.
+    if state.serves_report_tool() && call.name == orbit_contracts::step_result::REPORT_TOOL {
+        return report_outcome(&state, &call.arguments).await;
     }
     let Some(tool) = state.tools.iter().find(|tool| tool.name == call.name) else {
         record_denied(&state, &call.name, "unknown or not allowed tool").await;
@@ -1583,6 +1617,18 @@ fn broker_tool<'a>(
     tools.iter().find(|tool| tool.name == bare)
 }
 
+/// Whether a policy check names the platform's `report_outcome` tool as the ORBIT MCP
+/// server serves it. From any other origin the name is an ordinary native tool.
+fn is_report_tool(name: &str, origin: Option<&str>) -> bool {
+    if origin.map(str::trim) != Some(ORBIT_MCP_SERVER) {
+        return false;
+    }
+    let name = name.trim();
+    name.strip_prefix("mcp__orbit__")
+        .or_else(|| name.strip_prefix("orbit_"))
+        == Some(orbit_contracts::step_result::REPORT_TOOL)
+}
+
 /// A granted broker tool's name, under any of its MCP names or bare. Used only to warn
 /// when a call that looks like an ORBIT tool did not come from the ORBIT MCP server.
 fn named_like_broker_tool(tools: &[ToolSpec], name: &str) -> bool {
@@ -1771,6 +1817,17 @@ async fn policy_check(
         )
             .into_response();
     }
+    if state.serves_report_tool() && is_report_tool(&request.tool, request.origin.as_deref()) {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "decision": "allow",
+                "reason": "ORBIT tool report_outcome: checked by the platform when it runs",
+                "argumentsHash": args_hash,
+            })),
+        )
+            .into_response();
+    }
     if let Some(tool) = broker_tool(&state.tools, &request.tool, request.origin.as_deref()) {
         return (
             StatusCode::OK,
@@ -1873,6 +1930,111 @@ async fn policy_check(
         }
         PolicyDecision::Allow => respond(StatusCode::OK, &outcome),
     }
+}
+
+impl BrokerState {
+    fn serves_report_tool(&self) -> bool {
+        !self.step_outcomes.is_empty()
+    }
+}
+
+async fn report_refused(
+    state: &BrokerState,
+    arguments: &Value,
+    message: String,
+) -> axum::response::Response {
+    let tool = orbit_contracts::step_result::REPORT_TOOL;
+    record_event(
+        state,
+        "tool_call",
+        LogLevel::Warn,
+        &format!("{tool} refused: {}", truncate(&message, 300)),
+        json!({
+            "tool": tool,
+            "error": message,
+            "arguments": truncate_json(arguments, 500),
+        }),
+    )
+    .await;
+    mcp_text(json!({ "error": message }), true)
+}
+
+/// How often a report whose answer did not arrive is sent again, with the same call
+/// id, before the agent is told to use its answer's line instead.
+const REPORT_ATTEMPTS: usize = 3;
+
+/// #610: `report_outcome`. The label is checked here so a wrong one is answered at
+/// once, and again by the API against the run, which is what counts. A report that
+/// cannot be recorded is a tool error; the `OUTCOME:` line of the answer still works.
+async fn report_outcome(state: &BrokerState, arguments: &Value) -> axum::response::Response {
+    use orbit_contracts::step_result::{declared_label, StepOutcomeReport, REPORT_TOOL};
+    let fields = arguments.as_object();
+    let outcome = fields
+        .filter(|fields| fields.len() == 1)
+        .and_then(|fields| fields.get("outcome"))
+        .and_then(Value::as_str);
+    let Some(outcome) = outcome else {
+        return report_refused(
+            state,
+            arguments,
+            format!(
+                "pass exactly one argument, `outcome`, with one of: {}",
+                state.step_outcomes.join(", ")
+            ),
+        )
+        .await;
+    };
+    let outcome = match declared_label(&state.step_outcomes, outcome) {
+        Ok(outcome) => outcome,
+        Err(refusal) => {
+            return report_refused(state, arguments, format!("'{outcome}' is {refusal}")).await
+        }
+    };
+    let report = StepOutcomeReport {
+        outcome: outcome.clone(),
+        call_id: Uuid::now_v7().to_string(),
+    };
+    let mut last = String::new();
+    for attempt in 0..REPORT_ATTEMPTS {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(200 * attempt as u64)).await;
+        }
+        match state.client.step_outcome(state.execution.id, &report).await {
+            Ok(recorded) => {
+                record_event(
+                    state,
+                    "tool_call",
+                    LogLevel::Info,
+                    &format!(
+                        "{REPORT_TOOL}: the step reported the outcome '{}'",
+                        recorded.outcome
+                    ),
+                    json!({ "tool": REPORT_TOOL, "outcome": recorded.outcome, "via": "tool" }),
+                )
+                .await;
+                return mcp_text(
+                    json!({ "recorded": true, "outcome": recorded.outcome }),
+                    false,
+                );
+            }
+            Err(error) => match error.downcast_ref::<crate::retry::ApiStatusError>() {
+                // The API's answer: a refusal that sending again would not change.
+                Some(status) if (400..500).contains(&status.status) => {
+                    return report_refused(state, arguments, status.message.clone()).await;
+                }
+                _ => last = error.to_string(),
+            },
+        }
+    }
+    report_refused(
+        state,
+        arguments,
+        format!(
+            "the outcome could not be recorded ({}). End your answer with the line `OUTCOME: {outcome}` instead.",
+            truncate(&last, 200)
+        ),
+    )
+    .await
 }
 
 async fn tool_error(
@@ -5153,6 +5315,228 @@ mod tests {
         assert!(api.approvals.lock().unwrap().is_empty());
         assert_eq!(gitlab.count("git-receive-pack"), 0);
         assert_eq!(gitlab.head("orbit/12"), None);
+    }
+
+    // ---------------------------------------------------------------- report_outcome (#610)
+
+    type Reports = Arc<std::sync::Mutex<Vec<Value>>>;
+
+    /// A control plane that answers `step-outcome` with `answers` in turn (the last one
+    /// repeats) and keeps what it was sent. Events and audit rows are accepted.
+    async fn outcome_api(answers: Vec<(u16, Value)>) -> (WorkerClient, Reports) {
+        let reports: Reports = Default::default();
+        let seen = reports.clone();
+        let answers = Arc::new(answers);
+        let app = Router::new()
+            .route(
+                "/api/v1/worker/executions/{id}/step-outcome",
+                post(move |Json(body): Json<Value>| {
+                    let seen = seen.clone();
+                    let answers = answers.clone();
+                    async move {
+                        let mut seen = seen.lock().unwrap();
+                        let (status, answer) = answers[seen.len().min(answers.len() - 1)].clone();
+                        seen.push(body);
+                        (StatusCode::from_u16(status).unwrap(), Json(answer))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/worker/executions/{id}/events",
+                post(|| async { Json(json!({})) }),
+            )
+            .route("/api/v1/worker/audit", post(|| async { Json(json!({})) }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (WorkerClient::new(url, "worker-token").unwrap(), reports)
+    }
+
+    async fn step_broker(client: WorkerClient, input: Value) -> Option<BrokerHandle> {
+        // No connector tool, no tool policy and the mock harness: only the step's
+        // outcomes can be the reason the broker starts.
+        let spec: AgentSpec = serde_json::from_value(json!({
+            "instructions": { "system": "test" },
+            "autonomy": { "level": 1, "approvalMode": "auto" }
+        }))
+        .unwrap();
+        let mut execution = broker_execution();
+        execution.input = input;
+        let workspace = tempfile::tempdir().unwrap();
+        start_with_http(
+            client,
+            &spec,
+            &execution,
+            workspace.path(),
+            &[],
+            BrokerRuntime {
+                http: reqwest::Client::new(),
+                pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    fn outcome_step() -> Value {
+        json!({ "task": "go", "team": { "step": { "id": "test", "outcomes": ["pass", "fail"] } } })
+    }
+
+    #[tokio::test]
+    async fn a_step_with_outcomes_is_served_the_report_tool() {
+        let recorded = (200, json!({ "outcome": "fail", "recorded": true }));
+        let (client, reports) = outcome_api(vec![recorded]).await;
+        let handle = step_broker(client, outcome_step()).await.expect("broker");
+        assert_eq!(handle.tool_names, ["report_outcome"]);
+        assert_eq!(handle.tool_count, 1);
+
+        let tools: Value = reqwest::Client::new()
+            .get(format!("{}/tools", handle.url))
+            .bearer_auth(&handle.token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let tool = &tools["tools"][0];
+        assert_eq!(tool["name"], "report_outcome");
+        assert_eq!(
+            tool["inputSchema"]["properties"]["outcome"]["enum"],
+            json!(["pass", "fail"])
+        );
+
+        // Wrong calls are answered at once and never reach the control plane.
+        for arguments in [
+            json!({ "outcome": "passed" }),
+            json!({ "outcome": "Pass" }),
+            json!({ "outcome": "fail", "declared": ["fail"] }),
+            json!({ "outcome": ["fail"] }),
+            json!({}),
+            json!("fail"),
+        ] {
+            let answer = broker_call(&handle, "report_outcome", arguments.clone()).await;
+            assert_eq!(answer["isError"], true, "{arguments}");
+            let message = result_payload(&answer)["error"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            assert!(message.contains("pass, fail"), "{arguments}: {message}");
+        }
+        assert!(reports.lock().unwrap().is_empty());
+
+        let answer = broker_call(&handle, "report_outcome", json!({ "outcome": "fail" })).await;
+        assert_eq!(answer["isError"], false, "{answer}");
+        assert_eq!(
+            result_payload(&answer),
+            json!({ "recorded": true, "outcome": "fail" })
+        );
+        let sent = reports.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["outcome"], "fail");
+        assert!(!sent[0]["callId"].as_str().unwrap().is_empty());
+        // Only the label and the call id are sent: the labels come from the run.
+        assert_eq!(sent[0].as_object().unwrap().len(), 2);
+
+        // The policy hook lets the tool through as the ORBIT server's; the same name
+        // from anywhere else is an ordinary native tool.
+        let policy = |tool: &'static str, origin: Option<&'static str>| {
+            let url = format!("{}/policy", handle.url);
+            let token = handle.token.clone();
+            async move {
+                let answer: Value = reqwest::Client::new()
+                    .post(url)
+                    .bearer_auth(token)
+                    .json(&json!({ "tool": tool, "origin": origin, "arguments": {} }))
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                answer
+            }
+        };
+        for name in ["mcp__orbit__report_outcome", "orbit_report_outcome"] {
+            let answer = policy(name, Some("orbit")).await;
+            assert_eq!(answer["decision"], "allow", "{answer}");
+            assert!(
+                answer["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("report_outcome"),
+                "{answer}"
+            );
+            let elsewhere = policy(name, None).await;
+            assert!(
+                !elsewhere["reason"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("checked by the platform"),
+                "{elsewhere}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_report_is_a_tool_error_and_a_lost_answer_is_sent_again() {
+        // The control plane refuses: its reason is the tool's error, and the call is
+        // not sent again.
+        let refusal = json!({ "error": { "code": "outcome_already_reported",
+            "message": "this step already reported the outcome 'pass'; the first report stands" } });
+        let (client, reports) = outcome_api(vec![(409, refusal)]).await;
+        let handle = step_broker(client, outcome_step()).await.expect("broker");
+        let answer = broker_call(&handle, "report_outcome", json!({ "outcome": "fail" })).await;
+        assert_eq!(answer["isError"], true);
+        assert!(result_payload(&answer)["error"]
+            .as_str()
+            .unwrap()
+            .contains("already reported the outcome 'pass'"));
+        assert_eq!(reports.lock().unwrap().len(), 1);
+
+        // No answer twice, then one: the same call id every time.
+        let (client, reports) = outcome_api(vec![
+            (503, json!({})),
+            (500, json!({})),
+            (200, json!({ "outcome": "pass", "recorded": false })),
+        ])
+        .await;
+        let handle = step_broker(client, outcome_step()).await.expect("broker");
+        let answer = broker_call(&handle, "report_outcome", json!({ "outcome": "pass" })).await;
+        assert_eq!(answer["isError"], false, "{answer}");
+        let sent = reports.lock().unwrap().clone();
+        assert_eq!(sent.len(), 3);
+        assert!(sent.iter().all(|report| report == &sent[0]), "{sent:?}");
+
+        // It never arrives: the agent is told to use its answer's line.
+        let (client, reports) = outcome_api(vec![(503, json!({}))]).await;
+        let handle = step_broker(client, outcome_step()).await.expect("broker");
+        let answer = broker_call(&handle, "report_outcome", json!({ "outcome": "pass" })).await;
+        assert_eq!(answer["isError"], true);
+        assert!(result_payload(&answer)["error"]
+            .as_str()
+            .unwrap()
+            .contains("OUTCOME: pass"));
+        assert_eq!(reports.lock().unwrap().len(), REPORT_ATTEMPTS);
+    }
+
+    #[tokio::test]
+    async fn the_report_tool_exists_only_for_a_step_with_outcomes() {
+        for input in [
+            json!({ "task": "go" }),
+            json!({ "task": "go", "team": { "step": { "id": "build" } } }),
+            json!({ "task": "go", "team": { "step": { "id": "build", "outcomes": [] } } }),
+            // The payload is the caller's data.
+            json!({ "task": "go", "payload": { "team": { "step": { "outcomes": ["pass"] } } } }),
+        ] {
+            let (client, _) = outcome_api(vec![(200, json!({}))]).await;
+            assert!(
+                step_broker(client, input.clone()).await.is_none(),
+                "{input}"
+            );
+        }
     }
 }
 

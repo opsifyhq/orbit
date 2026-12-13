@@ -974,8 +974,19 @@ async fn run_execution_inner(
     let autonomy = AutonomyLevel::from_level(spec.autonomy.level).unwrap_or(AutonomyLevel::OBSERVE);
     // #259: configured agent/team instructions and delegation guidance are system
     // context. The run instruction stays in `input.task` and is never copied here.
-    let system_instructions =
-        crate::prompt::system_instructions(&spec.instructions.system, &execution.input);
+    // The mock harness calls no tools, so it is only asked for the answer's line.
+    let report_tool = execution.harness_kind != "mock"
+        && broker.as_ref().is_some_and(|handle| {
+            handle
+                .tool_names
+                .iter()
+                .any(|name| name == orbit_contracts::step_result::REPORT_TOOL)
+        });
+    let system_instructions = crate::prompt::system_instructions(
+        &spec.instructions.system,
+        &execution.input,
+        report_tool,
+    );
     append_harness_event(
         &state,
         &execution,

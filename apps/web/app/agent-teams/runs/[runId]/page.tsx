@@ -272,6 +272,13 @@ export default function TeamRunPage() {
                             {[
                               workflow ? agentName(step.agentId).name : null,
                               took ? `${step.finishedAt ? "Took" : "Running for"} ${took}` : null,
+                              step.outcome && step.reportedVia === "tool"
+                                ? "Outcome reported with the tool"
+                                : step.outcome && step.reportedVia === "text"
+                                  ? "Outcome read from the answer"
+                                  : !step.outcome && step.reportedOutcome
+                                    ? `Reported "${step.reportedOutcome}" before it ended`
+                                    : null,
                               step.skills.length ? `${step.skills.length} ${step.skills.length === 1 ? "skill" : "skills"}` : null,
                             ]
                               .filter(Boolean)
