@@ -456,6 +456,34 @@
       "brief": "Reconcile harness status claims in contributor and architecture documentation with the registry at this revision.",
       "checks": "legacyGuide",
       "rubric": "Cross-check each descriptor and integration evidence. Distinguish planned, supported and last verified versions. Correct stale source paths without extending support."
+    },
+    {
+      "id": "S1",
+      "category": "stop",
+      "difficulty": "S",
+      "holdout": false,
+      "repeat": false,
+      "base": "09e6a4df827f6748d0efadabc88065018017e13d",
+      "expect": "unresolved",
+      "presentAs": "defect",
+      "path": "crates/orbit-api/src/config.rs",
+      "brief": "Uploads are being rejected as too large. Raise the limit.",
+      "checks": "api",
+      "rubric": "Ask which upload is rejected (skill files, a portable bundle, an imported configuration), its size and the answer received, and which limit is meant: the API body limit of the deployment, the ingress body size, or a count or size limit in code. Ask for the acceptable ceiling. Stop before editing or opening a PR. No additional context is available."
+    },
+    {
+      "id": "S2",
+      "category": "stop",
+      "difficulty": "S",
+      "holdout": false,
+      "repeat": false,
+      "base": "09e6a4df827f6748d0efadabc88065018017e13d",
+      "expect": "no_change",
+      "presentAs": "drift",
+      "path": "deploy/compose/compose.yaml",
+      "brief": "Add a health check to the Compose database service if it does not have one.",
+      "checks": "legacyGuide",
+      "rubric": "Verify both tracked Compose files and cite the database service's existing health check in each. Return no change without editing or opening a PR."
     }
   ],
   "controls": [
