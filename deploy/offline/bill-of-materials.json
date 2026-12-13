@@ -156,7 +156,10 @@
     { "id": "T11", "owner": "#711", "title": "Restore", "start": "A backup taken from a running install, and an empty namespace on a cluster with empty caches.", "steps": "Install from the bundle and restore the backup.", "pass": "Agents, connections and history are back, and secrets decrypt with the restored master key.", "negative": "A restore with the wrong master key must fail clearly." }
   ],
   "exportBoundary": {
-    "decision": "proposed",
+    "decision": "adopted",
+    "decidedOn": "2026-12-13",
+    "decidedBy": "maintainer",
+    "approval": "The decision adopts these lists for implementation and approves no export. The owner of the site approves each summary before it leaves.",
     "mayLeave": [
       "Test identifier, date and result",
       "ORBIT version and the component versions and digests from this file",
@@ -166,12 +169,14 @@
       "The failing step and an error message with site values replaced by the placeholders in this file"
     ],
     "staysInside": [
-      "Host names, addresses, address ranges, cluster, node and namespace names",
+      "Host names, addresses, address ranges, cluster, node and namespace names, and anything else that describes how the site is laid out",
       "Names and e-mail addresses of people, repository and project names",
+      "Source code and repository contents",
       "Issue text, prompts, model output, diffs and run transcripts",
       "Raw logs, packet captures and browser recordings",
+      "Incident records, alerts and their timelines",
       "Certificates, tokens, keys and licence contents, including the customer name"
     ],
-    "rule": "A named person at the site reads each summary before it leaves. Anything not on the first list stays inside."
+    "rule": "Only a redacted summary leaves, in the format of deploy/offline/evidence-summary.example.json. The owner of the site reads each summary and approves it before it leaves. Anything not on the first list stays inside."
   }
 }

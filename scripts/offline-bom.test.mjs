@@ -4,6 +4,7 @@ import test from 'node:test';
 
 import {
   BOM_PATH,
+  SUMMARY_EXAMPLE_PATH,
   addressesOutside,
   bomProblems,
   dockerfileInputs,
@@ -11,9 +12,11 @@ import {
   imageHost,
   imageName,
   imagesOutside,
+  isInternalAddress,
   renderProblems,
   renderedImages,
   resolvePointer,
+  summaryProblems,
   urlHosts,
 } from './offline-bom.mjs';
 
@@ -146,4 +149,118 @@ test('version pointers read JSON, Dockerfile arguments and chart values', () => 
   assert.equal(resolvePointer('values.yaml#postgresql.image', readFile), 'postgres:17-alpine');
   assert.equal(resolvePointer('values.yaml#nats.image', readFile), 'nats:2');
   assert.equal(resolvePointer('v.json#a.missing', readFile), undefined);
+});
+
+// ---------------------------------------------------------------- evidence summary (#705)
+
+const example = () => JSON.parse(readFileSync(new URL(`../${SUMMARY_EXAMPLE_PATH}`, import.meta.url), 'utf8'));
+const changed = (change) => {
+  const summary = example();
+  change(summary);
+  return summaryProblems(summary, bom());
+};
+
+test('the export boundary is adopted, and approving an export stays with the site', () => {
+  const boundary = bom().exportBoundary;
+  assert.equal(boundary.decision, 'adopted');
+  assert.match(boundary.approval, /approves no export/);
+  assert.match(boundary.approval, /owner of the site approves each summary/);
+  for (const kept of ['Raw logs', 'prompts', 'Source code', 'tokens', 'Host names', 'Incident records']) {
+    assert.ok(boundary.staysInside.some((line) => line.includes(kept)), kept);
+  }
+  const proposal = bom();
+  proposal.exportBoundary = { ...proposal.exportBoundary, decidedOn: undefined };
+  assert.deepEqual(bomProblems(proposal), ['exportBoundary: an adopted boundary names when and by whom, and who approves an export']);
+});
+
+test('the example summary passes, and it is marked as made up', () => {
+  assert.deepEqual(summaryProblems(example(), bom()), []);
+  assert.equal(example().synthetic, true);
+});
+
+test('a summary nobody at the site approved does not leave', () => {
+  const refusal = ['review: not approved by the owner of the site, so it does not leave'];
+  assert.deepEqual(changed((s) => delete s.review), refusal);
+  assert.deepEqual(changed((s) => (s.review.approved = false)), refusal);
+  assert.deepEqual(changed((s) => (s.review.approved = 'yes')), refusal);
+  // The role is recorded; the person's name stays inside.
+  assert.deepEqual(changed((s) => (s.review.by = 'A. Person')), ['review.by: "site owner"; the name of the person stays inside']);
+});
+
+test('a field outside the format is refused wherever it is', () => {
+  assert.deepEqual(changed((s) => (s.log = 'line 1')), ['summary: field "log" is not part of a summary']);
+  assert.deepEqual(changed((s) => (s.platform.nodes = 12)), ['platform: field "nodes" is not part of a summary']);
+  assert.deepEqual(changed((s) => (s.components[0].namespace = 'orbit')), ['components[0]: field "namespace" is not part of a summary']);
+  assert.deepEqual(changed((s) => (s.failure.transcript = 'x')), ['failure: field "transcript" is not part of a summary']);
+  assert.deepEqual(changed((s) => (s.components[1].name = 'site-proxy')), ['components[1].name: not an image or component of the inventory']);
+  assert.deepEqual(changed((s) => (s.platform.kubernetes = '1.30.4-site7')), ['platform.kubernetes: the minor version, such as 1.30']);
+  assert.deepEqual(changed((s) => (s.date = '2026-12-13T09:14:02Z')), ['date: a day as YYYY-MM-DD, without a time']);
+  assert.deepEqual(changed((s) => (s.dns.other = '1')), ['dns.other: a count is a whole number']);
+});
+
+test('only public names and addresses are listed as destinations', () => {
+  const at = (value) => changed((s) => (s.publicDestinations = ['registry.npmjs.org', value]));
+  for (const internal of ['10.1.2.3', '172.20.0.9', '192.168.1.6', '100.64.3.1', '169.254.169.254', '127.0.0.1', 'fd00::12', 'fe80::1', '203.0.113.0/24']) {
+    assert.deepEqual(at(internal), ['publicDestinations[1]: not a public address'], internal);
+  }
+  for (const internal of ['gitlab.corp', 'registry.site.internal', 'orbit-api.orbit.svc', 'nas.local', 'git.site.example']) {
+    assert.deepEqual(at(internal), ['publicDestinations[1]: not a public name'], internal);
+  }
+  for (const shaped of ['gitlab', 'registry.npmjs.org:443', 'registry.npmjs.org/pi']) {
+    assert.deepEqual(at(shaped), ['publicDestinations[1]: a full public name, without a port or a path'], shaped);
+  }
+  assert.deepEqual(at('203.0.113.7'), []);
+  assert.deepEqual(at('2001:db8::7'), []);
+  assert.equal(isInternalAddress('172.32.0.1'), false);
+  assert.equal(isInternalAddress('172.31.255.255'), true);
+});
+
+test('the failure text names placeholders, not the site', () => {
+  const message = (text) => changed((s) => (s.failure.message = text));
+  assert.deepEqual(message('The Job on 10.40.3.17 could not pull.'), ['failure.message: holds an address outside the placeholder range 192.0.2.0/24']);
+  assert.deepEqual(message('The Job could not reach gitlab.customer.nl.'), ['failure.message: holds a name that is neither under site.example nor in publicDestinations']);
+  assert.deepEqual(message('Ask j.jansen@customer.nl.'), [
+    'failure.message: holds an e-mail address',
+    'failure.message: holds a name that is neither under site.example nor in publicDestinations',
+  ]);
+  assert.deepEqual(message('GET https://git.site.example/api/v4/projects failed.'), ['failure.message: holds an address with a scheme; name the placeholder instead']);
+  assert.deepEqual(message('The pod at fd12:3456::9 was refused.'), ['failure.message: holds an IPv6 address']);
+  assert.deepEqual(message('first line\nsecond line'), ['failure.message: one line of at most 600 characters']);
+  assert.deepEqual(message('word '.repeat(121)), ['failure.message: one line of at most 600 characters']);
+  // The placeholders of the inventory and a destination that is listed are fine.
+  assert.deepEqual(message('registry.site.example at 192.0.2.10 refused; registry.npmjs.org was asked for.'), []);
+  assert.deepEqual(changed((s) => delete s.failure), ['failure: a failed test names the step that failed']);
+  assert.deepEqual(
+    changed((s) => {
+      delete s.failure;
+      s.result = 'passed';
+    }),
+    [],
+  );
+});
+
+test('keys, tokens and certificates are refused without being repeated', () => {
+  const secrets = {
+    'a token': 'glpat-' + 'x'.repeat(20),
+    'a signed token': ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'c2lnbmF0dXJl'].join('.'),
+    'a certificate or key': '-----BEGIN CERTIFICATE-----',
+    'an authorization header': 'Authorization: Bearer abcdef123456',
+    'a long opaque value': 'Zm9v'.repeat(12),
+  };
+  for (const [what, secret] of Object.entries(secrets)) {
+    const problems = changed((s) => (s.failure.message = `The request with ${secret} failed.`));
+    assert.ok(problems.includes(`summary: holds what looks like ${what}`), `${what}: ${problems.join('; ')}`);
+    assert.ok(!problems.join(' ').includes(secret), `${what} is repeated in the answer`);
+  }
+  // A digest is the one long value a summary carries.
+  assert.deepEqual(summaryProblems(example(), bom()), []);
+});
+
+test('the site\'s own values are searched for everywhere and never repeated', () => {
+  const summary = example();
+  summary.failure.step = 'T5 on the Zeeland cluster';
+  summary.platform.storage.product = 'Longhorn zeeland';
+  const problems = summaryProblems(summary, bom(), ['customer.nl', 'ZEELAND', '  ', 'ab']);
+  assert.deepEqual(problems, ['summary: holds site value 2 of the list given']);
+  assert.deepEqual(summaryProblems(example(), bom(), ['customer.nl', 'zeeland']), []);
 });
