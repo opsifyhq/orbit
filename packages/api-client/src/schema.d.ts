@@ -5411,7 +5411,10 @@ export interface components {
             kind: string;
         };
         Problem: {
-            /** @description A blocking problem keeps verified work from starting or completing. */
+            /**
+             * @description A blocking problem keeps work under the policy from starting or from being
+             *     taken by a worker. Whether it can end as verified is `verifiable`.
+             */
             blocking: boolean;
             code: string;
             message: string;
@@ -5545,7 +5548,10 @@ export interface components {
              *     without one: such runs are not verified and run as before.
              */
             profile?: string | null;
-            /** @description No problem is blocking and a live worker may take the work. */
+            /**
+             * @description No problem is blocking: the work can start and a live worker may take it.
+             *     Says nothing about whether it can end as verified; that is `verifiable`.
+             */
             ready: boolean;
             /**
              * @description The connection's allow-list (`allowedRepositories`, `allowedProjects`, and for

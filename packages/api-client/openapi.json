@@ -19021,7 +19021,7 @@
         "properties": {
           "blocking": {
             "type": "boolean",
-            "description": "A blocking problem keeps verified work from starting or completing."
+            "description": "A blocking problem keeps work under the policy from starting or from being\ntaken by a worker. Whether it can end as verified is `verifiable`."
           },
           "code": {
             "type": "string"
@@ -19392,7 +19392,7 @@
           },
           "ready": {
             "type": "boolean",
-            "description": "No problem is blocking and a live worker may take the work."
+            "description": "No problem is blocking: the work can start and a live worker may take it.\nSays nothing about whether it can end as verified; that is `verifiable`."
           },
           "scope": {
             "type": "array",

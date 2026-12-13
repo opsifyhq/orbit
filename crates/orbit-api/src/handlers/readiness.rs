@@ -53,7 +53,8 @@ pub struct ProviderReadiness {
     pub workers: Vec<WorkerReadiness>,
     /// What stands in the way, each with what to do about it.
     pub problems: Vec<Problem>,
-    /// No problem is blocking and a live worker may take the work.
+    /// No problem is blocking: the work can start and a live worker may take it.
+    /// Says nothing about whether it can end as verified; that is `verifiable`.
     pub ready: bool,
 }
 
@@ -115,7 +116,8 @@ pub struct WorkerReadiness {
 pub struct Problem {
     pub code: String,
     pub message: String,
-    /// A blocking problem keeps verified work from starting or completing.
+    /// A blocking problem keeps work under the policy from starting or from being
+    /// taken by a worker. Whether it can end as verified is `verifiable`.
     pub blocking: bool,
 }
 
@@ -213,10 +215,11 @@ pub async fn get_readiness(
             if let Some(refusal) = refusal {
                 view.problems.push(problem(
                     "adapter_guarantees",
-                    true,
+                    false,
                     format!(
-                        "This ORBIT version does not yet guarantee {} for {name}. Runs are \
-                         policed and recorded, and their result stays below verified.",
+                        "This ORBIT version does not yet guarantee {} for {name}. Runs \
+                         start, are policed and recorded, and their result stays below \
+                         verified.",
                         refusal
                             .missing
                             .iter()

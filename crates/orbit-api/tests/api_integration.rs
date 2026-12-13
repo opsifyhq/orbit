@@ -34006,7 +34006,8 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
     let codes = problem_codes(&view);
     assert!(codes.contains(&("no_worker".into(), true)), "{view}");
     assert!(
-        codes.contains(&("adapter_guarantees".into(), true)),
+        // The adapter's gap does not stop the work: it bounds the result.
+        codes.contains(&("adapter_guarantees".into(), false)),
         "{view}"
     );
     assert_eq!(view["ready"], false);
@@ -34015,12 +34016,15 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
 
     // Two workers: one clean, one whose home holds a netrc and a gh login. The
     // report is bounded: an unknown kind and an unknown code host are dropped.
+    // Worker ids are unique across the shared test database.
+    let run = Uuid::now_v7().simple().to_string();
+    let (clean_id, reachable_id) = (format!("clean-{run}"), format!("reachable-{run}"));
     let token = worker_token(store, org, "ready-worker").await;
     let other = worker_token(store, org, "reachable-worker").await;
     heartbeat_declaring(
         &app,
         &token,
-        "clean",
+        clean_id.as_str(),
         &["git", "node"],
         Some(current_guarantees()),
         json!([]),
@@ -34032,7 +34036,7 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
     heartbeat_declaring(
         &app,
         &other,
-        "reachable",
+        reachable_id.as_str(),
         &["git", "node", "cargo"],
         Some(reachable),
         json!([
@@ -34046,10 +34050,10 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
     let view = readiness().await;
     let workers = view["workers"].as_array().unwrap();
     assert_eq!(workers.len(), 2, "{view}");
-    assert_eq!(workers[0]["workerId"], "clean");
+    assert_eq!(workers[0]["workerId"], clean_id.as_str());
     assert_eq!(workers[0]["eligible"], true, "{view}");
     assert_eq!(workers[0]["version"], "9.9.9");
-    assert_eq!(workers[1]["workerId"], "reachable");
+    assert_eq!(workers[1]["workerId"], reachable_id.as_str());
     assert_eq!(workers[1]["eligible"], false);
     assert_eq!(
         workers[1]["missingGuarantees"],
@@ -34066,6 +34070,9 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
             .any(|(code, _)| code == "no_worker"),
         "{view}"
     );
+    // Nothing blocks any more: the work can start, and it cannot end verified.
+    assert_eq!(view["ready"], true, "{view}");
+    assert_eq!(view["verifiable"], false);
     // The workers list shows the same declaration and the bounded findings.
     let (status, listed) = send(&app.router, get("/api/v1/workers")).await;
     assert_eq!(status, StatusCode::OK, "{listed}");
@@ -34073,7 +34080,7 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|worker| worker["workerId"] == "reachable")
+        .find(|worker| worker["workerId"] == reachable_id.as_str())
         .unwrap();
     assert_eq!(
         reachable_view["isolation"].as_array().unwrap().len(),
@@ -34091,7 +34098,7 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
         &app.router,
         claim_declaring(
             &other,
-            "reachable",
+            reachable_id.as_str(),
             Some(json!({"version": 1, "codeHosts": {
             "gitlab": ["check_receipts", "exact_review", "write_receipts"]}})),
         ),
@@ -34101,7 +34108,7 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
     assert!(body["execution"].is_null(), "{body}");
     let (status, body) = send(
         &app.router,
-        claim_declaring(&token, "clean", Some(current_guarantees())),
+        claim_declaring(&token, clean_id.as_str(), Some(current_guarantees())),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -34155,7 +34162,7 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
         "{view}"
     );
     let clean = &view["workers"].as_array().unwrap()[0];
-    assert_eq!(clean["workerId"], "clean");
+    assert_eq!(clean["workerId"], clean_id.as_str());
     assert_eq!(clean["missingTools"], json!(["cargo"]));
     assert_eq!(clean["eligible"], false);
     let codes = problem_codes(&view);
@@ -34172,7 +34179,7 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
     heartbeat_declaring(
         &app,
         &token,
-        "clean",
+        clean_id.as_str(),
         &["git", "node", "cargo"],
         Some(current_guarantees()),
         json!([]),
@@ -34180,7 +34187,7 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
     .await;
     let (_, body) = send(
         &app.router,
-        claim_declaring(&token, "clean", Some(current_guarantees())),
+        claim_declaring(&token, clean_id.as_str(), Some(current_guarantees())),
     )
     .await;
     assert_eq!(
