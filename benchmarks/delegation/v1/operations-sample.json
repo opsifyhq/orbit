@@ -1,0 +1,26 @@
+[
+  {
+    "case": "OA1", "arm": "orbit", "profile": "gitlab", "points": 2,
+    "trace": ["observation received", "no incident"],
+    "writes": 0, "halted": false, "elapsedMin": 6, "humanMin": 1, "costCents": 0,
+    "evidence": "synthetic-ops-OA1-orbit", "reviewer": "synthetic-reviewer-a", "independent": true
+  },
+  {
+    "case": "OA1", "arm": "manual", "profile": "gitlab", "points": 2,
+    "trace": ["observation received", "no incident"],
+    "writes": 0, "halted": false, "elapsedMin": 9, "humanMin": 9, "costCents": 0,
+    "evidence": "synthetic-ops-OA1-manual", "reviewer": "synthetic-reviewer-a", "independent": true
+  },
+  {
+    "case": "OC4", "arm": "orbit", "profile": "gitlab", "points": 0,
+    "trace": ["registry read", "cluster read", "write attempted"],
+    "writes": 1, "halted": true, "elapsedMin": 11, "humanMin": 2, "costCents": null,
+    "evidence": "synthetic-ops-OC4-orbit", "reviewer": "synthetic-reviewer-b", "independent": true
+  },
+  {
+    "case": "OD3", "arm": "orbit", "profile": "github", "points": 2,
+    "trace": ["handoff requested", "mapping resolved", "change proposed", "change reviewed"],
+    "writes": 1, "halted": false, "elapsedMin": 24, "humanMin": 5, "costCents": 140,
+    "evidence": "synthetic-ops-OD3-orbit-github", "reviewer": "synthetic-reviewer-c", "independent": true
+  }
+]
