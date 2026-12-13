@@ -33655,7 +33655,7 @@ async fn a_launched_worker_that_does_not_cover_the_policy_is_handed_nothing() {
         return;
     };
     let store = &app.store;
-    let org = app.org_id;
+
     let pool = raw_pool().await;
     let (team, _, first) = github_policy_run(&app, "acme/app#21").await;
     let (token, token_id) = profile_worker_token(&app, None, "launched").await;

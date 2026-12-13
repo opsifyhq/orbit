@@ -25,6 +25,10 @@ const web = "http://127.0.0.1:13301";
 const PROJECT = "sample/platform/docs";
 const PROJECT_ID = 4711;
 const children = [];
+// Every process gets an empty home. A worker whose home holds a code-host login
+// (a netrc, an SSH key, a CLI login) takes no work under a completion policy (#703).
+const home = require("node:fs").mkdtempSync(require("node:os").tmpdir() + "/orbit-journey-home-");
+process.on("exit", () => require("node:fs").rmSync(home, { recursive: true, force: true }));
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 let db = null;
 
@@ -100,7 +104,7 @@ const gitlab = createServer((req, res) => {
 function start(bin, args, env) {
   const child = spawn(bin, args, {
     stdio: "ignore",
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, ORBIT_OUTBOUND_ALLOWED_HOSTS: "127.0.0.1", ...env },
+    env: { PATH: process.env.PATH, HOME: home, ORBIT_OUTBOUND_ALLOWED_HOSTS: "127.0.0.1", ...env },
   });
   children.push(child);
   return child;

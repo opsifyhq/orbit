@@ -51,7 +51,11 @@ To narrow the timeline:
 
 A run in `awaiting_approval` shows "Paused: waiting for approval" with **Approve** and
 **Reject** ([Approvals](approvals.md)). A `queued` run shows "Waiting for a worker" and
-what kind of worker it needs, with a link to **Workers**.
+what kind of worker it needs, with a link to **Workers**. A queued run under a
+completion policy that no online worker may take shows "No worker may take this run":
+it waits for a worker that keeps the code host's credential out of the agent's reach
+(`requiredGuarantees` on the execution; see
+[Agent teams](agent-teams.md#readiness)).
 
 ## Cancel or run again
 
