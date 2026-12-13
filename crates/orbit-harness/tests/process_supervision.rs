@@ -207,3 +207,90 @@ async fn pi_error_with_exit_zero_still_fails_the_run() {
     assert_eq!(outcome.status, ExecutionStatus::Failed);
     assert!(outcome.error.unwrap().message.contains("no credits"));
 }
+
+/// #708: for a platform provider, Pi gets the offline switches, one provider with one
+/// model at the configured endpoint, and the credential only through its environment.
+#[tokio::test]
+async fn pi_runs_offline_against_the_one_platform_endpoint() {
+    let _serial = SERIAL.lock().await;
+    let stubs = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let adapter = PiHarnessAdapter;
+    let mut request = execution_request(&adapter, "go");
+    request.workspace.root = ws.path().to_string_lossy().into_owned();
+    request.model = Some(orbit_contracts::ResolvedModel {
+        selection: orbit_contracts::ModelSelection::Platform {
+            provider_id: uuid::Uuid::now_v7(),
+            provider_name: "internal".into(),
+            model: "site-model".into(),
+        },
+        endpoint: Some(orbit_contracts::ModelEndpoint {
+            base_url: "http://llm.site.example:8080/v1".into(),
+            model: "site-model".into(),
+            protocol: Default::default(),
+            headers: Default::default(),
+            request_params: serde_json::json!({}),
+            compat: Default::default(),
+            context_window: Some(32_768),
+            max_output_tokens: Some(4_096),
+        }),
+        credential: Some(orbit_contracts::SecretLease::new("ref", "test-only")),
+    });
+    request.harness_config = serde_json::json!({ "binary": write_stub(
+        stubs.path(),
+        r#"env > seen-env
+printf '%s\n' "$@" > seen-args
+cp "$PI_CODING_AGENT_DIR/models.json" seen-models.json
+echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"ok"}],"stopReason":"stop"}}'"#,
+    ) });
+    let outcome = adapter.execute(request).await.unwrap();
+    assert_eq!(
+        outcome.status,
+        ExecutionStatus::Succeeded,
+        "{:?}",
+        outcome.error
+    );
+
+    let env = std::fs::read_to_string(ws.path().join("seen-env")).unwrap();
+    for (name, value) in orbit_harness::pi::PI_OFFLINE_ENV {
+        assert!(
+            env.lines().any(|line| line == format!("{name}={value}")),
+            "{name} not set"
+        );
+    }
+    assert!(env
+        .lines()
+        .any(|l| l == "OPENAI_BASE_URL=http://llm.site.example:8080/v1"));
+    assert!(env.lines().any(|l| l == "OPENAI_API_KEY=test-only"));
+
+    let args: Vec<String> = std::fs::read_to_string(ws.path().join("seen-args"))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let after = |flag: &str| {
+        let at = args
+            .iter()
+            .position(|a| a == flag)
+            .unwrap_or_else(|| panic!("no {flag}"));
+        args[at + 1].clone()
+    };
+    assert_eq!(after("--provider"), "orbit-platform");
+    assert_eq!(after("--model"), "site-model");
+
+    let models: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(ws.path().join("seen-models.json")).unwrap())
+            .unwrap();
+    let providers = models["providers"].as_object().unwrap();
+    assert_eq!(providers.len(), 1, "only the platform provider is defined");
+    let provider = &providers["orbit-platform"];
+    assert_eq!(provider["baseUrl"], "http://llm.site.example:8080/v1");
+    assert_eq!(provider["models"].as_array().unwrap().len(), 1);
+    assert_eq!(provider["models"][0]["id"], "site-model");
+    assert_eq!(provider["models"][0]["contextWindow"], 32_768);
+    assert_eq!(provider["models"][0]["maxTokens"], 4_096);
+    assert!(
+        !models.to_string().contains("test-only"),
+        "the credential is not written to disk"
+    );
+}

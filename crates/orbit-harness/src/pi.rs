@@ -179,7 +179,7 @@ fn write_platform_models(
                     orbit_contracts::ModelProtocol::OpenAiCompatible => "openai-completions",
                 },
                 "apiKey": "$OPENAI_API_KEY",
-                "models": [{ "id": endpoint.model, "name": endpoint.model }]
+                "models": [platform_model_entry(endpoint)]
             }
         }
     });
@@ -188,6 +188,19 @@ fn write_platform_models(
         serde_json::to_string_pretty(&config)?,
     )?;
     Ok(dir)
+}
+
+/// The one model Pi may use, with the provider's limits when ORBIT has them, so Pi needs no
+/// model catalog to know them (#708). Field names follow Pi's models.schema.json.
+fn platform_model_entry(endpoint: &orbit_contracts::ModelEndpoint) -> Value {
+    let mut entry = serde_json::json!({ "id": endpoint.model, "name": endpoint.model });
+    if let Some(window) = endpoint.context_window {
+        entry["contextWindow"] = window.into();
+    }
+    if let Some(max) = endpoint.max_output_tokens {
+        entry["maxTokens"] = max.into();
+    }
+    entry
 }
 
 /// Write a Pi extension that asks the ORBIT broker before every native tool call.
@@ -597,6 +610,15 @@ async fn emit_batched(
     }
 }
 
+/// Environment ORBIT sets on every Pi run so that Pi makes no request of its own: no
+/// version check, install telemetry, model-catalog refresh or other startup network
+/// operation (checked against Pi 1.5.2 in #708). Model requests still go to the endpoint.
+pub const PI_OFFLINE_ENV: [(&str, &str); 3] = [
+    ("PI_OFFLINE", "1"),
+    ("PI_SKIP_VERSION_CHECK", "1"),
+    ("PI_TELEMETRY", "0"),
+];
+
 impl PiHarnessAdapter {
     async fn run_pi(
         &self,
@@ -731,7 +753,12 @@ impl PiHarnessAdapter {
         command.env("PWD", &workspace);
         // Pi must not perform model-catalog/version network calls in headless or
         // airgapped execution. Provider requests still go to the configured endpoint.
-        command.env("PI_OFFLINE", "1");
+        // PI_OFFLINE covers the version check, install telemetry and catalog refresh in
+        // Pi 1.5.2; the two narrower switches are set as well so the guarantee does not
+        // rest on one flag's meaning in a later Pi (#708).
+        for (name, value) in PI_OFFLINE_ENV {
+            command.env(name, value);
+        }
         if let Some(dir) = &platform_agent_dir {
             command.env("PI_CODING_AGENT_DIR", dir.path());
         }
