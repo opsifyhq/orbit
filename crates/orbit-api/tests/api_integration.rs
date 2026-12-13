@@ -25882,9 +25882,9 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     let refused_everywhere = |item: Uuid, run: Uuid| {
         let (app, pool) = (&app, &pool);
         Box::pin(async move {
-            // Counted for this team only: other tests start runs in the same database.
+            // This team's runs only: other tests start runs in the same database.
             let runs_before: i64 =
-                sqlx::query_scalar("SELECT count(*) FROM team_runs WHERE team_id = $1")
+                sqlx::query_scalar("SELECT count(*) FROM team_runs WHERE team_id=$1")
                     .bind(change_team)
                     .fetch_one(pool)
                     .await
@@ -25909,7 +25909,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
                 .is_none());
             let _ = orbit_api::dispatcher::dispatch_tick(&app.state).await;
             let runs_after: i64 =
-                sqlx::query_scalar("SELECT count(*) FROM team_runs WHERE team_id = $1")
+                sqlx::query_scalar("SELECT count(*) FROM team_runs WHERE team_id=$1")
                     .bind(change_team)
                     .fetch_one(pool)
                     .await

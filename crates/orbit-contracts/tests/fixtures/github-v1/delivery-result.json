@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "result": "completed",
+  "reason": "The pull request closes the issue at the approved commit and the required checks passed.",
+  "nextAction": "none",
+  "retry": false,
+  "executionStatus": "succeeded",
+  "requirements": [
+    { "id": "execution", "state": "satisfied", "detail": "The run succeeded." },
+    { "id": "check:node-test-v1", "state": "satisfied", "detail": "Passed at 4f2c1d9a8b7e." },
+    { "id": "pull_request", "state": "satisfied", "detail": "Pull request 31 into main." }
+  ],
+  "evidence": { "pull": 31, "sha": "4f2c1d9a8b7e6f5a4d3c2b1a0f9e8d7c6b5a4f3e" },
+  "decidedAt": "2026-11-02T09:23:10Z"
+}

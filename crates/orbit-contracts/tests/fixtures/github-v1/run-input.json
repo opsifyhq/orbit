@@ -1,0 +1,20 @@
+{
+  "task": "Fix the failing date parser",
+  "externalKey": "acme/app#12",
+  "queueItemId": "0196f6a0-0000-7000-8000-000000000001",
+  "autoApprove": false,
+  "completionSnapshot": {
+    "connectionId": "0196f6a0-0000-7000-8000-0000000000c1",
+    "repository": "acme/app",
+    "issue": 12,
+    "policy": {
+      "version": "v1",
+      "goal": {
+        "kind": "tested_pull_request",
+        "baseBranch": "main",
+        "headPrefix": "orbit/",
+        "requiredChecks": ["node-test-v1"]
+      }
+    }
+  }
+}
