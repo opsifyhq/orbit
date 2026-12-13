@@ -567,6 +567,31 @@ async fn run_execution_inner(
         }
     }
 
+    // The same guide for GitLab (#703). Like GitHub's it runs on the mock harness only:
+    // the worker makes one real read and no model is involved.
+    let mut gitlab_issue = None;
+    if let (HarnessKind::Mock, Some(target)) =
+        (harness_kind, input.payload.get("gitlabIssueLookup"))
+    {
+        match crate::issue_lookup::read_gitlab(
+            &state.client,
+            execution_id,
+            &spec,
+            &context.grants,
+            &context.tool_policies,
+            target,
+        )
+        .await
+        {
+            Ok(issue) => {
+                append_event(&state,&execution,ExecutionEventKind::ToolCall,LogLevel::Info,
+                    "Read GitLab issue",serde_json::json!({"connector":"gitlab","capability":"issues.get","decision":"allow","arguments":target})).await;
+                gitlab_issue = Some(issue);
+            }
+            Err(err) => return fail_execution(&state, &execution, err).await,
+        }
+    }
+
     // Read-only connector hydration (MVP: X recent search). External content is added
     // as untrusted payload; trusted instructions remain separate.
     match crate::connectors::hydrate(
@@ -1097,6 +1122,11 @@ async fn run_execution_inner(
         outcome.output = Some(serde_json::json!({"summary":format!("{} #{} · {}",
             issue["repository"].as_str().unwrap_or_default(),issue["number"],
             issue["title"].as_str().unwrap_or_default()),"githubIssue":issue}));
+    }
+    if let (ExecutionStatus::Succeeded, Some(issue)) = (outcome.status, gitlab_issue) {
+        outcome.output = Some(serde_json::json!({"summary":format!("{} #{} · {}",
+            issue["project"].as_str().unwrap_or_default(),issue["number"],
+            issue["title"].as_str().unwrap_or_default()),"gitlabIssue":issue}));
     }
 
     // The run is over: stop polling for cancellation.

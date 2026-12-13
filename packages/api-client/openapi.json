@@ -15021,6 +15021,13 @@
           "autoApprove": {
             "type": "boolean"
           },
+          "codeHost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`github` (the default) or `gitlab` (#703): the same estimate for either code\nhost. For GitLab `createPr` is the decision on `merge_requests.create` and\n`repositories` is the connection's `allowedProjects`."
+          },
           "profileId": {
             "type": [
               "string",

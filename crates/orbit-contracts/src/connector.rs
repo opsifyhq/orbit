@@ -144,6 +144,16 @@ pub struct IssueLookup {
     pub number: std::num::NonZeroU32,
 }
 
+/// The same guide for GitLab (#703): one issue of one project, read through the
+/// connection's own instance. `project` is the project's full path.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GitlabIssueLookup {
+    pub connection_id: uuid::Uuid,
+    pub project: String,
+    pub number: std::num::NonZeroU32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

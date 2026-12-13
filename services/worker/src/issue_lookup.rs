@@ -1,5 +1,7 @@
 //! A deterministic, read-only result for Start work. No model or CLI invocation.
-use orbit_contracts::{connector_decision, HarnessError, HarnessErrorKind, IssueLookup};
+use orbit_contracts::{
+    connector_decision, GitlabIssueLookup, HarnessError, HarnessErrorKind, IssueLookup,
+};
 use orbit_domain::{
     AgentSpec, AutonomyLevel, CapabilityEffect, GrantedCapability, PolicyDecision, ToolCall,
     ToolPolicyRule,
@@ -19,6 +21,29 @@ fn allowed(
     name: &str,
     args: &Value,
 ) -> bool {
+    allowed_on(
+        "github",
+        spec,
+        grants,
+        rules,
+        target.connection_id,
+        name,
+        args,
+    )
+}
+
+/// The one shape this guide accepts, on either code host: an Observe agent whose
+/// only binding is that code host's connection with `issues.get` and nothing else,
+/// and a policy that allows the read without approval.
+fn allowed_on(
+    connector: &str,
+    spec: &AgentSpec,
+    grants: &[GrantedCapability],
+    rules: &[ToolPolicyRule],
+    connection_id: Uuid,
+    name: &str,
+    args: &Value,
+) -> bool {
     let [binding] = spec.connectors.as_slice() else {
         return false;
     };
@@ -26,18 +51,18 @@ fn allowed(
         return false;
     };
     if spec.autonomy.level != 1
-        || binding.connector != "github"
-        || binding.connection_id != Some(target.connection_id)
+        || binding.connector != connector
+        || binding.connection_id != Some(connection_id)
         || binding.capabilities != ["issues.get"]
-        || grant.connection_id != target.connection_id
-        || grant.connector != "github"
+        || grant.connection_id != connection_id
+        || grant.connector != connector
         || grant.capability != "issues.get"
         || grant.effect != CapabilityEffect::Read
     {
         return false;
     }
     let call = ToolCall {
-        tool: "github_issues_get".into(),
+        tool: format!("{connector}_issues_get"),
         capability: Some("issues.get".into()),
         effect: Some(CapabilityEffect::Read),
         connection: Some(name.into()),
@@ -108,9 +133,138 @@ pub async fn read(
     )
 }
 
+/// The GitLab guide (#703): the same read-only path as GitHub's, against the
+/// connection's own instance. The project must be inside the connection's
+/// `allowedProjects`, and the issue GitLab returns must be that project's.
+pub async fn read_gitlab(
+    client: &crate::client::WorkerClient,
+    execution_id: Uuid,
+    spec: &AgentSpec,
+    grants: &[GrantedCapability],
+    rules: &[ToolPolicyRule],
+    payload: &Value,
+) -> Result<Value, HarnessError> {
+    let target: GitlabIssueLookup =
+        serde_json::from_value(payload.clone()).map_err(|_| invalid("Invalid issue target"))?;
+    if spec.connectors.len() != 1 || spec.connectors[0].connection_id != Some(target.connection_id)
+    {
+        return Err(invalid("Select the agent's bound GitLab connection"));
+    }
+    let row = client
+        .connection(execution_id, target.connection_id)
+        .await
+        .map_err(|_| invalid("GitLab connection unavailable"))?;
+    let conn = row.connection;
+    let args = json!({"project": target.project, "iid": target.number});
+    if row.connector.slug != "gitlab"
+        || !conn.is_usable()
+        || !allowed_on(
+            "gitlab",
+            spec,
+            grants,
+            rules,
+            target.connection_id,
+            &conn.name,
+            &args,
+        )
+    {
+        return Err(invalid("This guide requires an allowed issues.get read on an Observe agent with no other grants"));
+    }
+    let config = crate::gitlab::GitLabClientConfig::from_connection(
+        &conn.config,
+        row.credential.map(|c| c.value),
+    );
+    let http = orbit_security::guarded_client(std::time::Duration::from_secs(15));
+    let issue = crate::gitlab::invoke(&http, &config, "issues.get", &args)
+        .await
+        .map_err(|_| invalid("Check GitLab issue number, project scope and read access"))?;
+    if !matches_gitlab(&issue, &target.project, target.number.get()) {
+        return Err(invalid("GitLab returned no matching issue"));
+    }
+    Ok(json!({
+        "project": target.project.trim_matches('/'),
+        "number": target.number,
+        "title": issue["title"].as_str().unwrap_or_default().chars().take(512).collect::<String>(),
+        "state": issue["state"].as_str(),
+        "url": issue["url"].as_str(),
+    }))
+}
+
+/// Whether what GitLab returned is issue `number` of `project`: its number, a title,
+/// and a web address that ends in that project's issue path.
+fn matches_gitlab(issue: &Value, project: &str, number: u32) -> bool {
+    let path = format!("/{}/-/issues/{number}", project.trim_matches('/')).to_lowercase();
+    issue["iid"].as_u64() == Some(u64::from(number))
+        && issue["title"].is_string()
+        && issue["url"]
+            .as_str()
+            .is_some_and(|url| url.to_lowercase().ends_with(&path))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gitlab_read_needs_the_same_exact_binding_and_a_matching_issue() {
+        let id = Uuid::now_v7();
+        let spec = |connector: &str, capabilities: &[&str], level: u8| -> AgentSpec {
+            serde_json::from_value(json!({
+                "model":{"management":"harness"},"instructions":{"system":"read"},
+                "connectors":[{"connector":connector,"connectionId":id,"capabilities":capabilities}],
+                "autonomy":{"level":level},"resources":{"timeoutSeconds":30,"maxConcurrentExecutions":1}
+            }))
+            .unwrap()
+        };
+        let grants = [GrantedCapability {
+            connection_id: id,
+            connector: "gitlab".into(),
+            capability: "issues.get".into(),
+            effect: CapabilityEffect::Read,
+        }];
+        let check = |s: &AgentSpec| allowed_on("gitlab", s, &grants, &[], id, "test", &json!({}));
+        assert!(check(&spec("gitlab", &["issues.get"], 1)));
+        // A GitHub binding, a write capability and a higher autonomy are all refused.
+        assert!(!check(&spec("github", &["issues.get"], 1)));
+        assert!(!check(&spec(
+            "gitlab",
+            &["issues.get", "issues.comment"],
+            1
+        )));
+        assert!(!check(&spec("gitlab", &["issues.get"], 3)));
+        // A GitHub grant does not open the GitLab guide.
+        let github = [GrantedCapability {
+            connector: "github".into(),
+            ..grants[0].clone()
+        }];
+        assert!(!allowed_on(
+            "gitlab",
+            &spec("gitlab", &["issues.get"], 1),
+            &github,
+            &[],
+            id,
+            "test",
+            &json!({})
+        ));
+
+        let issue = json!({"iid": 7, "title": "T", "url": "https://gitlab.example/Group/Sub/App/-/issues/7"});
+        assert!(matches_gitlab(&issue, "group/sub/app", 7));
+        assert!(matches_gitlab(&issue, "/group/sub/app/", 7));
+        // Another project's issue with the same number, and another number.
+        assert!(!matches_gitlab(&issue, "group/app", 7));
+        assert!(!matches_gitlab(&issue, "sub/app", 7));
+        assert!(!matches_gitlab(&issue, "group/sub/app", 17));
+        assert!(!matches_gitlab(
+            &json!({"iid": 7, "url": issue["url"]}),
+            "group/sub/app",
+            7
+        ));
+        // The payload is strict: nothing but the three fields.
+        assert!(serde_json::from_value::<GitlabIssueLookup>(
+            json!({"connectionId": id, "project": "group/app", "number": 7, "owner": "x"})
+        )
+        .is_err());
+    }
     #[test]
     fn exact_read_only_binding_is_required() {
         let id = Uuid::now_v7();

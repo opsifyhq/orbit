@@ -16,6 +16,11 @@ pub struct GithubPreviewRequest {
     profile_id: Option<Uuid>,
     #[serde(default)]
     auto_approve: bool,
+    /// `github` (the default) or `gitlab` (#703): the same estimate for either code
+    /// host. For GitLab `createPr` is the decision on `merge_requests.create` and
+    /// `repositories` is the connection's `allowedProjects`.
+    #[serde(default)]
+    code_host: Option<String>,
 }
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
@@ -41,6 +46,11 @@ pub async fn preview(
     auth.require(Permission::AgentsRead)?;
     let access = AccessScope::load(&state, &auth).await?;
     let org = auth.org_id;
+    let host = match body.code_host.as_deref() {
+        None | Some("github") => orbit_domain::work::CodeHostKind::Github,
+        Some("gitlab") => orbit_domain::work::CodeHostKind::Gitlab,
+        Some(_) => return Err(ApiError::bad_request("codeHost is github or gitlab")),
+    };
     let (agents, team) = match (body.agent_id, body.team_id) {
         (Some(id), None) => (vec![id], None),
         (None, Some(id)) => {
@@ -104,7 +114,7 @@ pub async fn preview(
                 (agent, spec)
             }
         };
-        result.push(estimate(&state, org, id, agent.name, &spec, profile.as_ref()).await?);
+        result.push(estimate(&state, org, id, agent.name, &spec, profile.as_ref(), host).await?);
     }
     Ok(Json(result))
 }
@@ -116,14 +126,19 @@ async fn estimate(
     agent: String,
     spec: &AgentSpec,
     profile: Option<&orbit_store::WorkerProfile>,
+    host: orbit_domain::work::CodeHostKind,
 ) -> Result<GithubPreview, ApiError> {
+    use orbit_domain::work::CodeHostKind;
     let found = code_host_decisions(
         state,
         org,
         id,
         spec,
-        "github",
-        &["issues.get", "repo.push", "pulls.create"],
+        host.as_str(),
+        match host {
+            CodeHostKind::Github => &["issues.get", "repo.push", "pulls.create"],
+            CodeHostKind::Gitlab => &["issues.get", "repo.push", "merge_requests.create"],
+        },
     )
     .await?;
     Ok(GithubPreview {
@@ -132,7 +147,10 @@ async fn estimate(
         bound: found.bound,
         profile: profile.map(|p| p.name.clone()),
         direct_cli: if found.credential {
-            profile.map(|p| p.allow_gh)
+            profile.map(|p| match host {
+                CodeHostKind::Github => p.allow_gh,
+                CodeHostKind::Gitlab => p.allow_glab,
+            })
         } else {
             Some(false)
         },

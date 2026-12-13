@@ -3973,6 +3973,12 @@ export interface components {
             /** Format: uuid */
             agentId?: string | null;
             autoApprove?: boolean;
+            /**
+             * @description `github` (the default) or `gitlab` (#703): the same estimate for either code
+             *     host. For GitLab `createPr` is the decision on `merge_requests.create` and
+             *     `repositories` is the connection's `allowedProjects`.
+             */
+            codeHost?: string | null;
             /** Format: uuid */
             profileId?: string | null;
             /** Format: uuid */
