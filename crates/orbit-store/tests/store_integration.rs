@@ -7715,7 +7715,18 @@ async fn source_claims_gate_starts_and_have_one_owner() {
         let (store, payload) = (store.clone(), payload.clone());
         async move {
             store
-                .enqueue_source_item(org, team, connection, key, None, &payload, 3)
+                .enqueue_source_item(
+                    org,
+                    team,
+                    connection,
+                    key,
+                    // The key the dispatcher would derive: here one per connection, so
+                    // the rule of #661 is what this part of the test exercises.
+                    &format!("{org}:{connection}:{key}"),
+                    None,
+                    &payload,
+                    3,
+                )
                 .await
                 .unwrap()
         }
