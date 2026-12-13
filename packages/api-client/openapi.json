@@ -17826,6 +17826,19 @@
                     }
                   ]
                 },
+                "releaseError": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "releaseState": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Giving up the claim label of an item that was cancelled before it ran (#700):\n`pending`, `released` (the label is off, or was never on) or `kept` (the label\nstays; `releaseError` says why). Absent when there was nothing to give up."
+                },
                 "repository": {
                   "type": [
                     "string",
@@ -20578,6 +20591,19 @@
                 "type": "null"
               }
             ]
+          },
+          "releaseError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "releaseState": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Giving up the claim label of an item that was cancelled before it ran (#700):\n`pending`, `released` (the label is off, or was never on) or `kept` (the label\nstays; `releaseError` says why). Absent when there was nothing to give up."
           },
           "repository": {
             "type": [

@@ -246,16 +246,21 @@ impl WorkItemRef {
     /// it. Absent for a path-only reference: ownership across connections needs the
     /// stable id.
     pub fn ownership_key(&self) -> Option<String> {
-        self.repository.id.map(|id| {
-            format!(
-                "{}:{}:{}:{id}#{}",
-                self.tenant,
-                self.repository.instance.kind.as_str(),
-                self.repository.instance.origin,
-                self.issue
-            )
-        })
+        self.repository
+            .id
+            .map(|id| ownership_key(self.tenant, &self.repository.instance, id, self.issue))
     }
+}
+
+/// The ownership key from its parts (#700). The repository's path is not part of it:
+/// the id names the repository under every name it has, and a work source may address
+/// a GitLab project by its numeric id alone.
+pub fn ownership_key(tenant: Uuid, instance: &CodeHost, repository_id: u64, issue: u64) -> String {
+    format!(
+        "{tenant}:{}:{}:{repository_id}#{issue}",
+        instance.kind.as_str(),
+        instance.origin
+    )
 }
 
 /// A pull request (GitHub) or merge request (GitLab). `number` is the pull request

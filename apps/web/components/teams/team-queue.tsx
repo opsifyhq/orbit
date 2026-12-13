@@ -36,6 +36,7 @@ import {
   type TeamQueueItem,
 } from "@/lib/teams";
 import type { AgentTeam } from "@/lib/types";
+import { claimReleaseLine } from "@/lib/claim-release";
 import { nextStep } from "@/lib/delivery-result";
 import { queueSyncBadge } from "@/lib/issue-sync";
 import { holdLine, needsDecision } from "@/lib/recovery";
@@ -65,6 +66,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
   const items = queue.data ?? [];
   const pending = items.filter((item) => item.status === "pending" && !claimUnconfirmed(item));
   const source = team.definition.workSource;
+  const released = (item: TeamQueueItem) => claimReleaseLine(item, source?.claimLabel);
 
   const [recovering, setRecovering] = useState<TeamQueueItem | null>(null);
 
@@ -186,6 +188,17 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                   ) : null}
                   {holdLine(item) ? (
                     <p className="break-words text-[13px] text-destructive">{holdLine(item)}</p>
+                  ) : null}
+                  {released(item) ? (
+                    <p
+                      className={
+                        released(item)?.attention
+                          ? "break-words text-[13px] text-destructive"
+                          : "break-words text-[13px] text-muted-foreground"
+                      }
+                    >
+                      {released(item)?.text}
+                    </p>
                   ) : null}
                   {claimUnconfirmed(item) ? (
                     <p className="break-words text-[13px] text-destructive">

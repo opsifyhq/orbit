@@ -81,7 +81,13 @@ which fails closed. Two instances never become one.
 
 `WorkItemRef::ownership_key` is the key one owner of a piece of work is
 recorded under, whatever connection reached it. It exists only for a stable
-reference. Using it to stop a second claim through another connection is #700.
+reference. The work-source dispatcher stores it with every claimed item and a
+unique index over it lets one team of an organization hold an issue (#700). The
+key names the organization, so organizations and separate installations do not
+share ownership; between them the claim label is the only signal. The label
+plans for a claim and a release (`orbit_contracts::source_claim`) name single
+labels and no provider. See
+[Source claims](../architecture/agent-teams.md#source-claims).
 
 ## Binding
 
@@ -195,7 +201,7 @@ the adapter.
 | `github_delivery_verifications`, `GET /team-runs/{id}/delivery`, `POST …/delivery/verify` | Table, API | The change request and revision are read back before they count; the issue link is the provider's closing reference | GraphQL query, token permissions, settle time. For GitLab: REST reads by project id, `closes_issues` under the project's default branch and auto-close setting, `bound_delivery_verifications`, the same two routes | #698, done for GitLab |
 | `DeliveryResult`, `team_runs.delivery`, `team_queue_items.delivery`, `next_action` | Type, columns | One stored decision per attempt, never recomputed | None | #695 |
 | Work-source scan and cursor (`work_source_page`, `work_source_not_before`) | Rule, columns | Bounded scan that does not starve on ineligible records | Listing endpoints, page size, throttling headers | #699 |
-| Source claims (`claim_state`, `claim_attempts`, `source_connection_id`) | Columns | No task starts before its claim is confirmed | Label writes | #699, #700 |
+| Source claims (`claim_state`, `claim_attempts`, `source_connection_id`, `owner_key`, `release_state`), `orbit_contracts::source_claim` | Columns, rule | No task starts before its claim is confirmed; one owner per issue in an organization; a cancelled claim is released or kept with a reason | Where the repository id comes from; label writes by name | #699, #700 done against stand-ins |
 | `IssueSync`, `SyncOperation`, `team_issue_sync`, `GET /team-runs/{id}/issue-sync`, `POST …/retry` | Type, table, API | Comment and labels are separate, resumable, and touch only what the platform owns | Comment marker placement; notes versus comments; label API | #701 |
 | `orbit_domain::recovery`, `team_run_resolutions`, `recovery_hold`, `GET/POST …/queue/{item}/recovery` | Rule, table, API | An attempt that wrote and did not complete holds the item until resolved against the remote. The rule names no provider | Branch and change request reads | #702 |
 | Worker broker tool specs and client (`broker.rs`, `github.rs`, `git.rs`) | Worker capability | The worker guarantees it declares | Everything else | #696 to #698, #703 |
@@ -307,7 +313,8 @@ and the changes after it.
   [ADR 0019](0019-github-completion.md#write-receipts-and-reading-the-delivery-back-698).
 - #701 and #702 add the remaining guarantees for GitLab with their version 2
   evidence, and `stable_identity` for both providers is declared with them.
-- #700 uses `ownership_key`.
+- #700 uses `ownership_key`: one owner per issue across connections, label
+  changes by name, and the release of a cancelled claim.
 - #703 sends the worker declaration, enforces `negotiate` at claim and
   dispatch, and shows the result as provider readiness.
 - #704 runs one conformance suite over both adapters, starting from the tests
