@@ -249,6 +249,13 @@ launcher:
 # Loopback, link-local and cloud-metadata addresses are always blocked unless listed in
 # `allowedHosts`; metadata addresses can never be allowed.
 outbound:
+  # open: the rules below (public and, with allowPrivate, private addresses pass).
+  # allowlist (#707): only allowedHosts pass, by name or range, in the API and every worker;
+  # connections and providers that would use a host off the list (their public default
+  # included) are refused when saved, and git follows no redirect. Requires
+  # networkPolicy.enabled and a non-empty allowedHosts. See
+  # docs/development/disconnected-kubernetes.md#network-and-trust.
+  mode: open
   # Allow RFC 1918 / CGNAT / IPv6 ULA targets (self-hosted model servers, GitLab).
   allowPrivate: true
   # Comma-separated hostnames, IPs or CIDRs exempt from the block, e.g. "ollama.internal,10.0.0.0/8".
@@ -285,6 +292,23 @@ networkPolicy:
     # itself, for example an on-premises Exchange server used by the connection test:
     #   - to: [{ ipBlock: { cidr: 10.20.0.15/32 } }]
     #     ports: [{ protocol: TCP, port: 443 }]
+    extraEgress: []
+  # Where DNS queries may go (#707). Empty: port 53 to any address, as before. Set it to
+  # the cluster resolver so no pod can ask an outside resolver, for example:
+  #   - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+  #     podSelector: { matchLabels: { k8s-app: kube-dns } }
+  dns:
+    to: []
+  # Egress policies for the launcher and the web app (#707). Off: neither is restricted,
+  # as before. On: DNS plus the rules below. The launcher talks only to the Kubernetes API
+  # server (give its endpoint addresses and port; NetworkPolicy sees them after the
+  # Service address is translated). The web app reaches orbit-api, which the chart adds,
+  # and the identity provider for sign-in.
+  launcher:
+    restrictEgress: false
+    extraEgress: []
+  web:
+    restrictEgress: false
     extraEgress: []
 
 # Prometheus metrics (see docs/development/observability.md). The API serves the text

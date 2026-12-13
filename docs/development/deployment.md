@@ -445,6 +445,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_MAX_APPROVAL_WAIT_SECONDS` | `3600` | Most time a run may wait for approvals |
 | `ORBIT_OUTBOUND_ALLOW_PRIVATE` | `true` | Allow private address ranges in provider, output and work-source URLs |
 | `ORBIT_OUTBOUND_ALLOWED_HOSTS` | empty | Hostnames, IPs or CIDRs exempt from the outbound block |
+| `ORBIT_OUTBOUND_MODE` | `open` | `allowlist`: only `ORBIT_OUTBOUND_ALLOWED_HOSTS` pass, and connections and providers that would use another host are refused when saved. Set on the API, the workers and the launcher, which hands it to the workers it starts (#707) |
 | `ORBIT_LICENSE`, `ORBIT_LICENSE_FILE` | unset | Licence token inline or as a file (`/etc/orbit/license.jwt` is also checked). See [licensing.md](licensing.md) |
 | `ORBIT_LOG_FORMAT` | `text` (`json` in production) | Log format |
 | `RUST_LOG` | `info` | Log filter. At `info`, every 4xx (`info`) and 5xx (`warn`) request leaves one `request finished` line with status, route, latency and `request.id`; successful requests are logged at `debug` |

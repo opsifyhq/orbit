@@ -24,14 +24,28 @@ fn build_or_default(builder: reqwest::ClientBuilder) -> reqwest::Client {
 
 /// Same as [`client_with_custom_ca`] but returns the builder so callers can add policy.
 pub fn client_builder_with_custom_ca(timeout: Duration) -> reqwest::ClientBuilder {
+    let paths: Vec<(&'static str, String)> =
+        ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"]
+            .into_iter()
+            .filter_map(|var| std::env::var(var).ok().map(|path| (var, path)))
+            .collect();
+    client_builder_with_ca_files(timeout, &paths)
+}
+
+/// [`client_builder_with_custom_ca`] with the bundle files given, each named by the
+/// variable it came from (for the log). The files are read now: a client built before a
+/// bundle changes keeps the certificates it read, so a rotated CA reaches only clients
+/// built after the file changed.
+pub fn client_builder_with_ca_files(
+    timeout: Duration,
+    paths: &[(&str, String)],
+) -> reqwest::ClientBuilder {
     let mut builder = reqwest::Client::builder().timeout(timeout);
     let mut seen = BTreeSet::new();
     let mut added = 0usize;
 
-    for var in ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"] {
-        let Ok(path) = std::env::var(var) else {
-            continue;
-        };
+    for (var, path) in paths {
+        let var = *var;
         let path = path.trim();
         if path.is_empty() || !seen.insert(path.to_string()) {
             continue;

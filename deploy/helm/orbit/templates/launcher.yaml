@@ -112,6 +112,9 @@ spec:
               value: {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.launcher.tools.image "tag" .Values.launcher.tools.tag "digest" .Values.launcher.tools.digest) | quote }}
             - name: ORBIT_MAX_APPROVAL_WAIT_SECONDS
               value: {{ .Values.maxApprovalWaitSeconds | quote }}
+            {{- if eq .Values.outbound.mode "allowlist" }}
+            {{- include "orbit.outboundEnv" . | nindent 12 }}
+            {{- end }}
             - name: ORBIT_LAUNCHER_TOKEN
               valueFrom:
                 secretKeyRef:

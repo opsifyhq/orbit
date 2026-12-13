@@ -271,6 +271,10 @@ applied on the next API start.
 | `networkPolicy.enabled` | `false` | NetworkPolicies for workers, the database, NATS, the launcher and API egress; needs a CNI that enforces them |
 | `networkPolicy.worker.extraEgress` | `[]` | extra worker egress, e.g. a private Git or model server |
 | `networkPolicy.api.extraEgress` | `[]` | extra API egress, e.g. an on-premises Exchange server used by the connection test |
+| `networkPolicy.dns.to` | `[]` | peers DNS may go to, e.g. the cluster DNS pods; empty allows port 53 to any address |
+| `networkPolicy.launcher.restrictEgress`, `.extraEgress` | `false`, `[]` | egress policy for the launcher: DNS plus the given rules (the Kubernetes API server) |
+| `networkPolicy.web.restrictEgress`, `.extraEgress` | `false`, `[]` | egress policy for the web app: DNS, orbit-api plus the given rules (the identity provider) |
+| `outbound.mode` | `open` | `allowlist`: only `outbound.allowedHosts` pass in the API and every worker; needs `networkPolicy.enabled`, a non-empty list and no worker rule for every address |
 | `serviceAccount.create` / `.name` / `.annotations` | `true` / `""` / `{}` | namespaced, no cluster-admin |
 | `podAnnotations` | `{}` | |
 | `extraEnv` | `[]` | extra env for backend workloads |

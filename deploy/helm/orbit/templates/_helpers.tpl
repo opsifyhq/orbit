@@ -174,7 +174,49 @@ differs per render. Set `launcher.token` explicitly (or put `launcher-token` in
 {{/*
 Production guardrails. Included from templates/validate.yaml so it runs on every render.
 */}}
+{{- /* The outbound policy for workers and the launcher, which hands it on (#707). Rendered
+only in allowlist mode, so open-mode renders are unchanged. */ -}}
+{{- define "orbit.outboundEnv" -}}
+- name: ORBIT_OUTBOUND_MODE
+  value: "allowlist"
+- name: ORBIT_OUTBOUND_ALLOW_PRIVATE
+  value: {{ .Values.outbound.allowPrivate | quote }}
+- name: ORBIT_OUTBOUND_ALLOWED_HOSTS
+  value: {{ .Values.outbound.allowedHosts | quote }}
+{{- end -}}
+
+{{- /* DNS egress: to the peers in networkPolicy.dns.to, or anywhere when that is empty. */ -}}
+{{- define "orbit.dnsEgress" -}}
+{{- if .Values.networkPolicy.dns.to -}}
+- to:
+    {{- toYaml .Values.networkPolicy.dns.to | nindent 4 }}
+  ports:
+{{- else -}}
+- ports:
+{{- end }}
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+{{- end -}}
+
 {{- define "orbit.validate" -}}
+{{- if not (has .Values.outbound.mode (list "open" "allowlist")) -}}
+{{- fail (printf "outbound.mode is %q: use open or allowlist" .Values.outbound.mode) -}}
+{{- end -}}
+{{- if eq .Values.outbound.mode "allowlist" -}}
+{{- if not (trim .Values.outbound.allowedHosts) -}}
+{{- fail "outbound.mode=allowlist with an empty outbound.allowedHosts would refuse every destination: list the internal GitLab, inference and other hosts" -}}
+{{- end -}}
+{{- if not .Values.networkPolicy.enabled -}}
+{{- fail "outbound.mode=allowlist needs networkPolicy.enabled=true: the application check covers ORBIT's own requests, and only NetworkPolicy covers git, the harness and tools in worker pods" -}}
+{{- end -}}
+{{- range .Values.networkPolicy.worker.egressCidrs -}}
+{{- if has . (list "0.0.0.0/0" "::/0") -}}
+{{- fail (printf "outbound.mode=allowlist with networkPolicy.worker.egressCidrs containing %s lets workers reach every address: set egressCidrs to [] and list destinations in networkPolicy.worker.extraEgress" .) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if and .Values.images.requireDigest .Values.platform.seedWorkerProfile -}}
 {{- fail "images.requireDigest is set and platform.seedWorkerProfile=true: a seeded worker profile names its image by tag only. Set platform.seedWorkerProfile=false and create the profile on site with the image tag and digest from the bundle (imageTag <version>@sha256:...)." -}}
 {{- end -}}
