@@ -133,6 +133,22 @@ pub(crate) async fn has_work(
     Ok(!plan.start.is_empty() || plan.verdict != WorkflowVerdict::Running)
 }
 
+/// The outcome that routes a step that succeeded, and how it was obtained. The
+/// stored report is checked against the step's labels once more: it is only used when
+/// the run still declares it.
+fn routed_outcome(
+    step: &TeamStep,
+    answer: &str,
+    declared: &[String],
+) -> Option<(String, orbit_contracts::step_result::ReportedVia)> {
+    use orbit_contracts::step_result::{declared_label, ReportedVia};
+    step.reported_outcome
+        .as_deref()
+        .and_then(|reported| declared_label(declared, reported).ok())
+        .map(|outcome| (outcome, ReportedVia::Tool))
+        .or_else(|| parse_outcome(answer, declared).map(|outcome| (outcome, ReportedVia::Text)))
+}
+
 /// Record how each running step ended, once its execution is terminal. Returns whether
 /// any step changed.
 async fn settle(
@@ -158,12 +174,15 @@ async fn settle(
             .and_then(|id| workflow.node(id))
             .map(|node| node.outcomes.as_slice())
             .unwrap_or_default();
+        // A report never rescues an execution: only a step that succeeded has an
+        // outcome. What it reported through the broker wins (#610); the `OUTCOME:`
+        // line of its answer is read when it reported nothing that way, as before.
         let (status, outcome, error) = if execution.status != "succeeded" {
             ("failed", None, Some(execution_error_message(&execution)))
         } else if declared.is_empty() {
             ("succeeded", None, None)
         } else {
-            match parse_outcome(answer_text(execution.output.as_ref()), declared) {
+            match routed_outcome(step, answer_text(execution.output.as_ref()), declared) {
                 Some(outcome) => ("succeeded", Some(outcome), None),
                 // The step cannot be routed, so it counts as failed. A "failed" line
                 // from this step still handles it.
@@ -177,6 +196,10 @@ async fn settle(
                 ),
             }
         };
+        let (outcome, via) = match outcome {
+            Some((outcome, via)) => (Some(outcome), Some(via.as_str())),
+            None => (None, None),
+        };
         changed |= state
             .store
             .finish_team_step_with_outcome(
@@ -185,6 +208,7 @@ async fn settle(
                 execution.output.as_ref(),
                 error.as_deref(),
                 outcome.as_deref(),
+                via,
             )
             .await?
             .is_some();

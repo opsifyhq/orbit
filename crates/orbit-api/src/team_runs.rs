@@ -674,6 +674,12 @@ pub(crate) async fn start_step_with(
             "name": step.node.name,
             "attempt": step.attempt,
         });
+        // The labels this step may report (#610). The worker's broker builds the
+        // `report_outcome` tool from them; a report is checked against the run again.
+        if !step.node.outcomes.is_empty() {
+            team_payload["step"][orbit_contracts::step_result::STEP_OUTCOMES_FIELD] =
+                serde_json::json!(step.node.outcomes);
+        }
     }
     if native {
         team_payload["subagents"] =
