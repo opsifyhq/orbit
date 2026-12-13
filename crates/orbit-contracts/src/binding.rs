@@ -37,6 +37,23 @@ pub enum Goal {
 }
 
 impl Goal {
+    /// The goal as the one evaluator reads it (`orbit_domain::completion`).
+    pub fn as_ref(&self) -> orbit_domain::completion::GoalRef<'_> {
+        use orbit_domain::completion::GoalRef;
+        match self {
+            Self::ReadOnly {} => GoalRef::ReadOnly,
+            Self::TestedChange {
+                base_branch,
+                head_prefix,
+                required_checks,
+            } => GoalRef::TestedChange {
+                base_branch,
+                head_prefix,
+                required_checks,
+            },
+        }
+    }
+
     pub fn kind(&self) -> GoalKind {
         match self {
             Self::ReadOnly {} => GoalKind::ReadOnly,
@@ -168,6 +185,153 @@ impl DeliveryBinding {
     /// Whether evidence that carries `digest` belongs to this attempt.
     pub fn owns(&self, digest: &str) -> bool {
         digest == self.attempt_digest()
+    }
+
+    /// The same work, goal and policy for another attempt: a rerun. The resource
+    /// digest stays, the attempt digest changes, so evidence of the first attempt is
+    /// not evidence of the second.
+    pub fn for_attempt(&self, attempt: Uuid) -> Self {
+        Self {
+            attempt,
+            ..self.clone()
+        }
+    }
+
+    /// Freeze a binding from a work source policy (#695). `key` is the queue item's
+    /// key (`<project>#<issue>`), and `item_repository` and `payload_repository` are
+    /// the repository the item and its payload name, when they name one. Each must be
+    /// the resolved repository: by path without case, or by the provider's id when
+    /// the source was configured with one. Anything else is refused, never ignored.
+    #[allow(clippy::too_many_arguments)]
+    pub fn freeze(
+        tenant: Uuid,
+        repository: RepositoryRef,
+        key: &str,
+        item_repository: Option<&str>,
+        payload_repository: Option<&str>,
+        policy: &orbit_domain::completion::GithubCompletionPolicy,
+        attempt: Uuid,
+        connection_id: Uuid,
+    ) -> Result<Self, &'static str> {
+        policy.validate()?;
+        let invalid = "the completion policy requires an item that names its project and issue";
+        let (project, number) = key.rsplit_once('#').ok_or(invalid)?;
+        let issue = number.parse::<u64>().map_err(|_| invalid)?;
+        if issue == 0 || issue.to_string() != number {
+            return Err(invalid);
+        }
+        let names = |value: &str| {
+            let value = value.trim();
+            value.eq_ignore_ascii_case(&repository.path)
+                || repository.id.is_some_and(|id| id.to_string() == value)
+        };
+        if !names(project)
+            || item_repository.is_some_and(|value| !names(value))
+            || payload_repository.is_some_and(|value| !names(value))
+        {
+            return Err(
+                "the item, its payload and the resolved project do not name the same project",
+            );
+        }
+        Self::capture(
+            WorkItemRef::new(tenant, repository, issue)?,
+            Goal::from_v1(policy),
+            POLICY_V1,
+            &policy_hash(policy),
+            attempt,
+            connection_id,
+        )
+    }
+
+    /// The binding of a run, read back from its input and checked against everything
+    /// else the input froze: the item's key, the policy in the definition snapshot and
+    /// the run itself. A binding that does not match is an error, never a run without
+    /// a policy.
+    pub fn from_run_input(
+        run: Uuid,
+        input: &serde_json::Value,
+    ) -> Result<Option<Self>, &'static str> {
+        let Some(value) = input.get("deliveryBinding") else {
+            return Ok(None);
+        };
+        if input.get("completionSnapshot").is_some() {
+            return Err("a run carries one delivery contract, not two");
+        }
+        let stored: Self =
+            serde_json::from_value(value.clone()).map_err(|_| "invalid delivery binding")?;
+        stored.validate()?;
+        if stored.attempt != run {
+            return Err("the delivery binding belongs to another attempt");
+        }
+        let key = input
+            .get("externalKey")
+            .and_then(|v| v.as_str())
+            .ok_or("missing source issue")?;
+        let policy: orbit_domain::completion::GithubCompletionPolicy = input
+            .pointer("/definition/workSource/completionPolicy")
+            .cloned()
+            .ok_or("the run has a delivery binding and no completion policy")
+            .and_then(|policy| {
+                serde_json::from_value(policy).map_err(|_| "invalid completion policy")
+            })?;
+        let expected = Self::freeze(
+            stored.work.tenant,
+            stored.work.repository.clone(),
+            key,
+            None,
+            None,
+            &policy,
+            run,
+            stored.connection_id,
+        )?;
+        if stored != expected {
+            return Err("inconsistent delivery binding");
+        }
+        Ok(Some(stored))
+    }
+}
+
+/// The version of the policy a binding's goal is read from: the work source's
+/// `completionPolicy`, which is the version 1 policy document for both code hosts.
+pub const POLICY_V1: &str = "v1";
+
+/// The hash of a policy as stored, for [`DeliveryBinding::policy_hash`].
+pub fn policy_hash(policy: &orbit_domain::completion::GithubCompletionPolicy) -> String {
+    canonical_checksum(policy)
+}
+
+/// The delivery contract of one run, read from its input (#695). Every reader of a
+/// run's contract goes through this, so a version 2 run is never mistaken for a run
+/// without a policy by code that only knows version 1.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunContract {
+    /// No frozen policy: a direct start, a source without a policy, or a run from
+    /// before ADR 0019. Closed on how the process ended; never verified.
+    Legacy,
+    /// A version 1 GitHub snapshot (ADR 0019).
+    V1(GithubCompletionSnapshot),
+    /// A version 2 binding (ADR 0020).
+    V2(Box<DeliveryBinding>),
+}
+
+impl RunContract {
+    /// An input that carries a contract which does not parse, does not match its item
+    /// or carries both records is an error. It is never `Legacy`.
+    pub fn of_run(run: Uuid, input: &serde_json::Value) -> Result<Self, &'static str> {
+        contract_version(input)?;
+        if let Some(binding) = DeliveryBinding::from_run_input(run, input)? {
+            return Ok(Self::V2(Box::new(binding)));
+        }
+        Ok(match GithubCompletionSnapshot::from_run_input(input)? {
+            Some(snapshot) => Self::V1(snapshot),
+            None => Self::Legacy,
+        })
+    }
+
+    /// Whether the input names a contract at all, valid or not. For code that only
+    /// needs to know that the legacy path does not apply.
+    pub fn declared(input: &serde_json::Value) -> bool {
+        input.get("deliveryBinding").is_some() || input.get("completionSnapshot").is_some()
     }
 }
 

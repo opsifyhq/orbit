@@ -13919,7 +13919,8 @@
           "rejected",
           "cancelled",
           "uncertain",
-          "completed"
+          "completed",
+          "unverified"
         ]
       },
       "DeliveryResult": {

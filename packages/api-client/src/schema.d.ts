@@ -3603,7 +3603,7 @@ export interface components {
          * @description The delivery result of one attempt, separate from how its execution ended.
          * @enum {string}
          */
-        Delivery: "pending" | "incomplete" | "partial" | "validation_failed" | "rejected" | "cancelled" | "uncertain" | "completed";
+        Delivery: "pending" | "incomplete" | "partial" | "validation_failed" | "rejected" | "cancelled" | "uncertain" | "completed" | "unverified";
         /**
          * @description The delivery result of one team run (#658, ADR 0019): the decision the one
          *     evaluator made from control-plane records, stored before any label or comment is

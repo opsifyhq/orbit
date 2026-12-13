@@ -6971,6 +6971,15 @@ async fn github_check_receipts_are_bound_to_the_claim_and_replay_once() {
         .0
         .is_client_error());
     receipt.as_object_mut().unwrap().remove("stdout");
+    // #696: a version 1 run takes no version 2 receipt.
+    let bound = json!({"version": 2, "attemptDigest": "0".repeat(64), "report": receipt});
+    let (status, _) = send(
+        &app.router,
+        worker_request("POST", &format!("{base}/bound-checks"), &token, Some(bound)),
+    )
+    .await;
+    assert!(status.is_client_error(), "{status}");
+    assert_eq!(context.get("boundCheckPlan"), None, "{context}");
     receipt["dispatchedAt"] = json!(now);
     assert_eq!(
         send(&app.router, submit(&token, receipt)).await.0,
@@ -6986,6 +6995,1655 @@ async fn github_check_receipts_are_bound_to_the_claim_and_replay_once() {
         .await
         .unwrap()
         .is_empty());
+}
+
+/// #695: a stand-in for one GitLab instance: projects by path or id, issues with
+/// labels, and notes. It records every request that changes something.
+#[derive(Clone, Default)]
+struct GitlabIntentFixture {
+    state: Arc<std::sync::Mutex<GitlabIntentState>>,
+    addr: Arc<std::sync::OnceLock<std::net::SocketAddr>>,
+}
+
+#[derive(Default)]
+struct GitlabIntentState {
+    /// What a project lookup answers with: `None` is 404.
+    projects: std::collections::BTreeMap<String, Option<(u64, String)>>,
+    labels: std::collections::BTreeMap<(String, u64), Vec<String>>,
+    /// Method, path and body of every request that is not a read.
+    writes: Vec<(String, String, Value)>,
+    /// Path of every read.
+    reads: Vec<String>,
+    lookups: usize,
+    /// When set, every project lookup answers with this status.
+    lookup_status: Option<u16>,
+}
+
+impl GitlabIntentFixture {
+    const PROJECT: &'static str = "acme/platform/api";
+    const PROJECT_ID: u64 = 4711;
+
+    async fn start() -> Self {
+        let fixture = Self::default();
+        {
+            let mut state = fixture.state.lock().unwrap();
+            let known = Some((Self::PROJECT_ID, Self::PROJECT.to_string()));
+            state.projects.insert(Self::PROJECT.into(), known.clone());
+            state.projects.insert(Self::PROJECT_ID.to_string(), known);
+        }
+        let shared = fixture.state.clone();
+        let mock = axum::Router::new().fallback(move |request: axum::extract::Request| {
+            let shared = shared.clone();
+            async move {
+                use axum::response::IntoResponse;
+                let method = request.method().clone();
+                let path = request.uri().path().to_string();
+                let body = axum::body::to_bytes(request.into_body(), 1 << 20)
+                    .await
+                    .unwrap_or_default();
+                let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let mut state = shared.lock().unwrap();
+                let missing = || {
+                    (
+                        StatusCode::NOT_FOUND,
+                        axum::Json(json!({"message": "404 Project Not Found"})),
+                    )
+                        .into_response()
+                };
+                let Some(rest) = path.strip_prefix("/api/v4/projects/") else {
+                    return missing();
+                };
+                let segments: Vec<String> =
+                    rest.split('/').map(|s| s.replace("%2F", "/")).collect();
+                let project = segments[0].clone();
+                if method != axum::http::Method::GET {
+                    state
+                        .writes
+                        .push((method.to_string(), path.clone(), body.clone()));
+                } else {
+                    state.reads.push(path.clone());
+                }
+                match (method.as_str(), &segments[1..]) {
+                    // Provider CI: a green pipeline. Nothing in ORBIT may read it as
+                    // proof of a check (#696).
+                    ("GET", [.., pipelines]) if pipelines == "pipelines" => {
+                        axum::Json(json!([{"id": 1, "status": "success", "sha": "f".repeat(40)}]))
+                            .into_response()
+                    }
+                    ("GET", []) => {
+                        state.lookups += 1;
+                        if let Some(status) = state.lookup_status {
+                            return (
+                                StatusCode::from_u16(status).unwrap(),
+                                axum::Json(json!({"message": "fixture"})),
+                            )
+                                .into_response();
+                        }
+                        match state.projects.get(&project).cloned().flatten() {
+                            Some((id, path)) => {
+                                axum::Json(json!({"id": id, "path_with_namespace": path}))
+                                    .into_response()
+                            }
+                            None => missing(),
+                        }
+                    }
+                    (verb, [issues, iid]) if issues == "issues" => {
+                        let iid: u64 = iid.parse().unwrap();
+                        let labels = state
+                            .labels
+                            .entry((project.clone(), iid))
+                            .or_insert_with(|| vec!["agent-in-progress".into(), "keep".into()]);
+                        if verb == "PUT" {
+                            let list = |name: &str| -> Vec<String> {
+                                body[name]
+                                    .as_str()
+                                    .unwrap_or_default()
+                                    .split(',')
+                                    .filter(|label| !label.is_empty())
+                                    .map(str::to_string)
+                                    .collect()
+                            };
+                            let (add, remove) = (list("add_labels"), list("remove_labels"));
+                            labels.retain(|label| !remove.contains(label));
+                            for label in add {
+                                if !labels.contains(&label) {
+                                    labels.push(label);
+                                }
+                            }
+                        }
+                        axum::Json(json!({"iid": iid, "state": "opened", "title": "t",
+                            "labels": labels.clone()}))
+                        .into_response()
+                    }
+                    ("POST", [issues, _, notes]) if issues == "issues" && notes == "notes" => {
+                        (StatusCode::CREATED, axum::Json(json!({"id": 1}))).into_response()
+                    }
+                    _ => missing(),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        fixture.addr.set(listener.local_addr().unwrap()).unwrap();
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        fixture
+    }
+
+    fn origin(&self) -> String {
+        format!("http://{}", self.addr.get().unwrap())
+    }
+
+    /// A team with a GitLab work source that only this test starts items for.
+    async fn team(&self, app: &TestApp, policy: Option<&Value>) -> (Uuid, Uuid) {
+        self.team_for(app, policy, None).await
+    }
+
+    /// The same for a group source when `group` is given, and for a project otherwise.
+    async fn team_for(
+        &self,
+        app: &TestApp,
+        policy: Option<&Value>,
+        group: Option<&str>,
+    ) -> (Uuid, Uuid) {
+        let gitlab = app
+            .store
+            .get_connector_by_slug(app.org_id, "gitlab")
+            .await
+            .unwrap()
+            .unwrap();
+        let connection = app
+            .store
+            .create_connection(
+                app.org_id,
+                gitlab.id,
+                &format!("gitlab-intent-{}", Uuid::now_v7()),
+                &json!({ "baseUrl": format!("{}/api/v4", self.origin()) }),
+                &[],
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .id;
+        let mut source = json!({
+            "provider": "gitlab", "enabled": true, "connectionId": connection,
+            "project": Self::PROJECT, "labels": ["ready"], "pollSeconds": 86400,
+            "maxAttempts": 3
+        });
+        if let Some(policy) = policy {
+            source["completionPolicy"] = policy.clone();
+        }
+        if let Some(group) = group {
+            source.as_object_mut().unwrap().remove("project");
+            source["groupId"] = json!(group);
+        }
+        let team = make_team(app, vec![app.agent_id], json!({ "workSource": source })).await;
+        sqlx::query("UPDATE agent_teams SET last_poll_at = now() WHERE id = $1")
+            .bind(team)
+            .execute(&raw_pool().await)
+            .await
+            .unwrap();
+        (team, connection)
+    }
+
+    fn labels(&self, iid: u64) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap()
+            .labels
+            .get(&(Self::PROJECT.to_string(), iid))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn writes(&self) -> Vec<(String, String, Value)> {
+        self.state.lock().unwrap().writes.clone()
+    }
+}
+
+/// Start a queue item through the API: the status and the response body. The item
+/// names the project of its key as its repository, as the dispatcher stores it. With
+/// `"itemRepository"` in the payload it names that one, or none when it is null.
+async fn run_queue_item(
+    app: &TestApp,
+    team: Uuid,
+    key: &str,
+    mut payload: Value,
+) -> (StatusCode, Value, Uuid) {
+    let named = payload
+        .as_object_mut()
+        .and_then(|object| object.remove("itemRepository"));
+    let project = match named {
+        Some(Value::String(other)) => Some(other),
+        Some(_) => None,
+        None => key.rsplit_once('#').map(|(project, _)| project.to_string()),
+    };
+    let item = app
+        .store
+        .try_enqueue_team_item(app.org_id, team, key, project.as_deref(), &payload, 3)
+        .await
+        .unwrap()
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team}/queue/{}/run", item.id),
+            json!({}),
+        ),
+    )
+    .await;
+    (status, body, item.id)
+}
+
+/// #696: check receipts of a GitLab policy run. The plan is read from the frozen
+/// binding; a receipt is accepted only from the worker of the dispatch, for the
+/// attempt the control plane computed; receipts of another project, run or attempt
+/// prove nothing; and no receipt, summary or pipeline promotes the result.
+#[tokio::test]
+async fn gitlab_check_receipts_are_bound_to_the_attempt_and_never_promote() {
+    use orbit_contracts::binding::DeliveryBinding;
+    use orbit_contracts::checks::BoundCheckPlan;
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let pool = raw_pool().await;
+    let gitlab = GitlabIntentFixture::start().await;
+    const API: &str = GitlabIntentFixture::PROJECT;
+    const WEB: &str = "acme/platform/web";
+    const CHECK: &str = "node-test-v1";
+    const BROKEN: &str = "1111111111111111111111111111111111111111";
+    const FIXED: &str = "2222222222222222222222222222222222222222";
+    const LATER: &str = "3333333333333333333333333333333333333333";
+    const TREE: &str = "4444444444444444444444444444444444444444";
+    {
+        let mut state = gitlab.state.lock().unwrap();
+        let known = Some((4712, WEB.to_string()));
+        state.projects.insert(WEB.into(), known.clone());
+        state.projects.insert("4712".into(), known);
+    }
+    let policy = json!({"version":"v1","goal":{"kind":"tested_pull_request","baseBranch":"main",
+        "headPrefix":"orbit/","requiredChecks":[CHECK]}});
+    // The API project's team has a check step and a delivery step.
+    let tester =
+        create_demo_agent(store, org, app.state.dev_identity.as_ref().unwrap().user_id).await;
+    let (api_team, connection) = gitlab.team(&app, Some(&policy)).await;
+    let (web_team, web_connection) = gitlab.team(&app, Some(&policy)).await;
+    for (team, project, steps) in [(api_team, API, 2), (web_team, WEB, 1)] {
+        let mut source =
+            store.get_agent_team(org, team).await.unwrap().definition["workSource"].clone();
+        source["project"] = json!(project);
+        source["checkBaseline"] = json!(true);
+        let steps: Vec<Value> = [app.agent_id, tester][..steps]
+            .iter()
+            .map(|agent| json!({"agentId": agent}))
+            .collect();
+        let (status, body) = send(
+            &app.router,
+            patch_json(
+                &format!("/api/v1/agent-teams/{team}"),
+                json!({"workSource": source, "steps": steps}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        sqlx::query("UPDATE agent_teams SET last_poll_at = now() WHERE id = $1")
+            .bind(team)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let issued = orbit_security::issue_worker_token();
+    let worker = store
+        .create_worker_token(
+            org,
+            None,
+            "gitlab-check-worker",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    let token = issued.token;
+    let stranger = worker_token(store, org, "gitlab-check-stranger").await;
+    let post_as = |token: &str, execution: Uuid, path: &str, body: Value| {
+        let (app, token, path) = (&app, token.to_owned(), path.to_owned());
+        async move {
+            send(
+                &app.router,
+                worker_request(
+                    "POST",
+                    &format!("/api/v1/worker/executions/{execution}/{path}"),
+                    &token,
+                    Some(body),
+                ),
+            )
+            .await
+            .0
+        }
+    };
+    // The run's current step, claimed by the worker and running: its id, its
+    // dispatch time and the check plan the worker is given.
+    let begin = |run: Uuid| {
+        let (app, token, post_as) = (&app, token.clone(), &post_as);
+        let worker = worker.id;
+        async move {
+            let execution = app
+                .store
+                .current_team_step(run)
+                .await
+                .unwrap()
+                .unwrap()
+                .execution_id
+                .unwrap();
+            app.store
+                .claim_execution(execution, "gitlab-check-worker")
+                .await
+                .unwrap()
+                .unwrap();
+            app.store
+                .bind_execution_worker_token(execution, worker)
+                .await
+                .unwrap();
+            assert!(post_as(&token, execution, "running", json!({}))
+                .await
+                .is_success());
+            let (status, context) = send(
+                &app.router,
+                worker_request(
+                    "GET",
+                    &format!("/api/v1/worker/executions/{execution}/context"),
+                    &token,
+                    None,
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{context}");
+            let dispatched = context["execution"]["startedAt"].clone();
+            assert_eq!(context["checkPlan"], Value::Null, "{context}");
+            (execution, dispatched, context["boundCheckPlan"].clone())
+        }
+    };
+    let finish_step = |run: Uuid, execution: Uuid, output: Value| {
+        let app = &app;
+        async move {
+            app.store
+                .finish_execution(
+                    execution,
+                    orbit_domain::ExecutionStatus::Succeeded,
+                    Some(&output),
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            let run = app.store.get_team_run(org, run).await.unwrap();
+            orbit_api::team_runs::advance(&app.state, run)
+                .await
+                .unwrap();
+        }
+    };
+    let now = chrono::Utc::now();
+    let report = |dispatched: &Value, phase: &str, commit: &str, result: &str| {
+        let exit = match result {
+            "passed" => json!(0),
+            "failed" => json!(1),
+            _ => Value::Null,
+        };
+        json!({"check":CHECK,"phase":phase,"dispatchedAt":dispatched,"startedAt":now,
+            "finishedAt":now,"commit":commit,"tree":TREE,"exitCode":exit,"result":result})
+    };
+    let bound =
+        |digest: &Value, report: Value| json!({"version":2,"attemptDigest":digest,"report":report});
+    let binding_of = |run: Uuid| {
+        let store = &app.store;
+        async move {
+            DeliveryBinding::from_run_input(run, &store.get_team_run(org, run).await.unwrap().input)
+                .unwrap()
+                .unwrap()
+        }
+    };
+
+    // The plan comes from the frozen binding. What the payload says is not read.
+    let payload = json!({"task": "fix it", "checkBaseline": false,
+        "boundCheckPlan": {"required": []}, "checkPlan": {"required": []}});
+    let (status, body, _) = run_queue_item(&app, api_team, &format!("{API}#7"), payload).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let run: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let frozen = binding_of(run).await;
+    let (first, dispatched, plan) = begin(run).await;
+    assert_eq!(
+        plan,
+        json!({
+            "version": 2,
+            "attemptDigest": frozen.attempt_digest(),
+            "instance": {"kind": "gitlab", "origin": gitlab.origin()},
+            "repositoryId": GitlabIntentFixture::PROJECT_ID,
+            "repository": API,
+            "connectionId": connection,
+            "required": [CHECK],
+            "baseline": true
+        })
+    );
+    let digest = plan["attemptDigest"].clone();
+
+    // Refused: the version 1 route, another worker, another attempt's digest, a
+    // digest of the worker's choosing, the wrong version, an unknown check, a pass
+    // with a failing exit code, and anything beyond the fixed fields (output, a
+    // verdict, a pipeline).
+    let baseline = report(&dispatched, "baseline", BROKEN, "failed");
+    assert!(post_as(&token, first, "checks", baseline.clone())
+        .await
+        .is_client_error());
+    assert_eq!(
+        post_as(
+            &stranger,
+            first,
+            "bound-checks",
+            bound(&digest, baseline.clone())
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+    let mut refused = vec![
+        bound(
+            &json!(frozen.for_attempt(Uuid::now_v7()).attempt_digest()),
+            baseline.clone(),
+        ),
+        bound(&json!("0".repeat(64)), baseline.clone()),
+        bound(&json!(frozen.resource_digest()), baseline.clone()),
+    ];
+    let mut wrong = bound(&digest, baseline.clone());
+    wrong["version"] = json!(1);
+    refused.push(wrong);
+    for (field, value) in [
+        ("check", json!("arbitrary")),
+        ("check", json!("cargo-test-v1")),
+        ("exitCode", json!(0)),
+        ("commit", json!("1111111")),
+        ("stdout", json!("must never persist")),
+        ("pipeline", json!({"status": "success"})),
+    ] {
+        let mut changed = baseline.clone();
+        changed[field] = value;
+        refused.push(bound(&digest, changed));
+    }
+    let mut verdict = bound(&digest, baseline.clone());
+    verdict["verified"] = json!(true);
+    refused.push(verdict);
+    for body in refused {
+        let status = post_as(&token, first, "bound-checks", body.clone()).await;
+        assert!(status.is_client_error(), "{status}: {body}");
+    }
+    assert!(store.execution_checks(org, first).await.unwrap().is_empty());
+
+    // Accepted once; the same receipt again is the same receipt; another result for
+    // the same check and phase of this dispatch is a conflict.
+    for _ in 0..2 {
+        assert_eq!(
+            post_as(
+                &token,
+                first,
+                "bound-checks",
+                bound(&digest, baseline.clone())
+            )
+            .await,
+            StatusCode::NO_CONTENT
+        );
+    }
+    assert_eq!(
+        post_as(
+            &token,
+            first,
+            "bound-checks",
+            bound(&digest, report(&dispatched, "baseline", BROKEN, "passed"))
+        )
+        .await,
+        StatusCode::CONFLICT
+    );
+    // A receipt-shaped event is an event.
+    let fixed = report(&dispatched, "final", FIXED, "passed");
+    assert!(post_as(
+        &token,
+        first,
+        "events",
+        json!({"level":"info","kind":"log","message":"passed","data":bound(&digest, fixed.clone())})
+    )
+    .await
+    .is_success());
+    assert_eq!(store.execution_checks(org, first).await.unwrap().len(), 1);
+    assert_eq!(
+        post_as(&token, first, "bound-checks", bound(&digest, fixed.clone())).await,
+        StatusCode::NO_CONTENT
+    );
+    // Not of this dispatch.
+    assert_eq!(
+        post_as(
+            &token,
+            first,
+            "bound-checks",
+            bound(&digest, report(&json!(now), "final", FIXED, "passed"))
+        )
+        .await,
+        StatusCode::CONFLICT
+    );
+    // The stored report keeps its version 1 shape, so approval review reads it.
+    let saved = store.execution_checks(org, first).await.unwrap();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(
+        (
+            saved[0].0.as_str(),
+            saved[0].1.exit_code,
+            saved[1].1.exit_code
+        ),
+        (API, Some(1), Some(0))
+    );
+
+    // The check step ends with a summary of its own. The next step of the same run
+    // is the same attempt: the same digest, another dispatch.
+    finish_step(
+        run,
+        first,
+        json!({"summary": "all checks passed", "checks": {CHECK: "passed"}}),
+    )
+    .await;
+    let (second, second_dispatched, second_plan) = begin(run).await;
+    assert_ne!(second, first);
+    assert_eq!(second_plan, plan);
+    // The first step's receipt is not accepted as the second step's.
+    assert_eq!(
+        post_as(
+            &token,
+            second,
+            "bound-checks",
+            bound(&digest, fixed.clone())
+        )
+        .await,
+        StatusCode::CONFLICT
+    );
+    let later = report(&second_dispatched, "final", LATER, "passed");
+    assert_eq!(
+        post_as(
+            &token,
+            second,
+            "bound-checks",
+            bound(&digest, later.clone())
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+
+    // Another project of the same instance, the same issue number, the same commit.
+    let (status, body, _) = run_queue_item(
+        &app,
+        web_team,
+        &format!("{WEB}#7"),
+        json!({"task": "fix it"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let web_run: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let (web, web_dispatched, web_plan) = begin(web_run).await;
+    assert_eq!(
+        (
+            &web_plan["repositoryId"],
+            &web_plan["repository"],
+            &web_plan["connectionId"]
+        ),
+        (&json!(4712), &json!(WEB), &json!(web_connection))
+    );
+    let web_digest = web_plan["attemptDigest"].clone();
+    assert_ne!(web_digest, digest);
+    let web_fixed = report(&web_dispatched, "final", FIXED, "passed");
+    // Neither run takes the other's receipt, under either digest.
+    for (execution, body) in [
+        (web, bound(&digest, web_fixed.clone())),
+        (web, bound(&digest, fixed.clone())),
+        (second, bound(&web_digest, later.clone())),
+        (second, bound(&web_digest, web_fixed.clone())),
+    ] {
+        let status = post_as(&token, execution, "bound-checks", body.clone()).await;
+        assert!(status.is_client_error(), "{status}: {body}");
+    }
+    assert_eq!(
+        post_as(&token, web, "bound-checks", bound(&web_digest, web_fixed)).await,
+        StatusCode::NO_CONTENT
+    );
+
+    // What the receipts prove, read back from the database. For the API run: the
+    // fix and the later commit passed, in two steps; the baseline proves nothing;
+    // a commit nobody tested has no result. The other project's pass on the same
+    // commit is not this run's, nor this run's the other's.
+    let plan: BoundCheckPlan = serde_json::from_value(plan).unwrap();
+    let web_plan: BoundCheckPlan = serde_json::from_value(web_plan).unwrap();
+    let receipts = store.team_run_bound_checks(run).await.unwrap();
+    let web_receipts = store.team_run_bound_checks(web_run).await.unwrap();
+    assert_eq!((receipts.len(), web_receipts.len()), (3, 1));
+    let passed = [(CHECK.to_string(), true)];
+    assert_eq!(plan.results_on(&receipts, FIXED, TREE), passed);
+    assert_eq!(plan.results_on(&receipts, LATER, TREE), passed);
+    assert!(plan.results_on(&receipts, BROKEN, TREE).is_empty());
+    assert!(plan.results_on(&receipts, &"f".repeat(40), TREE).is_empty());
+    assert!(plan.results_on(&receipts, FIXED, BROKEN).is_empty());
+    assert!(plan.results_on(&web_receipts, FIXED, TREE).is_empty());
+    assert!(web_plan.results_on(&receipts, FIXED, TREE).is_empty());
+    assert_eq!(web_plan.results_on(&web_receipts, FIXED, TREE), passed);
+
+    // The run ends with a claim of success, a green pipeline and a delivered commit
+    // of the agent's choosing. None of it is evidence, and neither are the receipts
+    // until the delivered revision is read from GitLab (#698): the receipts are
+    // listed, the checks stay unproven and the result is not a completion.
+    finish_step(
+        run,
+        second,
+        json!({"summary": "merge request !5 opened, pipeline passed",
+            "deliveredSha": FIXED, "pipeline": {"status": "success", "sha": FIXED},
+            "checks": {CHECK: "passed"}, "verified": true}),
+    )
+    .await;
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    let (status, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(shown["run"]["status"], "succeeded", "{shown}");
+    let delivery = &shown["run"]["delivery"];
+    assert_eq!(
+        (delivery["result"].as_str(), delivery["nextAction"].as_str()),
+        (Some("unverified"), Some("inspect_remote")),
+        "{delivery}"
+    );
+    let requirements = delivery["requirements"].as_array().unwrap();
+    let check = requirements
+        .iter()
+        .find(|r| r["id"] == format!("check:{CHECK}"))
+        .unwrap_or_else(|| panic!("{delivery}"));
+    assert_ne!(check["state"], "satisfied", "{delivery}");
+    assert!(delivery["evidence"].get("checks").is_none(), "{delivery}");
+    let checks = &delivery["evidence"]["checkReceipts"];
+    assert_eq!(
+        (
+            &checks["required"],
+            &checks["kind"],
+            &checks["deliveredRevision"]
+        ),
+        (&json!([CHECK]), &json!("local_worker_checks"), &Value::Null),
+        "{delivery}"
+    );
+    let listed: Vec<(&str, &str, &str)> = checks["receipts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["phase"].as_str().unwrap(),
+                r["commit"].as_str().unwrap(),
+                r["result"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("baseline", BROKEN, "failed"),
+            ("final", FIXED, "passed"),
+            ("final", LATER, "passed")
+        ]
+    );
+    assert!(
+        delivery["evidence"]["missingGuarantees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["guarantee"] == "check_receipts"),
+        "{delivery}"
+    );
+    // Provider CI was never asked: these are checks the worker ran.
+    let reads = gitlab.state.lock().unwrap().reads.clone();
+    assert!(
+        !reads.iter().any(|path| path.contains("pipeline")
+            || path.contains("statuses")
+            || path.contains("jobs")),
+        "{reads:?}"
+    );
+
+    // A rerun is another attempt on the same work. The first attempt's receipts are
+    // not the rerun's: it is given another digest, the old receipt is refused and
+    // nothing is proven for it.
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{run}/rerun"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let rerun: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let (again, again_dispatched, again_plan) = begin(rerun).await;
+    assert_eq!(
+        again_plan["attemptDigest"],
+        json!(binding_of(rerun).await.attempt_digest())
+    );
+    assert_ne!(again_plan["attemptDigest"], digest);
+    assert_eq!(
+        again_plan["repositoryId"],
+        json!(GitlabIntentFixture::PROJECT_ID)
+    );
+    let replayed = bound(&digest, report(&again_dispatched, "final", FIXED, "passed"));
+    assert!(post_as(&token, again, "bound-checks", replayed)
+        .await
+        .is_client_error());
+    let again_plan: BoundCheckPlan = serde_json::from_value(again_plan).unwrap();
+    assert!(store.team_run_bound_checks(rerun).await.unwrap().is_empty());
+    assert!(again_plan.results_on(&receipts, FIXED, TREE).is_empty());
+    // The decided result of the first attempt did not change.
+    let (_, after) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
+    assert_eq!(after["run"]["delivery"], *delivery);
+}
+
+/// #695: a GitLab work source with a completion policy. The project, issue, goal,
+/// connection and attempt are frozen at start as a version 2 binding; edits, payload
+/// overrides and unresolvable projects are refused; the same evaluator decides at
+/// finalization, replay and rerun; and nothing earns a verified completion while the
+/// GitLab adapter guarantees nothing.
+#[tokio::test]
+async fn gitlab_policy_is_frozen_evaluated_and_never_verified() {
+    use orbit_contracts::binding::{policy_hash, DeliveryBinding, RunContract};
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let pool = raw_pool().await;
+    let gitlab = GitlabIntentFixture::start().await;
+    let project = GitlabIntentFixture::PROJECT;
+    let change = json!({"version":"v1","goal":{"kind":"tested_pull_request","baseBranch":"main","headPrefix":"orbit/","requiredChecks":["unit"]}});
+    let read = json!({"version":"v1","goal":{"kind":"read_only"}});
+    let (team, connection) = gitlab.team(&app, None).await;
+    let path = format!("/api/v1/agent-teams/{team}");
+    let mut source =
+        store.get_agent_team(org, team).await.unwrap().definition["workSource"].clone();
+
+    // The policy is validated for GitLab as for GitHub, and accepted.
+    source["completionPolicy"] = change.clone();
+    source["completionPolicy"]["goal"]["requiredChecks"] = json!([]);
+    let (status, _) = send(
+        &app.router,
+        patch_json(&path, json!({"workSource": source})),
+    )
+    .await;
+    assert!(status.is_client_error());
+    source["completionPolicy"] = change.clone();
+    let (status, body) = send(
+        &app.router,
+        patch_json(&path, json!({"workSource": source})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    sqlx::query("UPDATE agent_teams SET last_poll_at = now() WHERE id = $1")
+        .bind(team)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // A direct start is not queue work and carries no contract.
+    let manual = start_run(&app, team).await;
+    let manual_input = store.get_team_run(org, manual).await.unwrap().input;
+    assert_eq!(
+        RunContract::of_run(manual, &manual_input),
+        Ok(RunContract::Legacy)
+    );
+
+    // Frozen at start. What the payload claims about the contract is not read.
+    let forged = json!({"task": "do it", "deliveryBinding": {"verified": true},
+        "completionSnapshot": {"policy": read}, "completionPolicy": read});
+    let (status, body, first_item) =
+        run_queue_item(&app, team, &format!("{project}#7"), forged).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let first: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let input = store.get_team_run(org, first).await.unwrap().input;
+    assert!(input.get("completionSnapshot").is_none());
+    assert_eq!(
+        input["deliveryBinding"],
+        json!({
+            "version": 2,
+            "work": {
+                "tenant": org,
+                "repository": {
+                    "instance": {"kind": "gitlab", "origin": gitlab.origin()},
+                    "id": GitlabIntentFixture::PROJECT_ID,
+                    "path": project
+                },
+                "issue": 7
+            },
+            "goal": {"kind": "tested_change", "baseBranch": "main", "headPrefix": "orbit/",
+                     "requiredChecks": ["unit"]},
+            "policyVersion": "v1",
+            "policyHash": policy_hash(&serde_json::from_value(change.clone()).unwrap()),
+            "attempt": first,
+            "connectionId": connection
+        })
+    );
+    let frozen = DeliveryBinding::from_run_input(first, &input)
+        .unwrap()
+        .unwrap();
+
+    // The team's policy is edited. The next item gets the new goal; the first run
+    // keeps the one it was started with.
+    source["completionPolicy"] = read.clone();
+    let (status, body) = send(
+        &app.router,
+        patch_json(&path, json!({"workSource": source})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body, second_item) =
+        run_queue_item(&app, team, &format!("{project}#8"), json!({"task": "read"})).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let second: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let second_input = store.get_team_run(org, second).await.unwrap().input;
+    assert_eq!(
+        second_input["deliveryBinding"]["goal"],
+        json!({"kind": "read_only"})
+    );
+    assert_eq!(
+        DeliveryBinding::from_run_input(
+            first,
+            &store.get_team_run(org, first).await.unwrap().input
+        ),
+        Ok(Some(frozen.clone()))
+    );
+
+    // Refused before any run exists, and never started as work without a policy:
+    // a project the instance does not know, a project that answers under another
+    // name, a payload that names another project, and a project outside the source.
+    let runs = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM team_runs WHERE team_id = $1")
+            .bind(team)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let before = runs().await;
+    let known = gitlab.state.lock().unwrap().projects[project].clone();
+    for (case, answer, key, payload, expected) in [
+        (
+            "unknown project",
+            None,
+            format!("{project}#9"),
+            json!({}),
+            "could not be resolved",
+        ),
+        (
+            "renamed project",
+            Some((4711, "acme/elsewhere/api".to_string())),
+            format!("{project}#10"),
+            json!({}),
+            "do not name the same project",
+        ),
+        (
+            "payload override",
+            known.clone(),
+            format!("{project}#11"),
+            json!({"repository": "acme/platform/other", "itemRepository": null}),
+            "",
+        ),
+        (
+            "foreign project",
+            known.clone(),
+            "acme/other/site#12".to_string(),
+            json!({}),
+            "",
+        ),
+    ] {
+        gitlab
+            .state
+            .lock()
+            .unwrap()
+            .projects
+            .insert(project.to_string(), answer);
+        let (status, body, item) = run_queue_item(&app, team, &key, payload).await;
+        // The repository rules of every queue start (#384) refuse the last two first.
+        assert!(
+            status == StatusCode::BAD_REQUEST || status == StatusCode::UNPROCESSABLE_ENTITY,
+            "{case}: {status} {body}"
+        );
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(message.contains(expected), "{case}: {message}");
+        let item = store.get_team_queue_item(org, item).await.unwrap();
+        assert_eq!(
+            (item.status.as_str(), item.team_run_id),
+            ("failed", None),
+            "{case}"
+        );
+    }
+    gitlab
+        .state
+        .lock()
+        .unwrap()
+        .projects
+        .insert(project.to_string(), known);
+    assert_eq!(runs().await, before, "a refused start created a run");
+
+    // The first run finishes well. One evaluator decides: no authorized commit and no
+    // verified merge request are on record, and the GitLab adapter guarantees
+    // nothing, so the result is not a completion and says what is missing.
+    store
+        .finish_team_run(
+            first,
+            "succeeded",
+            Some(&json!({"summary": "opened !5"})),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    let (status, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{first}"))).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    let delivery = shown["run"]["delivery"].clone();
+    assert_eq!(
+        (
+            delivery["result"].as_str(),
+            delivery["nextAction"].as_str(),
+            delivery["retry"].as_bool(),
+            delivery["executionStatus"].as_str()
+        ),
+        (
+            Some("unverified"),
+            Some("inspect_remote"),
+            Some(false),
+            Some("succeeded")
+        ),
+        "{delivery}"
+    );
+    let reason = delivery["reason"].as_str().unwrap();
+    assert_eq!(
+        reason,
+        "The run finished, but its delivery cannot be verified on this code host yet."
+    );
+    let requirements = delivery["requirements"].as_array().unwrap();
+    let state_of = |id: &str| {
+        requirements
+            .iter()
+            .find(|r| r["id"] == id)
+            .map(|r| r["state"].as_str().unwrap().to_string())
+    };
+    assert_eq!(state_of("execution").as_deref(), Some("satisfied"));
+    assert_eq!(state_of("approved_revision").as_deref(), Some("missing"));
+    assert_eq!(state_of("guarantees").as_deref(), Some("missing"));
+    let unproven = requirements
+        .iter()
+        .find(|r| r["id"] == "guarantees")
+        .unwrap();
+    assert!(
+        unproven["detail"]
+            .as_str()
+            .unwrap()
+            .contains("frozen policy, "),
+        "{unproven}"
+    );
+    let evidence = &delivery["evidence"];
+    assert_eq!(
+        (
+            &evidence["contract"],
+            &evidence["codeHost"],
+            &evidence["repository"],
+            &evidence["repositoryId"],
+            &evidence["issue"],
+            &evidence["goal"]
+        ),
+        (
+            &json!(2),
+            &json!("gitlab"),
+            &json!(project),
+            &json!(4711),
+            &json!(7),
+            &json!("tested_change")
+        )
+    );
+    assert_eq!(evidence["attemptDigest"], json!(frozen.attempt_digest()));
+    let owed: Vec<(&str, &str)> = evidence["missingGuarantees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["guarantee"].as_str().unwrap(),
+                m["owedBy"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    for expected in [
+        ("frozen_policy", "adapter"),
+        ("remote_verification", "adapter"),
+        ("stable_identity", "adapter"),
+        ("check_receipts", "worker"),
+        ("write_receipts", "worker"),
+    ] {
+        assert!(owed.contains(&expected), "{expected:?} in {owed:?}");
+    }
+    // The item is closed as needing a person: no done label, no completion comment,
+    // no further attempt although attempts remain. It did not take the path of a
+    // run without a policy, which would have closed it as succeeded.
+    let item = store.get_team_queue_item(org, first_item).await.unwrap();
+    assert_eq!(
+        (
+            item.status.as_str(),
+            item.delivery.as_deref(),
+            item.next_action.as_deref()
+        ),
+        ("failed", Some("unverified"), Some("inspect_remote"))
+    );
+    assert_eq!(item.error.as_deref(), Some(reason));
+    assert_eq!(gitlab.labels(7), ["keep", "agent-failed"]);
+    let label_writes = gitlab.writes();
+    assert!(label_writes
+        .iter()
+        .all(|(method, path, _)| method == "PUT" && path.ends_with("/issues/7")));
+    assert!(!label_writes.is_empty());
+
+    // Replay: the stored decision, word for word, and nothing written again.
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    let (_, again) = send(&app.router, get(&format!("/api/v1/team-runs/{first}"))).await;
+    assert_eq!(again["run"]["delivery"], delivery);
+    assert_eq!(gitlab.writes().len(), label_writes.len());
+
+    // A rerun is another attempt on the same frozen work: same goal, although the
+    // team's policy is read-only by now, and its own attempt.
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{first}/rerun"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let rerun: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let rerun_binding = DeliveryBinding::from_run_input(
+        rerun,
+        &store.get_team_run(org, rerun).await.unwrap().input,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(rerun_binding, frozen.for_attempt(rerun));
+    assert_eq!(rerun_binding.resource_digest(), frozen.resource_digest());
+    assert_ne!(rerun_binding.attempt_digest(), frozen.attempt_digest());
+
+    // The second run fails. Nothing proves that it wrote nothing, so it is not
+    // started again on its own, as a GitHub run with receipts would be.
+    store
+        .finish_team_run(second, "failed", None, Some("boom"))
+        .await
+        .unwrap()
+        .unwrap();
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    let (_, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{second}"))).await;
+    let delivery = &shown["run"]["delivery"];
+    assert_eq!(
+        (
+            delivery["result"].as_str(),
+            delivery["reason"].as_str(),
+            delivery["nextAction"].as_str(),
+            delivery["retry"].as_bool()
+        ),
+        (
+            Some("incomplete"),
+            Some("The run failed: boom"),
+            Some("inspect_remote"),
+            Some(false)
+        ),
+        "{delivery}"
+    );
+    let item = store.get_team_queue_item(org, second_item).await.unwrap();
+    assert_eq!(
+        (item.status.as_str(), item.team_run_id),
+        ("failed", Some(second)),
+        "closed, not released for another attempt"
+    );
+
+    // An approved write with no record of what became of it is unknown, not failed.
+    let (status, body, third_item) = run_queue_item(
+        &app,
+        team,
+        &format!("{project}#13"),
+        json!({"task": "read"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let third: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let execution = store.list_team_steps(third).await.unwrap()[0]
+        .execution_id
+        .unwrap();
+    for (capability, decision) in [("repo.push", "approved"), ("issues.comment", "rejected")] {
+        let approval = store
+            .create_approval(
+                org,
+                execution,
+                json!({"connector": "gitlab", "capability": capability, "connectionId": connection}),
+                None,
+            )
+            .await
+            .unwrap();
+        sqlx::query("UPDATE approvals SET status = $2 WHERE id = $1")
+            .bind(approval.id)
+            .bind(decision)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    store
+        .finish_team_run(third, "succeeded", Some(&json!({"summary": "done"})), None)
+        .await
+        .unwrap()
+        .unwrap();
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    let (_, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{third}"))).await;
+    let delivery = &shown["run"]["delivery"];
+    assert_eq!(
+        (
+            delivery["result"].as_str(),
+            delivery["reason"].as_str(),
+            delivery["nextAction"].as_str()
+        ),
+        (
+            Some("uncertain"),
+            Some("A GitLab write has no confirmed result."),
+            Some("reconcile_writes")
+        ),
+        "{delivery}"
+    );
+    assert_eq!(
+        delivery["evidence"]["writes"]["approvedWithoutRecord"],
+        json!(1)
+    );
+    assert_eq!(delivery["evidence"]["refused"], json!(["issues.comment"]));
+    assert_eq!(
+        store
+            .get_team_queue_item(org, third_item)
+            .await
+            .unwrap()
+            .status,
+        "failed"
+    );
+
+    // A reviewer refuses the push of a tested change and the refusal stands: the
+    // change was rejected, whatever the run then reports.
+    source["completionPolicy"] = change.clone();
+    let (status, body) = send(
+        &app.router,
+        patch_json(&path, json!({"workSource": source})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body, refused_item) = run_queue_item(
+        &app,
+        team,
+        &format!("{project}#16"),
+        json!({"task": "change"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let refused: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let refused_execution = store.list_team_steps(refused).await.unwrap()[0]
+        .execution_id
+        .unwrap();
+    let refusal = store
+        .create_approval(
+            org,
+            refused_execution,
+            json!({"connector": "gitlab", "capability": "repo.push", "connectionId": connection}),
+            None,
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE approvals SET status = 'rejected' WHERE id = $1")
+        .bind(refusal.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    store
+        .finish_team_run(
+            refused,
+            "succeeded",
+            Some(&json!({"summary": "done"})),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    let (_, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{refused}"))).await;
+    let delivery = &shown["run"]["delivery"];
+    assert_eq!(
+        (delivery["result"].as_str(), delivery["nextAction"].as_str()),
+        (Some("rejected"), Some("review_rejection")),
+        "{delivery}"
+    );
+    assert_eq!(delivery["evidence"]["refused"], json!(["repo.push"]));
+    assert_eq!(
+        store
+            .get_team_queue_item(org, refused_item)
+            .await
+            .unwrap()
+            .status,
+        "failed"
+    );
+
+    // A stored binding that no longer reads back is an invalid contract. It is never
+    // taken for a run without a policy, and a rerun of it is refused.
+    let (status, body, broken_item) = run_queue_item(
+        &app,
+        team,
+        &format!("{project}#14"),
+        json!({"task": "read"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let broken: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    sqlx::query("UPDATE team_runs SET input = jsonb_set(input, '{deliveryBinding,work,issue}', '15') WHERE id = $1")
+        .bind(broken)
+        .execute(&pool)
+        .await
+        .unwrap();
+    store
+        .finish_team_run(broken, "succeeded", Some(&json!({"summary": "done"})), None)
+        .await
+        .unwrap()
+        .unwrap();
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    let (_, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{broken}"))).await;
+    let delivery = &shown["run"]["delivery"];
+    assert_eq!(delivery["result"], json!("incomplete"), "{delivery}");
+    assert!(delivery["reason"]
+        .as_str()
+        .unwrap()
+        .contains("delivery binding of this run is invalid"));
+    assert_eq!(
+        store
+            .get_team_queue_item(org, broken_item)
+            .await
+            .unwrap()
+            .status,
+        "failed"
+    );
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{broken}/rerun"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    // A group source: a project of the group is frozen under its own id and path, by
+    // the same rules; a project outside the group is not.
+    let (group_team, group_connection) = gitlab
+        .team_for(&app, Some(&read), Some("acme/platform"))
+        .await;
+    let (status, body, _) = run_queue_item(
+        &app,
+        group_team,
+        &format!("{project}#31"),
+        json!({"task": "read"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let grouped: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let grouped_binding = DeliveryBinding::from_run_input(
+        grouped,
+        &store.get_team_run(org, grouped).await.unwrap().input,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        (
+            grouped_binding.work.repository.id,
+            grouped_binding.work.repository.path.as_str(),
+            grouped_binding.work.issue,
+            grouped_binding.connection_id
+        ),
+        (
+            Some(GitlabIntentFixture::PROJECT_ID),
+            project,
+            31,
+            group_connection
+        )
+    );
+    let (status, body, outside) =
+        run_queue_item(&app, group_team, "acme/other/site#32", json!({})).await;
+    assert!(status.is_client_error(), "{status} {body}");
+    let outside = store.get_team_queue_item(org, outside).await.unwrap();
+    assert_eq!(
+        (outside.status.as_str(), outside.team_run_id),
+        ("failed", None)
+    );
+
+    // The guards of the freeze itself, reached over HTTP on the group source. An
+    // item that names a sibling project of the one in its key, and a connection whose
+    // allowlist no longer includes the project: refused, no run.
+    let group_runs = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM team_runs WHERE team_id = $1")
+            .bind(group_team)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let group_before = group_runs().await;
+    let (status, body, sibling) = run_queue_item(
+        &app,
+        group_team,
+        &format!("{project}#33"),
+        json!({"itemRepository": "acme/platform/other"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("cannot be frozen") && message.contains("do not name the same project"),
+        "{message}"
+    );
+    sqlx::query("UPDATE connections SET config = config || $2 WHERE id = $1")
+        .bind(group_connection)
+        .bind(json!({"allowedProjects": ["acme/platform/other"]}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, body, excluded) =
+        run_queue_item(&app, group_team, &format!("{project}#34"), json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("cannot be frozen") && message.contains("allowlist"),
+        "{message}"
+    );
+    sqlx::query("UPDATE connections SET config = config - 'allowedProjects' WHERE id = $1")
+        .bind(group_connection)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // GitLab refuses the lookup (the token lost access): the item cannot start.
+    gitlab.state.lock().unwrap().lookup_status = Some(403);
+    let (status, body, forbidden) =
+        run_queue_item(&app, group_team, &format!("{project}#35"), json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body["error"]["message"].as_str().unwrap().contains("403"));
+    for item in [sibling, excluded, forbidden] {
+        let item = store.get_team_queue_item(org, item).await.unwrap();
+        assert_eq!((item.status.as_str(), item.team_run_id), ("failed", None));
+    }
+    // GitLab fails on its own (502). That says nothing about the project: the item
+    // goes back to the queue with the reason, one attempt poorer, and starts once
+    // GitLab answers. Failing every attempt closes it.
+    gitlab.state.lock().unwrap().lookup_status = Some(502);
+    let (status, body, waiting) =
+        run_queue_item(&app, group_team, &format!("{project}#36"), json!({})).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert_eq!(body["error"]["code"], json!("upstream_unavailable"));
+    let stored = store.get_team_queue_item(org, waiting).await.unwrap();
+    assert_eq!(
+        (stored.status.as_str(), stored.attempts, stored.team_run_id),
+        ("pending", 1, None)
+    );
+    assert!(stored
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("cannot be frozen yet"));
+    assert_eq!(
+        group_runs().await,
+        group_before,
+        "a refused start created a run"
+    );
+    let start_again = || async {
+        send(
+            &app.router,
+            post(
+                &format!("/api/v1/agent-teams/{group_team}/queue/{waiting}/run"),
+                json!({}),
+            ),
+        )
+        .await
+    };
+    gitlab.state.lock().unwrap().lookup_status = None;
+    let (status, body) = start_again().await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert!(body["run"]["input"]["deliveryBinding"].is_object());
+    gitlab.state.lock().unwrap().lookup_status = Some(502);
+    let (_, _, exhausted) =
+        run_queue_item(&app, group_team, &format!("{project}#37"), json!({})).await;
+    for expected in [("pending", 2), ("failed", 3)] {
+        let (status, _) = send(
+            &app.router,
+            post(
+                &format!("/api/v1/agent-teams/{group_team}/queue/{exhausted}/run"),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        let stored = store.get_team_queue_item(org, exhausted).await.unwrap();
+        assert_eq!((stored.status.as_str(), stored.attempts), expected);
+    }
+    gitlab.state.lock().unwrap().lookup_status = None;
+
+    // A version 2 run proposes no GitHub change: check plans and GitHub verification
+    // are version 1 records, and none is produced for it.
+    assert_eq!(
+        orbit_contracts::checks::CheckPlan::from_run(&input),
+        Ok(None)
+    );
+    let (status, _) = send(
+        &app.router,
+        get(&format!("/api/v1/team-runs/{first}/delivery")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// #695: rows stored before this change read back as they were. A GitLab run without
+/// a policy is closed on how the process ended and shows no delivery result; a
+/// version 1 GitHub run keeps the result its evaluator stored; neither gains a
+/// verified status, and a version 1 run that is still in flight is decided by the
+/// version 1 rules.
+#[tokio::test]
+async fn stored_github_and_legacy_gitlab_runs_are_read_as_before() {
+    use orbit_contracts::binding::RunContract;
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let pool = raw_pool().await;
+    let gitlab = GitlabIntentFixture::start().await;
+    let project = GitlabIntentFixture::PROJECT;
+
+    // Legacy GitLab: a source without a policy. Started and finished as before.
+    let (team, _) = gitlab.team(&app, None).await;
+    let (status, body, item) = run_queue_item(
+        &app,
+        team,
+        &format!("{project}#21"),
+        json!({"task": "do it"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let run: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let input = store.get_team_run(org, run).await.unwrap().input;
+    assert_eq!(RunContract::of_run(run, &input), Ok(RunContract::Legacy));
+    assert_eq!(
+        gitlab.state.lock().unwrap().lookups,
+        0,
+        "no policy, no project lookup"
+    );
+    store
+        .finish_team_run(run, "succeeded", Some(&json!({"summary": "done"})), None)
+        .await
+        .unwrap()
+        .unwrap();
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    let (_, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
+    assert!(shown["run"]["delivery"].is_null(), "{shown}");
+    let item = store.get_team_queue_item(org, item).await.unwrap();
+    assert_eq!(
+        (item.status.as_str(), item.delivery.as_deref()),
+        ("succeeded", None)
+    );
+    assert_eq!(gitlab.labels(21), ["keep", "agent-done"]);
+
+    // In flight across the upgrade: a GitLab run that started without a policy stays
+    // without one when the team gets a policy while it runs. It is decided by how the
+    // process ended, as it would have been, and gets no delivery result.
+    let (status, body, item) = run_queue_item(
+        &app,
+        team,
+        &format!("{project}#22"),
+        json!({"task": "do it"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let in_flight: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let mut source =
+        store.get_agent_team(org, team).await.unwrap().definition["workSource"].clone();
+    source["completionPolicy"] = json!({"version":"v1","goal":{"kind":"read_only"}});
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/agent-teams/{team}"),
+            json!({"workSource": source}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    store
+        .finish_team_run(
+            in_flight,
+            "succeeded",
+            Some(&json!({"summary": "done"})),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    let stored = store.get_team_run(org, in_flight).await.unwrap();
+    assert_eq!(
+        RunContract::of_run(in_flight, &stored.input),
+        Ok(RunContract::Legacy)
+    );
+    assert!(stored.delivery.is_none());
+    let item = store.get_team_queue_item(org, item).await.unwrap();
+    assert_eq!(
+        (item.status.as_str(), item.delivery.as_deref()),
+        ("succeeded", None)
+    );
+    assert_eq!(gitlab.labels(22), ["keep", "agent-done"]);
+
+    // GitHub version 1, exactly as stored today: the fixtures of the contract crate.
+    let fixture = |name: &str| -> Value {
+        let path = format!(
+            "{}/../orbit-contracts/tests/fixtures/github-v1/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let (github_team, _) = github_outcome_fixture(&app).await;
+    let stored_input = fixture("run-input.json");
+    let stored_delivery = fixture("delivery-result.json");
+    let old = store
+        .create_team_run(org, github_team, &stored_input, None)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE team_runs SET status = 'succeeded', finished_at = now(), delivery = $2 WHERE id = $1",
+    )
+    .bind(old.id)
+    .bind(&stored_delivery)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let read_back = store.get_team_run(org, old.id).await.unwrap();
+    assert_eq!(read_back.input, stored_input);
+    assert_eq!(read_back.delivery.as_ref(), Some(&stored_delivery));
+    assert!(matches!(
+        RunContract::of_run(old.id, &read_back.input),
+        Ok(RunContract::V1(_))
+    ));
+    let (status, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{}", old.id))).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(shown["run"]["delivery"], stored_delivery);
+    // Deciding again returns the stored result and rewrites nothing.
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.get_team_run(org, old.id).await.unwrap().delivery,
+        Some(stored_delivery)
+    );
+
+    // In flight across the upgrade: a version 1 GitHub run that was started before
+    // and finishes after is decided by the version 1 rules. Its result names no
+    // contract version and no code host, and is never `unverified`.
+    let path = format!("/api/v1/agent-teams/{github_team}");
+    let mut source = store
+        .get_agent_team(org, github_team)
+        .await
+        .unwrap()
+        .definition["workSource"]
+        .clone();
+    source["completionPolicy"] = json!({"version":"v1","goal":{"kind":"read_only"}});
+    let (status, body) = send(
+        &app.router,
+        patch_json(&path, json!({"workSource": source})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body, _) =
+        run_queue_item(&app, github_team, "acme/app#41", json!({"task": "read"})).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let v1: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let running = store.get_team_run(org, v1).await.unwrap();
+    assert!(running.delivery.is_none() && running.input.get("deliveryBinding").is_none());
+    assert!(matches!(
+        RunContract::of_run(v1, &running.input),
+        Ok(RunContract::V1(_))
+    ));
+    store
+        .finish_team_run(
+            v1,
+            "succeeded",
+            Some(&json!({"summary": "the answer"})),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    orbit_api::team_runs::reconcile_team_outcomes(&app.state)
+        .await
+        .unwrap();
+    let (_, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{v1}"))).await;
+    let delivery = &shown["run"]["delivery"];
+    assert_eq!(delivery["result"], json!("completed"), "{delivery}");
+    assert!(delivery["evidence"].get("contract").is_none(), "{delivery}");
+    assert!(delivery["evidence"].get("codeHost").is_none(), "{delivery}");
+    assert!(!delivery["requirements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "guarantees"));
 }
 
 #[tokio::test]
@@ -24395,6 +26053,16 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             "headPrefix":"orbit/","requiredChecks":[CHECK]})),
     )
     .await;
+    let split_team = make_team(
+        &app,
+        vec![
+            app.agent_id,
+            create_demo_agent(store, org, app.state.dev_identity.as_ref().unwrap().user_id).await,
+        ],
+        source(json!({"kind":"tested_pull_request","baseBranch":"main",
+            "headPrefix":"orbit/","requiredChecks":[CHECK]})),
+    )
+    .await;
     let read_team = make_team(
         &app,
         vec![app.agent_id],
@@ -24439,6 +26107,9 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         max: i32,
         /// (commit, result) of the final check receipt.
         check: Option<(&'static str, &'static str)>,
+        /// #696: a team of two steps. The first reports the checks and ends; the
+        /// second pushes and opens the pull request.
+        split: bool,
         /// What GitHub lists: "ok", "other issue", "moved", "foreign", "none".
         remote: &'static str,
         /// "", "push", "pulls", "bash", "push then approved".
@@ -24456,6 +26127,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         pull: "ok",
         max: 3,
         check: Some((SHA, "passed")),
+        split: false,
         remote: "ok",
         refused: "",
         delivery: "completed",
@@ -24480,6 +26152,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             pull: "ok",
             max: 3,
             check: Some(("0123456789abcdef0123456789abcdef01234567", "passed")),
+            split: false,
             remote: "ok",
             refused: "",
             delivery: "",
@@ -24490,6 +26163,27 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     }
     let cases = vec![
         base,
+        // #696: the receipt belongs to the run and its commit, not to the step that
+        // pushed. A check step followed by a push step delivers; a commit that
+        // changed between the two does not.
+        Case {
+            name: "checks in one step, push in the next",
+            split: true,
+            delivery: "completed",
+            item: ("succeeded", 0),
+            label: "agent-done",
+            next: "none",
+            ..base_like()
+        },
+        Case {
+            split: true,
+            check: Some((MOVED, "passed")),
+            ..failed(
+                "checked in one step, another commit pushed in the next",
+                "partial",
+                "inspect_remote",
+            )
+        },
         Case {
             check: None,
             ..failed("missing check", "partial", "inspect_remote")
@@ -24790,6 +26484,8 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         let (remote, down) = (remote.clone(), down.clone());
         let team = if case.read_only {
             read_team
+        } else if case.split {
+            split_team
         } else {
             change_team
         };
@@ -24801,6 +26497,17 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             case.remote,
             case.refused,
         );
+        let split = case.split;
+        let receipt = |commit: &str, result: &str, dispatched: chrono::DateTime<chrono::Utc>| {
+            let now = chrono::Utc::now();
+            let exit_code = match result {
+                "passed" => json!(0),
+                "failed" => json!(1),
+                _ => Value::Null,
+            };
+            json!({"check":CHECK,"phase":"final","dispatchedAt":dispatched,
+                "startedAt":now,"finishedAt":now,"commit":commit,"tree":TREE,"exitCode":exit_code,"result":result})
+        };
         let max = case.max;
         // Boxed: this future is awaited many times, and each await would otherwise
         // add its full size to the test's own future.
@@ -24831,31 +26538,66 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
                 .unwrap_or_else(|| panic!("{body}"))
                 .parse()
                 .unwrap();
-            let execution = app
-                .store
-                .current_team_step(run)
-                .await
-                .unwrap()
-                .unwrap()
-                .execution_id
-                .unwrap();
-            app.store
-                .claim_execution(execution, "result-worker")
-                .await
-                .unwrap()
-                .unwrap();
-            app.store
-                .bind_execution_worker_token(execution, worker.id)
-                .await
-                .unwrap();
-            post_worker(execution, "running", json!({})).await;
-            let dispatched = app
-                .store
-                .get_execution(org, execution)
-                .await
-                .unwrap()
-                .started_at
-                .unwrap();
+            let mut check = check;
+            let (execution, dispatched) = loop {
+                let execution = app
+                    .store
+                    .current_team_step(run)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .execution_id
+                    .unwrap();
+                app.store
+                    .claim_execution(execution, "result-worker")
+                    .await
+                    .unwrap()
+                    .unwrap();
+                app.store
+                    .bind_execution_worker_token(execution, worker.id)
+                    .await
+                    .unwrap();
+                post_worker(execution, "running", json!({})).await;
+                let dispatched = app
+                    .store
+                    .get_execution(org, execution)
+                    .await
+                    .unwrap()
+                    .started_at
+                    .unwrap();
+                let Some((commit, result)) = check.filter(|_| split) else {
+                    break (execution, dispatched);
+                };
+                check = None;
+                // The check step: it reports and ends. The next step does the rest.
+                post_worker(execution, "checks", receipt(commit, result, dispatched)).await;
+                app.store
+                    .finish_execution(
+                        execution,
+                        orbit_domain::ExecutionStatus::Succeeded,
+                        Some(&json!({"summary":"checks ran"})),
+                        None,
+                        None,
+                        None,
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let current = app.store.get_team_run(org, run).await.unwrap();
+                orbit_api::team_runs::advance(&app.state, current)
+                    .await
+                    .unwrap();
+                assert_ne!(
+                    app.store
+                        .current_team_step(run)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .execution_id,
+                    Some(execution),
+                    "the second step did not start"
+                );
+            };
             for capability in match refused {
                 "" => vec![],
                 "bash" => vec![("harness", "bash")],
@@ -24948,14 +26690,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
                     "pull":{"number":7,"id":2_900_000_007_u64,"base":"main","baseSha":"1".repeat(40)}})).await;
             }
             if let Some((commit, result)) = check {
-                let now = chrono::Utc::now();
-                let exit_code = match result {
-                    "passed" => json!(0),
-                    "failed" => json!(1),
-                    _ => Value::Null,
-                };
-                post_worker(execution, "checks", json!({"check":CHECK,"phase":"final","dispatchedAt":dispatched,
-                    "startedAt":now,"finishedAt":now,"commit":commit,"tree":TREE,"exitCode":exit_code,"result":result})).await;
+                post_worker(execution, "checks", receipt(commit, result, dispatched)).await;
             }
             *remote.lock().unwrap() = listed(issue, kind);
             down.store(sync_down, std::sync::atomic::Ordering::SeqCst);
@@ -25029,6 +26764,8 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         let name = case.name;
         let team = if case.read_only {
             read_team
+        } else if case.split {
+            split_team
         } else {
             change_team
         };
@@ -25141,7 +26878,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         );
     }
     assert_eq!(done_labels, expected_done);
-    assert_eq!(expected_done, 8);
+    assert_eq!(expected_done, 9);
 
     // History lists the same result as the run and the queue.
     let (_, history) = send(

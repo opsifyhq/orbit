@@ -1,4 +1,5 @@
 //! Intended GitHub delivery, independent of harness state and issue synchronization.
+use crate::work::CodeHostKind;
 use crate::ExecutionStatus;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -39,16 +40,56 @@ fn valid_branch(name: &str) -> bool {
         })
 }
 
+/// The expected result of a task, named without a code host. A version 1 GitHub
+/// policy and a version 2 binding (ADR 0020) both read as one of these, and the one
+/// evaluator below judges nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoalRef<'a> {
+    ReadOnly,
+    /// A change request (pull request or merge request) into `base_branch` from a
+    /// branch under `head_prefix`, with these checks passing on its head, that closes
+    /// the issue.
+    TestedChange {
+        base_branch: &'a str,
+        head_prefix: &'a str,
+        required_checks: &'a [String],
+    },
+}
+
 impl GithubCompletionPolicy {
+    /// The goal of this policy, as the evaluator reads it.
+    pub fn goal(&self) -> GoalRef<'_> {
+        match self {
+            Self::V1 {
+                goal: GithubGoal::ReadOnly {},
+            } => GoalRef::ReadOnly,
+            Self::V1 {
+                goal:
+                    GithubGoal::TestedPullRequest {
+                        base_branch,
+                        head_prefix,
+                        required_checks,
+                    },
+            } => GoalRef::TestedChange {
+                base_branch,
+                head_prefix,
+                required_checks,
+            },
+        }
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
-        let Self::V1 {
-            goal:
-                GithubGoal::TestedPullRequest {
-                    base_branch,
-                    head_prefix,
-                    required_checks,
-                },
-        } = self
+        self.goal().validate()
+    }
+}
+
+impl GoalRef<'_> {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let Self::TestedChange {
+            base_branch,
+            head_prefix,
+            required_checks,
+        } = *self
         else {
             return Ok(());
         };
@@ -128,6 +169,10 @@ pub enum Delivery {
     Cancelled,
     Uncertain,
     Completed,
+    /// The run finished, and the platform cannot verify its delivery on this code
+    /// host yet (ADR 0020, #695). Never produced for a version 1 GitHub run. It is
+    /// not a failure of the work and not a completion: a person looks at the remote.
+    Unverified,
 }
 
 impl Delivery {
@@ -141,6 +186,7 @@ impl Delivery {
             Self::Cancelled => "cancelled",
             Self::Uncertain => "uncertain",
             Self::Completed => "completed",
+            Self::Unverified => "unverified",
         }
     }
 
@@ -163,7 +209,7 @@ impl Delivery {
             Self::Pending => NextAction::Wait,
             Self::Uncertain => NextAction::ReconcileWrites,
             Self::ValidationFailed => NextAction::ReviewChecks,
-            Self::Partial => NextAction::InspectRemote,
+            Self::Partial | Self::Unverified => NextAction::InspectRemote,
             _ if write_observed => NextAction::InspectRemote,
             Self::Rejected => NextAction::ReviewRejection,
             Self::Incomplete | Self::Cancelled => NextAction::Requeue,
@@ -262,8 +308,40 @@ impl GithubCompletionPolicy {
         status: ExecutionStatus,
         facts: &DeliveryEvidence<'_>,
     ) -> Assessment {
+        evaluate_goal(
+            CodeHostKind::Github,
+            self.goal(),
+            repository,
+            issue,
+            status,
+            facts,
+        )
+    }
+}
+
+/// The one evaluator, for either code host (#695). `host` only chooses the words
+/// ("GitHub" and "pull request", or "GitLab" and "merge request"); every rule is the
+/// same. What a code host's adapter does not guarantee is not this function's
+/// concern: [`cap`] lowers the result afterwards.
+pub fn evaluate_goal(
+    host: CodeHostKind,
+    goal: GoalRef<'_>,
+    repository: &str,
+    issue: u64,
+    status: ExecutionStatus,
+    facts: &DeliveryEvidence<'_>,
+) -> Assessment {
+    {
         use Delivery::*;
         use RequirementState::*;
+        let (host, change) = match host {
+            CodeHostKind::Github => ("GitHub", "pull request"),
+            CodeHostKind::Gitlab => ("GitLab", "merge request"),
+        };
+        let unconfirmed = format!("A {host} write has no confirmed result.");
+        let no_write = format!("No {host} write was recorded.");
+        let wrote = format!("A read-only task wrote to {host}.");
+        let no_change = format!("No verified {change} by this attempt.");
         let mut requirements: Vec<Requirement> = Vec::new();
         let mut note = |id: &str, state: RequirementState, detail: String| {
             requirements.push(Requirement {
@@ -276,12 +354,8 @@ impl GithubCompletionPolicy {
         let shortfall = if changed { Partial } else { Incomplete };
         let (delivery, reason): (Delivery, String) = 'decide: {
             if facts.uncertain_write {
-                note(
-                    "write_accounting",
-                    Failed,
-                    "A GitHub write has no confirmed result.".into(),
-                );
-                break 'decide (Uncertain, "A GitHub write has no confirmed result.".into());
+                note("write_accounting", Failed, unconfirmed.clone());
+                break 'decide (Uncertain, unconfirmed.clone());
             }
             if status == ExecutionStatus::Cancelled {
                 note("execution", Failed, "The run was cancelled.".into());
@@ -302,7 +376,7 @@ impl GithubCompletionPolicy {
                 note("execution", Missing, "The run has not finished.".into());
                 break 'decide (Pending, "The run has not finished.".into());
             }
-            if self.validate().is_err() {
+            if goal.validate().is_err() {
                 break 'decide (shortfall, "The completion policy is invalid.".into());
             }
             if status != ExecutionStatus::Succeeded {
@@ -312,9 +386,8 @@ impl GithubCompletionPolicy {
             }
             note("execution", Satisfied, "The run finished.".into());
             // An optional refusal alone has no bearing on the required evidence.
-            let Self::V1 { goal } = self;
             match goal {
-                GithubGoal::ReadOnly {} => {
+                GoalRef::ReadOnly => {
                     let checks = [
                         (
                             "answer",
@@ -325,8 +398,8 @@ impl GithubCompletionPolicy {
                         (
                             "no_task_writes",
                             !changed,
-                            "No GitHub write was recorded.",
-                            "A read-only task wrote to GitHub.",
+                            no_write.as_str(),
+                            wrote.as_str(),
                         ),
                         (
                             "write_accounting",
@@ -354,7 +427,7 @@ impl GithubCompletionPolicy {
                         Some(reason) => (shortfall, reason.into()),
                     }
                 }
-                GithubGoal::TestedPullRequest {
+                GoalRef::TestedChange {
                     base_branch,
                     head_prefix,
                     required_checks,
@@ -414,22 +487,18 @@ impl GithubCompletionPolicy {
                         );
                     }
                     let Some(pr) = &facts.pull else {
-                        let why = facts
-                            .pull_note
-                            .unwrap_or("No verified pull request by this attempt.");
+                        let why = facts.pull_note.unwrap_or(no_change.as_str());
                         note("pull_request", Missing, why.into());
                         if facts.remote_unread {
                             break 'decide (
                                 Pending,
-                                format!("{why} ORBIT reads GitHub again before deciding."),
+                                format!("{why} ORBIT reads {host} again before deciding."),
                             );
                         }
                         break 'decide (
                             shortfall,
                             if facts.pushed_sha.is_some() {
-                                format!(
-                                    "A branch was pushed, but no pull request was verified. {why}"
-                                )
+                                format!("A branch was pushed, but no {change} was verified. {why}")
                             } else {
                                 why.into()
                             },
@@ -454,7 +523,7 @@ impl GithubCompletionPolicy {
                         (
                             "pull_request",
                             facts.approved_head == Some(pr.head),
-                            "The pull request head is not the branch that was authorized.".into(),
+                            format!("The {change} head is not the branch that was authorized."),
                         ),
                         (
                             "push",
@@ -464,27 +533,27 @@ impl GithubCompletionPolicy {
                         (
                             "pull_request",
                             pr.sha == sha,
-                            "The pull request head is not at the authorized commit.".into(),
+                            format!("The {change} head is not at the authorized commit."),
                         ),
                         (
                             "pull_request",
                             pr.repository.eq_ignore_ascii_case(repository),
-                            "The pull request is in another repository.".into(),
+                            format!("The {change} is in another repository."),
                         ),
                         (
                             "issue_link",
                             issue != 0 && pr.linked_issue == issue,
-                            "The pull request does not close this issue.".into(),
+                            format!("The {change} does not close this issue."),
                         ),
                         (
                             "pull_request",
                             pr.base == base_branch,
-                            "The pull request targets another base branch.".into(),
+                            format!("The {change} targets another base branch."),
                         ),
                         (
                             "pull_request",
-                            valid_branch(pr.head) && pr.head.starts_with(head_prefix.as_str()),
-                            "The pull request head is outside the allowed branch prefix.".into(),
+                            valid_branch(pr.head) && pr.head.starts_with(head_prefix),
+                            format!("The {change} head is outside the allowed branch prefix."),
                         ),
                     ];
                     let failed = rules
@@ -511,7 +580,7 @@ impl GithubCompletionPolicy {
                         Some(reason) => (shortfall, reason),
                         None => (
                             Completed,
-                            "All required checks passed on the pushed commit and the pull request is verified.".into(),
+                            format!("All required checks passed on the pushed commit and the {change} is verified."),
                         ),
                     }
                 }
@@ -521,6 +590,60 @@ impl GithubCompletionPolicy {
             delivery,
             reason,
             requirements,
+        }
+    }
+}
+
+/// Lower a result to what the code host's adapter and the worker guarantee (ADR 0020).
+///
+/// With nothing missing the assessment is returned as it is. Otherwise a
+/// `guarantees` requirement names what is missing, and a result that every recorded
+/// requirement would complete is `unverified`: evidence the platform has not proven
+/// it can gather on this code host cannot earn a verified completion. A run that
+/// finished and is `incomplete` only for want of evidence is `unverified` too, so
+/// the operator reads why and not which record was absent. Every other result keeps
+/// its own state and reason.
+pub fn cap(
+    mut assessment: Assessment,
+    missing: &[crate::guarantees::MissingGuarantee],
+) -> Assessment {
+    if missing.is_empty() {
+        return assessment;
+    }
+    // Words for a person. The identifiers are in the evidence of the stored result.
+    let names: Vec<String> = missing
+        .iter()
+        .map(|m| m.guarantee.as_str().replace('_', " "))
+        .collect();
+    assessment.requirements.push(Requirement {
+        id: "guarantees".into(),
+        state: RequirementState::Missing,
+        detail: format!(
+            "Not guaranteed for this code host yet: {}.",
+            names.join(", ")
+        ),
+    });
+    let finished = assessment
+        .requirements
+        .iter()
+        .any(|r| r.id == "execution" && r.state == RequirementState::Satisfied);
+    if assessment.delivery == Delivery::Completed
+        || (assessment.delivery == Delivery::Incomplete && finished)
+    {
+        assessment.delivery = Delivery::Unverified;
+        assessment.reason =
+            "The run finished, but its delivery cannot be verified on this code host yet.".into();
+    }
+    assessment
+}
+
+impl Delivery {
+    /// The next step for a result that was capped by [`cap`]. Nothing proves that no
+    /// write reached the code host, so the answer is never to start the work again.
+    pub fn next_action_unproven(self) -> NextAction {
+        match self.next_action(false) {
+            NextAction::Requeue => NextAction::InspectRemote,
+            other => other,
         }
     }
 }
@@ -566,6 +689,191 @@ mod tests {
                 .validate()
                 .is_err());
         }
+    }
+
+    /// #695: one evaluator for both code hosts. The rules and requirement states are
+    /// the same; only the words differ. What GitLab's adapter does not guarantee yet
+    /// lowers the result afterwards and is listed.
+    #[test]
+    fn the_same_evidence_is_judged_the_same_on_either_code_host() {
+        use crate::guarantees::{
+            adapter_guarantees, negotiate, required, ContractVersion, GoalKind, Guarantee,
+            GuaranteeSet, WorkerGuarantees, WORKER_GUARANTEES_VERSION,
+        };
+        use crate::work::CodeHostKind::{Github, Gitlab};
+        let checks = vec!["unit".to_string(), "build".to_string()];
+        let goal = GoalRef::TestedChange {
+            base_branch: "main",
+            head_prefix: "orbit/",
+            required_checks: &checks,
+        };
+        let policy: GithubCompletionPolicy = serde_json::from_value(change()).unwrap();
+        assert_eq!(policy.goal(), goal);
+        let run = |host, repository| {
+            evaluate_goal(
+                host,
+                goal,
+                repository,
+                12,
+                ExecutionStatus::Succeeded,
+                &proven(),
+            )
+        };
+        let github = run(Github, "acme/app");
+        // The version 1 entry point is the same decision, word for word.
+        assert_eq!(
+            github,
+            policy.evaluate("acme/app", 12, ExecutionStatus::Succeeded, &proven())
+        );
+        assert_eq!(github.delivery, Delivery::Completed);
+        let gitlab = run(Gitlab, "acme/app");
+        assert_eq!(gitlab.delivery, Delivery::Completed);
+        assert!(gitlab.reason.contains("merge request is verified"));
+        let states = |a: &Assessment| -> Vec<(String, RequirementState)> {
+            a.requirements
+                .iter()
+                .map(|r| (r.id.clone(), r.state))
+                .collect()
+        };
+        assert_eq!(states(&github), states(&gitlab));
+        // Another project with the same number is another repository on GitLab too.
+        let other = run(Gitlab, "acme/platform/app");
+        assert_eq!(other.delivery, Delivery::Partial);
+        assert_eq!(other.reason, "The merge request is in another repository.");
+        let unconfirmed = evaluate_goal(
+            Gitlab,
+            GoalRef::ReadOnly,
+            "acme/app",
+            12,
+            ExecutionStatus::Succeeded,
+            &DeliveryEvidence {
+                uncertain_write: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(unconfirmed.delivery, Delivery::Uncertain);
+        assert_eq!(
+            unconfirmed.reason,
+            "A GitLab write has no confirmed result."
+        );
+
+        // The cap. A current worker for the code host, and what each adapter declares.
+        let worker = |host: crate::work::CodeHostKind| WorkerGuarantees {
+            version: WORKER_GUARANTEES_VERSION,
+            code_hosts: [(
+                host.as_str().to_owned(),
+                GuaranteeSet::of([
+                    Guarantee::CheckReceipts,
+                    Guarantee::ExactReview,
+                    Guarantee::WriteReceipts,
+                ]),
+            )]
+            .into(),
+        };
+        let missing = |host, version, provided: &GuaranteeSet| {
+            negotiate(
+                host,
+                &required(version, GoalKind::TestedChange),
+                provided,
+                Some(&worker(host)),
+            )
+            .err()
+            .map(|refusal| refusal.missing)
+            .unwrap_or_default()
+        };
+        // GitHub, version 1: nothing is missing and the result is untouched.
+        let none = missing(Github, ContractVersion::V1, &adapter_guarantees(Github));
+        assert!(none.is_empty());
+        assert_eq!(cap(github.clone(), &none), github);
+        // GitLab declares nothing yet: complete evidence still cannot complete.
+        let short = missing(Gitlab, ContractVersion::V2, &adapter_guarantees(Gitlab));
+        assert!(!short.is_empty());
+        let capped = cap(gitlab.clone(), &short);
+        assert_eq!(capped.delivery, Delivery::Unverified);
+        // Never started again on its own, with or without an observed write.
+        assert!(!capped.delivery.may_retry(false));
+        assert_eq!(
+            capped.delivery.next_action(false),
+            NextAction::InspectRemote
+        );
+        assert!(
+            capped.reason.contains("cannot be verified"),
+            "{}",
+            capped.reason
+        );
+        let listed = capped.requirements.last().unwrap();
+        assert_eq!(
+            (listed.id.as_str(), listed.state),
+            ("guarantees", RequirementState::Missing)
+        );
+        for name in ["frozen policy", "remote verification", "stable identity"] {
+            assert!(listed.detail.contains(name), "{}", listed.detail);
+        }
+        assert!(
+            !listed.detail.contains("check receipts"),
+            "{}",
+            listed.detail
+        );
+        // Nothing is started again on a result nobody can prove.
+        assert_eq!(
+            capped.delivery.next_action_unproven(),
+            NextAction::InspectRemote
+        );
+        assert_eq!(
+            Delivery::Rejected.next_action_unproven(),
+            NextAction::ReviewRejection
+        );
+        // A result that is already short keeps its own state and reason.
+        let short_already = cap(other.clone(), &short);
+        assert_eq!(
+            (short_already.delivery, &short_already.reason),
+            (Delivery::Partial, &other.reason)
+        );
+        assert_eq!(
+            short_already.requirements.len(),
+            other.requirements.len() + 1
+        );
+        // A run that finished and has no evidence either way reads the same.
+        let unproven = cap(
+            evaluate_goal(
+                Gitlab,
+                GoalRef::ReadOnly,
+                "acme/app",
+                12,
+                ExecutionStatus::Succeeded,
+                &DeliveryEvidence {
+                    result_recorded: true,
+                    ..Default::default()
+                },
+            ),
+            &short,
+        );
+        assert_eq!(unproven.delivery, Delivery::Unverified);
+        assert!(unproven.reason.contains("cannot be verified"));
+        // A run that failed keeps the reason it failed with.
+        let failed = cap(
+            evaluate_goal(
+                Gitlab,
+                GoalRef::ReadOnly,
+                "acme/app",
+                12,
+                ExecutionStatus::Failed,
+                &DeliveryEvidence::default(),
+            ),
+            &short,
+        );
+        assert_eq!(failed.reason, "The run ended as failed.");
+        assert_eq!(failed.delivery, Delivery::Incomplete);
+        assert_eq!(
+            failed.delivery.next_action_unproven(),
+            NextAction::InspectRemote
+        );
+        // The rule itself is not about GitLab: an adapter that guaranteed everything
+        // would complete. Only a test can say so; `adapter_guarantees` does not.
+        let all = GuaranteeSet::of(Guarantee::ALL);
+        let none = missing(Gitlab, ContractVersion::V2, &all);
+        assert!(none.is_empty());
+        assert_eq!(cap(gitlab.clone(), &none).delivery, Delivery::Completed);
     }
 
     fn proven() -> DeliveryEvidence<'static> {
