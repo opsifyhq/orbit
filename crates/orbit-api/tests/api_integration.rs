@@ -31566,6 +31566,56 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
         "{seen}"
     );
 
+    // ---- Run H: a push confirmed and read back, and no merge request (#695) ----
+    // The run changed the project and did not deliver what the goal asks: a partial
+    // result on GitLab as on GitHub, not an incomplete one and not a completion.
+    let (half_run, half_execution, dispatched, digest) = begin(14).await;
+    assert!(post_as(
+        &token,
+        half_execution,
+        "bound-checks",
+        passed(&dispatched, &digest, SHA)
+    )
+    .await
+    .0
+    .is_success());
+    let push = intent(&dispatched, &digest, "repo.push", "orbit/issue-14", SHA);
+    for body in [push.clone(), confirmed(&push, None)] {
+        let (status, answer) = post_as(&token, half_execution, "bound-writes", body).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+    }
+    gitlab
+        .state
+        .lock()
+        .unwrap()
+        .branches
+        .insert("orbit/issue-14".into(), SHA.into());
+    finish(half_run, half_execution).await;
+    let half = delivery_of(half_run).await;
+    assert_eq!(
+        json!([half["result"], half["nextAction"], half["retry"]]),
+        json!(["partial", "inspect_remote", false]),
+        "{half}"
+    );
+    assert_eq!(requirement(&half, "pull_request"), "missing", "{half}");
+    assert!(
+        half["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("A branch was pushed, but no merge request was verified."),
+        "{half}"
+    );
+    // What ORBIT read from the instance is kept apart from that decision.
+    assert_eq!(
+        json!([
+            half["evidence"]["verification"]["status"],
+            half["evidence"]["writes"]["confirmed"],
+            half["evidence"]["pushedSha"]
+        ]),
+        json!(["missing", 1, SHA]),
+        "{half}"
+    );
+
     // A binding that cannot be read is an error. The run is not read as a GitHub run,
     // and nothing is asked of any code host.
     sqlx::query(
@@ -31587,7 +31637,7 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert_eq!(gitlab.state.lock().unwrap().reads.len(), asked);
 
-    // None of the seven runs was started again: every item ran once and waits for a
+    // None of the eight runs was started again: every item ran once and waits for a
     // person.
     let items: Vec<String> =
         sqlx::query_scalar("SELECT status FROM team_queue_items WHERE team_id=$1")
@@ -31595,7 +31645,7 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(items.len(), 7);
+    assert_eq!(items.len(), 8);
     assert!(
         !items
             .iter()
@@ -31607,7 +31657,7 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(runs, 7);
+    assert_eq!(runs, 8);
 }
 
 /// #701: a code host that keeps each issue's labels and comments and counts every
