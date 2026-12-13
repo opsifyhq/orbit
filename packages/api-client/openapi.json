@@ -21443,7 +21443,7 @@
           "interventions": {
             "type": "integer",
             "format": "int32",
-            "description": "Restarts by a person, cancellations and recovery resolutions.",
+            "description": "Attempts after the first that a person started, and a person's other actions\non the task: cancellations, retries, requeues, issue repairs and recovery\nresolutions.",
             "minimum": 0
           },
           "key": {

@@ -6287,7 +6287,9 @@ export interface components {
             instance?: string | null;
             /**
              * Format: int32
-             * @description Restarts by a person, cancellations and recovery resolutions.
+             * @description Attempts after the first that a person started, and a person's other actions
+             *     on the task: cancellations, retries, requeues, issue repairs and recovery
+             *     resolutions.
              */
             interventions: number;
             key: string;

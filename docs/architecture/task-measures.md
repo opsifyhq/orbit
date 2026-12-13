@@ -86,9 +86,10 @@ updating) keeps nothing. A change request closed and opened again is a
 **reopening**. The measures read only these records: computing them calls no code
 host. To refresh a state, verify the delivery again
 (`POST /api/v1/team-runs/{id}/delivery/verify`). That reads the code host with the
-connection's own credential and within its bounds, and writes nothing to the
-issue; the API tests check both on GitHub and GitLab stand-ins. Keeping the state
-never stops a verification from being saved.
+connection's own credential and within its bounds. A verification that settles a
+result still open lets the usual outcome pass update the issue afterwards, as any
+verification does. Keeping the state never stops a verification from being
+saved.
 
 ## The dictionary
 

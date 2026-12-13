@@ -27016,15 +27016,6 @@ async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
         .await
         .unwrap()
         .unwrap();
-    let before = store.get_team_run(org, run).await.unwrap().delivery;
-    let written = || {
-        hits.lock()
-            .unwrap()
-            .iter()
-            .filter(|(method, path, _)| method != "GET" && path != "/graphql")
-            .count()
-    };
-    let writes_before = written();
     for (state, verified) in [
         ("MERGED", "verified"),
         ("MERGED", "verified"),
@@ -27052,9 +27043,6 @@ async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
     .await
     .unwrap();
     assert_eq!(kept, ["open", "merged", "closed", "open"]);
-    // Refreshing the state writes nothing to the issue and leaves the result alone.
-    assert_eq!(written(), writes_before);
-    assert_eq!(store.get_team_run(org, run).await.unwrap().delivery, before);
     let (status, body) = send(&app.router, get("/api/v1/task-measures")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let task = body["tasks"]
