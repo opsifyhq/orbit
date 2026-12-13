@@ -49,9 +49,9 @@ and a new test has an obvious home (#665):
 | Worker API, profiles and launches, runtimes, approvals with their proposals and reviews | `api_integration/worker_approvals.rs` | 58 | `cargo test -p orbit-api --test api_integration worker_approvals::` |
 | Providers, connections, skills, visibility, roles, tokens, settings, environment mappings | `api_integration/catalog_permissions.rs` | 73 | `cargo test -p orbit-api --test api_integration catalog_permissions::` |
 | Output delivery | `output_delivery` in `api_integration.rs` | 13 | `cargo test -p orbit-api --test api_integration output_delivery::` |
-| Not sorted yet: agents, executions, teams and workflows, licence limits, metrics, docs, envelopes | `api_integration.rs` | 95 | by test name |
+| Not sorted yet: agents, executions, teams and workflows, licence limits, metrics, docs, envelopes | `api_integration.rs` | 96 | by test name |
 
-All 300 run with `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-api --test
+All 301 run with `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-api --test
 api_integration`, and with the workspace command above. None is ignored. A test keeps
 its name; the module is a prefix, so a filter by name (`… api_integration
 delivery_result`) works as before.
@@ -66,6 +66,14 @@ delivery_result`) works as before.
   `IssueHost`; `GitlabIntentFixture`, `GitlabSource`). Scenarios that must hold for
   both code hosts against running processes are in
   [the conformance suite](provider-conformance.md).
+- **Journeys that cross areas** are not in this suite. They run the built API, a
+  worker, the web app and stand-ins for the code hosts in a browser, from
+  `scripts/review/` (`./scripts/review/test.sh [board|gitlab|conformance]`); the
+  [conformance page](provider-conformance.md) lists them.
+- **An operator's check writes nothing.** `github_delivery_is_verified_against_the_remote_before_it_counts`
+  asserts that `delivery/verify` sends GitHub one read and no write. It holds
+  `OUTCOME_PASS` for reading, because another test's outcome pass would settle its
+  run and write the labels in between.
 - **Passes that span organizations** see other tests' rows, because the tests share
   one database. A test either runs the pass for its own organization
   (`dispatch_tick_in`, `refresh_active_launches_in`, `issue_sync::run_due_in`), or
@@ -105,6 +113,7 @@ Never add `-- --include-ignored` to a general `cargo test` run.
 | Suite | Needs | Command |
 |---|---|---|
 | NATS event bus (`crates/orbit-events/tests/nats_integration.rs`) | NATS with JetStream. `ORBIT_TEST_NATS_URL` defaults to `nats://localhost:4222` | `cargo test -p orbit-events -- --ignored` |
+| OpenCode instances, real CLI with a scripted model (`crates/orbit-harness/tests/opencode_instance.rs`, 20 tests, and `opencode_turns_reach_the_broker_of_their_own_execution` in `services/worker/src/instances.rs`) | The OpenCode CLI pinned in `versions.json` (`ORBIT_OPENCODE_BINARY` overrides `opencode` on `PATH`) and a built `orbit-worker`. No credentials. Set `ORBIT_OPENCODE_SERVE_E2E=1`. CI runs these | `cargo build -p orbit-worker && ORBIT_OPENCODE_SERVE_E2E=1 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker cargo test -p orbit-harness --test opencode_instance -- --ignored --nocapture` |
 | Real OpenCode (`crates/orbit-harness/tests/opencode_e2e.rs`) | OpenCode CLI and provider credentials. Set `ORBIT_OPENCODE_E2E=1`; `ORBIT_OPENCODE_TEST_MODEL` overrides the model | `cargo test -p orbit-harness --test opencode_e2e -- --ignored --nocapture` |
 | Real Pi (`crates/orbit-harness/tests/pi_e2e.rs`) | Pi CLI and provider credentials. Set `ORBIT_PI_E2E=1`; `ORBIT_PI_TEST_MODEL` overrides the model | `cargo test -p orbit-harness --test pi_e2e -- --ignored --nocapture` |
 | Claude Code policy, real CLI with a scripted model (`crates/orbit-harness/tests/claude_code_cli.rs` and `claude_code_obeys_this_broker_at_every_autonomy_level` in `services/worker/src/broker.rs`) | Claude Code CLI (the version pinned in `versions.json`; `ORBIT_CLAUDE_BINARY` overrides `claude` on `PATH`) and a built `orbit-worker`. No credentials. Set `ORBIT_CLAUDE_CLI_E2E=1`. CI runs these | `cargo build -p orbit-worker && export ORBIT_CLAUDE_CLI_E2E=1 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker && cargo test -p orbit-harness --test claude_code_cli -- --ignored && cargo test -p orbit-worker claude_code_obeys_this_broker -- --ignored` |
