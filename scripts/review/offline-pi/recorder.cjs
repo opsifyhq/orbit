@@ -4,8 +4,10 @@
 //
 //   DNS (UDP 53): every question is logged and answered with this host's address, so
 //     whatever name a process looks up, its next connection comes here and is logged too.
-//   HTTP 8080:    /v1/chat/completions, streamed, unless MODEL=off. The first turn asks
-//                 for the `ls` tool; the turn after a tool result answers with a marker.
+//   HTTP 8080:    /v1/chat/completions, streamed. The first turn asks for the TOOL tool
+//                 (ls or find); the turn after a tool result answers with a marker.
+//                 MODEL=off answers 503; MODEL=down does not listen at all.
+//                 POST /policy answers as ORBIT's tool broker would for an allowed call.
 //   TCP 80, 443:  any other connection, logged with the Host header or TLS server name.
 //
 // One JSON object per line on stdout. Plain Node, no dependencies.
@@ -15,7 +17,10 @@ const http = require("node:http");
 const net = require("node:net");
 
 const SELF = process.env.SELF_IP;
-const MODEL_ON = process.env.MODEL !== "off";
+const MODEL = process.env.MODEL ?? "on";
+const MODEL_ON = MODEL === "on";
+const TOOL = process.env.TOOL ?? "ls";
+const TOOL_ARGS = { ls: { path: "." }, find: { pattern: "*.txt" } }[TOOL];
 const log = (event) => process.stdout.write(JSON.stringify({ at: new Date().toISOString(), ...event }) + "\n");
 
 // ---- DNS
@@ -102,7 +107,7 @@ const delta = (model, d, finish = null) => ({
   model,
   choices: [{ index: 0, delta: d, finish_reason: finish }],
 });
-http
+const model = http
   .createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
@@ -111,8 +116,18 @@ http
       try {
         parsed = JSON.parse(body || "{}");
       } catch {}
+      if (req.url === "/policy") {
+        log({ kind: "policy", from: req.socket.remoteAddress, host: req.headers.host, tool: parsed.tool, authorization: req.headers.authorization ? "present" : "absent" });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+        return;
+      }
       const messages = parsed.messages ?? [];
-      const toolTurn = messages.some((m) => m.role === "tool");
+      const toolMessage = messages.find((m) => m.role === "tool");
+      const toolTurn = Boolean(toolMessage);
+      const toolResult = toolMessage
+        ? (typeof toolMessage.content === "string" ? toolMessage.content : JSON.stringify(toolMessage.content)).slice(0, 160)
+        : undefined;
       log({
         kind: "model",
         from: req.socket.remoteAddress,
@@ -123,6 +138,7 @@ http
         stream: parsed.stream === true,
         authorization: req.headers.authorization ? "present" : "absent",
         turn: toolTurn ? "after-tool" : "first",
+        toolResult,
         answered: MODEL_ON,
       });
       if (!MODEL_ON) {
@@ -144,7 +160,7 @@ http
         sse(res, [
           delta(model, { role: "assistant", content: "Listing the workspace. " }),
           delta(model, {
-            tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "ls", arguments: '{"path":"."}' } }],
+            tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: TOOL, arguments: JSON.stringify(TOOL_ARGS) } }],
           }),
           delta(model, {}, "tool_calls"),
         ]);
@@ -157,4 +173,5 @@ http
       }
     });
   })
-  .listen(8080, "0.0.0.0", () => log({ kind: "ready", model: MODEL_ON ? "on" : "off" }));
+if (MODEL === "down") log({ kind: "ready", model: MODEL });
+else model.listen(8080, "0.0.0.0", () => log({ kind: "ready", model: MODEL, tool: TOOL }));

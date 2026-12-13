@@ -21,6 +21,10 @@ trap cleanup EXIT
 cleanup
 WORK=$(mktemp -d)
 cp "$HERE/recorder.cjs" "$WORK/"
+# The policy extension exactly as the adapter writes it (write_policy_extension).
+perl -0ne 'print $1 if /let rel = "\.pi\/extensions\/orbit-policy\.ts";.*?r#"(.*?)"#,/s' \
+  "$HERE/../../../crates/orbit-harness/src/pi.rs" > "$WORK/orbit-policy.ts"
+grep -q 'pi.on("tool_call"' "$WORK/orbit-policy.ts" || { echo "could not extract the policy extension" >&2; exit 1; }
 # The same models.json the adapter writes for a platform provider (write_platform_models).
 cat > "$WORK/models.json" <<'JSON'
 {
@@ -38,10 +42,10 @@ cat > "$WORK/models.json" <<'JSON'
 JSON
 docker network create --internal --subnet "$SUBNET" "$NET" >/dev/null
 
-recorder() { # MODEL=on|off
+recorder() { # MODEL=on|off|down, TOOL=ls|find
   docker rm -f "$REC" >/dev/null 2>&1 || true
   docker run -d --name "$REC" --network "$NET" --ip "$REC_IP" --user 0 --read-only \
-    -e SELF_IP="$REC_IP" -e MODEL="$1" -v "$WORK:/rec:ro" --entrypoint node "$IMAGE" /rec/recorder.cjs >/dev/null
+    -e SELF_IP="$REC_IP" -e MODEL="$1" -e TOOL="${2:-ls}" -v "$WORK:/rec:ro" --entrypoint node "$IMAGE" /rec/recorder.cjs >/dev/null
   for _ in $(seq 1 50); do docker logs "$REC" 2>/dev/null | grep -q '"kind":"ready"' && return; perl -e 'select(undef,undef,undef,0.2)'; done
   echo "recorder did not start" >&2; exit 1
 }
@@ -63,48 +67,65 @@ worker() { # name, extra docker args..., -- command
   docker logs "$REC" > "$OUT/$name.record.jsonl" 2>&1
 }
 
-PI='mkdir -p /tmp/agent /tmp/ws /tmp/sessions && cp /rec/models.json /tmp/agent/ && cd /tmp/ws && echo hello > note.txt && pi --print --mode json --approve --no-context-files --session-dir /tmp/sessions --append-system-prompt "Answer tersely." --provider orbit-platform --model scripted-1 --thinking low --tools read,grep,find,ls,codemode "List the workspace, then reply with the marker."'
+pi_cmd() { # extra pi arguments. Pi also loads any extension under the workspace's
+  # .pi/extensions by itself, so the policy extension is placed there only when asked for.
+  local ext=true
+  case "$*" in *--extension*) ext='mkdir -p /tmp/ws/.pi/extensions && cp /rec/orbit-policy.ts /tmp/ws/.pi/extensions/' ;; esac
+  echo "mkdir -p /tmp/agent /tmp/ws /tmp/sessions && $ext && cp /rec/models.json /tmp/agent/ && cd /tmp/ws && echo hello > note.txt && pi --print --mode json --approve --no-context-files --session-dir /tmp/sessions --append-system-prompt 'Answer tersely.' --provider orbit-platform --model scripted-1 --thinking low --tools read,grep,find,ls,codemode $* 'Look at the workspace, then reply with the marker.'"
+}
+PI=$(pi_cmd)
 KEY=(-e OPENAI_API_KEY=test-only-not-a-secret -e OPENAI_BASE_URL=http://llm.site.example:8080/v1 -e PI_CODING_AGENT_DIR=/tmp/agent)
 # The switches the adapter sets (PI_OFFLINE_ENV in crates/orbit-harness/src/pi.rs).
 OFFLINE=(-e PI_OFFLINE=1 -e PI_SKIP_VERSION_CHECK=1 -e PI_TELEMETRY=0)
+BROKER=(-e ORBIT_BROKER_URL=http://broker.site.example:8080 -e ORBIT_BROKER_TOKEN=test-only-not-a-secret)
 
-docker image inspect "$IMAGE" --format '{"image":"{{.Id}}","created":"{{.Created}}","arch":"{{.Architecture}}","user":"{{.Config.User}}"}' > "$OUT/image.json"
+docker image inspect "$IMAGE" --format '{"image":"{{.Id}}","arch":"{{.Architecture}}","user":"{{.Config.User}}"}' > "$OUT/image.json"
 docker run --rm --network none --entrypoint pi "$IMAGE" --version > "$OUT/pi-version.txt" 2>&1 || true
+
+CASES=()
+run_case() { # name, recorder MODEL, recorder TOOL, worker args... -- command
+  local name=$1 model=$2 tool=$3; shift 3
+  CASES+=("$name")
+  recorder "$model" "$tool"
+  worker "$name" "$@"
+}
 
 # Control: the record must show a lookup of a reserved name and a connection to a public
 # name, both failing for the process, or it cannot be trusted to show anything.
-recorder on
-worker control -- 'node -e "require(\"dns\").lookup(\"blocked.invalid\",(e,a)=>console.log(\"lookup\",e?e.code:a)); fetch(\"https://example.com/\").then(r=>console.log(\"fetch\",r.status)).catch(e=>console.log(\"fetch failed\",e.cause?e.cause.code:e.message))"'
-
-# 1. Tool use with streaming, offline switches as the adapter sets them.
-recorder on
-worker offline "${KEY[@]}" "${OFFLINE[@]}" -- "$PI"
-# 2. The same run again from empty caches (a restarted pod).
-recorder on
-worker restart "${KEY[@]}" "${OFFLINE[@]}" -- "$PI"
-# 3. The endpoint answers 503: the run must fail clearly, same host, same model.
-recorder off
-worker outage "${KEY[@]}" "${OFFLINE[@]}" -- "$PI"
-# 4. No credential.
-recorder on
-worker no-credential -e OPENAI_BASE_URL=http://llm.site.example:8080/v1 -e PI_CODING_AGENT_DIR=/tmp/agent "${OFFLINE[@]}" -- "$PI"
-# 5. Without the offline switches, to show what they prevent.
-recorder on
-worker online "${KEY[@]}" -- "$PI"
+run_case control on ls -- 'node -e "require(\"dns\").lookup(\"blocked.invalid\",(e,a)=>console.log(\"lookup\",e?e.code:a)); fetch(\"https://example.com/\").then(r=>console.log(\"fetch\",r.status)).catch(e=>console.log(\"fetch failed\",e.cause?e.cause.code:e.message))"'
+# Tool use with streaming, switches as the adapter sets them.
+run_case ls-offline on ls "${KEY[@]}" "${OFFLINE[@]}" -- "$PI"
+# The same again in a new container: a second cold start from empty caches.
+run_case second-cold-start on ls "${KEY[@]}" "${OFFLINE[@]}" -- "$PI"
+# find needs fd, which the image does not ship; Pi downloads it unless offline.
+run_case find-offline on find "${KEY[@]}" "${OFFLINE[@]}" -- "$PI"
+run_case find-without-switches on find "${KEY[@]}" -- "$PI"
+# ORBIT's policy extension loaded, asking the (scripted) broker before the tool runs.
+run_case extension-offline on ls "${KEY[@]}" "${OFFLINE[@]}" "${BROKER[@]}" -- "$(pi_cmd --extension /tmp/ws/.pi/extensions/orbit-policy.ts)"
+# The endpoint answers 503, then refuses connections: the run must fail, same host and model.
+run_case endpoint-503 off ls "${KEY[@]}" "${OFFLINE[@]}" -- "$PI"
+run_case endpoint-refusing down ls "${KEY[@]}" "${OFFLINE[@]}" -- "$PI"
+# No credential.
+run_case no-credential on ls -e OPENAI_BASE_URL=http://llm.site.example:8080/v1 -e PI_CODING_AGENT_DIR=/tmp/agent "${OFFLINE[@]}" -- "$PI"
+# Without the switches, to show what they prevent.
+run_case ls-without-switches on ls "${KEY[@]}" -- "$PI"
 
 # One redacted record for review: what each case asked for and how it ended. It holds the
 # placeholder names, this script's own addresses and the scripted model's marker only.
-for name in control offline restart outage no-credential online; do
-  printf '%-14s exit %s\n' "$name" "$(cat "$OUT/$name.exit")"
+node -e 'const i=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(JSON.stringify({case:"image",...i,pi:require("fs").readFileSync(process.argv[2],"utf8").trim(),network:"docker network create --internal; the recorder is the only other host. It sees UDP DNS and TCP 80, 443 and 8080 only."}))' "$OUT/image.json" "$OUT/pi-version.txt" > "$OUT/record.jsonl"
+for name in "${CASES[@]}"; do
+  printf '%-22s exit %s\n' "$name" "$(cat "$OUT/$name.exit")"
   node -e '
     const fs = require("fs"); const [dir, name] = process.argv.slice(1);
     const events = fs.readFileSync(`${dir}/${name}.record.jsonl`, "utf8").split("\n").filter(Boolean).map(JSON.parse)
       .filter((e) => e.kind !== "ready").map(({ at, ...rest }) => rest);
     const out = fs.readFileSync(`${dir}/${name}.stdout`, "utf8");
     const err = fs.readFileSync(`${dir}/${name}.stderr`, "utf8");
-    const ended = /"stopReason":"(\w+)"/g; let stop; for (const m of out.matchAll(ended)) stop = m[1];
+    let stop, error;
+    for (const m of out.matchAll(/"stopReason":"(\w+)"/g)) stop = m[1];
+    for (const m of out.matchAll(/"errorMessage":"((?:[^"\\]|\\.)*)"/g)) error = JSON.parse(`"${m[1]}"`);
     const line = { case: name, exit: Number(fs.readFileSync(`${dir}/${name}.exit`, "utf8")), lastStopReason: stop ?? null,
-      answered: out.includes("PI_OFFLINE_OK"), stderrFirstLine: err.split("\n").find(Boolean) ?? null, events };
+      lastError: error ?? null, answered: out.includes("PI_OFFLINE_OK"), stderrFirstLine: err.split("\n").find(Boolean) ?? null, events };
     if (name === "control") line.stdout = out.trim().split("\n");
     console.log(JSON.stringify(line));
   ' "$OUT" "$name" >> "$OUT/record.jsonl"

@@ -83,6 +83,13 @@ impl PiSettings {
         &self,
         request: Option<&orbit_contracts::ResolvedModel>,
     ) -> Option<String> {
+        // A platform provider fixes the model: the agent's harness settings must not name
+        // another one, which Pi could resolve to one of its built-in public providers (#708).
+        if let Some(orbit_contracts::ModelSelection::Platform { model, .. }) =
+            request.map(|resolved| &resolved.selection)
+        {
+            return Some(model.clone());
+        }
         if let Some(model) = &self.model {
             if !model.trim().is_empty() {
                 return Some(match (&self.provider, model.contains('/')) {
@@ -374,6 +381,15 @@ fn missing_credentials_message(message: &str) -> Option<String> {
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
         .collect();
+    if provider == "orbit-platform" {
+        // An ORBIT provider saved without an API key: Pi refuses to call any endpoint
+        // without one, including an internal endpoint that does not check it (#708).
+        return Some(
+            "Pi needs an API key for the ORBIT model provider, and this provider has none. \
+             Set the provider's API key; any value works for an endpoint that does not check it."
+                .to_string(),
+        );
+    }
     let provider = if provider.is_empty() {
         "the selected provider".to_string()
     } else {

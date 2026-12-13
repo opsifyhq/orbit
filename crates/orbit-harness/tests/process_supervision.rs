@@ -236,7 +236,19 @@ async fn pi_runs_offline_against_the_one_platform_endpoint() {
         }),
         credential: Some(orbit_contracts::SecretLease::new("ref", "test-only")),
     });
-    request.harness_config = serde_json::json!({ "binary": write_stub(
+    // What an agent author or a profile could set must not move the run elsewhere.
+    request.extra_env = [
+        ("PI_OFFLINE", "0"),
+        ("PI_TELEMETRY", "1"),
+        ("PI_SKIP_VERSION_CHECK", ""),
+        ("OPENAI_BASE_URL", "https://api.public.example/v1"),
+        ("OPENAI_API_KEY", "other"),
+        ("PI_CODING_AGENT_DIR", "/elsewhere"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_string(), value.to_string()))
+    .collect();
+    request.harness_config = serde_json::json!({ "model": "openrouter/other-model", "provider": "openrouter", "binary": write_stub(
         stubs.path(),
         r#"env > seen-env
 printf '%s\n' "$@" > seen-args
@@ -293,4 +305,60 @@ echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"te
         !models.to_string().contains("test-only"),
         "the credential is not written to disk"
     );
+}
+
+fn fixture(name: &str) -> String {
+    format!(
+        "{}/tests/fixtures/pi-1.5.2/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+/// #708: Pi 1.5.2's own output when its endpoint answers 503, and when nothing listens,
+/// recorded by scripts/review/offline-pi. Pi exits 0 in both; the run must still fail.
+#[tokio::test]
+async fn recorded_pi_endpoint_outages_fail_the_run() {
+    let _serial = SERIAL.lock().await;
+    for (name, expected) in [
+        ("endpoint-503.jsonl", "503"),
+        ("endpoint-refusing.jsonl", "ECONNREFUSED"),
+    ] {
+        let stubs = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let adapter = PiHarnessAdapter;
+        let mut request = execution_request(&adapter, "go");
+        request.workspace.root = ws.path().to_string_lossy().into_owned();
+        request.harness_config = serde_json::json!({ "binary": write_stub(
+            stubs.path(),
+            &format!("cat '{}'", fixture(name)),
+        ) });
+        let outcome = adapter.execute(request).await.unwrap();
+        assert_eq!(outcome.status, ExecutionStatus::Failed, "{name}");
+        assert!(outcome.output.is_none(), "{name}");
+        let message = outcome.error.unwrap().message;
+        assert!(message.contains(expected), "{name}: {message}");
+    }
+}
+
+/// #708: Pi 1.5.2's stderr and exit status for a platform provider without a credential.
+#[tokio::test]
+async fn recorded_pi_missing_credential_says_what_to_change_in_orbit() {
+    let _serial = SERIAL.lock().await;
+    let stubs = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let adapter = PiHarnessAdapter;
+    let mut request = execution_request(&adapter, "go");
+    request.workspace.root = ws.path().to_string_lossy().into_owned();
+    request.harness_config = serde_json::json!({ "binary": write_stub(
+        stubs.path(),
+        &format!("cat '{}' >&2\nexit 1", fixture("no-credential.stderr")),
+    ) });
+    let outcome = adapter.execute(request).await.unwrap();
+    assert_eq!(outcome.status, ExecutionStatus::Failed);
+    let message = outcome.error.unwrap().message;
+    assert!(
+        message.contains("API key for the ORBIT model provider"),
+        "{message}"
+    );
+    assert!(!message.contains("/login"), "{message}");
 }

@@ -194,43 +194,64 @@ Trust:
 **What ORBIT gives Pi** for a platform provider:
 - **Switches:** `PI_OFFLINE=1`, `PI_SKIP_VERSION_CHECK=1` and `PI_TELEMETRY=0`
   (`PI_OFFLINE_ENV` in `crates/orbit-harness/src/pi.rs`). In Pi 1.5.2 these gate the
-  version check, install telemetry and model-catalog refresh.
+  version check, install telemetry, model-catalog refresh and the download of Pi's `fd`
+  and `rg` helpers. They are set after the operator's environment, so a profile or agent
+  cannot turn them off.
 - **The model:** `--provider orbit-platform --model <id>`, with a `models.json` holding
-  that one provider and one model. The file carries the provider's `contextWindow` and
-  `maxTokens` when the provider sets them, so Pi needs no catalog.
-- **Endpoint and credential:** `OPENAI_BASE_URL` and `OPENAI_API_KEY`. The credential is
-  never written to disk.
+  that one provider and one model. The provider's model wins over a model named in the
+  agent's Pi settings, which Pi could otherwise resolve to a public provider. The file
+  carries the provider's `contextWindow` and `maxTokens` when the provider sets them, so
+  Pi needs no catalog.
+- **Endpoint and credential:** `OPENAI_BASE_URL` and `OPENAI_API_KEY`, also set after the
+  operator's environment. The credential is never written to disk. Pi refuses to run
+  without a key, so a provider for an endpoint that checks none still needs one; any value
+  works.
+- **Helpers:** the Pi image installs `ripgrep` and `fd-find`, which Pi's `grep` and `find`
+  tools need.
 
 `crates/orbit-harness/tests/process_supervision.rs` checks all of this with a stub Pi.
+It also replays Pi 1.5.2's recorded output for the failure cases below through the
+adapter.
 
 **Local run.** `scripts/review/offline-pi/run.sh` runs the real Pi from a worker image on
-a Docker network with no route out. The only other host on it records every DNS question
-and connection and serves a scripted OpenAI-compatible model. The worker container runs
-as the image's non-root user with a read-only root and empty caches.
-`scripts/review/offline-pi/record-local.jsonl` is its redacted record for Pi 1.5.2 on
-arm64:
+a Docker network with no route out:
+- **The recorder** is the only other host on the network. It logs every DNS question and
+  every connection on TCP 80, 443 and 8080, and serves a scripted OpenAI-compatible model
+  and a tool broker. It does not see other ports, or connections to a literal address.
+- **The worker container** runs as the image's non-root user with a read-only root and
+  empty caches.
+
+`scripts/review/offline-pi/record-local.jsonl` is the redacted record for Pi 1.5.2 on
+arm64. The image was built locally; its source commit is not recorded.
 
 | Case | What the record shows |
 |---|---|
 | Control | A lookup of a reserved name and a connection to a public name both appear, and both fail for the process. The record would show them. |
-| Tool use, streamed | One lookup of the endpoint's name and two streamed requests to it: one before the `ls` tool runs and one after it. Nothing else. |
-| Restart from empty caches | The same as the first run. |
-| Endpoint answering 503 | Four requests to the same host and model, then the run ends with `stopReason: error`. The adapter turns that into a failed run. |
-| No credential | Pi exits with `No API key found` before any request. The adapter replaces Pi's advice with what to change in ORBIT. |
-| Without the switches | The same requests as with them: in `--print` mode Pi 1.5.2 made no request of its own. The switches are kept for longer and interactive runs. |
+| Tool use, streamed | One lookup of the endpoint's name and two streamed requests to it, one before the `ls` tool runs and one after. Nothing else. |
+| Second cold start | The same, in a new container with empty caches. Resuming a session after a restart was not run. |
+| `find` with the switches | No request of Pi's own. The tool failed because the image had no `fd`; the image now installs `fd-find`, but that build was not run. |
+| `find` without the switches | Three lookups of `github.com` and three connections to it: Pi tried to download `fd`. |
+| ORBIT's policy extension | Before the tool ran, the extension looked up the broker's name and posted the call to `/policy`. Nothing else. |
+| Endpoint answering 503 | Four requests to the same host and model, then `stopReason: error`. The adapter fails the run with the 503. |
+| Endpoint refusing connections | Four lookups of the same name, then `ECONNREFUSED`. The adapter fails the run with it. |
+| No credential | Pi exits 1 with `No API key found` before any request. The adapter says to set the provider's API key. |
+| `ls` without the switches | The same requests as with them. In a short `--print` run, Pi 1.5.2 makes no other request at startup. |
 
 **Not shown:**
 - **Model:** a real model on internal inference. The run used a scripted endpoint.
 - **Environment:**
   - a site, an enforcing CNI or T5's records;
   - amd64;
-  - an image built from this branch (the image came from a local build of `main`).
-- **Run paths:** the run did not go through ORBIT's API, worker and launcher, so approval,
-  pause and resume, cancellation and timeout were not shown with the real Pi here.
-  `process_supervision.rs` covers cancellation and timeout with a stub.
-- **Pi features not exercised:** Pi extensions (ORBIT's policy extension included), the
-  share command and `pi install`.
+  - the Pi image with `fd-find`. Building it needs package downloads that were not run
+    here.
+- **Run paths:**
+  - The run did not go through ORBIT's API, worker and launcher, so approval, pause and
+    resume, cancellation and timeout were not shown with the real Pi.
+  - `process_supervision.rs` covers cancellation and timeout with a stub.
+  - Pi's MCP bridge (`.pi/mcp.json`) was not loaded.
+- **Pi features not run:** the share command and `pi install`.
 
+## Reading the tables
 
 Each dependency has one class:
 
@@ -272,8 +293,9 @@ Blocking rows, by owner:
 
   What rests on NetworkPolicy alone, and what has not been observed, is in
   [Network and trust](#network-and-trust).
-- **#708 (harness and inference).** No blocking row is left. Pi 1.5.2 is pinned and its
-  startup network operations are switched off (N5). What was run, and what was not, is in
+- **#708 (harness and inference).** No blocking row is left. Pi 1.5.2 is pinned, its
+  startup network operations and helper downloads are switched off, and the helpers it
+  needs are in the image (N5). What was run, and what was not, is in
   [Harness and inference](#harness-and-inference).
 - **#709 (checks).** No worker image has `cargo` or `python3`, and no internal package
   source is defined (N9, N10).
@@ -299,8 +321,7 @@ Other things found while reading:
 
 ## Decisions still open
 
-- **Harness.** Pi 1.5.2 is the one harness of the profile, chosen on the maintainer's
-  behalf in #708. OpenCode and Claude Code are outside it for the reasons in the harness
+- **Harness.** Pi 1.5.2 is the one harness of the profile. OpenCode and Claude Code are outside it for the reasons in the harness
   table. The choice still has to hold in T6 on a site.
 - **Export boundary.** The lists at the end of this page are a proposal. They need
   approval before any result leaves a site.
@@ -350,7 +371,7 @@ Other things found while reading:
 
 ### Harness
 
-The profile runs one harness: **Pi** (pinned at 1.5.2, chosen on the maintainer's behalf in #708). Pi takes a platform provider, so the internal endpoint, model, limits and credential come from ORBIT. The adapter sets PI_OFFLINE=1, PI_SKIP_VERSION_CHECK=1 and PI_TELEMETRY=0 on every run and defines one provider with one model. A local run of the Pi 1.5.2 image on a network with no route out reached only the endpoint (scripts/review/offline-pi/record-local.jsonl). It has not run on a site.
+The profile runs one harness: **Pi** (pinned at 1.5.2). Pi takes a platform provider, so the internal endpoint, model, limits and credential come from ORBIT. The adapter sets PI_OFFLINE=1, PI_SKIP_VERSION_CHECK=1 and PI_TELEMETRY=0 on every run and defines one provider with one model. A local run of the Pi 1.5.2 image on a network with no route out reached only the endpoint and, with ORBIT's extension, the broker (scripts/review/offline-pi/record-local.jsonl). It has not run on a site.
 
 | Outside the profile | Why |
 |---|---|
@@ -441,7 +462,7 @@ The profile runs one harness: **Pi** (pinned at 1.5.2, chosen on the maintainer'
 | N2 | Git clone and push from the worker | internal | Connection cloneBaseUrl, with the CA bundle passed to git. With outbound.mode=allowlist, the repository URL is checked against the list before git runs, and git follows no redirect. | #707 | T2, T5 | code |
 | N3 | Model requests | internal | An openai_compatible provider with the internal baseUrl. Pi gets one provider with one model and the provider's context and output limits, and is started with --provider and --model. With the endpoint down, Pi retried the same host and model three times and the run failed; it tried no other provider or host. | #708 | T2, T6 | code |
 | N4 | Model discovery | internal | Only when someone tests a provider: one request for the model list at the provider's own baseUrl. compat.modelsEndpoint=false skips it. No catalog is fetched from anywhere else. | #708 | T6 | code |
-| N5 | What the harness sends on its own: update checks, telemetry, model catalogs, plugins | disabled | The Pi adapter sets PI_OFFLINE=1, PI_SKIP_VERSION_CHECK=1 and PI_TELEMETRY=0. In Pi 1.5.2 these gate the version check, install telemetry and catalog refresh. In a local run with DNS and connections recorded, Pi asked for the endpoint's name only, with and without the switches. Extensions, the share command and pi install were not run. Not yet observed on a site. | #708 | T6 | unverified |
+| N5 | What the harness sends on its own: update checks, telemetry, model catalogs, plugins | disabled | The Pi adapter sets PI_OFFLINE=1, PI_SKIP_VERSION_CHECK=1 and PI_TELEMETRY=0. In Pi 1.5.2 these gate the version check, install telemetry, catalog refresh and the download of its fd and rg helpers. In a local run with DNS and connections recorded, Pi asked for the endpoint's name only, and the broker's with ORBIT's extension. Without the switches, its find tool tried to download fd from github.com, so the Pi image now installs fd-find. The share command and pi install were not run. Not yet observed on a site. | #708 | T6 | unverified |
 | N6 | Harness settings from the operator | internal | Harness processes start with a cleared environment and inherit a fixed list (paths and CA variables). Proxy variables and vendor switches reach them only through worker profile environment mappings. | #708 | T6 | code |
 | N7 | Worker tools (yq, kubectl, helm, tofu) | bundled | Copied from the tools image by an init container. Nothing is installed at run time. | #706 | T3 | code |
 | N8 | gh and glab | bundled | Inside the Pi worker image | #706 | T3 | code |
