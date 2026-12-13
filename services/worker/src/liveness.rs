@@ -51,6 +51,8 @@ pub async fn beat(state: &WorkerState) {
             boot_id: state.boot_id,
             boot_started_at: state.boot_started_at,
             active_execution_ids: &active_execution_ids,
+            guarantees: &crate::isolation::remembered().declaration,
+            isolation: &crate::isolation::remembered().findings,
         })
         .await
     {

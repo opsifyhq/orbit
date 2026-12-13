@@ -127,6 +127,7 @@ pub async fn claim_and_dispatch(
                 version: Some(env!("CARGO_PKG_VERSION")),
                 connectors: orbit_contracts::BROKER_CONNECTORS,
                 tools: &tools,
+                guarantees: &crate::isolation::remembered().declaration,
             })
             .await
         {
@@ -965,6 +966,25 @@ async fn run_execution_inner(
     for item in &context.env {
         extra_env.insert(item.env_var.clone(), item.value.clone());
     }
+    // A run under a completion policy (#703): its harness gets no variable that is a
+    // credential for its code host, and Git configuration that holds no helper.
+    if let Some(name) = crate::isolation::refused_variable(context.broker_only, extra_env.keys()) {
+        let message = format!(
+            "This run is held to a completion policy, so its harness gets no code-host \
+             credential, and {name} would be one. Remove it from the worker profile or \
+             the team's environment mappings."
+        );
+        return fail_execution(
+            &state,
+            &execution,
+            HarnessError::new(HarnessErrorKind::ExecutionFailed, message),
+        )
+        .await;
+    }
+    extra_env.extend(crate::isolation::harness_env(
+        context.broker_only,
+        crate::isolation::remembered().git_config.as_deref(),
+    ));
     let checks = crate::checks::Checks {
         state: &state,
         execution: &execution,
@@ -1732,6 +1752,7 @@ mod tests {
             tool_policies: Vec::new(),
             env: Vec::new(),
             subagent_models: Vec::new(),
+            broker_only: None,
         };
 
         run_execution(state, context, tokio_util::sync::CancellationToken::new())
@@ -1813,6 +1834,7 @@ mod tests {
             tool_policies: Vec::new(),
             env: Vec::new(),
             subagent_models: Vec::new(),
+            broker_only: None,
         };
 
         run_execution(state, context, tokio_util::sync::CancellationToken::new())
@@ -1911,6 +1933,7 @@ mod cleanup_tests {
             tool_policies: Vec::new(),
             env: Vec::new(),
             subagent_models: Vec::new(),
+            broker_only: None,
         }
     }
 
