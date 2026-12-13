@@ -29,6 +29,12 @@ An Agent Team coordinates several agents for one outcome. Teams have three modes
   why and offers **Check again**, **Confirm claim** and **Cancel item**.
   Cancelling an item that has not run takes the claim label off the issue again when
   ORBIT put it there. When it cannot, the label stays and the queue says why.
+  Cancelling an item whose run already started depends on the team's completion
+  policy. With a policy, an attempt that wrote to the code host keeps the issue
+  until you resolve it ([Recover a queue item](#recover-a-queue-item)). Without a
+  policy ORBIT has no record of what the run wrote: the issue is free for another
+  team at once, and whether the cancelled run left a branch or a pull request is
+  for you to check.
 
 `native` mode runs on OpenCode; use `pipeline` mode for Pi and other harnesses. The API
 and Team Studio both refuse a native team whose harness is set to anything else. Without a

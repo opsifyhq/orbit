@@ -364,6 +364,18 @@ The start is refused in the database, for the Run button, the API and auto-run a
   is cancelled. No claim label is removed then: since the run started, the issue's
   labels are the run's.
 
+  **Runs without a completion policy are not retained** (decided by the maintainer
+  on 13 December 2026). ORBIT records writes, and can reconcile or verify their
+  absence, only under a policy. A run without one has no write receipts and no
+  recovery path, so nothing could ever resolve a kept claim and the issue would be
+  stranded. Its cancelled item therefore gives the issue up as it always did:
+  nothing is held, another team may take the issue at its next poll, and a write of
+  the cancelled run that arrives afterwards changes neither item. This path does
+  not give the recovery guarantee of verified work: whether the cancelled run left
+  a branch or a pull request is for a person to look at. Use a completion policy
+  where that matters. `a_run_without_a_policy_gives_its_issue_up_when_cancelled`
+  covers the cancel, the late write and the cancel racing another team's poll.
+
   **One GitLab instance behind two addresses.** The owner key names the instance by
   the address of the connection, so a GitLab that one connection reaches by its
   service name and another by its public name would have two keys for one issue.
