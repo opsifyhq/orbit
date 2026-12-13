@@ -343,6 +343,7 @@ async fn dispatch_team_locked(
                 }
                 _ => Ok(issue.repository_id),
             };
+            let stable_id = repository_id.as_ref().ok().copied().flatten();
             let owner_key = repository_id.and_then(|id| {
                 work_sources::owner_key(team.org_id, &source.provider, &base_url, id, issue.number)
             });
@@ -355,6 +356,31 @@ async fn dispatch_team_locked(
                     ));
                     continue;
                 }
+            };
+            // One GitLab instance can be reached through several addresses, and the
+            // owner key names the address. The instance is therefore also named by the
+            // address it reports itself; without one it is not identified, and its
+            // work is not claimed (#700).
+            let declared_key = if source.provider == "gitlab" {
+                let declared = issue.url.as_deref().zip(stable_id).and_then(|(url, id)| {
+                    orbit_domain::work::declared_key(
+                        team.org_id,
+                        orbit_domain::work::CodeHostKind::Gitlab,
+                        url,
+                        id,
+                        issue.number,
+                    )
+                });
+                if declared.is_none() {
+                    last_error = Some(format!(
+                        "{} is not claimed: GitLab did not report the address it knows this issue under, so ORBIT cannot tell whether another connection reaches the same instance.",
+                        issue.key
+                    ));
+                    continue;
+                }
+                declared
+            } else {
+                None
             };
             // The claim label is already on the issue. If no team of this organization
             // holds it, another ORBIT installation or organization that uses the same
@@ -374,12 +400,13 @@ async fn dispatch_team_locked(
             }
             // Enqueue first, claim second: a database error before the claim leaves the issue
             // untouched (it still matches the source labels and is picked up on the next poll).
-            let claimed = enqueue_then_claim(
+            let claimed = enqueue_then_claim_declared(
                 &state.store,
                 team,
                 connector.connection_id,
                 &issue.key,
                 &owner_key,
+                declared_key.as_deref(),
                 repository.as_deref(),
                 &payload,
                 source.max_attempts.clamp(1, 10) as i32,
@@ -400,6 +427,12 @@ async fn dispatch_team_locked(
                 EnqueueOutcome::Enqueued => dispatched += 1,
                 // Another team's issue, or one this team already has: not ours to take.
                 EnqueueOutcome::AlreadyQueued | EnqueueOutcome::OwnedElsewhere => {}
+                EnqueueOutcome::OwnedThroughAnotherAddress => {
+                    last_error = Some(format!(
+                        "{} is not claimed: the GitLab instance reports the same address of its own as one that another connection of this organization reaches, and the issue is held there. Use one address for one instance.",
+                        issue.key
+                    ));
+                }
                 EnqueueOutcome::ClaimFailed(error) => last_error = Some(error),
                 EnqueueOutcome::ClaimUnconfirmed(error) => {
                     last_error = Some(format!(
@@ -561,6 +594,9 @@ pub enum EnqueueOutcome {
     AlreadyQueued,
     /// Another team holds the issue through the same connection. Nothing was written.
     OwnedElsewhere,
+    /// The issue is held through another address of the instance that reports the
+    /// same address of its own (#700). Nothing was written.
+    OwnedThroughAnotherAddress,
     /// The source refused the claim, so nothing changed there. The item was withdrawn
     /// and the next poll starts over.
     ClaimFailed(String),
@@ -593,14 +629,49 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<()>>,
 {
+    enqueue_then_claim_declared(
+        store,
+        team,
+        connection_id,
+        external_key,
+        owner_key,
+        None,
+        repository,
+        payload,
+        max_attempts,
+        claim,
+    )
+    .await
+}
+
+/// [`enqueue_then_claim`] with the key that names the instance by the address it
+/// reports itself (#700).
+#[allow(clippy::too_many_arguments)]
+pub async fn enqueue_then_claim_declared<F, Fut>(
+    store: &orbit_store::Store,
+    team: &AgentTeam,
+    connection_id: Uuid,
+    external_key: &str,
+    owner_key: &str,
+    declared_key: Option<&str>,
+    repository: Option<&str>,
+    payload: &Value,
+    max_attempts: i32,
+    claim: F,
+) -> anyhow::Result<EnqueueOutcome>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<()>>,
+{
     use orbit_store::team_queue::SourceEnqueue;
     let item = match store
-        .enqueue_source_item(
+        .enqueue_source_item_declared(
             team.org_id,
             team.id,
             connection_id,
             external_key,
             owner_key,
+            declared_key,
             repository,
             payload,
             max_attempts,
@@ -610,6 +681,9 @@ where
         SourceEnqueue::Stored(item) => item,
         SourceEnqueue::AlreadyQueued => return Ok(EnqueueOutcome::AlreadyQueued),
         SourceEnqueue::OwnedElsewhere => return Ok(EnqueueOutcome::OwnedElsewhere),
+        SourceEnqueue::OwnedThroughAnotherAddress => {
+            return Ok(EnqueueOutcome::OwnedThroughAnotherAddress)
+        }
     };
     match claim().await {
         Ok(()) => {

@@ -43,7 +43,7 @@ const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).t
 const db = docker("run", "--rm", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=fixture", "postgres:17-alpine");
 const sql = (query) => docker("exec", db, "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-c", query);
 const fixtures = [hosts.github(), hosts.gitlab()];
-const twins = [hosts.github(), hosts.gitlab()];
+const twins = [hosts.github(), hosts.gitlab("gitlab-twin.example")];
 
 function start(bin, args, env) {
   const child = spawn(bin, args, {

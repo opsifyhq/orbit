@@ -95,6 +95,9 @@ pub enum SourceEnqueue {
     AlreadyQueued,
     /// Another team holds an unfinished item for the same connection and key.
     OwnedElsewhere,
+    /// An item reached through another address holds the issue of the instance that
+    /// reports the same address of its own (#700). Nothing was stored.
+    OwnedThroughAnotherAddress,
 }
 
 /// How long an outcome lease lasts when its holder never releases it.
@@ -307,19 +310,51 @@ impl Store {
         payload: &Value,
         max_attempts: i32,
     ) -> StoreResult<SourceEnqueue> {
+        self.enqueue_source_item_declared(
+            org_id,
+            team_id,
+            connection_id,
+            external_key,
+            owner_key,
+            None,
+            repository,
+            payload,
+            max_attempts,
+        )
+        .await
+    }
+
+    /// [`Self::enqueue_source_item`] with the key that names the instance by the
+    /// address it reports itself (#700). An item that holds the same declared key
+    /// under another owner key is the same issue reached through another address of
+    /// one instance: nothing is stored.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn enqueue_source_item_declared(
+        &self,
+        org_id: Uuid,
+        team_id: Uuid,
+        connection_id: Uuid,
+        external_key: &str,
+        owner_key: &str,
+        declared_key: Option<&str>,
+        repository: Option<&str>,
+        payload: &Value,
+        max_attempts: i32,
+    ) -> StoreResult<SourceEnqueue> {
         // No conflict target: the per-team key and both owner indexes count.
         let stored = sqlx::query_as::<_, TeamQueueItem>(
             r#"
             INSERT INTO team_queue_items
                 (id, org_id, team_id, external_key, repository, payload, max_attempts,
-                 claim_state, source_connection_id, owner_key)
-            SELECT $1, $2, $3, $4, $5, $6, $7, 'claiming', $8, $9
+                 claim_state, source_connection_id, owner_key, declared_key)
+            SELECT $1, $2, $3, $4, $5, $6, $7, 'claiming', $8, $9, $10
             -- An item that is no longer unfinished still owns the issue while its last
             -- attempt's write is not resolved (#700). The owner index does not cover
             -- it, so it is looked for here.
             WHERE NOT EXISTS (
                 SELECT 1 FROM team_queue_items held
-                WHERE held.owner_key = $9 AND held.claim_state IS NOT NULL
+                WHERE (held.owner_key = $9 OR held.declared_key = $10)
+                  AND held.claim_state IS NOT NULL
                   AND held.recovery_hold IS NOT NULL)
             ON CONFLICT DO NOTHING
             RETURNING *
@@ -334,6 +369,7 @@ impl Store {
         .bind(max_attempts)
         .bind(connection_id)
         .bind(owner_key)
+        .bind(declared_key)
         .fetch_optional(&self.pool)
         .await?;
         if let Some(item) = stored {
@@ -346,10 +382,15 @@ impl Store {
         .bind(external_key)
         .fetch_one(&self.pool)
         .await?;
-        Ok(if own {
-            SourceEnqueue::AlreadyQueued
-        } else {
+        if own {
+            return Ok(SourceEnqueue::AlreadyQueued);
+        }
+        // Held under this owner key: the same address. Otherwise the declared key
+        // stopped it: the same instance through another address.
+        Ok(if self.source_work_is_held(owner_key).await? {
             SourceEnqueue::OwnedElsewhere
+        } else {
+            SourceEnqueue::OwnedThroughAnotherAddress
         })
     }
 

@@ -265,6 +265,48 @@ pub fn ownership_key(tenant: Uuid, instance: &CodeHost, repository_id: u64, issu
     )
 }
 
+/// The key that names work by the address its instance reports itself (#700).
+///
+/// A connection's address is what ORBIT was given; one GitLab instance can be reached
+/// through several (a service name inside a cluster, the public name). The instance
+/// builds the links in its answers from the one address it is configured with, so the
+/// origin of an issue's `web_url` is the same through each of them. GitLab documents
+/// no other identifier that a project token can read.
+///
+/// `None` when the link is absent or is not an http(s) address without credentials:
+/// the instance is then not identified, and the caller does not claim the work.
+/// Two instances that report the same address (both left at a default) count as one.
+pub fn declared_key(
+    tenant: Uuid,
+    kind: CodeHostKind,
+    web_url: &str,
+    repository_id: u64,
+    issue: u64,
+) -> Option<String> {
+    let (scheme, rest) = web_url.trim().split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https") || repository_id == 0 || issue == 0 {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty()
+        || !authority
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-.:[]".contains(&b))
+    {
+        return None;
+    }
+    let mut host = authority.to_ascii_lowercase();
+    let default_port = if scheme == "https" { ":443" } else { ":80" };
+    if let Some(stripped) = host.strip_suffix(default_port) {
+        host = stripped.to_owned();
+    }
+    Some(format!(
+        "{tenant}:{}:declared:{host}:{repository_id}#{issue}",
+        kind.as_str()
+    ))
+}
+
 /// A pull request (GitHub) or merge request (GitLab). `number` is the pull request
 /// number or the merge request IID, scoped to `target`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -493,5 +535,88 @@ mod tests {
             .unwrap_err()
             .contains("could not be identified"));
         assert!(change(target.clone(), 0).supported().is_err());
+    }
+
+    #[test]
+    fn the_declared_key_follows_the_address_the_instance_reports() {
+        let tenant = Uuid::nil();
+        let key = |url: &str| declared_key(tenant, CodeHostKind::Gitlab, url, 7, 3);
+        // The scheme, the path and a default port do not matter; the host does.
+        let public = key("https://gitlab.example.com/group/project/-/issues/3").unwrap();
+        assert_eq!(
+            key("http://GitLab.Example.com:80/other/-/issues/3"),
+            Some(public.clone())
+        );
+        assert_eq!(
+            key("https://gitlab.example.com:443/x"),
+            Some(public.clone())
+        );
+        assert_ne!(
+            key("https://gitlab.example.com:8443/x"),
+            Some(public.clone())
+        );
+        assert_ne!(key("https://gitlab.internal/x"), Some(public.clone()));
+        // Another project, issue, tenant or kind is other work.
+        assert_ne!(
+            declared_key(
+                tenant,
+                CodeHostKind::Gitlab,
+                "https://gitlab.example.com/x",
+                8,
+                3
+            ),
+            Some(public.clone())
+        );
+        assert_ne!(
+            declared_key(
+                tenant,
+                CodeHostKind::Gitlab,
+                "https://gitlab.example.com/x",
+                7,
+                4
+            ),
+            Some(public.clone())
+        );
+        assert_ne!(
+            declared_key(
+                Uuid::from_u128(1),
+                CodeHostKind::Gitlab,
+                "https://gitlab.example.com/x",
+                7,
+                3
+            ),
+            Some(public.clone())
+        );
+        assert_ne!(
+            declared_key(
+                tenant,
+                CodeHostKind::Github,
+                "https://gitlab.example.com/x",
+                7,
+                3
+            ),
+            Some(public)
+        );
+        // Not an address an instance can be named by.
+        for url in [
+            "",
+            "gitlab.example.com/x",
+            "ftp://gitlab.example.com/x",
+            "https://user:secret@gitlab.example.com/x",
+            "https:///x",
+            "/group/project/-/issues/3",
+        ] {
+            assert_eq!(key(url), None, "{url}");
+        }
+        assert_eq!(
+            declared_key(
+                tenant,
+                CodeHostKind::Gitlab,
+                "https://gitlab.example.com/x",
+                0,
+                3
+            ),
+            None
+        );
     }
 }

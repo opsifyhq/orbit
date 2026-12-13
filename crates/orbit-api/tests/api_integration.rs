@@ -8945,6 +8945,9 @@ struct ClaimFixtureState {
     edit_before_write: Option<(u64, String)>,
     /// The stable id of the repository or project. 4242 unless a test changes it.
     repository_id: Option<u64>,
+    /// GitLab only: issues are returned without the address the instance knows them
+    /// under (#700).
+    hide_web_url: bool,
     /// GitHub only: answer the read of the repository with this status.
     fail_repository: Option<u16>,
     repository_reads: usize,
@@ -9005,6 +9008,7 @@ impl ClaimFixture {
                 }
                 let mut state = shared.lock().unwrap();
                 let repository_id = state.repository_id.unwrap_or(4242);
+                let hide_web_url = state.hide_web_url;
                 // GitHub: the repository itself, read once per poll that claims (#700).
                 if !gitlab && method == axum::http::Method::GET && path == "/repos/acme/app" {
                     state.repository_reads += 1;
@@ -9024,7 +9028,7 @@ impl ClaimFixture {
                         json!({"iid": number, "id": 9000 + number, "title": format!("t{number}"),
                             "project_id": repository_id,
                             "state": if closed { "closed" } else { "opened" },
-                            "web_url": format!("https://example.test/{number}"),
+                            "web_url": if hide_web_url { Value::Null } else { json!(format!("https://example.test/{number}")) },
                             "references": {"full": format!("{}#{number}", Self::TARGET)},
                             "labels": labels})
                     } else {
@@ -9208,6 +9212,17 @@ impl ClaimFixture {
 
     /// A connection of `org` to the fixture, with its own credential when one is named.
     async fn connection_for(&self, app: &TestApp, org: Uuid, token: Option<&str>) -> Uuid {
+        self.connection_at(app, org, token, "127.0.0.1").await
+    }
+
+    /// A connection that reaches this stand-in under another name of the same machine.
+    async fn connection_at(
+        &self,
+        app: &TestApp,
+        org: Uuid,
+        token: Option<&str>,
+        host: &str,
+    ) -> Uuid {
         let connector = app
             .store
             .get_connector_by_slug(org, self.provider)
@@ -9235,7 +9250,7 @@ impl ClaimFixture {
                 org,
                 connector.id,
                 &format!("claims-{}", Uuid::now_v7()),
-                &json!({ "baseUrl": format!("http://{}", self.addr.get().unwrap()) }),
+                &json!({ "baseUrl": format!("http://{host}:{}", self.addr.get().unwrap().port()) }),
                 &[],
                 credential.as_deref(),
                 None,
@@ -9598,6 +9613,113 @@ async fn one_owner_across_connections(provider: &'static str) {
     .await
     .unwrap();
     assert_eq!(started, 4);
+}
+
+/// #700: one GitLab instance behind two addresses. The owner key names the address
+/// of the connection, so it differs; the instance reports one address of its own, and
+/// that is what makes the two the same.
+#[tokio::test]
+async fn one_gitlab_instance_behind_two_addresses_has_one_owner_per_issue() {
+    let Some(mut app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    app.state.outbound = orbit_security::OutboundPolicy::new(true, "127.0.0.1,localhost");
+    let org = app.org_id;
+    let fixture = ClaimFixture::start("gitlab").await;
+    let a = fixture
+        .connection_at(&app, org, Some("credential-a"), "127.0.0.1")
+        .await;
+    let b = fixture
+        .connection_at(&app, org, Some("credential-b"), "localhost")
+        .await;
+    let first = auto_start_team(&app, &fixture, a).await;
+    let second = auto_start_team(&app, &fixture, b).await;
+    // Both addresses reach the stand-in: an empty poll through each reports nothing.
+    assert_eq!(poll_source(&app, org, first).await, None);
+    assert_eq!(poll_source(&app, org, second).await, None);
+    assert!(fixture.reads() >= 2);
+    for number in 40..=43 {
+        fixture.issue(number, &["ready", "keep"]);
+    }
+    // Two replicas per team, all at once, as in the test with one address.
+    tokio::join!(
+        poll_source(&app, org, first),
+        poll_source(&app, org, second),
+        poll_source(&app, org, first),
+        poll_source(&app, org, second)
+    );
+    let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT team_id, external_key, owner_key, declared_key FROM team_queue_items
+         WHERE team_id = ANY($1) ORDER BY external_key",
+    )
+    .bind(vec![first, second])
+    .fetch_all(&raw_pool().await)
+    .await
+    .unwrap();
+    // Four items for four issues, not eight.
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    for (number, (_, key, owner, declared)) in (40..).zip(&rows) {
+        assert_eq!(key, &fixture.key(number));
+        // The owner key names the address the team used ...
+        assert!(
+            owner.contains("http://127.0.0.1:") || owner.contains("http://localhost:"),
+            "{owner}"
+        );
+        // ... and the declared key the address the instance reports.
+        assert_eq!(
+            declared,
+            &format!("{org}:gitlab:declared:example.test:4242#{number}")
+        );
+    }
+    // The stand-in saw one claim per issue.
+    let mut writes = fixture.writes();
+    writes.sort();
+    assert_eq!(writes, [40, 41, 42, 43]);
+    assert_eq!(started_runs(first).await + started_runs(second).await, 4);
+
+    // An issue that the first address holds is refused through the second, with the
+    // reason, and nothing is written. The ready label is put back to make it listed.
+    let (owner_team, held) = (rows[0].0, 40);
+    let other = if owner_team == first { second } else { first };
+    fixture.add_label(held, "ready");
+    // The claim label is on it: without the declared key the other team would report
+    // a foreign label. Take it off, as somebody who thinks the issue is free would.
+    fixture
+        .state
+        .lock()
+        .unwrap()
+        .issues
+        .get_mut(&held)
+        .unwrap()
+        .0
+        .retain(|l| l != "agent-in-progress");
+    let before = fixture.writes().len();
+    let reason = poll_source(&app, org, other).await.unwrap_or_default();
+    assert!(
+        reason.contains("is not claimed: the GitLab instance reports the same address")
+            && reason.contains("Use one address for one instance"),
+        "{reason}"
+    );
+    assert_eq!(fixture.writes().len(), before, "the refused claim wrote");
+    assert!(source_item(&app, org, other, &fixture.key(held))
+        .await
+        .is_none());
+
+    // An instance that does not say which address it knows an issue under is not
+    // identified: its work is not claimed through any address, and the reason says so.
+    fixture.state.lock().unwrap().hide_web_url = true;
+    fixture.issue(44, &["ready"]);
+    for team in [first, second] {
+        let reason = poll_source(&app, org, team).await.unwrap_or_default();
+        assert!(
+            reason.contains("GitLab did not report the address it knows this issue under"),
+            "{reason}"
+        );
+        assert!(source_item(&app, org, team, &fixture.key(44))
+            .await
+            .is_none());
+    }
+    assert_eq!(fixture.labels(44), ["ready"]);
 }
 
 async fn claims_and_releases_keep_other_labels(provider: &'static str) {
