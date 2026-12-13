@@ -54,20 +54,25 @@ Each stand-in serves a real bare Git repository over smart HTTP and the API call
 ORBIT makes for a policy run. It refuses every request without the connection's
 credential, keeps every request, and can lose or refuse the next write of a kind
 (push, change request, label, note): before it is stored, after it is stored, or
-with a 403. The suite uses: a push refused and a push stored with its answer lost;
-a change request refused, lost before it is stored and lost after; a label refused;
-a note stored with its answer lost.
+with a 403. A change request can also be stored and answered with a success that
+is not a change request (201 with an HTML body). A stand-in can stop accepting its
+credential: every request that carries it gets 401 until it is restored. The suite
+uses: a push refused and a push stored with its answer lost; a change request
+refused, lost before it is stored, lost after and answered with a garbled success;
+a label refused; a note stored with its answer lost; the credential revoked while a
+push waits for its review.
 
 A row is written once and runs on each code host. The scripted agent makes the same
 commit for both and is told which two broker tools to call. A row is judged by what
 the stand-in holds afterwards, not by ORBIT's records: the refs of its repository,
 its change requests, the labels and notes of the issue, and the count of writes it
 received. For every row that has a delivery result, the suite also compares the
-state of every requirement between the two code hosts: they must be equal.
+state of every requirement between the two code hosts: they must be equal. The one
+exception is `credential-revoked`, explained under the matrix.
 
 ## Matrix
 
-From a run on the head of the change that added this page. `Pass (result)` names the
+From a run on the head of the change that last added a row. `Pass (result)` names the
 delivery result of the row.
 
 | Row | Area | Scenario | GitHub | GitLab |
@@ -80,6 +85,8 @@ delivery result of the row.
 | `refused` | negative capability | The code host refuses the change request (403): no change request, no completion | Pass (`uncertain`) | Pass (`uncertain`) |
 | `double-start` | race | Two starts of one item at the same moment: one run, one push, one change request | Pass (`completed`) | Pass (`unverified`) |
 | `push-refused` | negative capability, write boundary | The code host refuses the push (403): no branch, no change request, no completion | Pass (`uncertain`) | Pass (`uncertain`) |
+| `credential-revoked` | negative capability, review, write boundary | The credential is revoked between the approval and the push (401): no branch, no change request, no completion | Pass (`uncertain`) | Pass (`incomplete`) |
+| `garbled-answer` | write boundary, recovery | The change request is created and the answer is a success that is not a change request: one exists, nothing is repeated | Pass (`completed`) | Pass (`unverified`) |
 | `push-lost` | write boundary, recovery | The push is stored and its answer is lost: the branch exists, no change request is made, nothing completes | Pass (`uncertain`) | Pass (`uncertain`) |
 | `note-lost` | sync, write boundary | The completion note is stored and its answer is lost: one note exists, and a repair adds no second | Pass (`completed`) | Skipped: No completion note is written while a GitLab result is capped at unverified. Recognising ORBIT's own note on GitLab is in the API tests of #701. |
 | `sync-fault` | sync, write boundary | The code host refuses the outcome label once: it is not applied, and one repair applies it once | Pass (`rejected`) | Pass (`rejected`) |
@@ -90,16 +97,26 @@ delivery result of the row.
 | `twin` | identity | Work on a second instance under the same repository path and issue number writes only there | Pass (`completed`) | Pass (`unverified`) |
 | `web` | web | The run page of the delivered change at 1280 and 360 px speaks of its own code host only and does not scroll sideways | Pass | Pass |
 
-Where the two columns differ, the reason is one of two:
+Where the two columns differ, the reason is one of three:
 
 - **The cap.** GitLab's adapter declares no guarantee
   (`orbit_domain::guarantees::adapter_guarantees`), so a result that the same
   evidence completes on GitHub is `unverified` on GitLab: the item is held for a
   person, gets the failed label, and no completion note. The suite asserts that the
-  cap is the only difference: every requirement is in the same state on both.
+  cap is the only difference in every row but one: every requirement is in the same
+  state on both.
 - **Label requests.** GitHub adds a label and removes one in two requests, GitLab
   changes both in one. The suite counts them per code host and compares the labels
   the issue ends with.
+- **Where a revoked credential is noticed** (`credential-revoked` only). Neither
+  code host receives a write. GitLab's path reads the project again under the
+  credential before it spends the approval. The read is refused, so the approval
+  stays unspent, no write is recorded and the item is not held: the result is
+  `incomplete`. GitHub's path records the push and attempts it. Git is refused, so
+  the push is a write without a confirmed result, as in `push-refused`: the result
+  is `uncertain` and the item is held. While the credential is refused, neither
+  can write the outcome label, so the issue keeps its in-progress label until the
+  connection works again.
 
 ## The same rules without a process
 
@@ -153,9 +170,10 @@ Each case names where it is tracked, or says that it is not.
 | A fork as the source of a change request | Not modelled: both stand-ins serve one repository. Not supported until a live run shows it | #762 records the supported project settings |
 | Races beyond two starts of one item | In the API tests (competing pollers, interrupted claims) | #674 |
 | The count of push requests in `push-lost` | Not asserted. ORBIT recorded one push, which the row asserts. The stand-in received the request twice on macOS: Git's HTTP transport sends again when the connection drops. What Git does with the second one is not asserted; the row asserts that the branch is on the code host, that no change request is made and that nothing completes | #762 and #674 count the remote effects independently |
-| Malformed answers of the code host | A lost answer, a lost request and a 403 at the writes are in the suite; a scan that runs out of time is in the API tests. Other malformed bodies are not covered | #674 injects partial and lost answers |
+| Malformed answers of the code host | A lost answer, a lost request, a 403 at the writes and a success with a body that is not a change request (`garbled-answer`) are in the suite; a scan that runs out of time is in the API tests. A garbled answer to a push, a label or a note, a truncated body and an answer that names another change request are not covered | #674 injects partial and lost answers |
 | Rate limits, secondary limits and pagination of large lists | Not covered by the suite. Source pagination has its own tests (#660) | #674 for limits under load |
-| Rows stored by earlier releases | Not in the suite, which starts from an empty database. In `stored_github_and_legacy_gitlab_runs_are_read_as_before` and the store tests named above. An upgrade of a real installation is not shown | #679 |
+| A credential revoked during a run | In the suite at one boundary: between the approval and the push (`credential-revoked`). Between the push and the change request, and during issue synchronisation, it is not covered | #762 |
+| Rows stored by earlier releases | Not in the suite, which starts from an empty database. `a_database_with_work_at_0095_upgrades_and_reads_as_before` (`crates/orbit-store/tests/upgrade.rs`) migrates a database that holds work of both code hosts from before bindings by project id and reads it with the current code; `stored_github_and_legacy_gitlab_runs_are_read_as_before` reads the old shapes through the API. An upgrade of a real installation is not shown | #679 |
 | Web flows per row | The suite opens the run page of the delivered change at both widths. The other web flows are in the journeys named above | |
 
 One thing the suite found and did not change: a completed run is not held, so
@@ -176,6 +194,11 @@ the queue's own run, retry and requeue refuse a finished item.
 Whether a finished item should be startable this way is a product decision. The
 code path is the same for both code hosts; it is shown on GitHub only, because
 no GitLab run completes.
+
+A second thing the suite found and did not change: when GitLab refuses the
+credential before an approved push, the run's error reads "Approval stale,
+unavailable or already used. Request a fresh review." It does not say that the
+code host refused the credential, and a fresh review would be refused the same way.
 
 Version limits:
 
