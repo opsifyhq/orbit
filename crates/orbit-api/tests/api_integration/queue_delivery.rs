@@ -4663,7 +4663,7 @@ async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
             .execute(&raw_pool().await)
             .await
             .unwrap();
-            orbit_api::github_delivery::retry_unreadable(&app.state)
+            orbit_api::github_delivery::retry_unreadable_in(&app.state, Some(app.org_id))
                 .await
                 .unwrap();
         }
@@ -4673,7 +4673,7 @@ async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
         assert_eq!(reads(), 1);
     }
     // Not due yet: the retry loop leaves it alone.
-    orbit_api::github_delivery::retry_unreadable(&app.state)
+    orbit_api::github_delivery::retry_unreadable_in(&app.state, Some(app.org_id))
         .await
         .unwrap();
     assert_eq!(reads(), 0);
@@ -7960,7 +7960,7 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
     assert_eq!(verify(run).await["status"], "unreadable");
     gitlab.state.lock().unwrap().fail = None;
     let reads = gitlab.state.lock().unwrap().reads.len();
-    orbit_api::gitlab_delivery::retry_unreadable(&app.state)
+    orbit_api::gitlab_delivery::retry_unreadable_in(&app.state, Some(app.org_id))
         .await
         .unwrap();
     assert_eq!(
@@ -7974,11 +7974,11 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
         .await
         .unwrap();
     // The version 1 loop does not pick up a version 2 result.
-    orbit_api::github_delivery::retry_unreadable(&app.state)
+    orbit_api::github_delivery::retry_unreadable_in(&app.state, Some(app.org_id))
         .await
         .unwrap();
     assert_eq!(gitlab.state.lock().unwrap().reads.len(), reads);
-    orbit_api::gitlab_delivery::retry_unreadable(&app.state)
+    orbit_api::gitlab_delivery::retry_unreadable_in(&app.state, Some(app.org_id))
         .await
         .unwrap();
     let (_, again) = stored(run).await;
@@ -8190,7 +8190,7 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
             .execute(pool)
             .await
             .unwrap();
-            orbit_api::gitlab_delivery::retry_unreadable(&app.state)
+            orbit_api::gitlab_delivery::retry_unreadable_in(&app.state, Some(app.org_id))
                 .await
                 .unwrap();
             reconcile_all_outcomes(&app.state).await.unwrap();

@@ -254,20 +254,25 @@ impl Store {
     }
 
     /// Claim unreadable results whose next read is due. The claim pushes the next
-    /// read out, so two replicas do not read the same run at once.
+    /// read out, so two replicas do not read the same run at once. `org_id` narrows
+    /// the claim to one organization: the platform passes `None`, tests that share a
+    /// database pass their own, so one test's pass does not take another's row (#665).
     pub async fn claim_due_delivery_verifications(
         &self,
         limit: i64,
+        org_id: Option<Uuid>,
     ) -> StoreResult<Vec<(Uuid, Uuid)>> {
         Ok(sqlx::query_as(
             "UPDATE github_delivery_verifications SET next_check_at=clock_timestamp()+interval '10 minutes'
              WHERE team_run_id IN (
                  SELECT team_run_id FROM github_delivery_verifications
                  WHERE status='unreadable' AND next_check_at <= clock_timestamp()
+                   AND ($2::uuid IS NULL OR org_id = $2)
                  ORDER BY next_check_at LIMIT $1 FOR UPDATE SKIP LOCKED)
              RETURNING org_id, team_run_id",
         )
         .bind(limit)
+        .bind(org_id)
         .fetch_all(&self.pool)
         .await?)
     }

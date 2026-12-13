@@ -76,7 +76,8 @@ delivery_result`) works as before.
   run and write the labels in between.
 - **Passes that span organizations** see other tests' rows, because the tests share
   one database. A test either runs the pass for its own organization
-  (`dispatch_tick_in`, `refresh_active_launches_in`, `issue_sync::run_due_in`), or
+  (`dispatch_tick_in`, `refresh_active_launches_in`, `issue_sync::run_due_in`,
+  `github_delivery::retry_unreadable_in`, `gitlab_delivery::retry_unreadable_in`), or
   takes the lock of that pass: `reconcile_all_outcomes` and `OUTCOME_PASS` for the
   outcome reconciler, `approvals_without_four_eyes` for a test that decides an approval while another
   turns four-eyes on, and the locks named in `api_integration.rs` for runtime ticks
