@@ -294,12 +294,18 @@ async fn fail_worker_executions(
 /// Background termination poller: refresh live launches so an OOM/eviction/exit is surfaced
 /// even when nobody has the Workers page open. Returns false only when the store read fails.
 pub async fn refresh_active_launches(state: &AppState) -> bool {
+    refresh_active_launches_in(state, None).await
+}
+
+/// The same pass over the live launches of one organization, or of all. Tests share a
+/// database and each has its own launcher, so they refresh their own organization.
+pub async fn refresh_active_launches_in(state: &AppState, org_id: Option<Uuid>) -> bool {
     if state.launcher_url.is_none() {
         return true;
     }
     let launches = match state
         .store
-        .list_active_worker_launches_installation(200)
+        .list_active_worker_launches_installation(org_id, 200)
         .await
     {
         Ok(launches) => launches,

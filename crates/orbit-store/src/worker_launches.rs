@@ -388,6 +388,7 @@ impl Store {
     /// large backlog cannot stall one tick; the next tick picks up the rest.
     pub async fn list_active_worker_launches_installation(
         &self,
+        org_id: Option<Uuid>,
         limit: i64,
     ) -> StoreResult<Vec<WorkerLaunch>> {
         Ok(sqlx::query_as::<_, WorkerLaunch>(
@@ -395,11 +396,13 @@ impl Store {
             SELECT * FROM worker_launches
             WHERE archived_at IS NULL
               AND status IN ('pending', 'starting', 'running')
+              AND ($2::uuid IS NULL OR org_id = $2)
             ORDER BY created_at ASC
             LIMIT $1
             "#,
         )
         .bind(limit)
+        .bind(org_id)
         .fetch_all(&self.pool)
         .await?)
     }
