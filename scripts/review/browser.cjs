@@ -1004,7 +1004,9 @@ async function held({ connection }) {
       await shot(view, width + "-comment-held");
       await view.close();
     }
-    assert.equal((await operation("comment")).hold, "foreign_marker");
+    // The page showed the hold before the second "Update issue" was clicked, and that
+    // click clears the hold until its attempt has read the issue again: wait for it.
+    await until(async () => (await operation("comment")).hold === "foreign_marker", "the held comment");
     assert.deepEqual([issues.get(2).comments.length, commentPosts], [1, 1]);
     // The copy is removed. The repair posts the one comment, as the writer.
     issues.get(2).comments = [];
