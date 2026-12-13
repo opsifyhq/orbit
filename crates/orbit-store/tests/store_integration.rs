@@ -9165,9 +9165,20 @@ async fn a_closure_keeps_the_hold_and_bound_runs_are_held() {
     execution(plain_run).await;
 
     let migration = include_str!("../migrations/0100_recovery_closure.sql");
-    let backfill = &migration[migration.find("UPDATE team_queue_items q").unwrap()..];
+    // The statement as the migration has it, narrowed to this test's organization:
+    // tests share a database, and other tests' rows are not this one's to change.
+    let backfill = migration[migration.find("UPDATE team_queue_items q").unwrap()..]
+        .trim_end()
+        .trim_end_matches(';')
+        .to_owned()
+        + " AND q.org_id = $1";
     for _ in 0..2 {
-        sqlx::query(backfill).execute(&pool).await.unwrap();
+        // The migration's own text plus a fixed clause; nothing in it comes from input.
+        sqlx::query(sqlx::AssertSqlSafe(backfill.clone()))
+            .bind(org)
+            .execute(&pool)
+            .await
+            .unwrap();
     }
     for (item, run, expected) in [
         (confirmed_item, confirmed_run, Some("write_attempted")),

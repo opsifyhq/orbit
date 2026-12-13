@@ -1439,6 +1439,9 @@ node scripts/review/gitlab-recovery.cjs
   held: the `write_unrecorded` rule reads version 2 records only.
 - The recovery view has no links to GitLab: the address of the API is not
   known to be the address a browser uses.
+- A merged or open merge request for which GitLab lists no commit refuses an
+  absence as "still updating", not as an existing merge request. Nothing is
+  resolved either way; the reason is less exact.
 - Recovery on GitLab was checked through PostgreSQL and HTTP against a GitLab
   stand-in, and with the real API, worker, broker and web app in
   `scripts/review/gitlab-recovery.cjs`. No live GitLab, connected or
