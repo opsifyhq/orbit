@@ -109,6 +109,13 @@ test binary of its own.
   bounded pass (200 rows) reaches their own row; after about 40 runs of the suite on
   one database, rows left by earlier runs fill that bound and those tests fail. Use
   a new database then. CI starts from an empty one.
+- **One run of the suite per PostgreSQL server.** The tests of one run are parallel
+  and independent of their order. Two runs at the same time against one server are
+  not supported: each test opens its own pools, and two runs together exceed the
+  server's 100 connections, so 25 to 55 tests of each run fail with `PoolTimedOut`
+  (three rounds, both on one empty database). The locks for runtime ticks,
+  installation-wide counts and the approval policy are also per process. In CI
+  every job that needs PostgreSQL starts its own service.
 
 The database-backed step of the Rust job takes about three minutes in CI and the
 job about eight; the API suite itself runs in 15 to 50 seconds (11 to 15 on an
