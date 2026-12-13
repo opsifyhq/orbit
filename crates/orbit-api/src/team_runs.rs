@@ -1236,7 +1236,6 @@ pub async fn reconcile_team_outcomes(state: &AppState) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Claim a queue item, then create and start its TeamRun.
 /// Who started an attempt of a queue item. Kept on the run (`startedBy`), because the
 /// dispatcher starts work as the team's owner and the run's requester cannot tell the
 /// two apart (#670: a restart by a person is an intervention, an automatic one is not).
@@ -1255,6 +1254,7 @@ impl StartedBy {
     }
 }
 
+/// Claim a queue item, then create and start its TeamRun.
 ///
 /// The claim (`pending|failed -> running`) is a single conditional UPDATE, so concurrent
 /// callers (double click, manual run vs auto-run, two replicas) cannot both start a run.
