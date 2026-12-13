@@ -7170,9 +7170,12 @@ async fn github_write_receipts_and_delivery_verifications_are_durable_and_bounde
             None => assert!(saved.next_check_at.is_none(), "retries must run out"),
         }
     }
-    // The claim reads every organisation's rows. On a database other tests or an earlier
-    // run have used it returns theirs too, so only this run is looked for (#665).
-    let claimed = store.claim_due_delivery_verifications(1000).await.unwrap();
+    // The claim is narrowed to this test's organization, so no other test's row is
+    // taken and none of theirs fills the limit (#665).
+    let claimed = store
+        .claim_due_delivery_verifications(1000, Some(org))
+        .await
+        .unwrap();
     assert!(!claimed.contains(&(org, run.id)), "{claimed:?}");
     // A readable result is final and resets the count. A later outage starts over.
     let verified = save(Verified).await;
@@ -7188,7 +7191,10 @@ async fn github_write_receipts_and_delivery_verifications_are_durable_and_bounde
     let again = save(Unreadable).await;
     assert_eq!(again.unreadable_attempts, 1);
     // Only a due row is claimed, and a claim hides it from a second replica.
-    let claimed = store.claim_due_delivery_verifications(1000).await.unwrap();
+    let claimed = store
+        .claim_due_delivery_verifications(1000, Some(org))
+        .await
+        .unwrap();
     assert!(!claimed.contains(&(org, run.id)), "{claimed:?}");
     sqlx::query(
         "UPDATE github_delivery_verifications SET next_check_at=now() WHERE team_run_id=$1",
@@ -7197,9 +7203,15 @@ async fn github_write_receipts_and_delivery_verifications_are_durable_and_bounde
     .execute(store.pool())
     .await
     .unwrap();
-    let due = store.claim_due_delivery_verifications(1000).await.unwrap();
+    let due = store
+        .claim_due_delivery_verifications(1000, Some(org))
+        .await
+        .unwrap();
     assert!(due.contains(&(org, run.id)), "{due:?}");
-    let second = store.claim_due_delivery_verifications(1000).await.unwrap();
+    let second = store
+        .claim_due_delivery_verifications(1000, Some(org))
+        .await
+        .unwrap();
     assert!(!second.contains(&(org, run.id)));
     assert_eq!(
         store
@@ -10398,7 +10410,7 @@ async fn bound_write_receipts_follow_the_binding_and_are_written_once() {
     // Out of reads, this run is not due. Other runs in a shared or reused database
     // may be: their next read came due while this test ran or since an earlier run.
     let claimed = store
-        .claim_due_bound_delivery_verifications(1000)
+        .claim_due_bound_delivery_verifications(1000, Some(org))
         .await
         .unwrap();
     assert!(!claimed.contains(&(org, run_id)), "{claimed:?}");
@@ -10419,12 +10431,12 @@ async fn bound_write_receipts_follow_the_binding_and_are_written_once() {
         .await
         .unwrap();
     let due = store
-        .claim_due_bound_delivery_verifications(1000)
+        .claim_due_bound_delivery_verifications(1000, Some(org))
         .await
         .unwrap();
     assert!(due.contains(&(org, run_id)), "{due:?}");
     let second = store
-        .claim_due_bound_delivery_verifications(1000)
+        .claim_due_bound_delivery_verifications(1000, Some(org))
         .await
         .unwrap();
     assert!(!second.contains(&(org, run_id)));
