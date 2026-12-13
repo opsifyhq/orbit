@@ -87,8 +87,10 @@ test binary of its own.
   [conformance page](provider-conformance.md) lists them.
 - **An operator's check writes nothing.** `github_delivery_is_verified_against_the_remote_before_it_counts`
   asserts that `delivery/verify` sends GitHub one read and no write. No other test
-  can write for its run in between, because every pass a test runs is for its own
-  organization.
+  writes for its run in between: the passes that write to a code host (outcomes,
+  delivery re-checks, issue synchronisation) are run per organization by every
+  test. The execution reaper (`reconcile_startup`, one test) and runtime ticks are
+  still installation-wide; neither writes to a code host.
 - **Passes that span organizations** see other tests' rows, because the tests share
   one database. A test either runs the pass for its own organization
   (`dispatch_tick_in`, `refresh_active_launches_in`, `issue_sync::run_due_in`,
@@ -98,9 +100,11 @@ test binary of its own.
   `approvals_without_four_eyes` for a test that decides an approval while another
   turns four-eyes on, and the locks in `fixtures/app.rs` for runtime ticks and
   installation-wide counts. The outcome pass had a lock until every caller was
-  scoped: with the lock, a test that replayed its own run could still find the
-  replay taken by the pass of a test beside it, and failed about one run in four
-  on an empty database.
+  scoped. The lock kept other passes away from two tests only; any other test
+  that replayed its own run could find the replay taken by the pass of a test
+  beside it. In the order the tests had before they were sorted that did not show
+  (12 of 12 runs on an empty database passed); in the new order two tests failed in
+  2 of 7 runs, and with the scoped pass 10 of 10 passed.
 - **A reused database** is fine for a few dozen runs. Some tests assert that a
   bounded pass (200 rows) reaches their own row; after about 40 runs of the suite on
   one database, rows left by earlier runs fill that bound and those tests fail. Use
