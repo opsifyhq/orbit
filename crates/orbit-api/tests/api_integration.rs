@@ -6760,8 +6760,27 @@ async fn concurrent_idempotent_execution_at_the_limit_returns_the_first_executio
         let request = request(&key);
         tokio::spawn(async move { send(&router, request).await })
     };
-    // Let the duplicate miss the fast-path lookup and queue on the lock.
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // Let the duplicate miss both lookups and queue on the licence lock. It holds its
+    // agent's lock from before the second lookup until it ends, and PostgreSQL shows
+    // that lock, so wait for it instead of guessing how long a busy machine takes to
+    // get there (#665). What is left after that is three short queries.
+    let pool = raw_pool().await;
+    let agent_lock = format!("agent-executions:{}", app.agent_id);
+    let mut waited = 0;
+    while !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted
+           AND classid::bigint = (hashtext($1)::bigint & 4294967295))",
+    )
+    .bind(&agent_lock)
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    {
+        waited += 1;
+        assert!(waited < 1000, "the duplicate never took its agent's lock");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     let agent = app.store.get_agent(app.org_id, app.agent_id).await.unwrap();
     let version = app
         .store
