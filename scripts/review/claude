@@ -85,10 +85,13 @@ async function run() {
       }, 100);
     }
     if (!(await call("gitlab_repo_push", { branch }))) throw Error();
+    // #698: the description is what makes GitLab close the issue on merge.
+    const closes = text.match(/mr-closes=(\d+)/)?.[1];
     const created = await call("gitlab_merge_requests_create", {
       sourceBranch: branch,
       targetBranch: "main",
       title: "Fix the intro",
+      ...(closes ? { description: "Closes #" + closes } : {}),
     });
     // A real agent reports a write it could not confirm and ends its turn.
     if (!created) console.error("the merge request could not be confirmed");

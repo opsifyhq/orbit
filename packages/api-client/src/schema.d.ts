@@ -1867,7 +1867,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The stored comparison of this run's GitHub write receipts with the remote state. */
+        /**
+         * The stored comparison of this run's write receipts with the code host: GitHub
+         *     for a run with a completion snapshot, GitLab for a run held to a delivery binding.
+         */
         get: operations["get_run_delivery"];
         put?: never;
         post?: never;
@@ -1887,7 +1890,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Read GitHub again and replace the stored result. Read-only: it never pushes,
+         * Read the code host again and replace the stored result. Read-only: it never pushes,
          *     creates, closes or merges anything, and it does not change the run or its issue.
          */
         post: operations["verify_run_delivery"];
