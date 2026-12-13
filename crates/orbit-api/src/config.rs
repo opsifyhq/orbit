@@ -70,7 +70,7 @@ impl ApiConfig {
             cors_origins,
             seed_demo: env_bool("ORBIT_SEED_DEMO", true),
             seed_worker_profile: env_bool("ORBIT_SEED_WORKER_PROFILE", true),
-            image_tag: env_or("ORBIT_IMAGE_TAG", "latest"),
+            image_tag: crate::images::image_tag(),
             default_org_slug: env_or("ORBIT_DEFAULT_ORG_SLUG", "orbit"),
             default_org_name: env_or("ORBIT_DEFAULT_ORG_NAME", "ORBIT"),
             public_base_url: env_or("ORBIT_PUBLIC_BASE_URL", "http://localhost:8080"),

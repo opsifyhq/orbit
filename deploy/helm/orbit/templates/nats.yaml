@@ -37,6 +37,10 @@ spec:
         {{- include "orbit.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: nats
     spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       securityContext:
         runAsNonRoot: {{ .Values.nats.runAsNonRoot | default true }}
         runAsUser: {{ .Values.nats.runAsUser | default 1000 }}
@@ -46,7 +50,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: nats
-          image: {{ .Values.nats.image | quote }}
+          image: {{ include "orbit.fullImage" (dict "root" . "name" "nats.image" "image" .Values.nats.image) | quote }}
           imagePullPolicy: IfNotPresent
           {{- if .Values.nats.monitoring.enabled }}
           args: ["-js", "-sd", "/data", "-m", "8222"]

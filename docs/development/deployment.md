@@ -268,6 +268,11 @@ externally managed Secret with `database-url` and `master-key`. The bundled Post
 runs with the capabilities its entrypoint needs to chown its data directory; it is not a
 production-grade database deployment.
 
+For a cluster with no route to the internet, see
+[Disconnected Kubernetes profile](disconnected-kubernetes.md): the inventory of everything
+such an install depends on, and `values-offline.example.yaml`. That profile is defined
+but has not been run on a disconnected cluster.
+
 `platform.archiveAfterDays` (default `30`, `0` disables) archives terminal executions,
 team runs and worker launches older than that window. Records are never deleted; the
 default list simply hides archived runs, and the UI can switch to Active/Archived/All.
@@ -428,7 +433,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_DEFAULT_ORG_SLUG`, `ORBIT_DEFAULT_ORG_NAME` | `orbit`, `ORBIT` | Default organization |
 | `ORBIT_WORKER_API_URL` | `http://orbit-api:8080` | API URL that launched workers use |
 | `ORBIT_LAUNCHER_URL`, `ORBIT_LAUNCHER_TOKEN` | unset | Launcher address and shared bearer token. Without a URL, launching is unavailable |
-| `ORBIT_IMAGE_PREFIX`, `ORBIT_IMAGE_TAG` | `ghcr.io/opsifyhq/orbit`, `latest` | Default image for worker profiles that name none |
+| `ORBIT_IMAGE_PREFIX`, `ORBIT_IMAGE_TAG` | `ghcr.io/opsifyhq/orbit`, the API's own version | Default image for worker profiles that name none. Before #706 the tag defaulted to `latest`; the chart and Compose always set it |
 | `ORBIT_CA_SECRET_NAME`, `ORBIT_CA_SECRET_KEY` | unset, `ca-bundle.crt` | Custom CA Secret mounted into launched workers |
 | `ORBIT_WORKER_AUTH_SECRETS` | `orbit-opencode-auth*,orbit-pi-auth*` | Allowlist for a profile's `authSecretName` (also read by the launcher) |
 | `ORBIT_WORKER_TOOLS` | `utility` | Catalog tools a profile may add (also read by the launcher) |
@@ -440,6 +445,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_MAX_APPROVAL_WAIT_SECONDS` | `3600` | Most time a run may wait for approvals |
 | `ORBIT_OUTBOUND_ALLOW_PRIVATE` | `true` | Allow private address ranges in provider, output and work-source URLs |
 | `ORBIT_OUTBOUND_ALLOWED_HOSTS` | empty | Hostnames, IPs or CIDRs exempt from the outbound block |
+| `ORBIT_OUTBOUND_MODE` | `open` | `allowlist`: only `ORBIT_OUTBOUND_ALLOWED_HOSTS` pass, and connections and providers that would use another host are refused when saved. Set on the API, the workers and the launcher, which hands it to the workers it starts (#707) |
 | `ORBIT_LICENSE`, `ORBIT_LICENSE_FILE` | unset | Licence token inline or as a file (`/etc/orbit/license.jwt` is also checked). See [licensing.md](licensing.md) |
 | `ORBIT_LOG_FORMAT` | `text` (`json` in production) | Log format |
 | `RUST_LOG` | `info` | Log filter. At `info`, every 4xx (`info`) and 5xx (`warn`) request leaves one `request finished` line with status, route, latency and `request.id`; successful requests are logged at `debug` |

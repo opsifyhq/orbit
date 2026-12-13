@@ -185,7 +185,21 @@ spec:
       expression: {{ toJson $denied | quote }}
     - name: pullSecrets
       expression: {{ toJson $pull | quote }}
+    {{- with .Values.images.allowedPrefixes }}
+    - name: imagePrefixes
+      expression: {{ toJson . | quote }}
+    {{- end }}
   validations:
+    {{- if .Values.images.allowedPrefixes }}
+    - expression: >-
+        variables.containers.all(c, variables.imagePrefixes.exists(p, c.image.startsWith(p)))
+      message: "worker images must come from images.allowedPrefixes"
+    {{- end }}
+    {{- if .Values.images.requireDigest }}
+    - expression: >-
+        variables.containers.all(c, c.image.matches('@sha256:[a-f0-9]{64}$'))
+      message: "worker images must be pinned by digest (images.requireDigest)"
+    {{- end }}
     - expression: >-
         variables.containers.all(c, !has(c.env) || c.env.all(e,
           !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef) ||

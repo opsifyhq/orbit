@@ -92,7 +92,7 @@ spec:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
         - name: launcher
-          image: {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.launcher.image "tag" .Values.launcher.tag) | quote }}
+          image: {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.launcher.image "tag" .Values.launcher.tag "digest" .Values.launcher.digest) | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
@@ -109,9 +109,12 @@ spec:
             - name: ORBIT_WORKER_TOOLS
               value: {{ .Values.launcher.tools.allowed | quote }}
             - name: ORBIT_LAUNCHER_TOOLS_IMAGE
-              value: {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.launcher.tools.image "tag" .Values.launcher.tools.tag) | quote }}
+              value: {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.launcher.tools.image "tag" .Values.launcher.tools.tag "digest" .Values.launcher.tools.digest) | quote }}
             - name: ORBIT_MAX_APPROVAL_WAIT_SECONDS
               value: {{ .Values.maxApprovalWaitSeconds | quote }}
+            {{- if eq .Values.outbound.mode "allowlist" }}
+            {{- include "orbit.outboundEnv" . | nindent 12 }}
+            {{- end }}
             - name: ORBIT_LAUNCHER_TOKEN
               valueFrom:
                 secretKeyRef:

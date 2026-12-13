@@ -1,0 +1,177 @@
+{
+  "schemaVersion": 1,
+  "profile": "disconnected-kubernetes-reference",
+  "status": "Defined and rendered. Nothing in this file has been observed on a disconnected cluster.",
+  "valuesFile": "deploy/helm/orbit/values-offline.example.yaml",
+  "placeholders": {
+    "domain": "site.example",
+    "registry": "registry.site.example",
+    "addressRange": "192.0.2.0/24",
+    "workerDestinations": { "gitlab": "192.0.2.10/32", "inference": "192.0.2.20/32" }
+  },
+  "topology": [
+    { "part": "Kubernetes cluster", "suppliedBy": "site", "note": "One cluster, linux/amd64 nodes, no route to the internet from nodes or pods." },
+    { "part": "Container registry", "suppliedBy": "site", "note": "Holds every image in this file. Reached by the nodes, not by pods." },
+    { "part": "DNS", "suppliedBy": "site", "note": "Cluster DNS plus a site resolver that answers only internal names." },
+    { "part": "Certificate authority", "suppliedBy": "site", "note": "Signs the ingress, registry, GitLab, inference and identity provider certificates. Its bundle is a Secret." },
+    { "part": "Time source", "suppliedBy": "site", "note": "Licence expiry, token validity and TLS all depend on the node clock." },
+    { "part": "Identity provider (OIDC)", "suppliedBy": "site", "note": "The chart refuses development sign-in in production." },
+    { "part": "GitLab", "suppliedBy": "site", "note": "Self-managed. Work source, repository access and change requests." },
+    { "part": "Inference endpoint", "suppliedBy": "site", "note": "OpenAI-compatible API on an internal address." },
+    { "part": "ORBIT API, web app and launcher", "suppliedBy": "bundle", "note": "Three Deployments from the chart." },
+    { "part": "PostgreSQL", "suppliedBy": "bundle", "note": "Bundled single instance with one volume, to keep the topology minimal. The deployment guide calls it not production-grade; an external database is the alternative, and is then part of the site's own inventory." },
+    { "part": "Event bus (NATS)", "suppliedBy": "bundle", "note": "Always on: the chart sets the event driver to NATS, bundled or external, and the API refuses the in-memory driver in production." },
+    { "part": "Worker Jobs", "suppliedBy": "bundle", "note": "One Job per team step when the team has automatic launch and a worker profile; created by the launcher from the profile's image, with the tools image as an init container." }
+  ],
+  "platform": [
+    { "item": "Kubernetes version", "assumption": "1.30 or newer for this profile, because the launcher admission policies are on.", "evidence": "rendered", "note": "CI validates the manifests against the 1.30.0 schemas, and against 1.27.0 with the admission policies off. The chart sets no kubeVersion. No version has been run disconnected." },
+    { "item": "Architecture", "assumption": "linux/amd64 only.", "evidence": "code", "note": "CI builds amd64. The launcher image downloads amd64 binaries only. Some Dockerfiles carry arm64 checksums; no arm64 image is built or tested." },
+    { "item": "CNI", "assumption": "Enforces NetworkPolicy egress rules with ipBlock.", "evidence": "unverified", "note": "No CNI has been tested. A CNI that does not enforce policy accepts the objects and ignores them, so enforcement must be observed (T5)." },
+    { "item": "Ingress", "assumption": "ingress-nginx with IngressClass nginx and a TLS Secret signed by the site CA.", "evidence": "rendered", "note": "The chart sets ingress-nginx annotations: 600 second timeouts and buffering off for event streams. Other controllers are untested." },
+    { "item": "Storage", "assumption": "A default StorageClass with ReadWriteOnce volumes: 5Gi for PostgreSQL and 2Gi for NATS.", "evidence": "rendered", "note": "Worker workspaces and the tools directory are emptyDir volumes on node ephemeral storage, sized by the worker profile (tools: 1Gi)." },
+    { "item": "Resources", "assumption": "Chart defaults per component; worker Jobs take theirs from the worker profile.", "evidence": "rendered", "note": "See the resources keys in values.yaml. Each Job adds a tools init container limited to 500m CPU and 128Mi." },
+    { "item": "Node image cache", "assumption": "Empty at the start of every cold-cache test.", "evidence": "unverified", "note": "Every pull uses IfNotPresent, so a warm cache hides a missing image." }
+  ],
+  "secrets": [
+    { "name": "orbit-registry", "keys": "a registry credential (kubernetes.io/dockerconfigjson)", "usedBy": "ORBIT pods and launched Jobs" },
+    { "name": "orbit-ca", "keys": "ca-bundle.crt", "usedBy": "API, web app and launched Jobs" },
+    { "name": "orbit-tls", "keys": "tls.crt, tls.key", "usedBy": "ingress" },
+    { "name": "orbit-license", "keys": "license.jwt", "usedBy": "API" },
+    { "name": "orbit-secrets", "keys": "master-key, database-url, oidc-client-secret", "usedBy": "API. database-url names the bundled PostgreSQL service and carries the same password as the postgresql.password value given at install." }
+  ],
+  "harness": {
+    "recommended": "pi",
+    "decision": "proposed",
+    "reason": "Pi takes a platform provider, so the internal endpoint and its credential come from ORBIT, and the adapter sets PI_OFFLINE=1 on every run. What that switch covers has not been observed.",
+    "outside": [
+      { "harness": "opencode", "reason": "The one-shot path sets none of OpenCode's disable switches, and the generated configuration names provider packages that the image does not pre-install." },
+      { "harness": "claude_code", "reason": "Does not take platform providers. It needs its own credential and endpoint through a worker profile environment mapping, and only its updater is switched off." },
+      { "harness": "mock", "reason": "Runs no model. Useful for checking the pipeline, not as evidence for the profile." }
+    ]
+  },
+  "images": [
+    { "name": "orbit-api", "origin": "built", "dockerfile": "deploy/docker/api.Dockerfile", "version": "deploy/helm/orbit/Chart.yaml#appVersion", "pulledBy": "API Deployment", "profile": "chart" },
+    { "name": "orbit-web", "origin": "built", "dockerfile": "deploy/docker/web.Dockerfile", "version": "deploy/helm/orbit/Chart.yaml#appVersion", "pulledBy": "web Deployment", "profile": "chart" },
+    { "name": "orbit-launcher", "origin": "built", "dockerfile": "deploy/docker/launcher.Dockerfile", "version": "deploy/helm/orbit/Chart.yaml#appVersion", "pulledBy": "launcher Deployment", "profile": "chart" },
+    { "name": "postgres", "origin": "third-party", "version": "deploy/helm/orbit/values.yaml#postgresql.image", "pulledBy": "PostgreSQL Deployment", "profile": "chart", "note": "Floating tag upstream. Mirror it and pin the digest on site." },
+    { "name": "nats", "origin": "third-party", "version": "deploy/helm/orbit/values.yaml#nats.image", "pulledBy": "NATS Deployment", "profile": "chart", "note": "Floating tag upstream. Mirror it and pin the digest on site." },
+    { "name": "orbit-worker", "origin": "built", "dockerfile": "deploy/docker/worker.Dockerfile", "version": "deploy/helm/orbit/Chart.yaml#appVersion", "pulledBy": "base of the harness images", "profile": "build", "note": "Not run in the profile, but the Pi image is built on it." },
+    { "name": "orbit-worker-pi", "origin": "built", "dockerfile": "deploy/docker/worker-pi.Dockerfile", "version": "deploy/helm/orbit/Chart.yaml#appVersion", "pulledBy": "worker Job, through the launcher", "profile": "runtime" },
+    { "name": "orbit-worker-tools", "origin": "built", "dockerfile": "deploy/docker/worker-tools.Dockerfile", "version": "deploy/helm/orbit/Chart.yaml#appVersion", "pulledBy": "init container of every worker Job", "profile": "runtime" },
+    { "name": "orbit-worker-opencode", "origin": "built", "dockerfile": "deploy/docker/worker-opencode.Dockerfile", "version": "deploy/helm/orbit/Chart.yaml#appVersion", "pulledBy": "not in the profile", "profile": "outside" },
+    { "name": "orbit-worker-claude", "origin": "built", "dockerfile": "deploy/docker/worker-claude.Dockerfile", "version": "deploy/helm/orbit/Chart.yaml#appVersion", "pulledBy": "not in the profile", "profile": "outside" }
+  ],
+  "components": [
+    { "name": "Rust toolchain", "version": "versions.json#rust", "in": "build" },
+    { "name": "Node.js", "version": "versions.json#node", "in": "orbit-web, orbit-worker-pi, orbit-worker-claude" },
+    { "name": "pnpm", "version": "package.json#packageManager", "in": "build" },
+    { "name": "Pi", "version": "versions.json#pi", "in": "orbit-worker-pi" },
+    { "name": "OpenCode", "version": "versions.json#opencode.version", "in": "orbit-worker-opencode" },
+    { "name": "Claude Code", "version": "versions.json#claudeCode", "in": "orbit-worker-claude" },
+    { "name": "gh", "version": "versions.json#gh.version", "in": "orbit-worker-pi, orbit-worker-opencode" },
+    { "name": "glab", "version": "versions.json#glab.version", "in": "orbit-worker-pi, orbit-worker-opencode" },
+    { "name": "yq", "version": "versions.json#workerTools.yq.version", "in": "orbit-worker-tools" },
+    { "name": "kubectl (worker tool)", "version": "versions.json#workerTools.kubectl.version", "in": "orbit-worker-tools" },
+    { "name": "helm (worker tool)", "version": "versions.json#workerTools.helm.version", "in": "orbit-worker-tools" },
+    { "name": "tofu", "version": "versions.json#workerTools.tofu.version", "in": "orbit-worker-tools" },
+    { "name": "kubectl (launcher)", "version": "deploy/docker/launcher.Dockerfile#ARG KUBECTL_VERSION", "in": "orbit-launcher" },
+    { "name": "docker CLI (launcher)", "version": "deploy/docker/launcher.Dockerfile#ARG DOCKER_VERSION", "in": "orbit-launcher" }
+  ],
+  "preparation": [
+    { "id": "P1", "what": "Base images", "hosts": ["docker.io"], "bases": ["rust", "debian", "node"], "pin": "tag and digest", "reproducible": true, "note": "Every FROM line names a digest." },
+    { "id": "P2", "what": "Rust crates", "hosts": ["crates.io"], "pin": "Cargo.lock, --locked", "reproducible": true, "note": "cargo fetch and cargo build run with --locked." },
+    { "id": "P3", "what": "Web dependencies", "hosts": ["registry.npmjs.org"], "pin": "pnpm-lock.yaml, --frozen-lockfile", "reproducible": true, "note": "Fonts come from the same lockfile and are served by the web app." },
+    { "id": "P4", "what": "Global npm installs", "hosts": ["registry.npmjs.org"], "packages": ["pnpm", "@earendil-works/pi-coding-agent", "@anthropic-ai/claude-code"], "pin": "top-level version only", "reproducible": false, "note": "No lockfile or integrity check covers the packages these installs pull in, so two builds can differ." },
+    { "id": "P5", "what": "Operating system packages", "hosts": ["deb.debian.org", "dl-cdn.alpinelinux.org"], "pin": "none", "reproducible": false, "note": "apt-get upgrade and apk upgrade take whatever the mirror serves on the build day." },
+    { "id": "P6", "what": "Release binaries", "hosts": ["github.com", "gitlab.com", "dl.k8s.io", "get.helm.sh", "download.docker.com"], "pin": "version and SHA-256", "reproducible": true, "note": "gh, glab, OpenCode, yq, kubectl, helm, tofu and the docker CLI. Each download is checked against a pinned checksum." },
+    { "id": "P7", "what": "PostgreSQL and NATS images", "hosts": ["docker.io"], "pin": "floating tag", "reproducible": false, "note": "The chart names tags, not digests. The bundle must record the digest it mirrored." },
+    { "id": "P8", "what": "Published ORBIT images and chart", "hosts": ["ghcr.io", "github.com"], "pin": "release tag", "reproducible": false, "note": "The alternative to building. The chart has no digest setting, and the scripts also push a latest tag." },
+    { "id": "P9", "what": "Licence token", "hosts": [], "pin": "signed token", "reproducible": true, "note": "Issued by the vendor outside the site and carried in as a file." }
+  ],
+  "dependencies": [
+    { "id": "I1", "phase": "install", "what": "ORBIT images for the API, web app and launcher", "class": "internal", "how": "imageRegistry and imagePullSecrets", "owner": "#706", "tests": ["T1"], "evidence": "rendered" },
+    { "id": "I2", "phase": "install", "what": "PostgreSQL image", "class": "internal", "how": "postgresql.image set to the full mirror reference; the key ignores imageRegistry", "owner": "#706", "tests": ["T1"], "evidence": "rendered" },
+    { "id": "I3", "phase": "install", "what": "NATS image", "class": "internal", "how": "nats.image set to the full mirror reference with its digest. The NATS pod takes imagePullSecrets like every other pod (#706).", "owner": "#706", "tests": ["T1"], "evidence": "rendered" },
+    { "id": "I4", "phase": "install", "what": "Helm chart", "class": "bundled", "how": "No subcharts, no hooks and no install Jobs. Installed from the chart archive in the bundle (scripts/offline-bundle.mjs).", "owner": "#706", "tests": ["T1"], "evidence": "rendered" },
+    { "id": "I5", "phase": "install", "what": "Image identity", "class": "internal", "how": "Each ORBIT component takes a digest (<component>.digest), and PostgreSQL and NATS a full reference ending in @sha256. images.requireDigest refuses to render an image without one. scripts/offline-bundle.mjs import writes these values from what the site registry stored.", "owner": "#706", "tests": ["T1"], "evidence": "rendered" },
+    { "id": "I6", "phase": "install", "what": "Names for the ingress, registry, GitLab, inference and identity provider", "class": "internal", "how": "Site DNS", "owner": "#707", "tests": ["T1", "T5"], "evidence": "unverified" },
+    { "id": "I7", "phase": "install", "what": "Certificates and CA bundle", "class": "internal", "how": "caCertificates and the ingress TLS Secret. ORBIT's own HTTPS clients trust the bundle, refuse a certificate it does not vouch for, and read it when built (a rotated bundle reaches clients built afterwards); shown on loopback TLS, not on a cluster.", "owner": "#707", "tests": ["T2"], "evidence": "code" },
+    { "id": "I8", "phase": "install", "what": "Secrets: master key, database password, registry credential, OIDC client secret", "class": "internal", "how": "Five Secrets created on site before the install (see the table). The bundled PostgreSQL also takes its password as a plain chart value.", "owner": "#707", "tests": ["T1"], "evidence": "rendered" },
+
+    { "id": "F1", "phase": "first-start", "what": "Database migrations", "class": "bundled", "how": "Embedded in the API and run at start-up (api.autoMigrate)", "owner": "#706", "tests": ["T1"], "evidence": "code" },
+    { "id": "F2", "phase": "first-start", "what": "Licence check", "class": "bundled", "how": "Signature verified against keys built into the API. No network call.", "owner": "#711", "tests": ["T2", "T7"], "evidence": "code" },
+    { "id": "F3", "phase": "first-start", "what": "Sign-in", "class": "internal", "how": "OIDC discovery, token exchange and keys from the site identity provider, trusted through the CA bundle", "owner": "#707", "tests": ["T2"], "evidence": "code" },
+    { "id": "F4", "phase": "first-start", "what": "Demo data and seeded worker profile", "class": "disabled", "how": "platform.seedDemo and platform.seedWorkerProfile set to false; the worker profile is created on site with the mirrored image", "owner": "#706", "tests": ["T2"], "evidence": "rendered" },
+    { "id": "F5", "phase": "first-start", "what": "Fonts, scripts and styles in the browser", "class": "bundled", "how": "Served by the web app. The content security policy allows the ORBIT origin only.", "owner": "#707", "tests": ["T4"], "evidence": "code" },
+    { "id": "F6", "phase": "first-start", "what": "Next.js telemetry", "class": "disabled", "how": "NEXT_TELEMETRY_DISABLED=1 in the image and in the chart", "owner": "#707", "tests": ["T5"], "evidence": "rendered" },
+    { "id": "F7", "phase": "first-start", "what": "Worker and tools images for the first Job", "class": "internal", "how": "ORBIT_IMAGE_PREFIX, ORBIT_IMAGE_TAG and ORBIT_LAUNCHER_TOOLS_IMAGE follow imageRegistry; one pull secret from launcher.imagePullSecret. images.allowedPrefixes and images.requireDigest make the launcher admission policy refuse worker pods with an image from elsewhere or without a digest; a profile created on site sets its tag to <version>@sha256:...", "owner": "#706", "tests": ["T2", "T3"], "evidence": "rendered" },
+
+    { "id": "N1", "phase": "normal", "what": "GitLab API: polling, labels, comments, change requests", "class": "internal", "how": "Connection baseUrl. With outbound.mode=allowlist, a connection left on the public default or naming a host off the list is refused when saved, and the guard refuses the default again at use.", "owner": "#707", "tests": ["T2", "T5"], "evidence": "code" },
+    { "id": "N2", "phase": "normal", "what": "Git clone and push from the worker", "class": "internal", "how": "Connection cloneBaseUrl, with the CA bundle passed to git. With outbound.mode=allowlist, the repository URL is checked against the list before git runs, and git follows no redirect.", "owner": "#707", "tests": ["T2", "T5"], "evidence": "code" },
+    { "id": "N3", "phase": "normal", "what": "Model requests", "class": "internal", "how": "An openai_compatible provider with the internal baseUrl", "owner": "#708", "tests": ["T2", "T6"], "evidence": "code" },
+    { "id": "N4", "phase": "normal", "what": "Model discovery", "class": "internal", "how": "Only when someone tests a provider: one request for the model list at the provider's own baseUrl. compat.modelsEndpoint=false skips it. No catalog is fetched from anywhere else.", "owner": "#708", "tests": ["T6"], "evidence": "code" },
+    { "id": "N5", "phase": "normal", "what": "What the harness sends on its own: update checks, telemetry, model catalogs, plugins", "class": "blocking", "how": "The Pi adapter sets PI_OFFLINE=1. What Pi still attempts is not known from this repository and must be observed.", "owner": "#708", "tests": ["T6"], "evidence": "unverified" },
+    { "id": "N6", "phase": "normal", "what": "Harness settings from the operator", "class": "internal", "how": "Harness processes start with a cleared environment and inherit a fixed list (paths and CA variables). Proxy variables and vendor switches reach them only through worker profile environment mappings.", "owner": "#708", "tests": ["T6"], "evidence": "code" },
+    { "id": "N7", "phase": "normal", "what": "Worker tools (yq, kubectl, helm, tofu)", "class": "bundled", "how": "Copied from the tools image by an init container. Nothing is installed at run time.", "owner": "#706", "tests": ["T3"], "evidence": "code" },
+    { "id": "N8", "phase": "normal", "what": "gh and glab", "class": "bundled", "how": "Inside the Pi worker image", "owner": "#706", "tests": ["T3"], "evidence": "code" },
+    { "id": "N9", "phase": "normal", "what": "Repository checks", "class": "blocking", "how": "The fixed commands install nothing, and the Rust one runs offline. The Pi image has Node.js but no cargo or python3, and a project's own dependencies must already be present.", "owner": "#709", "tests": ["T8"], "evidence": "code" },
+    { "id": "N10", "phase": "normal", "what": "Packages an agent installs during a task", "class": "blocking", "how": "No internal package source is defined yet. A task that runs a package manager fails or tries a public registry.", "owner": "#709", "tests": ["T8"], "evidence": "unverified" },
+    { "id": "N11", "phase": "normal", "what": "Refusing public hosts in the application", "class": "internal", "how": "outbound.mode=allowlist: only outbound.allowedHosts pass, in the API and in every worker; the launcher hands the policy on and a profile cannot replace it. Model calls, tools and git in a worker pod are outside this check and rest on NetworkPolicy.", "owner": "#707", "tests": ["T5"], "evidence": "code" },
+    { "id": "N12", "phase": "normal", "what": "Worker egress", "class": "internal", "how": "networkPolicy.worker.egressCidrs emptied; GitLab and inference added in extraEgress. Launched Jobs carry the labels the policy selects.", "owner": "#707", "tests": ["T5"], "evidence": "rendered" },
+    { "id": "N13", "phase": "normal", "what": "DNS from workers", "class": "internal", "how": "networkPolicy.dns.to limits port 53 to the named resolvers in every chart policy; the profile names the cluster DNS. The chart default still allows any address.", "owner": "#707", "tests": ["T5"], "evidence": "rendered" },
+    { "id": "N14", "phase": "normal", "what": "Egress of the API, launcher and web app", "class": "internal", "how": "The API rule lists GitLab, inference and the identity provider (networkPolicy.api.extraEgress). networkPolicy.launcher and networkPolicy.web restrict the launcher to DNS and the Kubernetes API server, and the web app to DNS, orbit-api and the identity provider.", "owner": "#707", "tests": ["T5"], "evidence": "rendered" },
+    { "id": "N15", "phase": "normal", "what": "Launcher to the Kubernetes API", "class": "bundled", "how": "kubectl inside the launcher image with the pod's service account. The launcher makes no other outbound call, so it needs no site CA bundle.", "owner": "#710", "tests": ["T3"], "evidence": "code" },
+    { "id": "N16", "phase": "normal", "what": "ORBIT telemetry and update checks", "class": "bundled", "how": "None exist. Metrics are pulled from /metrics by a site monitoring system.", "owner": "#707", "tests": ["T5"], "evidence": "code" },
+    { "id": "N17", "phase": "normal", "what": "Public services ORBIT can talk to: GitHub, Telegram, X, S3, webhooks, mail, hosted model providers", "class": "disabled", "how": "Not configured in the profile. Nothing calls them until a connection, output or provider is created. Public GitHub is a separate connected configuration.", "owner": "#707", "tests": ["T5"], "evidence": "code" },
+    { "id": "N18", "phase": "normal", "what": "Browser", "class": "internal", "how": "Needs the ORBIT ingress and, for sign-in, the site identity provider. Everything else is served by the web app. The pages link to issue pages on the configured code host.", "owner": "#707", "tests": ["T4"], "evidence": "code" },
+    { "id": "N20", "phase": "normal", "what": "One Job per run", "class": "internal", "how": "A team setting, not a chart value: with automatic launch and a worker profile, each step gets its own Job. A profile launched by hand runs as a long-lived Deployment instead, which this profile does not cover.", "owner": "#710", "tests": ["T3", "T10"], "evidence": "code" },
+    { "id": "N19", "phase": "normal", "what": "Clock", "class": "internal", "how": "Site time source on every node", "owner": "#711", "tests": ["T7"], "evidence": "unverified" },
+
+    { "id": "R1", "phase": "renewal", "what": "Licence renewal", "class": "blocking", "how": "A new token in the Secret, no network call. The guide says a mounted file is re-read within a minute, but the chart mounts it with subPath, which Kubernetes does not refresh in a running pod.", "owner": "#711", "tests": ["T7"], "evidence": "code" },
+    { "id": "R2", "phase": "renewal", "what": "Certificate and CA rotation", "class": "internal", "how": "New Secret content. The CA variables are read when a process starts.", "owner": "#711", "tests": ["T7"], "evidence": "unverified" },
+    { "id": "R3", "phase": "renewal", "what": "Registry, GitLab and inference credentials", "class": "internal", "how": "Pull secret replaced in the namespace; connection and provider credentials replaced in ORBIT, stored encrypted", "owner": "#711", "tests": ["T7"], "evidence": "unverified" },
+    { "id": "R4", "phase": "renewal", "what": "Master key rotation", "class": "blocking", "how": "Not implemented: ADR 0004 records that key rotation does not exist yet.", "owner": "#711", "tests": ["T7"], "evidence": "unverified" },
+
+    { "id": "U1", "phase": "upgrade", "what": "New images and chart", "class": "internal", "how": "Imported from a new bundle into the site registry. Migrations are embedded and append-only.", "owner": "#711", "tests": ["T9"], "evidence": "code" },
+    { "id": "U2", "phase": "upgrade", "what": "Harness and tool versions", "class": "bundled", "how": "Pinned inside the worker and tools images. An upgrade is a new image, never a download on the cluster.", "owner": "#706", "tests": ["T9"], "evidence": "code" },
+    { "id": "U3", "phase": "upgrade", "what": "Mutable tags", "class": "internal", "how": "When ORBIT_IMAGE_TAG is unset, the API falls back to its own release version, not latest (#706). The build and push scripts still publish a latest tag. The bundle pins every image by the digest it was exported with and also refuses the latest, dev, edge and main tags by name; other tags may still move upstream.", "owner": "#706", "tests": ["T9"], "evidence": "code" },
+
+    { "id": "X1", "phase": "recovery", "what": "Pods rescheduled to a node with an empty image cache", "class": "internal", "how": "Every image, including the tools image, PostgreSQL and NATS, is pulled again from the site registry", "owner": "#710", "tests": ["T3"], "evidence": "unverified" },
+    { "id": "X2", "phase": "recovery", "what": "Event bus loss", "class": "bundled", "how": "By design PostgreSQL holds the durable state, workers poll the API, and readiness ignores a NATS outage. What a run does during an outage has not been observed.", "owner": "#710", "tests": ["T10"], "evidence": "unverified" },
+    { "id": "X3", "phase": "recovery", "what": "Registry unavailable", "class": "blocking", "how": "Running pods continue; a Job on a node without the image cannot start. How ORBIT reports and recovers this has not been observed.", "owner": "#710", "tests": ["T10"], "evidence": "unverified" },
+    { "id": "X4", "phase": "recovery", "what": "Job cleanup", "class": "bundled", "how": "Finished Jobs are removed after 300 seconds and stopped at the deadline (7200 seconds unless set)", "owner": "#710", "tests": ["T10"], "evidence": "code" },
+    { "id": "X5", "phase": "recovery", "what": "Database backup and restore", "class": "blocking", "how": "No backup tooling is in the bundle. The procedure and its tools must come with it.", "owner": "#711", "tests": ["T11"], "evidence": "unverified" }
+  ],
+  "tests": [
+    { "id": "T1", "owner": "#706", "title": "Cold-cache install", "start": "New cluster or wiped nodes: the image list on every node is recorded and holds no ORBIT, PostgreSQL or NATS image. The site registry holds only what the bundle imported.", "steps": "Verify the bundle, import it, install the chart from the local archive with the profile values.", "pass": "Every pod is ready. The images pulled, by digest, equal the bundle's list. No denied or public destination appears in T5's records.", "negative": "Remove one image from the registry: the install must fail on that image and name it." },
+    { "id": "T2", "owner": "#707", "title": "First use", "start": "T1 passed. A browser with a new profile on a machine inside the boundary.", "steps": "Sign in through the site identity provider, check the licence state, add the GitLab connection and the internal provider, test the provider, run one work item to its change request.", "pass": "Each step succeeds over certificates signed by the site CA.", "negative": "Remove the CA bundle: sign-in, the provider test and the clone must each fail with a certificate error, not hang or fall back." },
+    { "id": "T3", "owner": "#710", "title": "Cold node", "start": "A node that has never run an ORBIT pod, with its image list recorded.", "steps": "Force the next Job, and then each Deployment, onto that node.", "pass": "The worker and tools images are pulled from the site registry with the launcher's pull secret, and the run completes.", "negative": "Withdraw the pull secret: the Job must fail visibly in ORBIT, and no other secret may be used." },
+    { "id": "T4", "owner": "#707", "title": "Browser", "start": "New browser profile, cache empty, on a machine whose only routes are to the ORBIT ingress and the site identity provider.", "steps": "Sign in, then open every main page and a run's live view while recording the network log and the security policy reports.", "pass": "Every request goes to the ORBIT origin, apart from the sign-in redirects to the identity provider. Fonts and icons render.", "negative": "The recording must show a deliberate request to a reserved name such as blocked.invalid as failed, to prove it sees failures." },
+    { "id": "T5", "owner": "#707", "title": "Independent observation of DNS and outbound attempts", "start": "Query logging on the cluster DNS and the site resolver. Logging of allowed and refused connections at the boundary for the node and pod address ranges. Flow logs from the CNI where it has them.", "steps": "Keep the three records running through T1 to T11. Compare them with ORBIT's own logs afterwards, never instead.", "pass": "Every name asked and every destination tried is on the internal list. An attempt counts even when it was refused.", "negative": "Before each run, from a node, a worker pod and the API pod, look up and connect to a reserved name. All three records must show the attempt and the refusal; if one does not, that record proves nothing." },
+    { "id": "T6", "owner": "#708", "title": "Harness and inference", "start": "T1 passed. The inference endpoint logs requests.", "steps": "Run a task with the Pi worker image against the internal provider, with T5 recording. Repeat with the endpoint stopped.", "pass": "Model requests reach the internal endpoint only. No update check, telemetry, catalog or plugin request appears in T5's records.", "negative": "With the endpoint stopped the run must fail and say so; it must not try another provider or host." },
+    { "id": "T7", "owner": "#711", "title": "Renewal", "start": "A running install with a licence close to expiry and certificates close to rotation.", "steps": "Replace the licence Secret, the CA bundle, the ingress certificate and the pull secret, one at a time.", "pass": "Each change takes effect by the documented step, and the step says whether a restart is needed.", "negative": "An expired licence and a wrong clock must each produce the documented state, with no network attempt." },
+    { "id": "T8", "owner": "#709", "title": "Checks and dependency inputs", "start": "A fixture repository on the internal GitLab for each fixed check command.", "steps": "Run each check in a worker Job with T5 recording.", "pass": "The check runs from inputs inside the boundary and reports a receipt.", "negative": "A repository whose dependencies are missing must fail the check with that reason and make no outbound attempt that succeeds." },
+    { "id": "T9", "owner": "#711", "title": "Upgrade", "start": "A running install of the previous version. The new version's images are on no node.", "steps": "Import the new bundle, upgrade the chart, run one work item.", "pass": "Migrations apply, work in progress is kept or reported, and only bundle images are pulled.", "negative": "A bundle that fails verification must not be imported." },
+    { "id": "T10", "owner": "#710", "title": "Interruption", "start": "Runs in progress.", "steps": "Stop the event bus, the registry, a worker node and the API, one at a time.", "pass": "Each run ends in a recorded state, finished Jobs are removed, and nothing is retried against a public host.", "negative": "With the registry stopped, a Job on a cold node must fail with an image error that ORBIT shows." },
+    { "id": "T11", "owner": "#711", "title": "Restore", "start": "A backup taken from a running install, and an empty namespace on a cluster with empty caches.", "steps": "Install from the bundle and restore the backup.", "pass": "Agents, connections and history are back, and secrets decrypt with the restored master key.", "negative": "A restore with the wrong master key must fail clearly." }
+  ],
+  "exportBoundary": {
+    "decision": "proposed",
+    "mayLeave": [
+      "Test identifier, date and result",
+      "ORBIT version and the component versions and digests from this file",
+      "Kubernetes minor version and the product names and versions of the CNI, ingress controller and storage driver",
+      "Counts of DNS questions and outbound attempts, split into internal and other",
+      "Public names or addresses that something tried to reach",
+      "The failing step and an error message with site values replaced by the placeholders in this file"
+    ],
+    "staysInside": [
+      "Host names, addresses, address ranges, cluster, node and namespace names",
+      "Names and e-mail addresses of people, repository and project names",
+      "Issue text, prompts, model output, diffs and run transcripts",
+      "Raw logs, packet captures and browser recordings",
+      "Certificates, tokens, keys and licence contents, including the customer name"
+    ],
+    "rule": "A named person at the site reads each summary before it leaves. Anything not on the first list stays inside."
+  }
+}

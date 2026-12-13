@@ -8,9 +8,9 @@ npm install --prefix "$deps" --ignore-scripts --no-audit --no-fund playwright@1.
 NODE_PATH="$deps/node_modules" node scripts/review/browser.cjs
 NODE_PATH="$deps/node_modules" RECOVERY=1 node scripts/review/browser.cjs
 NODE_PATH="$deps/node_modules" HOLD=1 node scripts/review/browser.cjs
+NODE_PATH="$deps/node_modules" node scripts/review/gitlab-claims.cjs
 NODE_PATH="$deps/node_modules" node scripts/review/gitlab-intent.cjs
 node scripts/review/gitlab-checks.cjs
 NODE_PATH="$deps/node_modules" node scripts/review/gitlab-review.cjs
 NODE_PATH="$deps/node_modules" node scripts/review/gitlab-delivery.cjs
-NODE_PATH="$deps/node_modules" node scripts/review/gitlab-claims.cjs
 NODE_PATH="$deps/node_modules" node scripts/review/gitlab-sync.cjs
