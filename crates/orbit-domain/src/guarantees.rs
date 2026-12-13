@@ -1,0 +1,627 @@
+//! What a provider adapter and a worker must guarantee before work counts as
+//! verified, and the decision that refuses the work when one is missing. ADR 0020.
+//!
+//! A guarantee is a property proven by tests against the real control plane, not a
+//! feature a connector happens to have. `merge_requests.create` existing in the
+//! worker does not make a merge request verified.
+use crate::completion::{GithubCompletionPolicy, GithubGoal};
+use crate::work::CodeHostKind;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// One guarantee of the delivery chain. The names are the wire format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Guarantee {
+    /// The expected result is frozen by the control plane before the run (#654).
+    FrozenPolicy,
+    /// The source is scanned past records it cannot queue, within a budget (#660).
+    SourcePagination,
+    /// A task starts only after its claim on the source is confirmed (#661).
+    ClaimRecovery,
+    /// Checks run in the worker against the exact revision and report it (#655).
+    CheckReceipts,
+    /// Approvals are bound to the Git objects reviewed and consumed once, and the
+    /// reviewer is shown that exact change (#656, #659).
+    ExactReview,
+    /// The broker records what it is about to write before writing it (#657).
+    WriteReceipts,
+    /// The control plane reads the change request and the pushed revision back from
+    /// the remote before crediting them (#657).
+    RemoteVerification,
+    /// The link between the change request and the issue comes from the provider's
+    /// own closing reference, not from text (#657).
+    AuthoritativeIssueLinks,
+    /// The issue's comment and labels are written as separate, resumable operations
+    /// that only touch what the platform owns (#662).
+    IssueSync,
+    /// An attempt that wrote and did not complete holds the item until an operator
+    /// resolves it against the remote (#663).
+    WriteRecovery,
+    /// Work is bound to the provider's stable repository id, not to a path. New in
+    /// version 2; version 1 evidence never has it.
+    StableIdentity,
+}
+
+/// Who has to provide a guarantee.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Party {
+    /// The control plane's adapter for the code host.
+    Adapter,
+    /// The worker that runs the attempt, for that provider.
+    Worker,
+}
+
+impl Guarantee {
+    pub const ALL: [Self; 11] = [
+        Self::FrozenPolicy,
+        Self::SourcePagination,
+        Self::ClaimRecovery,
+        Self::CheckReceipts,
+        Self::ExactReview,
+        Self::WriteReceipts,
+        Self::RemoteVerification,
+        Self::AuthoritativeIssueLinks,
+        Self::IssueSync,
+        Self::WriteRecovery,
+        Self::StableIdentity,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FrozenPolicy => "frozen_policy",
+            Self::SourcePagination => "source_pagination",
+            Self::ClaimRecovery => "claim_recovery",
+            Self::CheckReceipts => "check_receipts",
+            Self::ExactReview => "exact_review",
+            Self::WriteReceipts => "write_receipts",
+            Self::RemoteVerification => "remote_verification",
+            Self::AuthoritativeIssueLinks => "authoritative_issue_links",
+            Self::IssueSync => "issue_sync",
+            Self::WriteRecovery => "write_recovery",
+            Self::StableIdentity => "stable_identity",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|g| g.as_str() == value)
+    }
+
+    pub fn party(self) -> Party {
+        match self {
+            Self::CheckReceipts | Self::ExactReview | Self::WriteReceipts => Party::Worker,
+            _ => Party::Adapter,
+        }
+    }
+}
+
+/// A set of guarantees. On the wire it is a sorted list of names. A name this build
+/// does not know is dropped when read: a newer peer may declare more, and a guarantee
+/// nobody here can check grants nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GuaranteeSet(BTreeSet<Guarantee>);
+
+impl GuaranteeSet {
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    pub fn of(guarantees: impl IntoIterator<Item = Guarantee>) -> Self {
+        Self(guarantees.into_iter().collect())
+    }
+
+    pub fn has(&self, guarantee: Guarantee) -> bool {
+        self.0.contains(&guarantee)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = Guarantee> + '_ {
+        self.0.iter().copied()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn without(mut self, guarantee: Guarantee) -> Self {
+        self.0.remove(&guarantee);
+        self
+    }
+}
+
+impl Serialize for GuaranteeSet {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(|g| g.as_str()))
+    }
+}
+
+impl<'de> Deserialize<'de> for GuaranteeSet {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let names = Vec::<String>::deserialize(deserializer)?;
+        Ok(Self(
+            names.iter().filter_map(|n| Guarantee::parse(n)).collect(),
+        ))
+    }
+}
+
+/// What a worker says it guarantees, per provider. Optional on the wire: a worker
+/// that sends none guarantees nothing, whatever its version string says.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerGuarantees {
+    #[serde(default)]
+    pub version: u8,
+    /// Keyed by the code host's name (`github`, `gitlab`). A name this build does not
+    /// know is kept and never looked up, so a newer worker's declaration still
+    /// parses.
+    #[serde(default)]
+    pub code_hosts: BTreeMap<String, GuaranteeSet>,
+}
+
+pub const WORKER_GUARANTEES_VERSION: u8 = 1;
+
+impl WorkerGuarantees {
+    /// The worker's guarantees for one provider. A declaration of a version this
+    /// build does not know counts as none.
+    pub fn for_provider(declared: Option<&Self>, provider: CodeHostKind) -> GuaranteeSet {
+        declared
+            .filter(|d| d.version == WORKER_GUARANTEES_VERSION)
+            .and_then(|d| d.code_hosts.get(provider.as_str()))
+            .map(|set| GuaranteeSet::of(set.iter().filter(|g| g.party() == Party::Worker)))
+            .unwrap_or_default()
+    }
+}
+
+/// What the control plane's adapter for a provider guarantees in this build.
+///
+/// GitHub: what #681 to #691 proved, on a repository path (no stable id yet).
+/// GitLab: nothing. Its connector can list issues and create merge requests, and none
+/// of the properties above has been tested for it. Each one is added here by the
+/// change that proves it (#695 to #702), never before.
+pub fn adapter_guarantees(provider: CodeHostKind) -> GuaranteeSet {
+    match provider {
+        CodeHostKind::Github => GuaranteeSet::of(
+            Guarantee::ALL
+                .into_iter()
+                .filter(|g| g.party() == Party::Adapter && *g != Guarantee::StableIdentity),
+        ),
+        CodeHostKind::Gitlab => GuaranteeSet::none(),
+    }
+}
+
+/// What a goal needs before its result may be called verified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoalKind {
+    /// The task changes nothing in the repository.
+    ReadOnly,
+    /// The task ends in a tested change request that closes the issue.
+    TestedChange,
+}
+
+impl GoalKind {
+    pub fn of_v1(policy: &GithubCompletionPolicy) -> Self {
+        match policy {
+            GithubCompletionPolicy::V1 {
+                goal: GithubGoal::ReadOnly {},
+            } => Self::ReadOnly,
+            GithubCompletionPolicy::V1 {
+                goal: GithubGoal::TestedPullRequest { .. },
+            } => Self::TestedChange,
+        }
+    }
+}
+
+/// The contract version a run is held to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContractVersion {
+    /// ADR 0019: GitHub, repository named by path.
+    V1,
+    /// ADR 0020: any provider, repository named by stable id.
+    V2,
+}
+
+pub fn required(version: ContractVersion, goal: GoalKind) -> GuaranteeSet {
+    use Guarantee::*;
+    let mut set = vec![FrozenPolicy, SourcePagination, ClaimRecovery, IssueSync];
+    if goal == GoalKind::TestedChange {
+        set.extend([
+            CheckReceipts,
+            ExactReview,
+            WriteReceipts,
+            RemoteVerification,
+            AuthoritativeIssueLinks,
+            WriteRecovery,
+        ]);
+    }
+    if version == ContractVersion::V2 {
+        set.push(StableIdentity);
+    }
+    GuaranteeSet::of(set)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingGuarantee {
+    #[serde(serialize_with = "name")]
+    pub guarantee: Guarantee,
+    pub party: Party,
+}
+
+fn name<S: Serializer>(guarantee: &Guarantee, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(guarantee.as_str())
+}
+
+/// The work may not start as verified work: these guarantees are missing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Refusal {
+    pub code_host: CodeHostKind,
+    pub missing: Vec<MissingGuarantee>,
+}
+
+impl Refusal {
+    /// Only the worker is short. Another worker may do: the work waits for one, as
+    /// work that needs a tool waits for a worker that has it (ADR 0018). When the
+    /// provider adapter is short no worker helps, and the work is refused.
+    pub fn another_worker_may_do(&self) -> bool {
+        self.missing.iter().all(|m| m.party == Party::Worker)
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let of = |party| {
+            self.missing
+                .iter()
+                .filter(|m| m.party == party)
+                .map(|m| m.guarantee.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let (adapter, worker) = (of(Party::Adapter), of(Party::Worker));
+        write!(
+            f,
+            "Verified delivery is not available for this {} item.",
+            self.code_host.as_str()
+        )?;
+        if !adapter.is_empty() {
+            write!(f, " This ORBIT version does not guarantee: {adapter}.")?;
+        }
+        if !worker.is_empty() {
+            write!(f, " The worker does not guarantee: {worker}.")?;
+        }
+        Ok(())
+    }
+}
+
+/// Decide, before dispatch, whether everything a goal requires is guaranteed by the
+/// provider adapter and by the worker that would run it. Nothing is inferred: a
+/// missing declaration is an empty one.
+pub fn negotiate(
+    provider: CodeHostKind,
+    required: &GuaranteeSet,
+    provided: &GuaranteeSet,
+    worker: Option<&WorkerGuarantees>,
+) -> Result<(), Refusal> {
+    let worker = WorkerGuarantees::for_provider(worker, provider);
+    let missing: Vec<_> = required
+        .iter()
+        .filter(|g| match g.party() {
+            Party::Adapter => !provided.has(*g),
+            Party::Worker => !worker.has(*g),
+        })
+        .map(|guarantee| MissingGuarantee {
+            guarantee,
+            party: guarantee.party(),
+        })
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(Refusal {
+            code_host: provider,
+            missing,
+        })
+    }
+}
+
+/// What a stored run's evidence was recorded under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvidenceBasis {
+    /// No frozen policy: a run from before ADR 0019, a direct start, a source without
+    /// a policy, or a worker that sent no receipts.
+    Legacy,
+    /// A version 1 GitHub snapshot with its receipts (ADR 0019).
+    GithubV1,
+}
+
+impl EvidenceBasis {
+    /// The most evidence of this kind can prove. It is a ceiling, not a finding: a
+    /// version 1 run whose worker sent no receipts proves less, and what it proved
+    /// is in its stored delivery result. Reading old evidence never adds a guarantee
+    /// it was not recorded under: legacy runs prove nothing, and version 1 never
+    /// proves a stable identity.
+    pub fn ceiling(self) -> GuaranteeSet {
+        match self {
+            Self::Legacy => GuaranteeSet::none(),
+            Self::GithubV1 => GuaranteeSet::of(Guarantee::ALL).without(Guarantee::StableIdentity),
+        }
+    }
+
+    /// What a stored run may be shown as.
+    ///
+    /// The delivery result the version 1 evaluator stored decides, and only
+    /// `completed` is verified. A snapshot alone proves nothing, and a result is
+    /// never recomputed under newer rules. An attempt an operator reconciled (#663)
+    /// keeps its stored result; it is shown as accepted by an operator, which is not
+    /// the same claim. No stored run is a version 2 result.
+    pub fn status(
+        self,
+        stored: Option<crate::completion::Delivery>,
+        reconciled: bool,
+    ) -> StoredStatus {
+        use crate::completion::Delivery;
+        match (self, stored) {
+            (Self::GithubV1, Some(Delivery::Completed)) => {
+                StoredStatus::Verified(ContractVersion::V1)
+            }
+            (Self::GithubV1, Some(_)) if reconciled => StoredStatus::AcceptedByOperator,
+            _ => StoredStatus::NotVerified,
+        }
+    }
+}
+
+/// What a stored run may be shown as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredStatus {
+    /// The evaluator of this version found every requirement met.
+    Verified(ContractVersion),
+    /// The evaluator did not complete it. An operator accepted the change request
+    /// after a fresh comparison with the remote verified it (#663). The stored result
+    /// and the resolution both stay on record.
+    AcceptedByOperator,
+    NotVerified,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use CodeHostKind::*;
+    use Guarantee::*;
+
+    fn current_worker(provider: CodeHostKind) -> WorkerGuarantees {
+        WorkerGuarantees {
+            version: WORKER_GUARANTEES_VERSION,
+            code_hosts: [(
+                provider.as_str().to_owned(),
+                GuaranteeSet::of([CheckReceipts, ExactReview, WriteReceipts]),
+            )]
+            .into(),
+        }
+    }
+
+    #[test]
+    fn names_are_stable_and_unknown_ones_grant_nothing() {
+        for guarantee in Guarantee::ALL {
+            assert_eq!(Guarantee::parse(guarantee.as_str()), Some(guarantee));
+        }
+        let set: GuaranteeSet =
+            serde_json::from_str(r#"["write_receipts","teleportation","check_receipts"]"#).unwrap();
+        assert_eq!(set, GuaranteeSet::of([CheckReceipts, WriteReceipts]));
+        assert_eq!(
+            serde_json::to_string(&set).unwrap(),
+            r#"["check_receipts","write_receipts"]"#
+        );
+    }
+
+    #[test]
+    fn github_v1_work_is_accepted_and_gitlab_is_refused_before_dispatch() {
+        let tested = required(ContractVersion::V1, GoalKind::TestedChange);
+        assert_eq!(
+            negotiate(
+                Github,
+                &tested,
+                &adapter_guarantees(Github),
+                Some(&current_worker(Github))
+            ),
+            Ok(())
+        );
+        // GitLab can create merge requests. Nothing about them is verified yet.
+        let refusal = negotiate(
+            Gitlab,
+            &tested,
+            &adapter_guarantees(Gitlab),
+            Some(&current_worker(Github)),
+        )
+        .unwrap_err();
+        assert_eq!(refusal.missing.len(), tested.iter().count());
+        let text = refusal.to_string();
+        assert!(text.contains("gitlab item"), "{text}");
+        assert!(text.contains("does not guarantee: frozen_policy"), "{text}");
+        assert!(
+            text.contains("worker does not guarantee: check_receipts"),
+            "{text}"
+        );
+        // Even a read-only GitLab task is not verified work yet.
+        assert!(negotiate(
+            Gitlab,
+            &required(ContractVersion::V1, GoalKind::ReadOnly),
+            &adapter_guarantees(Gitlab),
+            None
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_worker_guarantees_only_what_it_declares_for_that_provider() {
+        let tested = required(ContractVersion::V1, GoalKind::TestedChange);
+        let provided = adapter_guarantees(Github);
+        let worker_missing = |worker: Option<&WorkerGuarantees>| {
+            negotiate(Github, &tested, &provided, worker)
+                .err()
+                .map(|r| {
+                    r.missing
+                        .into_iter()
+                        .map(|m| m.guarantee)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+        let all = vec![CheckReceipts, ExactReview, WriteReceipts];
+        // An old worker sends no declaration. Its version string is not consulted.
+        assert_eq!(worker_missing(None), all);
+        // A declaration for another provider.
+        assert_eq!(worker_missing(Some(&current_worker(Gitlab))), all);
+        // A declaration of a version this build does not know.
+        let future = WorkerGuarantees {
+            version: 9,
+            ..current_worker(Github)
+        };
+        assert_eq!(worker_missing(Some(&future)), all);
+        // A partial one.
+        let mut partial = current_worker(Github);
+        partial.code_hosts.insert(
+            "github".into(),
+            GuaranteeSet::of([CheckReceipts, WriteReceipts]),
+        );
+        assert_eq!(worker_missing(Some(&partial)), vec![ExactReview]);
+        // A worker cannot declare what only the control plane can do.
+        let mut overreach = current_worker(Github);
+        overreach
+            .code_hosts
+            .insert("gitlab".into(), GuaranteeSet::of(Guarantee::ALL));
+        let refusal = negotiate(
+            Gitlab,
+            &tested,
+            &adapter_guarantees(Gitlab),
+            Some(&overreach),
+        )
+        .unwrap_err();
+        assert!(refusal.missing.iter().all(|m| m.party == Party::Adapter));
+        assert!(refusal
+            .missing
+            .iter()
+            .any(|m| m.guarantee == RemoteVerification));
+        // A read-only task needs nothing from the worker.
+        assert_eq!(
+            negotiate(
+                Github,
+                &required(ContractVersion::V1, GoalKind::ReadOnly),
+                &provided,
+                None
+            ),
+            Ok(())
+        );
+        // The wire form: absent fields are an empty declaration.
+        let empty: WorkerGuarantees = serde_json::from_str("{}").unwrap();
+        assert_eq!(worker_missing(Some(&empty)), all);
+        let sent: WorkerGuarantees = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "codeHosts": {"github": ["check_receipts", "exact_review", "write_receipts"]}
+        }))
+        .unwrap();
+        assert_eq!(sent, current_worker(Github));
+        // A newer worker names a code host this build does not know. The rest counts.
+        let newer: WorkerGuarantees = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "codeHosts": {
+                "forgejo": ["write_receipts"],
+                "github": ["check_receipts", "exact_review", "write_receipts", "something_new"]
+            }
+        }))
+        .unwrap();
+        assert_eq!(worker_missing(Some(&newer)), vec![]);
+    }
+
+    #[test]
+    fn version_2_needs_a_stable_identity_that_no_adapter_has_yet() {
+        for provider in [Github, Gitlab] {
+            let refusal = negotiate(
+                provider,
+                &required(ContractVersion::V2, GoalKind::TestedChange),
+                &adapter_guarantees(provider),
+                Some(&current_worker(provider)),
+            )
+            .unwrap_err();
+            assert!(refusal.missing.contains(&MissingGuarantee {
+                guarantee: StableIdentity,
+                party: Party::Adapter
+            }));
+        }
+    }
+
+    #[test]
+    fn old_evidence_keeps_its_status_and_gains_none() {
+        use crate::completion::Delivery;
+        use StoredStatus::*;
+        let v1 = EvidenceBasis::GithubV1;
+        // A stored version 1 result stays verified, as version 1 and nothing newer.
+        assert_eq!(
+            v1.status(Some(Delivery::Completed), false),
+            Verified(ContractVersion::V1)
+        );
+        assert_eq!(
+            v1.status(Some(Delivery::Completed), true),
+            Verified(ContractVersion::V1)
+        );
+        // A snapshot whose run stored no result (a worker that sent no receipts, a run
+        // that never finished) is not verified, and neither is any other result.
+        assert_eq!(v1.status(None, false), NotVerified);
+        // A resolution without a stored result is not an acceptance of anything.
+        assert_eq!(v1.status(None, true), NotVerified);
+        for delivery in [
+            Delivery::Pending,
+            Delivery::Incomplete,
+            Delivery::Partial,
+            Delivery::ValidationFailed,
+            Delivery::Rejected,
+            Delivery::Cancelled,
+            Delivery::Uncertain,
+        ] {
+            assert_eq!(v1.status(Some(delivery), false), NotVerified);
+            // Reconciled by an operator after a verified comparison (#663): accepted,
+            // and not the same claim as verified.
+            assert_eq!(v1.status(Some(delivery), true), AcceptedByOperator);
+        }
+        // Without a frozen policy nothing is verified, whatever was stored.
+        for reconciled in [false, true] {
+            assert_eq!(
+                EvidenceBasis::Legacy.status(Some(Delivery::Completed), reconciled),
+                NotVerified
+            );
+        }
+        assert!(EvidenceBasis::Legacy.ceiling().is_empty());
+        // Version 1 named the repository by path.
+        assert!(!v1.ceiling().has(StableIdentity));
+        let v2 = required(ContractVersion::V2, GoalKind::TestedChange);
+        assert!(!v2.iter().all(|g| v1.ceiling().has(g)));
+    }
+
+    #[test]
+    fn a_short_worker_makes_work_wait_and_a_short_adapter_refuses_it() {
+        let tested = required(ContractVersion::V1, GoalKind::TestedChange);
+        let old_worker = negotiate(Github, &tested, &adapter_guarantees(Github), None).unwrap_err();
+        assert!(old_worker.another_worker_may_do());
+        let gitlab = negotiate(
+            Gitlab,
+            &tested,
+            &adapter_guarantees(Gitlab),
+            Some(&current_worker(Gitlab)),
+        )
+        .unwrap_err();
+        assert!(!gitlab.another_worker_may_do());
+    }
+
+    #[test]
+    fn every_guarantee_has_one_party_and_github_covers_version_1() {
+        let worker = WorkerGuarantees::for_provider(Some(&current_worker(Github)), Github);
+        let provided = adapter_guarantees(Github);
+        for guarantee in required(ContractVersion::V1, GoalKind::TestedChange).iter() {
+            assert!(
+                provided.has(guarantee) ^ worker.has(guarantee),
+                "{}",
+                guarantee.as_str()
+            );
+        }
+        assert!(adapter_guarantees(Gitlab).is_empty());
+    }
+}
