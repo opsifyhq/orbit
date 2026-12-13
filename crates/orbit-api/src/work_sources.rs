@@ -267,6 +267,10 @@ pub struct ExternalIssue {
     pub url: Option<String>,
     /// The issue is closed at the source. Listings only return open issues.
     pub closed: bool,
+    /// The provider's stable id of the repository the issue belongs to, when the
+    /// record carries it: GitLab's `project_id`. GitHub's issue records do not, so the
+    /// dispatcher reads the repository once per poll (#700).
+    pub repository_id: Option<u64>,
 }
 
 /// The provider received the request and refused it (a 4xx answer): nothing was
@@ -713,6 +717,7 @@ pub async fn github_issue_page(
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_string),
             closed: false,
+            repository_id: None,
         });
     }
     Ok(result)
@@ -823,6 +828,7 @@ pub async fn gitlab_issue_page(
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_string),
             closed: false,
+            repository_id: item.get("project_id").and_then(serde_json::Value::as_u64),
         });
     }
     Ok(result)
@@ -874,6 +880,7 @@ pub async fn get_github_issue(
             .get("state")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|state| state == "closed"),
+        repository_id: None,
     })
 }
 
@@ -943,31 +950,106 @@ pub async fn get_gitlab_issue(
             .get("state")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|state| state == "closed"),
+        repository_id: item.get("project_id").and_then(serde_json::Value::as_u64),
     })
 }
 
-pub async fn update_github_labels(
+/// GitHub's database id of a repository. It survives a rename and a transfer, and a
+/// repository recreated under the same name gets another one.
+pub async fn get_github_repository_id(
+    client: &reqwest::Client,
+    base_url: &str,
+    token: Option<&str>,
+    repository: &str,
+) -> anyhow::Result<u64> {
+    let (owner, repo) = github_repo_segments(repository)?;
+    let url = format!("{}/repos/{owner}/{repo}", base_url.trim_end_matches('/'));
+    let item = http_json(client, reqwest::Method::GET, &url, token, None, "github").await?;
+    item.get("id")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|id| *id > 0)
+        .ok_or_else(|| anyhow::anyhow!("GitHub did not return the repository's id"))
+}
+
+/// The key one owner of an issue is recorded under (#700), whatever connection or
+/// credential reached it: organization, instance, the repository's stable id and the
+/// issue. `Err` says why the work cannot be named that firmly.
+pub fn owner_key(
+    org_id: uuid::Uuid,
+    provider: &str,
+    base_url: &str,
+    repository_id: Option<u64>,
+    issue: u64,
+) -> Result<String, String> {
+    use orbit_domain::work::{ownership_key, CodeHost, CodeHostKind};
+    let kind = CodeHostKind::parse(provider).ok_or("the provider is not a code host")?;
+    let id = repository_id
+        .filter(|id| *id > 0)
+        .ok_or("the source did not say which repository id the issue belongs to")?;
+    if issue == 0 {
+        return Err("an issue number starts at 1".into());
+    }
+    let instance = CodeHost::from_api_base(kind, base_url)?;
+    Ok(ownership_key(org_id, &instance, id, issue))
+}
+
+/// Add and remove labels of a GitHub issue by name (#700). The list is never written
+/// as a whole, so a label somebody adds between ORBIT's read and its write stays.
+///
+/// Labels are added first. A refusal of that first request means nothing changed and
+/// is returned as a [`ProviderRefusal`]. Once a request succeeded, a later failure is
+/// returned as an unknown outcome even when GitHub refused it: the issue is then
+/// partly changed, and only a read says how. A label that is already gone (404 on its
+/// removal) counts as removed.
+pub async fn change_github_labels(
     client: &reqwest::Client,
     base_url: &str,
     token: Option<&str>,
     repository: &str,
     number: u64,
-    labels: &[String],
+    change: &orbit_contracts::source_claim::LabelChange,
 ) -> anyhow::Result<()> {
     let (owner, repo) = github_repo_segments(repository)?;
-    let url = format!(
-        "{}/repos/{owner}/{repo}/issues/{number}",
+    let issue = format!(
+        "{}/repos/{owner}/{repo}/issues/{number}/labels",
         base_url.trim_end_matches('/')
     );
-    http_json(
-        client,
-        reqwest::Method::PATCH,
-        &url,
-        token,
-        Some(serde_json::json!({ "labels": labels })),
-        "github",
-    )
-    .await?;
+    let mut changed = false;
+    if !change.add.is_empty() {
+        http_json(
+            client,
+            reqwest::Method::POST,
+            &issue,
+            token,
+            Some(serde_json::json!({ "labels": change.add })),
+            "github",
+        )
+        .await?;
+        changed = true;
+    }
+    for label in &change.remove {
+        let url = format!("{issue}/{}", encode_segment(label));
+        let mut request = client.delete(&url);
+        if let Some(token) = token {
+            request = request
+                .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(reqwest::header::USER_AGENT, "orbit-agent-platform")
+                .header(reqwest::header::ACCEPT, "application/vnd.github+json");
+        }
+        let status = match request.send().await {
+            Ok(response) => response.status(),
+            Err(error) => anyhow::bail!("connector request failed: {error}"),
+        };
+        if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
+            changed |= status.is_success();
+            continue;
+        }
+        let text = format!("connector returned {status} for the removal of a label");
+        if !changed && status.is_client_error() && !matches!(status.as_u16(), 408 | 429) {
+            return Err(anyhow::Error::new(ProviderRefusal(text)));
+        }
+        anyhow::bail!(text);
+    }
     Ok(())
 }
 

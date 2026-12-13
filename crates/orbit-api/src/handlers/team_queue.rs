@@ -351,17 +351,28 @@ pub async fn cancel(
             .finish_team_run(run_id, "cancelled", None, Some("queue item cancelled"))
             .await;
     }
+    // An item cancelled before it ran may have left its claim label on the issue
+    // (#700). It is given up now when that can be settled, and at the team's next
+    // polls otherwise. The item is cancelled either way.
+    let updated = if updated.release_state.as_deref() == Some("pending") {
+        let team = state.store.get_agent_team(auth.org_id, team_id).await?;
+        crate::dispatcher::release_claim(&state, &team, &updated).await;
+        state
+            .store
+            .get_team_queue_item(auth.org_id, item_id)
+            .await?
+    } else {
+        updated
+    };
     audit_item(&state, &auth, "team_queue.cancelled", &updated, run_id).await;
     Ok(Json(updated))
 }
 
 /// Reviving a finished source item fails when another team took the issue meanwhile:
-/// one team holds an issue per connection (#661).
+/// one team of the organization holds an issue (#661, #700).
 fn held_elsewhere(error: orbit_store::StoreError) -> ApiError {
     if error.is_unique_violation() {
-        return ApiError::conflict(
-            "another team now holds this issue from the same work source connection",
-        );
+        return ApiError::conflict("another team now holds this issue");
     }
     error.into()
 }

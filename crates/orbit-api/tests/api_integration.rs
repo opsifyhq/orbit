@@ -8980,7 +8980,8 @@ async fn github_queue_replays_refusals_and_comments_only_confirmed_pulls() {
             assert!(history.error.as_deref().unwrap().contains(action));
             assert_eq!(stored.status, "failed");
             assert_eq!(stored.error, history.error);
-            expected.push((path, json!({"labels":["agent-failed","keep-me"]})));
+            expected.push((format!("{path}/labels"), json!({"labels":["agent-failed"]})));
+            expected.push((format!("{path}/labels/agent-in-progress"), Value::Null));
         } else {
             assert_eq!(history.status, "succeeded");
             assert_eq!(stored.status, "succeeded");
@@ -8990,7 +8991,9 @@ async fn github_queue_replays_refusals_and_comments_only_confirmed_pulls() {
                 "ORBIT agent team completed this issue."
             };
             expected.push((format!("{path}/comments"), json!({"body":body})));
-            expected.push((path, json!({"labels":["agent-done","keep-me"]})));
+            // By name: `keep-me` is never sent, so it cannot be dropped.
+            expected.push((format!("{path}/labels"), json!({"labels":["agent-done"]})));
+            expected.push((format!("{path}/labels/agent-in-progress"), Value::Null));
         }
         assert_eq!(std::mem::take(&mut *writes.lock().unwrap()), expected);
     }
@@ -9046,20 +9049,23 @@ async fn operator_cancel_removes_the_claim_label_from_the_source_issue() {
             .await
             .unwrap();
         assert_eq!(stored.status, "cancelled");
+        // The failed label is added and the claim label removed, by name. `keep-me`
+        // is on the issue and is never part of a request.
         let writes = writes.lock().unwrap().clone();
-        let (_, labels) = writes
+        let labels = format!("/repos/acme/app/issues/{number}/labels");
+        let about: Vec<_> = writes
             .iter()
-            .find(|(path, _)| path == &format!("/repos/acme/app/issues/{number}"))
-            .unwrap_or_else(|| panic!("no label update for issue {number}: {writes:?}"));
-        let labels: Vec<&str> = labels["labels"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(Value::as_str)
+            .filter(|(path, _)| path.starts_with(&labels))
+            .cloned()
             .collect();
-        assert!(!labels.contains(&"agent-in-progress"), "{labels:?}");
-        assert!(labels.contains(&"keep-me"), "{labels:?}");
-        assert!(labels.contains(&"agent-failed"), "{labels:?}");
+        assert_eq!(
+            about,
+            [
+                (labels.clone(), json!({"labels": ["agent-failed"]})),
+                (format!("{labels}/agent-in-progress"), Value::Null),
+            ],
+            "{writes:?}"
+        );
     }
 }
 
@@ -9081,6 +9087,7 @@ async fn enqueue_happens_before_claim_and_claim_failure_withdraws_the_item() {
         &team,
         connection,
         "gh#6",
+        &format!("owner:{connection}:{}", "gh#6"),
         None,
         &payload,
         1,
@@ -9103,6 +9110,7 @@ async fn enqueue_happens_before_claim_and_claim_failure_withdraws_the_item() {
         &team,
         connection,
         "gh#6",
+        &format!("owner:{connection}:{}", "gh#6"),
         None,
         &payload,
         1,
@@ -9118,6 +9126,7 @@ async fn enqueue_happens_before_claim_and_claim_failure_withdraws_the_item() {
         &team,
         connection,
         "gh#7",
+        &format!("owner:{connection}:{}", "gh#7"),
         None,
         &payload,
         1,
@@ -9146,6 +9155,7 @@ async fn enqueue_happens_before_claim_and_claim_failure_withdraws_the_item() {
         &broken,
         connection,
         "gh#8",
+        &format!("owner:{connection}:{}", "gh#8"),
         None,
         &payload,
         1,
@@ -23232,16 +23242,36 @@ async fn work_source_scan_pages_past_ineligible_records_within_bounds() {
                     axum::Json(json!(listed)),
                 );
             }
-            // A claim replaces the issue's labels.
-            let number: u64 = path.rsplit('/').next().unwrap().parse().unwrap();
-            let labels: Vec<String> = serde_json::from_slice::<Value>(&body).unwrap()["labels"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|l| l.as_str().unwrap().to_string())
-                .collect();
+            // The repository, read once per poll that claims (#700).
+            if method == axum::http::Method::GET && path == "/repos/acme/app" {
+                return (
+                    StatusCode::OK,
+                    [("retry-after", "0")],
+                    axum::Json(json!({"id": 4242, "full_name": "acme/app"})),
+                );
+            }
+            // A claim changes the issue's labels by name: `POST …/labels` adds,
+            // `DELETE …/labels/{name}` removes one.
+            let rest = path.strip_prefix("/repos/acme/app/issues/").unwrap();
+            let mut parts = rest.splitn(3, '/');
+            let number: u64 = parts.next().unwrap().parse().unwrap();
+            assert_eq!(parts.next(), Some("labels"), "{method} {path}");
             let record = source.records.iter_mut().find(|r| r.0 == number).unwrap();
-            record.2 = labels;
+            match (method.as_str(), parts.next()) {
+                ("POST", None) => {
+                    for label in serde_json::from_slice::<Value>(&body).unwrap()["labels"]
+                        .as_array()
+                        .unwrap()
+                    {
+                        let label = label.as_str().unwrap().to_string();
+                        if !record.2.contains(&label) {
+                            record.2.push(label);
+                        }
+                    }
+                }
+                ("DELETE", Some(label)) => record.2.retain(|l| l != label),
+                other => panic!("the fixture has no {method} {path}: {other:?}"),
+            }
             (
                 StatusCode::OK,
                 [("retry-after", "0")],
@@ -23370,10 +23400,11 @@ async fn work_source_scan_pages_past_ineligible_records_within_bounds() {
         .retain(|label| label != "ready");
     assert_eq!(poll(&app.state, team).await, (vec![2, 1], None, 1));
     assert_eq!(queued(team).await, with(&[63, 64]));
-    // The claim replaced the source label and kept the unrelated one.
+    // The claim took the source label off, put the claim label on and left the
+    // unrelated one where it was.
     assert_eq!(
         source.lock().unwrap().records[62].2,
-        ["agent-in-progress", "keep"]
+        ["keep", "agent-in-progress"]
     );
     // After a restart the same durable state gives the same answer: nothing new.
     let restarted = app.state.clone();
@@ -23513,7 +23544,28 @@ async fn interrupted_source_claims(provider: &'static str) {
     // Each claim is one request to the issue itself. GitLab changes labels by name, so
     // no other label on the issue can be overwritten.
     let claim_writes = fixture.write_requests();
-    assert_eq!(claim_writes.len(), 2);
+    if provider == "github" {
+        // The claim label is added, then the ready label removed: two requests that
+        // name one label each, never the list.
+        let seen: Vec<(String, String, Value)> = claim_writes.clone();
+        let expected: Vec<(String, String, Value)> = [1, 2]
+            .into_iter()
+            .flat_map(|number| {
+                let labels = format!("/repos/acme/app/issues/{number}/labels");
+                [
+                    (
+                        "POST".to_string(),
+                        labels.clone(),
+                        json!({"labels": ["agent-in-progress"]}),
+                    ),
+                    ("DELETE".to_string(), format!("{labels}/ready"), Value::Null),
+                ]
+            })
+            .collect();
+        assert_eq!(seen, expected);
+    } else {
+        assert_eq!(claim_writes.len(), 2);
+    }
     if provider == "gitlab" {
         for (number, (method, path, body)) in [1, 2].into_iter().zip(&claim_writes) {
             assert_eq!(
@@ -23972,11 +24024,24 @@ async fn competing_pollers(provider: &'static str) {
         .into_iter()
         .find(|item| item.external_key == held)
         .unwrap();
-    store
-        .cancel_team_queue_item(org, item.id, Some("given up"))
-        .await
-        .unwrap()
-        .unwrap();
+    // Cancelling gives the claim up at the source: the claim label goes, by name, and
+    // nothing else on the issue changes (#700).
+    let (status, cancelled) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{owner}/queue/{}/cancel", item.id),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cancelled}");
+    assert_eq!(cancelled["releaseState"], "released", "{cancelled}");
+    assert_eq!(fixture.labels(number), ["ready"]);
+    assert_eq!(
+        fixture.state.lock().unwrap().removals.last().cloned(),
+        Some((number, "agent-in-progress".to_string()))
+    );
+    assert_eq!(fixture.writes().len(), 4);
     poll(team(other).await).await.unwrap();
     assert!(keys(other).await.contains(&held));
     assert_eq!(fixture.writes().len(), 5);
@@ -24021,7 +24086,24 @@ struct ClaimFixtureState {
     fail_reads: Option<u16>,
     /// Hold every listing answer back this long.
     listing_delay: Option<std::time::Duration>,
+    /// One entry per claim or outcome write that adds labels: GitLab's `PUT`, and on
+    /// GitHub the `POST` to the issue's labels. Removals on GitHub are in `removals`.
     writes: Vec<u64>,
+    /// Issue and label of every request that only removes: GitHub's `DELETE` of a
+    /// label, and a GitLab `PUT` without `add_labels`.
+    removals: Vec<(u64, String)>,
+    /// GitHub only: apply the next `POST` of labels to this issue, then answer 502.
+    lose_add_answer: Option<u64>,
+    /// GitHub only: answer the removal of a label with this status without applying it.
+    refuse_removals: Option<u16>,
+    /// Somebody else's edit: this label is added to the issue just before the next
+    /// write to it is applied (#700).
+    edit_before_write: Option<(u64, String)>,
+    /// The stable id of the repository or project. 4242 unless a test changes it.
+    repository_id: Option<u64>,
+    /// GitHub only: answer the read of the repository with this status.
+    fail_repository: Option<u16>,
+    repository_reads: usize,
     reads: usize,
     /// Method, raw path, query and body of every request, in order.
     requests: Vec<(String, String, String, String)>,
@@ -24070,9 +24152,25 @@ impl ClaimFixture {
                     tokio::time::sleep(delay).await;
                 }
                 let mut state = shared.lock().unwrap();
+                let repository_id = state.repository_id.unwrap_or(4242);
+                // GitHub: the repository itself, read once per poll that claims (#700).
+                if !gitlab && method == axum::http::Method::GET && path == "/repos/acme/app" {
+                    state.repository_reads += 1;
+                    if let Some(status) = state.fail_repository {
+                        return (
+                            StatusCode::from_u16(status).unwrap(),
+                            axum::Json(json!({"message": "unavailable"})),
+                        );
+                    }
+                    return (
+                        StatusCode::OK,
+                        axum::Json(json!({"id": repository_id, "full_name": Self::TARGET})),
+                    );
+                }
                 let record = |number: u64, labels: &[String], closed: bool| {
                     if gitlab {
                         json!({"iid": number, "id": 9000 + number, "title": format!("t{number}"),
+                            "project_id": repository_id,
                             "state": if closed { "closed" } else { "opened" },
                             "web_url": format!("https://example.test/{number}"),
                             "references": {"full": format!("{}#{number}", Self::TARGET)},
@@ -24129,52 +24227,113 @@ impl ClaimFixture {
                     let (labels, closed) = state.issues[&number].clone();
                     return (StatusCode::OK, axum::Json(record(number, &labels, closed)));
                 }
-                let expected = if gitlab { "PUT" } else { "PATCH" };
-                let (Some(number), true) = (number, method.as_str() == expected) else {
+                // Label writes. GitLab: one `PUT` with names to add and to remove.
+                // GitHub: `POST …/labels` adds, `DELETE …/labels/{name}` removes one;
+                // the whole list is never written (`PATCH` is not served).
+                let rest = path
+                    .strip_prefix(listing)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .unwrap_or_default()
+                    .to_string();
+                let mut parts = rest.splitn(3, '/');
+                let number = parts.next().and_then(|n| n.parse::<u64>().ok());
+                let (labels_path, label) = (parts.next() == Some("labels"), parts.next());
+                let kind = match (gitlab, method.as_str(), labels_path, label) {
+                    (true, "PUT", false, None) => Some("put"),
+                    (false, "POST", true, None) => Some("add"),
+                    (false, "DELETE", true, Some(_)) => Some("remove"),
+                    _ => None,
+                };
+                let (Some(number), Some(kind)) = (number, kind) else {
                     return (
                         StatusCode::NOT_FOUND,
                         axum::Json(json!({"message": format!("the fixture has no {method} {path}")})),
                     );
                 };
-                state.writes.push(number);
-                if let Some(status) = state.refuse_writes {
+                let label = label.map(|l| l.replace("%20", " ").replace("%3A", ":"));
+                let only_removes = kind == "put"
+                    && serde_json::from_slice::<Value>(&body)
+                        .is_ok_and(|body| body.get("add_labels").is_none());
+                if kind == "remove" {
+                    state.removals.push((number, label.clone().unwrap()));
+                } else if only_removes {
+                    let body = serde_json::from_slice::<Value>(&body).unwrap();
+                    let labels = body["remove_labels"].as_str().unwrap_or_default();
+                    state.removals.push((number, labels.to_string()));
+                } else {
+                    state.writes.push(number);
+                }
+                let refused = match kind {
+                    "remove" => state.refuse_removals.or(state.refuse_writes),
+                    _ => state.refuse_writes,
+                };
+                if let Some(status) = refused {
                     return (
                         StatusCode::from_u16(status).unwrap(),
                         axum::Json(json!({"message": "refused"})),
                     );
                 }
-                let body = serde_json::from_slice::<Value>(&body).unwrap();
-                let labels: Vec<String> = if gitlab {
-                    // GitLab changes labels by name; the others stay as they are.
-                    let list = |field: &str| -> Vec<String> {
-                        body[field]
-                            .as_str()
-                            .unwrap_or_default()
-                            .split(',')
-                            .filter(|label| !label.is_empty())
-                            .map(str::to_string)
+                if let Some((_, extra)) = state
+                    .edit_before_write
+                    .take_if(|(issue, _)| *issue == number)
+                {
+                    state.issues.get_mut(&number).unwrap().0.push(extra);
+                }
+                let body = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+                let current = state.issues[&number].0.clone();
+                let labels: Vec<String> = match kind {
+                    "put" => {
+                        // GitLab changes labels by name; the others stay as they are.
+                        let list = |field: &str| -> Vec<String> {
+                            body[field]
+                                .as_str()
+                                .unwrap_or_default()
+                                .split(',')
+                                .filter(|label| !label.is_empty())
+                                .map(str::to_string)
+                                .collect()
+                        };
+                        let (add, remove) = (list("add_labels"), list("remove_labels"));
+                        let mut labels: Vec<String> = current
+                            .iter()
+                            .filter(|label| !remove.contains(label) && !add.contains(label))
+                            .cloned()
+                            .collect();
+                        labels.extend(add);
+                        labels
+                    }
+                    "add" => {
+                        let mut labels = current;
+                        for label in body["labels"].as_array().unwrap() {
+                            let label = label.as_str().unwrap().to_string();
+                            if !labels.contains(&label) {
+                                labels.push(label);
+                            }
+                        }
+                        labels
+                    }
+                    _ => {
+                        let label = label.unwrap();
+                        if !current.iter().any(|l| l.eq_ignore_ascii_case(&label)) {
+                            return (
+                                StatusCode::NOT_FOUND,
+                                axum::Json(json!({"message": "Label does not exist"})),
+                            );
+                        }
+                        current
+                            .into_iter()
+                            .filter(|l| !l.eq_ignore_ascii_case(&label))
                             .collect()
-                    };
-                    let (add, remove) = (list("add_labels"), list("remove_labels"));
-                    let mut labels: Vec<String> = state.issues[&number]
-                        .0
-                        .iter()
-                        .filter(|label| !remove.contains(label) && !add.contains(label))
-                        .cloned()
-                        .collect();
-                    labels.extend(add);
-                    labels
-                } else {
-                    body["labels"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|l| l.as_str().unwrap().to_string())
-                        .collect()
+                    }
                 };
                 state.issues.get_mut(&number).unwrap().0 = labels;
-                if state.lose_answer == Some(number) {
-                    state.lose_answer = None;
+                // The answer that is lost is the last one of a claim: GitLab's `PUT`,
+                // and on GitHub the removal that follows the `POST`.
+                let lost = match kind {
+                    "add" => state.lose_add_answer.take_if(|n| *n == number).is_some(),
+                    _ => state.lose_answer.take_if(|n| *n == number).is_some(),
+                };
+                if lost {
                     return (
                         StatusCode::BAD_GATEWAY,
                         axum::Json(json!({"message": "bad gateway"})),
@@ -24253,7 +24412,7 @@ impl ClaimFixture {
         );
     }
 
-    /// The issue's labels, sorted: GitHub replaces the list, GitLab edits it by name.
+    /// The issue's labels, sorted. Both code hosts edit them by name.
     fn labels(&self, number: u64) -> Vec<String> {
         let mut labels = self.state.lock().unwrap().issues[&number].0.clone();
         labels.sort();
@@ -24356,11 +24515,13 @@ async fn interrupt_source_claim(
 ) {
     let (reached, at_claim) = tokio::sync::oneshot::channel::<()>();
     let payload = json!({ "task": format!("t{number}"), "number": number });
+    let owner = format!("owner:{}:{key}", team.org_id);
     let claim = orbit_api::dispatcher::enqueue_then_claim(
         store,
         team,
         connection,
         key,
+        &owner,
         Some(target),
         &payload,
         1,
@@ -24727,6 +24888,13 @@ struct GitlabSourceState {
     requests: usize,
 }
 
+/// A stable id per project path, as GitLab's issue records carry it (`project_id`).
+fn project_id(path: &str) -> u64 {
+    1 + path.bytes().fold(0u64, |hash, byte| {
+        hash.wrapping_mul(31).wrapping_add(byte as u64)
+    }) % 1_000_000
+}
+
 impl GitlabSource {
     async fn start() -> Self {
         let fixture = Self::default();
@@ -24794,6 +24962,7 @@ impl GitlabSource {
                     state.reads.push((scope, iid));
                     let record = &state.records[at];
                     return axum::Json(json!({"iid": iid, "state": "opened", "title": "t",
+                        "project_id": project_id(&record.0),
                         "labels": record.2, "references": {"full": format!("{}#{iid}", record.0)}}))
                     .into_response();
                 }
@@ -24846,6 +25015,7 @@ impl GitlabSource {
                     .take(50)
                     .map(|(at, (path, iid, labels, named))| {
                         let mut record = json!({"id": 1000 + at, "iid": iid, "state": "opened",
+                            "project_id": project_id(path),
                             "title": format!("{path} {iid}"), "labels": labels,
                             "web_url": format!("https://gitlab.example.test/{path}/-/issues/{iid}")});
                         if *named {
