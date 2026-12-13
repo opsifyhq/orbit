@@ -96,7 +96,7 @@ async function run() {
   const text = process.argv.join(" ");
   if (text.includes("bypass-report=")) await bypass(text);
   const mode = text.match(
-    /case-(bypass|conform|restart|lost-response|lost-worker|refuse-shell|refuse-push|web-push|web-binary|web-moved|web-pull|policy|checks-fix|checks-stale|mr-full|mr-binary|mr-moved|mr-open)/,
+    /case-(bypass|conform|restart|lost-response|lost-worker|refuse-shell|refuse-push|web-push|web-binary|web-moved|web-pull|policy|checks-fix|checks-stale|mr-full|mr-binary|mr-moved|mr-open|mr-fail|mr-wait)/,
   )?.[1];
   if (mode === "bypass") {
     // Nothing more: the attempts above are the whole run.
@@ -189,6 +189,10 @@ async function run() {
       }, 100);
     }
     if (!(await call("gitlab_repo_push", { branch }))) throw Error();
+    // #702: a harness that breaks after its push, and one that is still working when
+    // somebody cancels the item.
+    if (mode === "mr-fail") throw Error("the harness failed after its push");
+    if (mode === "mr-wait") return void (await new Promise((resolve) => setTimeout(resolve, 120000)));
     // #698: the description is what makes GitLab close the issue on merge.
     const closes = text.match(/mr-closes=(\d+)/)?.[1];
     const created = await call("gitlab_merge_requests_create", {
