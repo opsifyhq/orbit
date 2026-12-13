@@ -21,11 +21,17 @@ The decision behind it is [ADR 0021](../decisions/0021-task-measures.md).
 - **Unknown is not zero.** A value nothing observed is `null`. A cost that covers
   only some executions says how many it does not cover, and a ratio built on it
   says it is a lower bound.
-- **A window is closed.** A task belongs to the window in which its first attempt
-  started: `from <= start < until`. Nothing at or after `until` is read, and an
-  `until` in the future is the present. So the numbers of a past window do not
-  change when they are asked for again, and nothing is counted twice when
-  verifications, synchronisation or the dispatcher run again.
+- **A window ends at `until`.** A task belongs to the window in which its first
+  attempt started: `from <= start < until`. An `until` in the future is the
+  present. Every record with a time is read only if that time is before `until`:
+  attempt starts and ends, execution starts and ends, decisions, verdicts,
+  code-host states and a person's actions. An execution that had not ended by
+  `until` counts as an execution with no outcome and no tokens yet. Two values are
+  read as they stand now, because ORBIT keeps no history of them: the delivery
+  result of an attempt that ended before `until`, which a reassessment may change
+  later, and the agent version's model. Nothing is stored per window, so
+  verifications, synchronisation or the dispatcher running again count nothing
+  twice.
 - **Merged is not accepted.** Acceptance is a person's recorded verdict. A merge
   is what the code host reports. Both are kept; neither stands in for the other.
 
@@ -47,7 +53,9 @@ the ownership key of #694 and #700:
 - The **change** of a task is its change request, named by the code host's own id
   of it under the instance: `{host}:{instance}:{id}`. Two tasks whose change
   requests are the same (one merge request that closes two issues) share one
-  change, and an accepted change is counted once.
+  change, and an accepted change is counted once. A task without a stable key
+  names no instance, so its change is its own and is never merged with another
+  task's.
 
 ## Dispositions
 
@@ -70,11 +78,17 @@ who recorded it.
 
 The code host's state comes from the delivery verification (ADR 0019, ADR 0020).
 Each time a verification reads the change request in another state than the last
-one recorded, the new state is kept with its time (`task_remote_states`). A change
-request closed and opened again is a **reopening**. The measures read only these
-records: computing them calls no code host. To refresh a state, verify the
-delivery again (`POST /api/v1/team-runs/{id}/delivery/verify`), which reads the
-code host with the connection's own credential and within its bounds.
+one recorded, the new state is kept with its time (`task_remote_states`). The
+change request is the one the verification matched or, when it did not match (a
+closed one is `stale`), the one the run's receipts name. A read that lists nothing
+or cannot be trusted (`missing`, `unreadable`, a merge request GitLab is still
+updating) keeps nothing. A change request closed and opened again is a
+**reopening**. The measures read only these records: computing them calls no code
+host. To refresh a state, verify the delivery again
+(`POST /api/v1/team-runs/{id}/delivery/verify`). That reads the code host with the
+connection's own credential and within its bounds, and writes nothing to the
+issue; the API tests check both on GitHub and GitLab stand-ins. Keeping the state
+never stops a verification from being saved.
 
 ## The dictionary
 
@@ -91,9 +105,9 @@ instance (`segments[]`). Times are seconds from the task's first start.
 | `resolutionSeconds` | s | The verdict or code-host state that set a final disposition | `null` while `unresolved` or `unknown` |
 | `waitSeconds` | s | Time during which at least one decision was waiting; one still waiting at `until` counts up to `until` | Waiting is not work |
 | `activeHumanSeconds` | s | Not observed: ORBIT does not see how long a person works | Always `null`, never derived from waiting |
-| `decisionsRequested` | count | Approvals of the task's executions | |
+| `decisionsRequested` | count | Approvals of the task's executions | A write the autonomy policy allows without approval creates no approval and is not counted |
 | `decisionsMade`, `decisionsRejected`, `decisionsPending` | count | Decided by a person; of those, rejected; still waiting at `until` | An expired approval is neither made nor pending |
-| `interventions` | count | Attempts after the first that a person started (`startedBy: person` on the run, or a rerun), cancellations, recovery resolutions | The first start of an item is not one, whoever queued it |
+| `interventions` | count | Attempts after the first that a person started (`startedBy: person` on the run, or a rerun); a person's cancellations, retries, requeues and issue repairs, from the audit log; recovery resolutions | The first start of an item is not one, whoever queued it. Automatic retries and the cancellation of a start that failed are not. With `ORBIT_AUDIT_RETENTION_DAYS`, actions older than the retention are no longer counted |
 | `rework` | count | Attempts started after a rejected decision or a declined verdict, plus reopenings | |
 | `reopened` | count | Change request back to open after merged or closed | |
 | `correctiveEdits` | count | Commits a person added to the change: not read from the code host | Always `null` |
@@ -124,7 +138,10 @@ before the execution was created.
 
 An execution is **unknown** (`unknownExecutions`) when its agent left the model to
 the harness (the platform does not know what ran), when no price line covers its
-model at that time, or when it reported no tokens. `complete` is true only when
+model at that time, or when it reported no tokens. Agents whose model the harness
+manages, the usual setup for OpenCode, Pi and Claude Code with their own accounts,
+therefore have no known cost at all: their tokens are counted, and the cost says
+it covers none of them. `complete` is true only when
 every execution has a metered or estimated price.
 
 `costPerAcceptedChange` divides the cost of every task in the window, failed,
@@ -191,6 +208,12 @@ attempt that had not ended, a later verdict or reopening does not reach back int
 an earlier window, and computing twice gives the same numbers.
 
 ## Not covered
+
+- Cost is unknown for every execution whose model the harness chose.
+- Runs started before this change carry no `startedBy`; a person's restart among
+  them is counted only when it was a rerun.
+- A merge request shared by two tasks is shown in the dataset; the store and API
+  tests do not build one.
 
 - Active human time and corrective edits are not observed. Measuring them needs a
   signal ORBIT does not have (time tracking, or reading commits from the code

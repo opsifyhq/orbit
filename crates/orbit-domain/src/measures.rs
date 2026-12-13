@@ -184,14 +184,11 @@ pub struct AttemptFacts {
     /// Started by a person. The first start of an item a person queued by hand is
     /// one as well; only later ones count as an intervention.
     pub by_person: bool,
-    pub cancelled: bool,
     /// The attempt left a change request on the code host.
     pub produced_change: bool,
     /// The delivery result says the goal was reached (`completed`, or `unverified`
     /// where the code host's adapter is capped).
     pub delivered: bool,
-    /// Recovery resolutions a person recorded for the attempt.
-    pub resolutions: u32,
     pub executions: Vec<ExecutionFacts>,
     pub approvals: Vec<ApprovalFacts>,
 }
@@ -213,6 +210,10 @@ pub struct TaskFacts {
     pub attempts: Vec<AttemptFacts>,
     pub verdicts: Vec<(Verdict, DateTime<Utc>)>,
     pub remote: Vec<(RemoteState, DateTime<Utc>)>,
+    /// When a person stepped in other than by starting an attempt: a cancellation, a
+    /// retry or requeue, a repair of the issue's labels and comment, a recovery
+    /// resolution.
+    pub actions: Vec<DateTime<Utc>>,
 }
 
 /// A sum of money in millionths of a currency unit.
@@ -306,7 +307,9 @@ pub struct TaskMeasure {
     pub decisions_rejected: u32,
     /// Still waiting at the end of the window.
     pub decisions_pending: u32,
-    /// Restarts by a person, cancellations and recovery resolutions.
+    /// Attempts after the first that a person started, and a person's other actions
+    /// on the task: cancellations, retries, requeues, issue repairs and recovery
+    /// resolutions.
     pub interventions: u32,
     /// Attempts started after a rejection or a declined verdict, plus reopenings.
     pub rework: u32,
@@ -571,10 +574,6 @@ pub fn measure_task(
         if index > 0 && attempt.by_person {
             measure.interventions += 1;
         }
-        if attempt.cancelled && attempt.finished_at.is_some_and(|at| at < until) {
-            measure.interventions += 1;
-        }
-        measure.interventions += attempt.resolutions;
         for execution in attempt
             .executions
             .iter()
@@ -606,6 +605,7 @@ pub fn measure_task(
             waits.push((approval.requested_at, decided.unwrap_or(until)));
         }
     }
+    measure.interventions += facts.actions.iter().filter(|at| before(at)).count() as u32;
     measure.wait_seconds = covered(waits);
     Some(measure)
 }

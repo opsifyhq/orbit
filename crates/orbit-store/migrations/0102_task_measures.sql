@@ -28,7 +28,8 @@ CREATE TABLE task_remote_states (
 );
 CREATE INDEX task_remote_states_run ON task_remote_states (team_run_id, id);
 
--- The latest read of every run verified before this migration.
+-- The latest read of every run verified before this migration: the state of the change
+-- request the verification matched, or else of the one the run's receipts name.
 INSERT INTO task_remote_states (org_id, team_run_id, change_id, change_number, state, observed_at)
 SELECT v.org_id, v.team_run_id, (r->>'id')::bigint, (r->>'number')::bigint, r->>'state', v.checked_at
 FROM (
@@ -41,8 +42,12 @@ CROSS JOIN LATERAL jsonb_array_elements(
          WHEN jsonb_typeof(v.observed->'remote'->'requests') = 'array' THEN v.observed->'remote'->'requests'
          ELSE '[]'::jsonb END
 ) r
-WHERE jsonb_typeof(v.observed->'pull') = 'number'
-  AND r->>'number' = v.observed->>'pull'
+WHERE r->>'number' = COALESCE(v.observed->>'pull', (
+                 SELECT COALESCE(x->'pull'->>'number', x->'changeRequest'->>'number')
+                 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.observed->'receipts') = 'array'
+                                                THEN v.observed->'receipts' ELSE '[]'::jsonb END) x
+                 WHERE COALESCE(x->'pull'->>'number', x->'changeRequest'->>'number') IS NOT NULL
+                 LIMIT 1))
   AND r->>'id' ~ '^[0-9]+$'
   AND r->>'state' IN ('open', 'merged', 'closed');
 

@@ -17611,6 +17611,8 @@ async fn auto_run_starts_queue_items_as_the_team_owner() {
     let run_id = stored.team_run_id.expect("auto-run attached a team run");
     let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
     assert_eq!(run.requested_by, Some(owner.id));
+    // Started as the owner, and still not by a person (#670).
+    assert_eq!(run.input["startedBy"], "automatic");
     let step = app.store.current_team_step(run_id).await.unwrap().unwrap();
     assert!(
         step.execution_id.is_some(),
@@ -27001,6 +27003,75 @@ async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
         0
     );
 
+    // #670: the attempt was started by a person, and each verification keeps the
+    // pull request's state when it differs from the last one kept. Reading the same
+    // state again keeps nothing; a closed pull request does not verify and its state
+    // is kept all the same.
+    assert_eq!(
+        store.get_team_run(org, run).await.unwrap().input["startedBy"],
+        "person"
+    );
+    let item = store
+        .get_team_queue_item_by_run(run)
+        .await
+        .unwrap()
+        .unwrap();
+    let before = store.get_team_run(org, run).await.unwrap().delivery;
+    let written = || {
+        hits.lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, path, _)| method != "GET" && path != "/graphql")
+            .count()
+    };
+    let writes_before = written();
+    for (state, verified) in [
+        ("MERGED", "verified"),
+        ("MERGED", "verified"),
+        ("CLOSED", "stale"),
+        ("OPEN", "verified"),
+    ] {
+        *remote.lock().unwrap() = listed(vec![edited(7, issue, &|p| p["state"] = json!(state))]);
+        let (status, body) = send(
+            &app.router,
+            post(
+                &format!("/api/v1/team-runs/{run}/delivery/verify"),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{state}: {body}");
+        assert_eq!(body["status"], verified, "{state}: {body}");
+        assert_eq!(reads(), 1, "{state}");
+    }
+    let kept: Vec<String> = sqlx::query_scalar(
+        "SELECT state FROM task_remote_states WHERE team_run_id = $1 ORDER BY id",
+    )
+    .bind(run)
+    .fetch_all(&raw_pool().await)
+    .await
+    .unwrap();
+    assert_eq!(kept, ["open", "merged", "closed", "open"]);
+    // Refreshing the state writes nothing to the issue and leaves the result alone.
+    assert_eq!(written(), writes_before);
+    assert_eq!(store.get_team_run(org, run).await.unwrap().delivery, before);
+    let (status, body) = send(&app.router, get("/api/v1/task-measures")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task = body["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["key"] == format!("item:{}", item.id))
+        .unwrap_or_else(|| panic!("{body}"))
+        .clone();
+    // Merged, closed and opened again: one reopening, and open is the last word.
+    assert_eq!(task["disposition"], "unresolved", "{task}");
+    assert_eq!(
+        (&task["merged"], &task["reopened"], &task["rework"]),
+        (&json!(false), &json!(1), &json!(1))
+    );
+    assert_eq!(task["interventions"], 0, "{task}");
+
     // Writes recorded only as events by an older worker cannot be verified.
     issue += 1;
     let (run, execution, _) = start(team, issue).await;
@@ -30746,6 +30817,41 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
             *status == "unreadable" && result["unreadableAttempts"].as_u64().unwrap() <= budget;
         assert_eq!(result["nextCheckAt"].is_string(), again, "{name}: {result}");
     }
+    // #670: every read that named the merge request kept its state when it changed,
+    // closed and merged included; reads that could not tell kept nothing. Nothing of
+    // this wrote to GitLab.
+    let kept: Vec<String> = sqlx::query_scalar(
+        "SELECT state FROM task_remote_states WHERE team_run_id = $1 ORDER BY id",
+    )
+    .bind(run)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(kept.first().map(String::as_str), Some("open"), "{kept:?}");
+    assert!(kept.windows(2).all(|pair| pair[0] != pair[1]), "{kept:?}");
+    for state in ["open", "closed", "merged"] {
+        assert!(kept.iter().any(|kept| kept == state), "{state}: {kept:?}");
+    }
+    assert_eq!(gitlab.state.lock().unwrap().writes.len(), writes_before);
+    let reopenings = kept
+        .windows(2)
+        .filter(|pair| pair[0] != "open" && pair[1] == "open")
+        .count();
+    let (_, measures) = send(&app.router, get("/api/v1/task-measures")).await;
+    let task = measures["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| {
+            task["change"]
+                .as_str()
+                .is_some_and(|change| change.ends_with(":9005"))
+        })
+        .unwrap_or_else(|| panic!("{measures}"))
+        .clone();
+    assert_eq!(task["reopened"], reopenings, "{task}");
+    assert_eq!(task["codeHost"], "gitlab", "{task}");
+
     // The connection is pointed at another instance: a project id means nothing there.
     good(&mut gitlab.state.lock().unwrap());
     let config: Value = sqlx::query_scalar("SELECT config FROM connections WHERE id=$1")
@@ -34715,6 +34821,7 @@ async fn task_measures_prices_and_verdicts_over_the_api() {
         .unwrap();
     sqlx::query(
         "UPDATE executions SET created_at = now() - interval '2 hours', status = 'succeeded',
+                finished_at = now() - interval '1 hour',
                 usage = '{\"inputTokens\":100000,\"outputTokens\":10000}' WHERE id = $1",
     )
     .bind(execution.id)

@@ -203,7 +203,11 @@ impl Store {
         observed: &serde_json::Value,
     ) -> StoreResult<GithubDeliveryVerification> {
         let unreadable = status == DeliveryVerification::Unreadable;
-        self.note_remote_state(org_id, run, observed).await?;
+        // A measure (#670), not part of the verification: a failure is logged and the
+        // verification is still saved.
+        if let Err(error) = self.note_remote_state(org_id, run, observed).await {
+            tracing::warn!(%error, %run, "could not keep the change request's state");
+        }
         sqlx::query_as(
             "INSERT INTO github_delivery_verifications AS v
                  (team_run_id, org_id, status, reason, observed, unreadable_attempts, next_check_at)

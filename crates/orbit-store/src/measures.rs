@@ -70,7 +70,6 @@ struct AttemptRow {
     run_id: Uuid,
     started_at: DateTime<Utc>,
     finished_at: Option<DateTime<Utc>>,
-    status: String,
     result: Option<String>,
     started_by: Option<String>,
     included: bool,
@@ -78,7 +77,9 @@ struct AttemptRow {
 
 impl Store {
     /// Keep what the code host said about a run's change request when it differs from
-    /// what it said last. Saving the same read again adds nothing.
+    /// what it said last. Saving the same read again adds nothing. The change request
+    /// is the one the verification matched, or else the one the run's receipts name:
+    /// a closed one does not verify, and its state is still what the measures need.
     pub(crate) async fn note_remote_state(
         &self,
         org_id: Uuid,
@@ -95,8 +96,12 @@ impl Store {
                       ELSE '[]'::jsonb END
              ) c
              WHERE r.id = $2 AND r.org_id = $1
-               AND jsonb_typeof($3->'pull') = 'number'
-               AND c->>'number' = $3->>'pull'
+               AND c->>'number' = COALESCE($3->>'pull', (
+                 SELECT COALESCE(x->'pull'->>'number', x->'changeRequest'->>'number')
+                 FROM jsonb_array_elements(CASE WHEN jsonb_typeof($3->'receipts') = 'array'
+                                                THEN $3->'receipts' ELSE '[]'::jsonb END) x
+                 WHERE COALESCE(x->'pull'->>'number', x->'changeRequest'->>'number') IS NOT NULL
+                 LIMIT 1))
                AND c->>'id' ~ '^[0-9]+$'
                AND c->>'state' IN ('open', 'merged', 'closed')
                AND (SELECT s.state FROM task_remote_states s WHERE s.team_run_id = r.id
@@ -208,7 +213,8 @@ impl Store {
         let rows: Vec<AttemptRow> = sqlx::query_as(
             "SELECT q.id AS item_id, q.owner_key,
                     t.definition->'workSource'->>'provider' AS provider,
-                    r.id AS run_id, r.created_at AS started_at, r.finished_at, r.status,
+                    r.id AS run_id, r.created_at AS started_at,
+                    CASE WHEN r.finished_at < $6 THEN r.finished_at END AS finished_at,
                     r.delivery->>'result' AS result,
                     CASE WHEN r.input ? 'rerunOf' THEN 'person' ELSE r.input->>'startedBy' END
                         AS started_by,
@@ -221,7 +227,8 @@ impl Store {
                              END), false) AS included
              FROM team_queue_items q
              JOIN agent_teams t ON t.id = q.team_id
-             JOIN team_runs r ON r.input->>'queueItemId' = q.id::text AND r.org_id = q.org_id
+             JOIN team_runs r ON r.input ? 'queueItemId'
+                             AND r.input->>'queueItemId' = q.id::text AND r.org_id = q.org_id
              WHERE q.org_id = $1 AND r.created_at < $6
              ORDER BY r.created_at, r.id",
         )
@@ -276,7 +283,6 @@ impl Store {
                 started_at: row.started_at,
                 finished_at: row.finished_at,
                 by_person: row.started_by.as_deref() == Some("person"),
-                cancelled: row.status == "cancelled",
                 produced_change: false,
                 delivered: matches!(row.result.as_deref(), Some("completed" | "unverified")),
                 ..Default::default()
@@ -311,7 +317,10 @@ impl Store {
         }
 
         let executions: Vec<ExecutionRow> = sqlx::query_as(
-            "SELECT e.team_run_id, e.created_at, e.status, e.usage, v.spec->'model'
+            "SELECT e.team_run_id, e.created_at,
+                    CASE WHEN e.finished_at < $2 THEN e.status ELSE 'running' END,
+                    CASE WHEN e.finished_at < $2 THEN e.usage ELSE '{}'::jsonb END,
+                    v.spec->'model'
              FROM executions e JOIN agent_versions v ON v.id = e.agent_version_id
              WHERE e.team_run_id = ANY($1) AND e.created_at < $2
              ORDER BY e.created_at, e.id",
@@ -366,16 +375,40 @@ impl Store {
             });
         }
 
-        let resolutions: Vec<(Uuid, i64)> = sqlx::query_as(
-            "SELECT team_run_id, count(*) FROM team_run_resolutions
-             WHERE team_run_id = ANY($1) AND created_at < $2 GROUP BY 1",
+        // A person's other actions: what the audit log holds for the task's items and
+        // runs, and the recovery resolutions. Automatic retries and the cancellation of
+        // a start that failed are not audited as a person's.
+        let actions: Vec<(Option<Uuid>, Option<Uuid>, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT (a.metadata->>'itemId')::uuid, NULL::uuid, a.created_at FROM audit_logs a
+             WHERE a.org_id = $1 AND a.created_at < $4
+               AND a.actor_type IN ('user', 'api_token')
+               AND a.action IN ('team_queue.retried', 'team_queue.requeued', 'team_queue.cancelled')
+               AND a.metadata->>'itemId' = ANY($3::text[])
+             UNION ALL
+             SELECT NULL, a.target_id, a.created_at FROM audit_logs a
+             WHERE a.org_id = $1 AND a.created_at < $4
+               AND a.actor_type IN ('user', 'api_token')
+               AND a.action IN ('team_run.cancelled', 'team_run.issue_sync_retried')
+               AND a.target_id = ANY($2)
+             UNION ALL
+             SELECT NULL, team_run_id, created_at FROM team_run_resolutions
+             WHERE team_run_id = ANY($2) AND created_at < $4",
         )
+        .bind(org_id)
         .bind(&runs)
+        .bind(items.iter().map(Uuid::to_string).collect::<Vec<_>>())
         .bind(until)
         .fetch_all(&self.pool)
         .await?;
-        for (run, count) in resolutions {
-            attempt!(run).resolutions = count as u32;
+        for (item, run, at) in actions {
+            let key = match (item, run) {
+                (Some(item), _) => item_task.get(&item),
+                (None, Some(run)) => place.get(&run).map(|(key, _)| key),
+                _ => None,
+            };
+            if let Some(task) = key.cloned().and_then(|key| tasks.get_mut(&key)) {
+                task.facts.actions.push(at);
+            }
         }
 
         let states: Vec<(Uuid, i64, String, DateTime<Utc>)> = sqlx::query_as(
@@ -392,11 +425,15 @@ impl Store {
             let facts = &mut tasks.get_mut(key).expect("task").facts;
             // The change request by the code host's own id, under its instance: a number
             // or a path would collide across instances and survive no rename.
-            facts.change = Some(format!(
-                "{}:{}:{change_id}",
-                facts.code_host.as_deref().unwrap_or("unknown"),
-                facts.instance.as_deref().unwrap_or("unknown"),
-            ));
+            // Without a known instance the id cannot be compared across tasks, so the
+            // change is this task's own.
+            facts.change = Some(match &facts.instance {
+                Some(instance) => format!(
+                    "{}:{instance}:{change_id}",
+                    facts.code_host.as_deref().unwrap_or("unknown")
+                ),
+                None => format!("{}:{change_id}", facts.key),
+            });
             if let Some(state) = RemoteState::parse(&state) {
                 facts.remote.push((state, observed_at));
             }

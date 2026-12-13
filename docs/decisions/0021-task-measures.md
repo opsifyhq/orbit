@@ -32,12 +32,18 @@ GitHub and on disconnected GitLab instances alike.
    subscription) are stored and never changed. A subscription and an unknown
    price are not zero; a ratio over them is marked as a lower bound; with no
    accepted change there is no ratio.
-5. **Windows are closed and computed on read.** A task belongs to the window in
-   which it first started, and only records before the window's end are read. No
-   aggregate is stored, so replays and retries cannot double count.
-6. **Who started an attempt is recorded.** A queue run now carries `startedBy`
-   (`person` or `automatic`), because the dispatcher starts work as the team's
-   owner and the requester alone cannot tell the two apart.
+5. **Windows are computed on read.** A task belongs to the window in which it
+   first started, and records with a time are read only before the window's end;
+   an execution that had not ended counts without outcome or tokens. An attempt's
+   delivery result and an agent's model are read as they are now, since ORBIT
+   keeps no history of them. No aggregate is stored, so replays and retries cannot
+   double count.
+6. **A person's interventions come from durable records.** A queue run now
+   carries `startedBy` (`person` or `automatic`), because the dispatcher starts
+   work as the team's owner and the requester alone cannot tell the two apart. A
+   person's cancellations, retries, requeues and issue repairs are read from the
+   audit log, where they are already recorded with the item or run; recovery
+   resolutions from their own table.
 7. **Not observed is `null`.** Active human time and corrective edits are not
    seen by the platform and are reported as `null`. Waiting for a decision is
    reported as waiting, never as work.
@@ -47,6 +53,8 @@ GitHub and on disconnected GitLab instances alike.
 - New tables `task_verdicts`, `task_remote_states` and `model_prices` (migration
   `0102`), and an index on the queue item of a team run. The latest state of
   every run verified before the migration is copied in once.
+- Interventions depend on the audit log. An organization that prunes it
+  (`ORBIT_AUDIT_RETENTION_DAYS`) loses older interventions from the measures.
 - The measures depend on verifications having run. A change request merged after
   the last verification shows its older state until it is verified again.
 - Runs started before this change carry no `startedBy`; their restarts by a

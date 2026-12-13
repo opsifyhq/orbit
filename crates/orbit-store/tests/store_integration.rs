@@ -10259,7 +10259,7 @@ async fn task_facts_follow_identity_visibility_and_the_window() {
             let execution = queued_execution(store, org, user, agent, version).await;
             sqlx::query(
                 "UPDATE executions SET team_run_id = $2, created_at = $3, status = 'succeeded',
-                        usage = $4 WHERE id = $1",
+                        usage = $4, finished_at = $5 WHERE id = $1",
             )
             .bind(execution.id)
             .bind(run.id)
@@ -10268,6 +10268,7 @@ async fn task_facts_follow_identity_visibility_and_the_window() {
                 Some((input, output)) => json!({"inputTokens": input, "outputTokens": output}),
                 None => json!({}),
             })
+            .bind(at(end))
             .execute(pool)
             .await
             .unwrap();
@@ -10357,6 +10358,27 @@ async fn task_facts_follow_identity_visibility_and_the_window() {
     .unwrap();
     assert_eq!(states, ["open", "merged"]);
 
+    // A person retries the first item at minute 35; the platform's own entry and an
+    // entry about another item are not interventions.
+    for (actor, item_id, minute) in [
+        ("user", first, 35),
+        ("system", first, 36),
+        ("user", far, 37),
+    ] {
+        sqlx::query(
+            "INSERT INTO audit_logs (org_id, actor_type, action, target_type, target_id, metadata, created_at)
+             VALUES ($1, $2, 'team_queue.retried', 'agent_team', $3, $4, $5)",
+        )
+        .bind(org)
+        .bind(actor)
+        .bind(open.id)
+        .bind(json!({"itemId": item_id}))
+        .bind(at(minute))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
     // A reviewer accepts the task on the item they can see.
     store
         .record_task_verdict(org, first, Verdict::Accepted, Some(user))
@@ -10433,8 +10455,10 @@ async fn task_facts_follow_identity_visibility_and_the_window() {
         ),
         (1, 1, 1)
     );
-    // The second attempt was started by a person, after a rejection.
-    assert_eq!((issue.interventions, issue.rework), (1, 1));
+    // The second attempt was started by a person, after a rejection, and the first
+    // item was retried by a person.
+    assert_eq!((issue.interventions, issue.rework), (2, 1));
+    assert_eq!(task(&two).interventions, 1);
     // 0.30 + 0.15 and 0.60 + 0.30.
     assert_eq!(issue.cost.by_currency["EUR"].metered_micros, 1_350_000);
     let twin = task(&two);

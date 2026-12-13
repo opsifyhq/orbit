@@ -220,9 +220,10 @@ fn dataset() -> Vec<TaskFacts> {
         Some(GITHUB),
         Some("github:https://github.com:9003"),
     );
+    // A person cancels the first attempt as it ends.
+    f.actions = vec![m(60)];
     f.attempts = vec![
         AttemptFacts {
-            cancelled: true,
             executions: vec![run(40, Some("anthropic/sonnet"), None, false)],
             ..attempt(40, 60)
         },
