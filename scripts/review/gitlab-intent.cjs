@@ -34,6 +34,8 @@ const json = (res, status, value) => {
 const record = (iid) => ({
   id: 7000 + iid,
   iid,
+  // As GitLab's issue records carry it; without it the issue is not claimed (#700).
+  project_id: PROJECT_ID,
   title: "Fixture issue " + iid,
   state: "opened",
   labels: issues.get(iid),
@@ -44,7 +46,12 @@ const gitlab = createServer((req, res) => {
   let body = "";
   req.on("data", (chunk) => (body += chunk));
   req.on("end", () => {
-    const [path, query = ""] = req.url.split("?");
+    const [asked, query = ""] = req.url.split("?");
+    // Issue operations of a bound run address the project by its id (#701).
+    const numbered = "/api/v4/projects/" + PROJECT_ID + "/issues";
+    const path = asked.startsWith(numbered)
+      ? "/api/v4/projects/" + encodeURIComponent(PROJECT) + "/issues" + asked.slice(numbered.length)
+      : asked;
     const project = "/api/v4/projects/" + encodeURIComponent(PROJECT);
     if (req.method === "GET" && path === project) {
       log.lookups++;

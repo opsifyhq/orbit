@@ -42,6 +42,12 @@ test("details say what happened and what a retry does", () => {
   assert.match(syncDetail({ ...base, state: "failed", attempts: 1 }, relative), /one attempt/);
   assert.match(syncDetail({ ...base, state: "needs_review", operation: "comment" }, relative), /does not post it twice/);
   assert.match(syncDetail({ ...base, state: "needs_review" }, relative), /only ORBIT's own labels/);
+  // A hold says what the issue shows and what to do: nothing about a write in doubt.
+  const held = "A comment by another author carries this run's marker, and ORBIT's own comment is not on the issue. Remove that comment or the marker in it, then update the issue.";
+  assert.equal(
+    syncDetail({ ...base, state: "needs_review", operation: "comment", hold: "foreign_marker", reason: held }, relative),
+    held,
+  );
   assert.equal(syncDetail({ ...base, state: "synchronized" }, relative), "");
 });
 

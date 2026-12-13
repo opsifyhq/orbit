@@ -16,6 +16,7 @@ pub mod portable;
 pub mod proposal;
 pub mod provider;
 pub mod review;
+pub mod source_claim;
 pub mod tools;
 pub mod worker;
 

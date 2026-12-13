@@ -163,6 +163,8 @@ export function decisionSentence(review: Pick<ApprovalReview, "operation" | "bra
       return `Approving creates one commit on ${review.branch} in the agent's checkout, with exactly the staged files below. Nothing leaves the worker yet.`;
     case "repo.push":
       return `Approving pushes exactly this commit to ${review.branch} on ${review.repository}.`;
+    case "merge_requests.create":
+      return `Approving opens a merge request from ${review.branch} into ${review.base} on ${review.repository}. It does not merge it.`;
     default:
       return `Approving opens a pull request from ${review.branch} into ${review.base} on ${review.repository}.`;
   }

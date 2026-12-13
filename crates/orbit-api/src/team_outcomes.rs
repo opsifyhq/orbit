@@ -160,8 +160,18 @@ async fn apply_outcome_once(
     error: Option<&str>,
     retry_allowed: bool,
 ) -> anyhow::Result<()> {
-    // One read of GitHub, stored. The delivery result below uses it.
-    crate::github_delivery::verify_finished_run(state, run).await;
+    // One read of the code host, stored. The delivery result below uses it. A run
+    // held to a version 2 binding is read by its own adapter (#698).
+    match crate::gitlab_delivery::reader(run) {
+        crate::gitlab_delivery::Reader::Bound(binding) => {
+            crate::gitlab_delivery::verify_finished_run(state, run, &binding).await
+        }
+        crate::gitlab_delivery::Reader::Github => {
+            crate::github_delivery::verify_finished_run(state, run).await
+        }
+        // The decision below reports the binding as invalid. Nothing is read.
+        crate::gitlab_delivery::Reader::Invalid(_) => {}
+    }
     let item = state.store.get_team_queue_item_by_run(run.id).await?;
     // Decided and stored before the work source is even resolved, so a connector
     // failure or a restart replays the same decision (#658). A direct rerun has no
@@ -199,10 +209,13 @@ async fn apply_outcome_once(
         .as_ref()
         .and_then(|definition| definition.work_source.clone());
     let github = github_outcome(state, run, source.as_ref()).await?;
-    // A GitHub issue is brought up to date by its own recorded operations (#662), so
-    // the item closes on the decision and never waits for a comment or a label.
+    // The issue is brought up to date by its own recorded operations (#662, and #701
+    // for GitLab), so the item closes on the decision and never waits for a comment or
+    // a label.
     let synced = source.as_ref().filter(|source| {
-        source.provider == "github" && source.enabled && source.connection_id.is_some()
+        matches!(source.provider.as_str(), "github" | "gitlab")
+            && source.enabled
+            && source.connection_id.is_some()
     });
     if let (Some(decided), Some(source)) = (&decided, synced) {
         return close_and_sync(state, run, &item, source, decided).await;
@@ -328,8 +341,8 @@ async fn apply_outcome_once(
     Ok(())
 }
 
-/// Close the queue item on a stored delivery result and record what its GitHub issue
-/// should show (#662). The issue is then updated by `issue_sync`, now and, when that
+/// Close the queue item on a stored delivery result and record what its source issue
+/// should show (#662, #701). The issue is then updated by `issue_sync`, now and, when that
 /// does not finish, on its own schedule. A pending result changes nothing.
 async fn close_and_sync(
     state: &AppState,
@@ -353,10 +366,13 @@ async fn close_and_sync(
         .store
         .set_team_queue_delivery(run.id, result.result.as_str(), result.next_action.as_str())
         .await?;
-    // Only the verified pull request is linked, never a URL from agent output.
+    // Only the verified change request is linked, never a URL from agent output, so
+    // the comment is fixed text and a number.
     let links: Vec<String> = decided
         .pull
-        .map(|number| format!("Pull request #{number}"))
+        .map(|number| {
+            orbit_contracts::issue_sync::change_request_line(source.provider == "gitlab", number)
+        })
         .into_iter()
         .collect();
     let comment = (outcome == "done").then(|| success_comment(&links));
@@ -418,8 +434,9 @@ pub(crate) async fn sync_reconciled(
     Ok(())
 }
 
-/// Apply a stored delivery result (#658) to a source that is not GitHub: the done label and the completion comment
-/// only for a verified completion, a retry only when nothing was attempted, and the
+/// Apply a stored delivery result (#658) in one pass, for a work source whose issue
+/// cannot be synchronized on its own (disabled, or without a connection): the done
+/// label and the completion comment only for a verified completion, a retry only when nothing was attempted, and the
 /// failed label with the reason otherwise. A pending result changes nothing; the
 /// outcome reconciler comes back to it.
 async fn close_decided(
@@ -518,6 +535,52 @@ pub(crate) async fn connector_for_work_source(
         .map(Some)
 }
 
+/// The API base of a work source's connection.
+fn api_base(provider: &str, config: &Value) -> anyhow::Result<String> {
+    let default = match provider {
+        "github" => "https://api.github.com",
+        "gitlab" => "https://gitlab.com/api/v4",
+        other => anyhow::bail!("unsupported work source provider '{other}'"),
+    };
+    Ok(config
+        .get("baseUrl")
+        .and_then(Value::as_str)
+        .unwrap_or(default)
+        .trim_end_matches('/')
+        .to_string())
+}
+
+/// The origin of the code host instance an API base belongs to, as ADR 0020 names it.
+pub(crate) fn instance_origin(provider: &str, base_url: &str) -> Option<String> {
+    let kind = orbit_domain::work::CodeHostKind::parse(provider)?;
+    orbit_domain::work::CodeHost::from_api_base(kind, base_url)
+        .ok()
+        .map(|host| host.origin)
+}
+
+/// The instance a work source's connection points at now, without its credential.
+/// `None` when the connection cannot be read; the instance is then recorded with the
+/// first write.
+pub(crate) async fn source_instance(
+    state: &AppState,
+    run: &TeamRun,
+    source: &WorkSourceDefinition,
+) -> Option<String> {
+    let team = state
+        .store
+        .get_agent_team(run.org_id, run.team_id)
+        .await
+        .ok()?;
+    let connection =
+        crate::work_sources::work_source_connection(state, &team, source.connection_id?)
+            .await
+            .ok()?;
+    instance_origin(
+        &source.provider,
+        &api_base(&source.provider, &connection.config).ok()?,
+    )
+}
+
 /// The connector of a work source, for a team: its base URL, credential and a client
 /// bound to the API's outbound policy.
 pub(crate) async fn connector_for_team(
@@ -536,23 +599,7 @@ pub(crate) async fn connector_for_team(
             .map(|secret| secret.expose().to_string()),
         None => None,
     };
-    let base_url = match source.provider.as_str() {
-        "github" => connection
-            .config
-            .get("baseUrl")
-            .and_then(Value::as_str)
-            .unwrap_or("https://api.github.com")
-            .trim_end_matches('/')
-            .to_string(),
-        "gitlab" => connection
-            .config
-            .get("baseUrl")
-            .and_then(Value::as_str)
-            .unwrap_or("https://gitlab.com/api/v4")
-            .trim_end_matches('/')
-            .to_string(),
-        other => anyhow::bail!("unsupported work source provider '{other}'"),
-    };
+    let base_url = api_base(&source.provider, &connection.config)?;
     orbit_security::check_outbound_url(&base_url, &state.outbound)
         .await
         .map_err(|error| anyhow::anyhow!("work source baseUrl refused: {error}"))?;
@@ -590,7 +637,7 @@ async fn apply_outcome(
             if outcome == "done" && current.contains(&connector.source.done_label) {
                 return Ok(());
             }
-            let labels = github_outcome_labels(&connector.source, &current, outcome);
+            let change = github_outcome_change(&connector.source, &current, outcome);
             if outcome == "done" {
                 let body = success_comment(github_links);
                 work_sources::comment_github(
@@ -603,13 +650,15 @@ async fn apply_outcome(
                 )
                 .await?;
             }
-            work_sources::update_github_labels(
+            // By name, never the whole list (#700): a label somebody adds while the
+            // outcome is written stays.
+            work_sources::change_github_labels(
                 &connector.client,
                 &connector.base_url,
                 connector.token.as_deref(),
                 &repository,
                 number,
-                &labels,
+                &change,
             )
             .await?;
         }
@@ -706,30 +755,21 @@ async fn current_labels(
     }
 }
 
-fn github_outcome_labels(
+/// What an outcome still has to change on a GitHub issue: the labels the work source
+/// owns, and only those the issue lacks or still has.
+fn github_outcome_change(
     source: &WorkSourceDefinition,
     current: &[String],
     outcome: &str,
-) -> Vec<String> {
-    let mut labels: Vec<String> = current
-        .iter()
-        .filter(|label| {
-            *label != &source.claim_label
-                && *label != &source.done_label
-                && *label != &source.failed_label
-                && !source.labels.contains(label)
-        })
-        .cloned()
-        .collect();
-    match outcome {
-        "done" => labels.push(source.done_label.clone()),
-        "failed" | "cancelled" => labels.push(source.failed_label.clone()),
-        "retry" => labels.extend(source.labels.clone()),
-        _ => {}
-    }
-    labels.sort();
-    labels.dedup();
-    labels
+) -> orbit_contracts::source_claim::LabelChange {
+    let (add, remove) = orbit_contracts::issue_sync::label_plan(
+        outcome,
+        &source.claim_label,
+        &source.done_label,
+        &source.failed_label,
+        &source.labels,
+    );
+    orbit_contracts::source_claim::LabelChange { add, remove }.outstanding(current, true)
 }
 
 fn gitlab_outcome_labels(
@@ -807,23 +847,47 @@ fn collect_links(value: Option<&Value>) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// On GitLab a line of a note that starts with `/` is a quick action, carried out
+    /// as the account that posts the note. The completion comment is fixed text and
+    /// a number, and none of its lines can start one (#701).
+    #[test]
+    fn the_completion_comment_cannot_carry_a_quick_action() {
+        use orbit_contracts::issue_sync::{change_request_line, comment_marker};
+        for gitlab in [false, true] {
+            for links in [vec![], vec![change_request_line(gitlab, 12)]] {
+                let body = format!(
+                    "{}\n\n{}",
+                    success_comment(&links),
+                    comment_marker(uuid::Uuid::nil())
+                );
+                for line in body.lines() {
+                    assert!(!line.trim_start().starts_with('/'), "{line:?}");
+                }
+                assert_eq!(body.contains("!12"), gitlab && !links.is_empty());
+                assert_eq!(body.contains("#12"), !gitlab && !links.is_empty());
+            }
+        }
+    }
+
     #[test]
     fn github_label_transitions() {
         let source = WorkSourceDefinition {
             labels: vec!["agent-ready".into()],
             ..Default::default()
         };
-        let current = vec!["agent-ready".into(), "agent-in-progress".into()];
-        let done = github_outcome_labels(&source, &current, "done");
-        assert!(done.contains(&"agent-done".into()));
-        assert!(!done.contains(&"agent-ready".into()));
-        assert!(!done.contains(&"agent-in-progress".into()));
+        let s = |values: &[&str]| values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+        let current = s(&["agent-ready", "agent-in-progress", "keep-me"]);
+        let done = github_outcome_change(&source, &current, "done");
+        // Only labels the source owns are named, and only those that must change.
+        assert_eq!(done.add, s(&["agent-done"]));
+        assert_eq!(done.remove, s(&["agent-in-progress", "agent-ready"]));
 
         let mut stale = current;
         stale.push(source.done_label.clone());
-        let failed = github_outcome_labels(&source, &stale, "failed");
-        assert!(!failed.contains(&source.done_label));
-        assert!(failed.contains(&"agent-failed".into()));
+        let failed = github_outcome_change(&source, &stale, "failed");
+        assert_eq!(failed.add, s(&["agent-failed"]));
+        assert!(failed.remove.contains(&source.done_label));
+        assert!(!failed.remove.contains(&"keep-me".to_string()));
     }
 
     #[test]

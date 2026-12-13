@@ -337,6 +337,37 @@ impl RunContract {
 
 /// A change request and the revision it carries, as evidence of one attempt.
 ///
+/// What a worker is told about the attempt it works for (#697): the digest it puts
+/// on version 2 proposals, and the repository the attempt is bound to, so it can
+/// refuse a write whose target resolves elsewhere before a reviewer is asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AttemptRef {
+    pub version: u8,
+    pub attempt_digest: String,
+    pub instance: CodeHost,
+    pub repository_id: u64,
+    /// The repository path as resolved when the attempt started.
+    pub repository: String,
+    pub connection_id: Uuid,
+}
+
+impl DeliveryBinding {
+    pub fn attempt_ref(&self) -> Result<AttemptRef, &'static str> {
+        let repository = &self.work.repository;
+        Ok(AttemptRef {
+            version: BINDING_VERSION,
+            attempt_digest: self.attempt_digest(),
+            instance: repository.instance.clone(),
+            repository_id: repository
+                .id
+                .ok_or("a delivery binding needs the repository's stable id")?,
+            repository: repository.path.clone(),
+            connection_id: self.connection_id,
+        })
+    }
+}
+
 /// Version 2 evidence names what it is evidence of: the attempt's digest. A record
 /// with another digest is not this attempt's, whatever numbers it carries. A merge
 /// request IID or a pull request number alone identifies nothing: the same number

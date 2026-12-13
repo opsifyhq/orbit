@@ -18,7 +18,7 @@ async function run() {
   const mode = process.argv
     .join(" ")
     .match(
-      /case-(restart|lost-response|lost-worker|refuse-shell|refuse-push|web-push|web-binary|web-moved|policy|checks-fix|checks-stale)/,
+      /case-(restart|lost-response|lost-worker|refuse-shell|refuse-push|web-push|web-binary|web-moved|web-pull|policy|checks-fix|checks-stale|mr-full|mr-binary|mr-moved|mr-open)/,
     )?.[1];
   if (mode === "refuse-shell") {
     const response = await fetch(process.env.ORBIT_BROKER_URL + "/policy", {
@@ -51,6 +51,50 @@ async function run() {
     git("add", "-A");
     git("commit", "-qm", "fix");
     if (mode === "checks-stale") fs.writeFileSync("sum.test.js", "// edited after the commit\n");
+  } else if (mode?.startsWith("mr-")) {
+    // #697: a change in the worker's checkout of a GitLab project, proposed through the
+    // broker: optionally the commit itself, then the push, then the merge request.
+    const fs = require("node:fs");
+    if (!fs.existsSync(".git")) throw Error("no checkout");
+    const git = (...args) =>
+      require("node:child_process").execFileSync(
+        "git",
+        ["-c", "user.email=test@example.org", "-c", "user.name=test", ...args],
+        { stdio: "ignore" },
+      );
+    const text = process.argv.join(" ");
+    const branch = text.match(/mr-branch=([a-z0-9/-]+)/)[1];
+    git("checkout", "-qb", branch);
+    fs.writeFileSync("README.md", "# Docs\n\nNew intro.\nSecond line.\n");
+    fs.rmSync("old.txt");
+    if (mode === "mr-binary") fs.writeFileSync("logo.png", Buffer.from([0x89, 0x50, 0, 1, 2, 3]));
+    if (mode === "mr-full") {
+      // The broker stages the files and creates exactly the reviewed tree.
+      if (!(await call("gitlab_repo_commit", { message: "Fix the intro" }))) throw Error();
+    } else {
+      git("add", "-A");
+      git("commit", "-qm", "change");
+    }
+    if (mode === "mr-moved") {
+      const signal = text.match(/signal-(\S+)/)[1];
+      const timer = setInterval(() => {
+        if (!fs.existsSync(signal)) return;
+        clearInterval(timer);
+        git("commit", "-q", "--allow-empty", "-m", "moved");
+        fs.rmSync(signal);
+      }, 100);
+    }
+    if (!(await call("gitlab_repo_push", { branch }))) throw Error();
+    // #698: the description is what makes GitLab close the issue on merge.
+    const closes = text.match(/mr-closes=(\d+)/)?.[1];
+    const created = await call("gitlab_merge_requests_create", {
+      sourceBranch: branch,
+      targetBranch: "main",
+      title: "Fix the intro",
+      ...(closes ? { description: "Closes #" + closes } : {}),
+    });
+    // A real agent reports a write it could not confirm and ends its turn.
+    if (!created) console.error("the merge request could not be confirmed");
   } else if (mode === "policy") {
     // A tested change under a completion policy (#663): commit, push, open the pull
     // request for the issue. Whatever happens to the answers is the fixture's doing.
@@ -100,6 +144,12 @@ async function run() {
     git("add", "-A");
     git("commit", "-qm", "base");
     git("update-ref", "refs/remotes/origin/main", "HEAD");
+    if (mode === "web-pull") {
+      // The base of the pull request exists on the remote, as it does for a real one,
+      // so GitHub and the checkout agree on both commits of the change.
+      const remote = process.argv.join(" ").match(/remote-(\S+)/)[1];
+      git("push", "-q", remote + "/sample/docs.git", "HEAD:refs/heads/base-" + branch);
+    }
     fs.writeFileSync("README.md", "# Docs\n\nNew intro.\nSecond line.\n");
     fs.rmSync("old.txt");
     fs.renameSync("guide.md", "docs-guide.md");
@@ -119,6 +169,16 @@ async function run() {
       }, 100);
     }
     if (!(await call("github_repo_push", { branch }))) throw Error();
+    if (mode === "web-pull") {
+      const opened = await call("github_pulls_create", {
+        owner: "sample",
+        repo: "docs",
+        head: branch,
+        base: "base-" + branch,
+        title: "Improve docs",
+      });
+      if (!opened) throw Error();
+    }
   } else if (mode === "refuse-push" || mode === "lost-worker") {
     const git = (...args) =>
       require("node:child_process").execFileSync("git", args, {

@@ -43,6 +43,11 @@ let drop = false;
 const issues = new Map();
 const pulls = [];
 let lose = null;
+// #701: the account the token writes as, and a completion comment that is stored
+// while its answer is lost.
+const WRITER = 4100;
+let loseComment = false;
+let commentPosts = 0;
 const json = (res, status, value) => {
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify(value));
@@ -65,12 +70,17 @@ function tracked(req, res, body) {
     json(res, 200, labels());
   } else if (match[2] === "comments") {
     if (req.method === "POST") {
+      commentPosts++;
       issue.comments.push({
         id: issue.comments.length + 1,
         body: JSON.parse(body).body,
+        user: { id: WRITER },
         created_at: new Date().toISOString(),
       });
-      json(res, 201, issue.comments.at(-1));
+      if (loseComment) {
+        loseComment = false;
+        res.writeHead(502).end();
+      } else json(res, 201, issue.comments.at(-1));
     } else json(res, 200, issue.comments);
   } else
     json(res, 200, {
@@ -87,6 +97,7 @@ const github = createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
   if (tracked(req, res, body)) return;
+  if (req.method === "GET" && req.url === "/user") return json(res, 200, { id: WRITER });
   if (req.method === "POST" && req.url === "/graphql") {
     const { branch } = JSON.parse(body).variables;
     const head = remote.head(branch);
@@ -120,7 +131,7 @@ const github = createServer(async (req, res) => {
   }
   if (req.url.startsWith("/repos/sample/docs/issues")) {
     if (req.method !== "GET")
-      outcomes.push([req.method, req.url, JSON.parse(body)]);
+      outcomes.push([req.method, req.url, body ? JSON.parse(body) : null]);
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(
       JSON.stringify(
@@ -133,8 +144,10 @@ const github = createServer(async (req, res) => {
   if (req.url.startsWith("/repos/sample/docs/branches/")) {
     const name = decodeURIComponent(req.url.split("/branches/").pop());
     res.writeHead(200, { "Content-Type": "application/json" });
+    // A branch the remote holds is reported with its real commit and tree.
+    const sha = remote.head(name) ?? revision(name);
     return res.end(JSON.stringify({
-      name, commit: { sha: remote.head(name) ?? revision(name), commit: { tree: { sha: "c".repeat(40) } } },
+      name, commit: { sha, commit: { tree: { sha: remote.tree(sha) ?? "c".repeat(40) } } },
     }));
   }
   if (req.method !== "POST" || req.url !== "/repos/sample/docs/pulls")
@@ -172,8 +185,8 @@ const github = createServer(async (req, res) => {
       // GitHub's database id. The worker needs it to confirm the creation (#657).
       id: 2900000001,
       html_url: "https://github.com/sample/docs/pull/1",
-      head: { ref: proposed.head, sha: revision("review"), repo: { full_name: "sample/docs" } },
-      base: { ref: "main", sha: revision("main"), repo: { full_name: "sample/docs" } },
+      head: { ref: proposed.head, sha: remote.head(proposed.head) ?? revision("review"), repo: { full_name: "sample/docs" } },
+      base: { ref: proposed.base, sha: remote.head(proposed.base) ?? revision("main"), repo: { full_name: "sample/docs" } },
     }),
   );
 });
@@ -425,11 +438,12 @@ async function main() {
             ],
           ]
         : [];
-      expected.push([
-        "PATCH",
-        issue,
-        { labels: [success ? "agent-done" : "agent-failed"] },
-      ]);
+      // Labels change by name (#700): one request adds the outcome label, one takes
+      // the claim label off. The list as a whole is never written.
+      expected.push(
+        ["POST", issue + "/labels", { labels: [success ? "agent-done" : "agent-failed"] }],
+        ["DELETE", issue + "/labels/agent-in-progress", null],
+      );
       assert.deepEqual(outcomes.splice(0), expected);
       if (refused) {
         assert.match(
@@ -603,9 +617,49 @@ async function main() {
       const read = page.getByRole("checkbox", { name: /I read the whole change/ });
       const typed = page.getByLabel("Confirm the commit SHA you inspected");
       const note = page.getByLabel("Note");
-      for (const scenario of ["push", "binary", "moved", "race"]) {
+      for (const scenario of ["push", "binary", "moved", "race", "pull"]) {
         console.log(width, scenario);
         const branch = scenario + "-" + width;
+        if (scenario === "pull") {
+          // #697: a pull request whose commits are real. The fixture pushes a change and
+          // proposes it against a base the remote holds, so the reviewer reads the
+          // actual diff of the pull request, not the "no diff" path.
+          const origin = "http://127.0.0.1:" + github.address().port;
+          const run = await asked("case-web-pull branch-" + branch + " remote-" + origin);
+          await request("approvals/" + run.aid + "/approve", { comment: "reviewed " + run.sha });
+          const opening =
+            "select id from approvals where execution_id='" + run.id + "' and status='pending' and requested_action->>'capability'='pulls.create'";
+          await until(() => sql(opening), "the pull request review");
+          const aid = sql(opening);
+          const review = await request("approvals/" + aid + "/review");
+          assert.deepEqual(
+            [review.operation, review.branch, review.base, review.head, review.baseSha, review.evidenceComplete],
+            ["pulls.create", branch, "base-" + branch, remote.head(branch), remote.head("base-" + branch), true],
+          );
+          assert.ok(review.evidence.files.some((file) => file.path === "README.md" && file.patch.includes("+New intro.")));
+          const before = writes.length;
+          await page.goto(web + "/approvals");
+          await page.getByText("Open pull request: Improve docs", { exact: true }).first().waitFor();
+          await page.getByText(new RegExp("Approving opens a pull request from " + branch + " into base-" + branch + " on sample/docs")).waitFor();
+          await page.getByText("Head branch", { exact: true }).waitFor();
+          await page.getByText("New intro.", { exact: true }).waitFor();
+          await page.getByText("Old intro.", { exact: true }).waitFor();
+          await page.getByText("remove me", { exact: true }).waitFor();
+          await page.getByText(/Same content as guide\.md/).waitFor();
+          await page.getByText(run.sha, { exact: true }).first().waitFor();
+          await fits();
+          await shot("pull-request");
+          assert.equal(await typed.count(), 0);
+          assert.ok(await button("Approve").isDisabled());
+          await read.check();
+          await button("Approve").click();
+          await ended(run.id, "succeeded");
+          assert.equal(writes.length, before + 1);
+          const [, body] = writes.at(-1);
+          assert.deepEqual([body.title, body.head, body.base], ["Improve docs", branch, "base-" + branch]);
+          assert.equal(remote.head(branch), run.sha);
+          continue;
+        }
         if (scenario === "race") {
           const run = await asked("Open PR");
           const second = await browser.newPage({ viewport: { width, height: 820 } });
@@ -904,6 +958,9 @@ async function held({ connection }) {
     await shot(page, "1280-refused");
     assert.equal((await t.row()).recoveryHold, "write_unconfirmed");
     link(t);
+    // #701: the completion comment this reconciliation posts arrives, and its answer
+    // is lost.
+    loseComment = true;
     await page.getByRole("button", { name: "Read GitHub and record", exact: true }).focus();
     await page.keyboard.press("Enter");
     await page.getByText("Pull request accepted").first().waitFor().catch(async (error) => {
@@ -916,8 +973,52 @@ async function held({ connection }) {
     assert.deepEqual([row.status, row.recoveryHold ?? null, row.resolution], ["succeeded", null, "reconciled"]);
     await until(() => issues.get(2).labels.includes("agent-done"), "the issue label");
     assert.equal(issues.get(2).labels.includes("agent-failed"), false);
+    // #701: who wrote the completion comment. The labels are done; the comment is on
+    // the issue and ORBIT has no answer for it.
+    const operation = async (name) =>
+      (await request("team-runs/" + run + "/issue-sync")).find((entry) => entry.operation === name);
+    await until(async () => (await operation("comment"))?.state === "pending", "the unconfirmed comment");
+    assert.equal((await operation("comment")).reason, "GitHub answered 502 to the comment.");
+    assert.equal((await operation("labels")).state, "synchronized");
+    assert.deepEqual([issues.get(2).comments.length, commentPosts], [1, 1]);
+    // Somebody repeats the comment, marker included, under another account, and the
+    // original is gone. That is not ORBIT's comment: it is held, shown with what to
+    // do, and not answered with a second comment.
+    const own = issues.get(2).comments[0];
+    issues.get(2).comments = [{ ...own, id: 900, user: { id: 5 } }];
+    for (const width of [1280, 360]) {
+      const view = await browser.newPage({ viewport: { width, height: 820 } });
+      view.setDefaultTimeout(9000);
+      await view.goto(web + "/agent-teams/runs/" + run);
+      await view.getByRole("heading", { name: "Source issue" }).waitFor();
+      await view.getByRole("button", { name: "Update issue" }).click();
+      await view.getByText(/A comment by another author carries this run's marker/).waitFor();
+      await view.getByText("Check the issue").first().waitFor();
+      assert.equal(await view.getByText(/may or may not be on the issue/).count(), 0);
+      assert.equal(await view.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await view.getByRole("heading", { name: "Source issue" }).scrollIntoViewIfNeeded();
+      await shot(view, width + "-comment-held");
+      await view.close();
+    }
+    assert.equal((await operation("comment")).hold, "foreign_marker");
+    assert.deepEqual([issues.get(2).comments.length, commentPosts], [1, 1]);
+    // The copy is removed. The repair posts the one comment, as the writer.
+    issues.get(2).comments = [];
+    const repaired = await browser.newPage({ viewport: { width: 360, height: 820 } });
+    repaired.setDefaultTimeout(9000);
+    await repaired.goto(web + "/agent-teams/runs/" + run);
+    await repaired.getByRole("button", { name: "Update issue" }).click();
+    await until(async () => (await operation("comment"))?.state === "synchronized", "the repaired comment");
+    await repaired.getByRole("button", { name: "Update issue" }).waitFor({ state: "detached" });
+    assert.equal(await repaired.getByText("Check the issue").count(), 0);
+    await repaired.getByRole("heading", { name: "Source issue" }).scrollIntoViewIfNeeded();
+    await shot(repaired, "360-comment-repaired");
+    await repaired.close();
+    assert.equal(commentPosts, 2);
     assert.equal(issues.get(2).comments.length, 1);
+    assert.equal(issues.get(2).comments[0].user.id, WRITER);
     assert.match(issues.get(2).comments[0].body, /#100/);
+    console.log("completion comment: lost answer, a copy by another author held at 1280 and 360, repaired with one comment");
     assert.equal(pulls.filter((p) => p.head === t.branch).length, 1);
     assert.equal(
       sql("select count(*) from audit_logs where action='team_queue.recovery_resolved' and metadata->>'itemId'='" + t.item.id + "'"),

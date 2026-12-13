@@ -27,6 +27,8 @@ An Agent Team coordinates several agents for one outcome. Teams have three modes
   use its agents and connections.
   An item whose claim at the work source is not confirmed cannot start. The queue says
   why and offers **Check again**, **Confirm claim** and **Cancel item**.
+  Cancelling an item that has not run takes the claim label off the issue again when
+  ORBIT put it there. When it cannot, the label stays and the queue says why.
 
 `native` mode runs on OpenCode; use `pipeline` mode for Pi and other harnesses. The API
 and Team Studio both refuse a native team whose harness is set to anything else. Without a
@@ -152,6 +154,15 @@ double-dispatch. Manual add, run one, retry, requeue and cancel are available in
 after another. On success the issue gets a comment
 with PR/MR links and the done label; failures apply the failed label or release the claim.
 
+An issue has one owner in your organization. Two teams that reach the same repository,
+also through different connections, never both take it: the first to queue it owns it
+until its item is finished or cancelled. ORBIT adds and removes its own labels by name
+and leaves every other label on the issue alone. Other organizations and other ORBIT
+installations are not coordinated with yours. An issue that already carries the claim
+label and that none of your teams holds is skipped, and the team page says so; remove
+the label on the issue if nobody is working on it. Details:
+[Source claims](../architecture/agent-teams.md#source-claims).
+
 ### GitLab work sources
 
 A GitLab source reads the open issues of one `project` (its full path, such as
@@ -168,7 +179,8 @@ Limits to know:
   removed; the team page says why. Select issues with labels instead.
 - **Use the project path, not its number.** A project given by its numeric id works, but
   its items are named after that id (`42#7`). The same issue reached through a group
-  source is named after its path, so the two are not recognised as one issue (#695).
+  source is named after its path, so the two show under different names in the queue.
+  Only one team can own the issue either way: ownership follows the project's id.
 - **A record without a project is skipped.** If GitLab returns an issue that does not
   name its project, it is left alone and the poll note counts it.
 - **Not verified against a live GitLab.** The behaviour above is tested with the real
@@ -294,20 +306,37 @@ connection for that run. If the project cannot be read, lies outside the source 
 connection's allowlist, or the item names another project, the item does not start and
 shows why.
 
-ORBIT cannot verify a delivery on GitLab yet. A run that finishes shows **Succeeded** with
-the delivery result **Not verified**, and the run page lists what is missing. The issue gets
-the failed label, not the done label, and the item is closed as failed: look at the issue,
-the branch and its merge requests yourself. Such a run is never started again automatically.
-Recovery holds do not exist for GitLab yet, so Retry and Requeue are not refused; check
-GitLab first. This behaviour was checked against a GitLab stand-in only.
+ORBIT records every GitLab push and merge request of such a run before it is sent, with
+the project's numeric id, the branch and the commit, and stores the result once GitLab
+confirms it. When the run ends, ORBIT reads the project, the branch, its merge requests and
+the issues the merge request would close from GitLab, by project id and without writing
+anything, and compares them with those records. The run page shows each requirement with
+what was found, and `GET /api/v1/team-runs/<id>/delivery` returns the comparison;
+`POST …/delivery/verify` reads GitLab again.
+
+- The issue counts as linked only if GitLab lists it for the merge request
+  (`Closes #<n>` in the description or a commit), the merge request targets the project's
+  default branch and the project closes referenced issues automatically.
+- An answer ORBIT cannot read (no access, no credential on the connection, an outage, a
+  merge in progress) is not treated as an absence. The result shows **Pending** while ORBIT
+  reads again a few times; after that the run is decided on what is known.
+- A write whose answer was lost stays "unconfirmed" and the run writes nothing more.
+  ORBIT then looks for the merge request it left on GitLab.
+
+The delivery result is still **Not verified**, also when every requirement is met: these
+paths were checked against a GitLab stand-in only, so ORBIT does not claim a verified
+completion on GitLab yet. The issue gets the failed label, not the done label, and the item
+is closed as failed. Look at the issue, the branch and its merge requests yourself. Such a
+run is never started again automatically. Recovery holds do not exist for GitLab yet, so
+Retry and Requeue are not refused; check GitLab first. Upgrade the API and the workers
+together: an older worker writes without these records.
 
 With a tested-change goal the worker runs the policy's required checks in its checkout of
 the project, after the agent finishes and, with `workSource.checkBaseline`, also before it
 starts. Each result is recorded for that run, project and commit and is returned with the
-run's delivery evidence over the API; the run page does not show it yet. These are checks
-the worker ran, not GitLab CI: ORBIT never reads
-pipelines, jobs or commit statuses. They do not make the run verified yet, because ORBIT
-does not read the delivered commit from GitLab so far. The worker image must contain Git,
+run's delivery evidence over the API. A result counts for the commit GitLab confirmed as
+pushed, and for no other. These are checks the worker ran, not GitLab CI: ORBIT never reads
+pipelines, jobs or commit statuses. The worker image must contain Git,
 the runtime of each check (`node`, `python3` or `cargo`) and the project's test
 dependencies, because nothing is installed or downloaded when a check runs; the agent needs
 a GitLab connector binding with `repo.checkout`, and a harness with the tool broker. See

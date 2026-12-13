@@ -1,6 +1,65 @@
 //! Git plumbing for a human-reviewed object, separate from ordinary auto-mode writes.
 use super::*;
-use orbit_contracts::proposal::{branch_name, valid_oid, GitProposal};
+use orbit_contracts::proposal::{branch_name, valid_oid, GitProposal, Proposal};
+use orbit_contracts::review::ReviewEvidence;
+
+/// A proposal of either contract version, as the functions here need it: the Git
+/// change to inspect, and the identity the evidence is bound to.
+pub(crate) trait Reviewed: Clone + PartialEq {
+    fn git(&self) -> &GitProposal;
+    fn git_mut(&mut self) -> &mut GitProposal;
+    fn sound(&self) -> bool;
+    fn id(&self) -> String;
+    fn describes(&self, evidence: &ReviewEvidence) -> bool;
+}
+
+impl Reviewed for GitProposal {
+    fn git(&self) -> &GitProposal {
+        self
+    }
+    fn git_mut(&mut self) -> &mut GitProposal {
+        self
+    }
+    fn sound(&self) -> bool {
+        self.valid()
+    }
+    fn id(&self) -> String {
+        self.digest()
+    }
+    fn describes(&self, evidence: &ReviewEvidence) -> bool {
+        evidence.valid_for(self)
+    }
+}
+
+impl Reviewed for Proposal {
+    fn git(&self) -> &GitProposal {
+        Proposal::git(self)
+    }
+    fn git_mut(&mut self) -> &mut GitProposal {
+        Proposal::git_mut(self)
+    }
+    fn sound(&self) -> bool {
+        self.valid()
+    }
+    fn id(&self) -> String {
+        self.digest()
+    }
+    fn describes(&self, evidence: &ReviewEvidence) -> bool {
+        evidence.valid_for_proposal(self)
+    }
+}
+
+/// The tree of a commit in this checkout. GitLab's branch and commit reads carry no
+/// tree id, so a merge request proposal takes it from the object itself (#697).
+pub(crate) async fn tree_of(
+    root: &Path,
+    commit: &str,
+    cancel: &CancellationToken,
+) -> anyhow::Result<String> {
+    anyhow::ensure!(valid_oid(commit), "unsupported object identity");
+    ensure_safe_repo_config(root, cancel).await?;
+    object(root, &format!("{commit}^{{tree}}"), cancel).await
+}
 
 async fn inspect(root: &Path, args: &[&str], cancel: &CancellationToken) -> anyhow::Result<String> {
     let mut cmd = git_command(root);
@@ -26,12 +85,13 @@ async fn object(root: &Path, name: &str, cancel: &CancellationToken) -> anyhow::
     Ok(oid)
 }
 
-pub(crate) async fn snapshot(
+pub(crate) async fn snapshot<P: Reviewed>(
     root: &Path,
-    p: &mut GitProposal,
+    proposal: &mut P,
     cancel: &CancellationToken,
 ) -> anyhow::Result<()> {
     ensure_safe_repo_config(root, cancel).await?;
+    let p = proposal.git_mut();
     let head = object(root, "HEAD", cancel).await?;
     let commit = p.operation == "repo.commit";
     if commit {
@@ -77,22 +137,22 @@ pub(crate) async fn snapshot(
     p.head = head;
     p.tree = tree;
     anyhow::ensure!(
-        p.valid(),
+        proposal.sound(),
         "invalid or oversized change, or no changes to commit"
     );
     Ok(())
 }
 
-pub(crate) async fn recheck(
+pub(crate) async fn recheck<P: Reviewed>(
     root: &Path,
-    p: &GitProposal,
+    p: &P,
     cancel: &CancellationToken,
 ) -> anyhow::Result<()> {
     ensure_safe_repo_config(root, cancel).await?;
     anyhow::ensure!(
-        p.valid()
-            && object(root, "HEAD", cancel).await? == p.head
-            && inspect(root, &["write-tree"], cancel).await? == p.tree,
+        p.sound()
+            && object(root, "HEAD", cancel).await? == p.git().head
+            && inspect(root, &["write-tree"], cancel).await? == p.git().tree,
         "HEAD or staged tree changed"
     );
     let mut current = p.clone();
@@ -161,14 +221,15 @@ async fn side(
 /// proposal names, with its patch or the reason there is none. Nothing here changes what
 /// is approved; it only describes it. `secrets` are credentials this worker holds, which
 /// must not travel in a patch.
-pub(crate) async fn evidence(
+pub(crate) async fn evidence<P: Reviewed>(
     root: &Path,
-    p: &GitProposal,
+    proposal: &P,
     secrets: &[String],
     cancel: &CancellationToken,
 ) -> anyhow::Result<orbit_contracts::review::ReviewEvidence> {
     use orbit_contracts::review::*;
     ensure_safe_repo_config(root, cancel).await?;
+    let p = proposal.git();
     let target = ReviewEvidence::target_of(p).to_owned();
     // The same comparison as `snapshot`: the base commit against the reviewed object,
     // without rename detection and without a merge base.
@@ -288,7 +349,7 @@ pub(crate) async fn evidence(
     }
     let mut evidence = ReviewEvidence {
         version: 1,
-        digest: p.digest(),
+        digest: proposal.id(),
         base: p.base_sha.clone(),
         target,
         files,
@@ -302,19 +363,23 @@ pub(crate) async fn evidence(
         };
         (file.patch, file.withheld, file.redacted) = (None, Some(Withheld::Budget), false);
     }
-    anyhow::ensure!(evidence.valid_for(p), "change does not match the proposal");
+    anyhow::ensure!(
+        proposal.describes(&evidence),
+        "change does not match the proposal"
+    );
     Ok(evidence)
 }
 
 /// Create exactly the approved tree with exactly its approved parent. Compare-and-swap
 /// the named ref so a changed HEAD cannot silently become the parent or destination.
-pub(crate) async fn commit(
+pub(crate) async fn commit<P: Reviewed>(
     root: &Path,
-    p: &GitProposal,
+    proposal: &P,
     message: &str,
     cancel: &CancellationToken,
 ) -> anyhow::Result<Value> {
-    recheck(root, p, cancel).await?;
+    recheck(root, proposal, cancel).await?;
+    let p = proposal.git();
     anyhow::ensure!(p.operation == "repo.commit", "wrong proposal");
     let id = inspect(
         root,
@@ -406,6 +471,7 @@ mod tests {
         snapshot(&root, &mut p, &cancel).await.unwrap();
         let config = serde_json::json!({"cloneBaseUrl":url,"allowedRepositories":["acme/allowed"]});
         let input = Value::Null;
+        let reviewed = Proposal::V1(p.clone());
         let attempt = |branch, repo| {
             push(
                 &client,
@@ -416,7 +482,7 @@ mod tests {
                 &root,
                 branch,
                 None,
-                Some((&p, &config)),
+                Some((&reviewed, &config)),
                 &cancel,
             )
         };

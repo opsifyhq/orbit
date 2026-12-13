@@ -1082,7 +1082,8 @@ pub async fn cancel_run(
     Ok(Json(TeamRunDetail { run, steps }))
 }
 
-/// The stored comparison of this run's GitHub write receipts with the remote state.
+/// The stored comparison of this run's write receipts with the code host: GitHub
+/// for a run with a completion snapshot, GitLab for a run held to a delivery binding.
 #[utoipa::path(get, path = "/api/v1/team-runs/{run_id}/delivery", tag = "agent-teams", responses((status = 200, body = GithubDeliveryVerification), (status = 404, description = "nothing was verified for this run")))]
 pub async fn get_run_delivery(
     State(state): State<AppState>,
@@ -1092,17 +1093,29 @@ pub async fn get_run_delivery(
     auth.require(Permission::HarnessesRead)?;
     let run = state.store.get_team_run(auth.org_id, run_id).await?;
     require_team_view(&state, &auth, run.team_id).await?;
-    state
+    // A run has one contract: a version 1 result, or the result of its version 2
+    // binding (#698). Both have the same shape.
+    let stored = match state
         .store
         .get_delivery_verification(auth.org_id, run.id)
         .await?
+    {
+        Some(stored) => Some(stored),
+        None => {
+            state
+                .store
+                .get_bound_delivery_verification(auth.org_id, run.id)
+                .await?
+        }
+    };
+    stored
         .map(Json)
         .ok_or_else(|| ApiError::not_found("delivery verification"))
 }
 
-/// Read GitHub again and replace the stored result. Read-only: it never pushes,
+/// Read the code host again and replace the stored result. Read-only: it never pushes,
 /// creates, closes or merges anything, and it does not change the run or its issue.
-#[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/delivery/verify", tag = "agent-teams", responses((status = 200, body = GithubDeliveryVerification), (status = 404, description = "the run declares no pull request to verify"), (status = 409, description = "the run is still active")))]
+#[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/delivery/verify", tag = "agent-teams", responses((status = 200, body = GithubDeliveryVerification), (status = 404, description = "the run declares no pull request to verify"), (status = 409, description = "the run is still active, or its delivery binding cannot be read")))]
 pub async fn verify_run_delivery(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -1123,10 +1136,21 @@ pub async fn verify_run_delivery(
         team.owner_team_id,
         &team.visibility,
     )?;
-    let result = crate::github_delivery::verify_run(&state, &run)
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?
-        .ok_or_else(|| ApiError::not_found("delivery verification"))?;
+    let result = match crate::gitlab_delivery::reader(&run) {
+        crate::gitlab_delivery::Reader::Bound(binding) => {
+            crate::gitlab_delivery::verify_run(&state, &run, &binding).await
+        }
+        crate::gitlab_delivery::Reader::Github => {
+            crate::github_delivery::verify_run(&state, &run).await
+        }
+        crate::gitlab_delivery::Reader::Invalid(reason) => {
+            return Err(ApiError::conflict(format!(
+                "the run's delivery binding cannot be read: {reason}"
+            )))
+        }
+    }
+    .map_err(|error| ApiError::internal(error.to_string()))?
+    .ok_or_else(|| ApiError::not_found("delivery verification"))?;
     crate::audit::record(
         &state,
         &auth,
@@ -1140,7 +1164,7 @@ pub async fn verify_run_delivery(
 }
 
 /// Whether the run's source issue shows its outcome: one entry per operation (#662).
-/// Empty when the run has no GitHub issue to update.
+/// Empty when the run has no source issue to update.
 #[utoipa::path(get, path = "/api/v1/team-runs/{run_id}/issue-sync", tag = "agent-teams", responses((status = 200, body = Vec<orbit_contracts::issue_sync::IssueSync>)))]
 pub async fn get_run_issue_sync(
     State(state): State<AppState>,
