@@ -24,6 +24,9 @@ pub const WORK_CONTRACT_VERSION: u8 = 1;
 /// The key of a run's input that holds its work contract.
 pub const RUN_INPUT_KEY: &str = "workContract";
 
+/// What every reader of a run's contract answers for a run that carries one.
+pub const NOT_RUN: &str = "this build does not run work contracts";
+
 /// A contract is small: it names things, it does not carry them.
 pub const MAX_CONTRACT_BYTES: usize = 16 * 1024;
 const MAX_EVIDENCE: usize = 16;
@@ -134,6 +137,38 @@ impl SubjectRef {
             Self::None {} => None,
             Self::CodeHostItem { item } => Some(item.repository.strength()),
             Self::ClusterResource { resource } => Some(resource.strength()),
+        }
+    }
+
+    /// What the subject is, without how it is addressed: a repository's path and a
+    /// cluster's address are left out wherever a stable id is known, so a rename or a
+    /// new address is not another subject. Where no id is known the place is all
+    /// there is, and it is what identifies.
+    fn identity(&self) -> serde_json::Value {
+        use serde_json::json;
+        match self {
+            Self::None {} => json!({"kind": "none"}),
+            Self::CodeHostItem { item } => {
+                let repository = &item.repository;
+                let named = match repository.id {
+                    Some(id) => json!({"id": id}),
+                    None => json!({"path": repository.path.to_ascii_lowercase()}),
+                };
+                json!({"kind": "code_host_item", "instance": repository.instance,
+                    "repository": named, "issue": item.issue})
+            }
+            Self::ClusterResource { resource } => {
+                let cluster = match &resource.cluster.uid {
+                    Some(uid) => json!({"uid": uid}),
+                    None => json!({"server": resource.cluster.server}),
+                };
+                let object = match (&resource.cluster.uid, &resource.uid) {
+                    (Some(_), Some(uid)) => json!({"uid": uid}),
+                    _ => json!({"namespace": resource.namespace, "group": resource.group,
+                        "kind": resource.kind, "name": resource.name, "uid": resource.uid}),
+                };
+                json!({"kind": "cluster_resource", "cluster": cluster, "object": object})
+            }
         }
     }
 
@@ -750,15 +785,22 @@ impl WorkContract {
     }
 
     /// What the work is about, for whom. It does not cover who acts, with which
-    /// credential, what started it or which attempt this is.
+    /// credential, what started it or which attempt this is, and it does not cover
+    /// how the subject is addressed: as in `DeliveryBinding::resource_digest`, a
+    /// rename does not change it.
     pub fn resource_digest(&self) -> String {
-        canonical_checksum(&(self.tenant, &self.subject))
+        canonical_checksum(&(self.tenant, self.subject.identity()))
     }
 
     /// The work: the resource and what is expected of it. Two attempts at the same
     /// work have the same digest.
     pub fn work_digest(&self) -> String {
-        canonical_checksum(&(self.tenant, &self.subject, &self.goal, &self.evidence))
+        canonical_checksum(&(
+            self.tenant,
+            self.subject.identity(),
+            &self.goal,
+            &self.evidence,
+        ))
     }
 
     pub fn authority_digest(&self) -> String {
@@ -828,19 +870,22 @@ impl WorkContract {
     ) -> Result<Self, Refusal> {
         let actions = match &goal {
             Goal::ReadOnly {} => Vec::new(),
-            // The two writes of a tested change, by the names the connector's manifest
-            // gives them.
+            // The two writes of a tested change, by the names and effects the
+            // connector's manifest gives them (`builtin_manifests`; an API test
+            // compares them).
             Goal::TestedChange { .. } => {
+                use orbit_domain::work::CodeHostKind;
+                use CapabilityEffect::{ExternalSideEffect, Write};
                 let host = item.repository.instance.kind;
                 let propose = match host {
-                    orbit_domain::work::CodeHostKind::Github => "pulls.create",
-                    orbit_domain::work::CodeHostKind::Gitlab => "merge_requests.create",
+                    CodeHostKind::Github => ("pulls.create", Write),
+                    CodeHostKind::Gitlab => ("merge_requests.create", ExternalSideEffect),
                 };
-                ["repo.push", propose]
+                [("repo.push", ExternalSideEffect), propose]
                     .into_iter()
-                    .map(|capability| ActionSpec {
+                    .map(|(capability, effect)| ActionSpec {
                         capability: format!("{}.{capability}", host.as_str()),
-                        effect: CapabilityEffect::Write,
+                        effect,
                         approval_required: false,
                     })
                     .collect()

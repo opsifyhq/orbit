@@ -2,14 +2,16 @@
 //! have to be a change in a repository. Every example and every refusal is a file
 //! under `tests/fixtures/`, so what is accepted is what is checked in, not what the
 //! types happen to produce.
-use orbit_contracts::binding::{contract_version, evidence_basis, RunContract, V1Binding};
+use orbit_contracts::binding::{
+    contract_version, evidence_basis, DeliveryBinding, RunContract, V1Binding,
+};
 use orbit_contracts::completion::GithubCompletionSnapshot;
 use orbit_contracts::work_contract::{
-    admit, Actor, Evaluator, EvidenceParty, GoalSpec, Refusal, SourceRef, SubjectRef, Support,
-    WorkContract, RUN_INPUT_KEY,
+    admit, Actor, ClusterResourceRef, Evaluator, EvidenceParty, GoalSpec, Refusal, SourceRef,
+    SubjectRef, Support, WorkContract, NOT_RUN, RUN_INPUT_KEY,
 };
-use orbit_domain::guarantees::{required, ContractVersion, EvidenceBasis};
-use orbit_domain::work::{IdentityStrength, Sameness};
+use orbit_domain::guarantees::{ContractVersion, EvidenceBasis};
+use orbit_domain::work::{IdentityStrength, Sameness, WorkItemRef};
 use orbit_domain::CapabilityEffect;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -352,6 +354,49 @@ fn tenant_authority_resource_and_attempt_are_separate() {
     assert_eq!(look.resource_digest(), resource);
     assert_ne!(look.work_digest(), work);
 
+    // How the subject is addressed is not what it is: the cluster reached at another
+    // address, with the same UIDs, is the same resource.
+    let cluster = |contract: &mut WorkContract, change: &dyn Fn(&mut ClusterResourceRef)| {
+        let SubjectRef::ClusterResource { resource } = &mut contract.subject else {
+            panic!("a cluster resource");
+        };
+        change(resource);
+    };
+    let mut moved = base.clone();
+    cluster(&mut moved, &|r| {
+        r.cluster.server = "https://10.0.0.6:16443".into()
+    });
+    assert_eq!(moved.resource_digest(), resource);
+    // Without UIDs the place is all there is, so another place is another resource.
+    cluster(&mut moved, &|r| r.uid = None);
+    let by_place = moved.resource_digest();
+    assert_ne!(by_place, resource);
+    cluster(&mut moved, &|r| r.name = "payments".into());
+    assert_ne!(moved.resource_digest(), by_place);
+
+    // A renamed project with the same id is the same resource and the same work. A
+    // version 1 item, named by path only, is another one under another path.
+    let code = accepted("code-tested-change");
+    let item = |contract: &mut WorkContract, change: &dyn Fn(&mut WorkItemRef)| {
+        let SubjectRef::CodeHostItem { item } = &mut contract.subject else {
+            panic!("a code host item");
+        };
+        change(item);
+    };
+    let mut renamed = code.clone();
+    item(&mut renamed, &|i| {
+        i.repository.path = "acme/platform/renamed".into()
+    });
+    assert_eq!(renamed.resource_digest(), code.resource_digest());
+    assert_eq!(renamed.work_digest(), code.work_digest());
+    item(&mut renamed, &|i| i.repository.id = None);
+    let by_path = renamed.resource_digest();
+    assert_ne!(by_path, code.resource_digest());
+    item(&mut renamed, &|i| {
+        i.repository.path = "acme/platform/api".into()
+    });
+    assert_ne!(renamed.resource_digest(), by_path);
+
     // Another organization is another resource, whatever else is equal.
     let mut elsewhere = base.clone();
     elsewhere.tenant = id(0xff);
@@ -440,10 +485,6 @@ fn a_gitlab_version_2_run_reads_as_a_work_contract_and_stays_what_it_was() {
         input["deliveryBinding"],
         "the stored binding is written back unchanged"
     );
-    assert_eq!(
-        required(ContractVersion::V2, goal.kind()),
-        required(ContractVersion::V2, binding.goal.kind())
-    );
 }
 
 /// GitHub, version 1: a snapshot named by path, read as a work contract.
@@ -479,6 +520,14 @@ fn a_github_version_1_run_reads_as_a_work_contract_and_gains_nothing() {
     );
     let capabilities: Vec<_> = view.actions.iter().map(|a| a.capability.as_str()).collect();
     assert_eq!(capabilities, ["github.repo.push", "github.pulls.create"]);
+    let effects: Vec<_> = view.actions.iter().map(|a| a.effect).collect();
+    assert_eq!(
+        effects,
+        [
+            CapabilityEffect::ExternalSideEffect,
+            CapabilityEffect::Write
+        ]
+    );
 
     // The stored run is still version 1 evidence with version 1 requirements, and the
     // snapshot is written back as it was stored.
@@ -514,6 +563,16 @@ fn todays_readers_refuse_a_run_that_carries_a_work_contract() {
     both[RUN_INPUT_KEY] = example("code-tested-change");
     let run: Uuid = serde_json::from_value(both["deliveryBinding"]["attempt"].clone()).unwrap();
     assert!(RunContract::of_run(run, &both).is_err());
+    // The two readers the API calls directly refuse it as well.
+    let carried = json!({"task": "do it", RUN_INPUT_KEY: example("scheduled-report")});
+    assert_eq!(
+        GithubCompletionSnapshot::from_run_input(&carried),
+        Err(NOT_RUN)
+    );
+    assert_eq!(
+        DeliveryBinding::from_run_input(id(1), &carried),
+        Err(NOT_RUN)
+    );
     // A contract that does not parse is refused the same way, not ignored.
     let broken = json!({"task": "do it", RUN_INPUT_KEY: {"verified": true}});
     assert!(RunContract::of_run(id(1), &broken).is_err());

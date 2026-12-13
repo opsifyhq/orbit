@@ -251,6 +251,11 @@ impl DeliveryBinding {
         run: Uuid,
         input: &serde_json::Value,
     ) -> Result<Option<Self>, &'static str> {
+        // A work contract (ADR 0023) is a record this build does not run. A run that
+        // carries one is refused by every reader, so none reads it as legacy.
+        if input.get(crate::work_contract::RUN_INPUT_KEY).is_some() {
+            return Err(crate::work_contract::NOT_RUN);
+        }
         let Some(value) = input.get("deliveryBinding") else {
             return Ok(None);
         };
@@ -477,7 +482,7 @@ pub fn contract_version(
     // A work contract (ADR 0023) is a record no code path of this build runs. A run
     // that carries one is refused here, so it is never read as a run without a policy.
     if run_input.get(crate::work_contract::RUN_INPUT_KEY).is_some() {
-        return Err("this build does not run work contracts");
+        return Err(crate::work_contract::NOT_RUN);
     }
     match (
         run_input.get("deliveryBinding").is_some(),

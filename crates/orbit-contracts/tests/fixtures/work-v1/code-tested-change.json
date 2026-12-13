@@ -41,12 +41,12 @@
   "actions": [
     {
       "capability": "gitlab.repo.push",
-      "effect": "write",
+      "effect": "external_side_effect",
       "approvalRequired": false
     },
     {
       "capability": "gitlab.merge_requests.create",
-      "effect": "write",
+      "effect": "external_side_effect",
       "approvalRequired": false
     }
   ],

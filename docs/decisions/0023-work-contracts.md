@@ -64,12 +64,26 @@ binding:
 
 | Digest | Covers | Unchanged by |
 | --- | --- | --- |
-| `resource_digest` | tenant, subject | goal, source, authority, attempt |
-| `work_digest` | tenant, subject, goal, evidence | source, authority, attempt |
+| `resource_digest` | tenant, what the subject is | goal, source, authority, attempt, and how the subject is addressed |
+| `work_digest` | tenant, what the subject is, goal, evidence | source, authority, attempt, and how the subject is addressed |
 | `authority_digest` | authority | everything else |
 | `attempt_digest` | the whole record | nothing |
 
+"What the subject is" leaves out the address wherever a stable id is known, as
+`DeliveryBinding::resource_digest` leaves out the repository's path: a renamed
+project with the same id, and a cluster reached at another address with the
+same UIDs, keep their digest. Where no id is known (a version 1 item, a cluster
+object named by place) the place is all there is, and it is what the digest
+covers.
+
 A contract is at most 16 KiB. It names things; it does not carry them.
+
+The tenant rule covers the references that carry a tenant: a code-host item, a
+cluster resource and the authority. The owner, the actor, the responsibility,
+the connections, the trigger, the queue item and the event source are bare ids.
+That each of them exists in this organization is not checked by this record;
+the admission that writes a contract (#739) has to look each one up, and that
+lookup is owed there.
 
 ### Subjects
 
@@ -84,10 +98,12 @@ mirrors `RepositoryRef::same`:
 | Compared | Answer |
 | --- | --- |
 | Both cluster UIDs and both object UIDs equal | The same |
-| Object UIDs differ | Different: deleted and created again under one name is another object |
 | Cluster UIDs differ | Different, whatever else is equal |
-| A UID is missing and the places differ | Different |
-| A UID is missing and the places are equal | Unknown. A name does not say whether the object was created again |
+| A cluster UID is missing and the addresses differ | Unknown: one cluster can be reached at two addresses |
+| Object UIDs differ (clusters not known to differ) | Different: deleted and created again under one name is another object |
+| Object UIDs equal and a cluster UID is missing | Unknown |
+| An object UID is missing and the places differ | Different |
+| An object UID is missing and the places are equal | Unknown. A name does not say whether the object was created again |
 | Another tenant | Different |
 
 The Kubernetes connector does not read these UIDs today. Until the change that
@@ -153,6 +169,11 @@ no goal kind, so every contract is refused with "the goal … is not supported
 by this build". `Support::of_contract_v1()` is everything version 1 defines; it
 is for reading and checking contracts and says nothing about what runs.
 
+`Support` is a value in the build, not a record on the wire. How a worker
+declares what it runs (beside its guarantees, in the declaration of ADR 0020)
+is decided by the change that first dispatches a work contract (#739); this
+change fixes only what is declared and that nothing is inferred.
+
 Code-host work keeps running from its delivery contract. A goal kind is added
 to `of_this_build` by the change that makes it run, together with its tests,
 in the way an adapter guarantee is declared in ADR 0020.
@@ -173,18 +194,30 @@ stored evaluator gave is not re-decided.
 ## Rolling upgrade and rollback
 
 - **This release only adds a refusal.** A run input with a `workContract` key is
-  an error for `contract_version`, `RunContract::of_run` and `evidence_basis`,
-  and `RunContract::declared` is true for it. Without that, code that only knows
-  the delivery contracts would read such a run as a run without a policy and
-  close it on how its process ended. The refusal has to be in every API replica
+  an error for every reader of a run's contract: `contract_version`,
+  `RunContract::of_run`, `evidence_basis`, and the two readers the API and the
+  store call directly, `GithubCompletionSnapshot::from_run_input` and
+  `DeliveryBinding::from_run_input`. `RunContract::declared` is true for it, so
+  the legacy outcome path is not taken, and a rerun of such a run is refused
+  with 409. Without that, code that only knows the delivery contracts would read
+  such a run as a run without a policy and close it on how its process ended.
+  A refused run completes nothing. When it ends, the delivery decision stores
+  `incomplete` (or `partial` or `uncertain` when writes were recorded for it)
+  with the reason "This run carries a work contract, which this release does
+  not run", and no requirement is evaluated. That result is final for the run:
+  a later release does not pick it up again by itself.
+- **A caller cannot supply one.** A run's input is assembled by the API from
+  fixed keys; a `workContract` in a request or a payload stays the caller's data
+  under `payload` and is never the run's contract. The refusal has to be in every API replica
   and worker **before** any release writes a work contract.
 - **The release that first writes one** (#738, #739) therefore requires this
   release or a later one as the version it is upgraded from. Its upgrade notes
   say so, and its dispatch asks `admit` with the support the claiming worker
   declared, as `negotiate` does for guarantees.
 - **Rollback** to this release after work contracts were written leaves those
-  runs refused, not misread: they neither start nor complete until the newer
-  release is back. Rolling back further, to a release without the refusal, is
+  runs refused, not misread: a run that ends in the meantime is stored as
+  `incomplete` with the reason above and cannot be run again here (409). Its
+  work has to be started again once the newer release is back. Rolling back further, to a release without the refusal, is
   not supported once a work contract exists; the upgrade notes of the writing
   release will name the query that shows whether one does.
 - **Stored delivery contracts are untouched.** No migration, no rewritten row,
@@ -217,7 +250,13 @@ refusals are files under `crates/orbit-contracts/tests/fixtures/`:
 | `work-v1/rejected/` (21 files) | An unknown version, goal and subject; an unsupported and an executable evaluator; a command beside an evaluator; three cross-tenant references; a harness field and a repository on a report; a missing attempt; recoveries without read-back, without approval and with an action that is not permitted; an investigation and a report that write; a report out of bounds; a code goal with other evidence and one without an issue; a contract over 16 KiB |
 
 The tests also pass each example through today's readers as a run input and
-assert that every one refuses it.
+assert that every one refuses it. Two tests in `orbit-api` go with them:
+`work_contract_actions_are_capabilities_of_the_builtin_connectors` compares
+every action of the examples, and of the contracts read from code-host
+records, with the built-in manifests' names and effects; and
+`a_work_contract_is_not_taken_from_a_caller_and_not_run_again` shows that a
+caller's key does not reach the stored run and that a stored one is not run
+again.
 
 ## Limits
 
@@ -229,8 +268,10 @@ assert that every one refuses it.
 - `approval_recorded.v1` says "a person other than the requester". The
   approval policy that enforces it is the platform's existing one; this record
   does not replace it.
-- An action list is a ceiling. It is not checked here against a connector's
-  manifest or against the connection's scopes; dispatch has to do that.
+- An action list is a ceiling. The record does not check it against a
+  connector's manifest or the connection's scopes; dispatch has to. Only the
+  examples and the code-host views are compared with the built-in manifests,
+  by a test.
 
 ## What follows
 
