@@ -1,0 +1,47 @@
+{
+  "definition": {
+    "workSource": {
+      "completionPolicy": {
+        "goal": {
+          "baseBranch": "main",
+          "headPrefix": "orbit/",
+          "kind": "tested_pull_request",
+          "requiredChecks": [
+            "node-test-v1"
+          ]
+        },
+        "version": "v1"
+      }
+    }
+  },
+  "deliveryBinding": {
+    "attempt": "0196f6a0-0000-7000-8000-0000000000a2",
+    "connectionId": "0196f6a0-0000-7000-8000-0000000000c2",
+    "goal": {
+      "baseBranch": "main",
+      "headPrefix": "orbit/",
+      "kind": "tested_change",
+      "requiredChecks": [
+        "node-test-v1"
+      ]
+    },
+    "policyHash": "9163e346c98cad28a0bad5aad8a10505366f0e7fa364658f787435ed5c714b53",
+    "policyVersion": "v1",
+    "version": 2,
+    "work": {
+      "issue": 12,
+      "repository": {
+        "id": 4711,
+        "instance": {
+          "kind": "gitlab",
+          "origin": "https://gitlab.example.test"
+        },
+        "path": "acme/platform/api"
+      },
+      "tenant": "0196f6a0-0000-7000-8000-00000000007e"
+    }
+  },
+  "externalKey": "acme/platform/api#12",
+  "queueItemId": "0196f6a0-0000-7000-8000-000000000002",
+  "task": "Fix the failing date parser"
+}

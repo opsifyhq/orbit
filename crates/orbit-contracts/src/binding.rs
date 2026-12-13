@@ -331,7 +331,9 @@ impl RunContract {
     /// Whether the input names a contract at all, valid or not. For code that only
     /// needs to know that the legacy path does not apply.
     pub fn declared(input: &serde_json::Value) -> bool {
-        input.get("deliveryBinding").is_some() || input.get("completionSnapshot").is_some()
+        input.get("deliveryBinding").is_some()
+            || input.get("completionSnapshot").is_some()
+            || input.get(crate::work_contract::RUN_INPUT_KEY).is_some()
     }
 }
 
@@ -472,6 +474,11 @@ pub fn evidence_basis(run_input: &serde_json::Value) -> Result<EvidenceBasis, &'
 pub fn contract_version(
     run_input: &serde_json::Value,
 ) -> Result<Option<ContractVersion>, &'static str> {
+    // A work contract (ADR 0023) is a record no code path of this build runs. A run
+    // that carries one is refused here, so it is never read as a run without a policy.
+    if run_input.get(crate::work_contract::RUN_INPUT_KEY).is_some() {
+        return Err("this build does not run work contracts");
+    }
     match (
         run_input.get("deliveryBinding").is_some(),
         run_input.get("completionSnapshot").is_some(),

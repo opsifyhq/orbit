@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "tenant": "0196f6a0-0000-7000-8000-00000000007e",
+  "source": {
+    "kind": "event",
+    "source": "0196f6a0-0000-7000-8000-000000000052",
+    "occurrence": "alert/checkout-5xx/2026-12-14T03:12:00Z"
+  },
+  "subject": {
+    "kind": "mailbox",
+    "address": "ops"
+  },
+  "goal": {
+    "kind": "health_investigation",
+    "question": "Why does the checkout deployment return 5xx since 03:10?",
+    "maxFindings": 5
+  },
+  "evidence": [
+    {
+      "id": "state",
+      "evaluator": "resource_read.v1"
+    },
+    {
+      "id": "findings",
+      "evaluator": "artifact_stored.v1"
+    }
+  ],
+  "actions": [
+    {
+      "capability": "kubernetes.pods.list",
+      "effect": "read",
+      "approvalRequired": false
+    },
+    {
+      "capability": "kubernetes.pods.logs",
+      "effect": "read",
+      "approvalRequired": false
+    },
+    {
+      "capability": "kubernetes.events.list",
+      "effect": "read",
+      "approvalRequired": false
+    }
+  ],
+  "authority": {
+    "tenant": "0196f6a0-0000-7000-8000-00000000007e",
+    "owner": "0196f6a0-0000-7000-8000-000000000001",
+    "actor": {
+      "kind": "team",
+      "id": "0196f6a0-0000-7000-8000-0000000000b1"
+    },
+    "responsibility": {
+      "id": "0196f6a0-0000-7000-8000-0000000000d2",
+      "version": 1
+    },
+    "connections": [
+      "0196f6a0-0000-7000-8000-0000000000c3"
+    ]
+  },
+  "attempt": "0196f6a0-0000-7000-8000-0000000000e2"
+}

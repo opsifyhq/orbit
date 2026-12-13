@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "tenant": "0196f6a0-0000-7000-8000-00000000007e",
+  "source": {
+    "kind": "manual",
+    "requestedBy": "0196f6a0-0000-7000-8000-000000000002"
+  },
+  "subject": {
+    "kind": "cluster_resource",
+    "resource": {
+      "tenant": "0196f6a0-0000-7000-8000-00000000007e",
+      "cluster": {
+        "server": "https://k8s.example.test:6443",
+        "uid": "7c1e7f0a-2b9d-4c55-9a51-0d3b6f1e2a10"
+      },
+      "namespace": "shop",
+      "group": "apps",
+      "kind": "Deployment",
+      "name": "checkout",
+      "uid": "b8f2a6de-51c3-4e0f-8a77-64c1d2e9f003"
+    }
+  },
+  "goal": {
+    "kind": "approved_recovery",
+    "action": "kubernetes.deployments.restart",
+    "limits": {
+      "max_unavailable": 1,
+      "wait_seconds": 300
+    }
+  },
+  "evidence": [
+    {
+      "id": "approval",
+      "evaluator": "approval_recorded.v1"
+    },
+    {
+      "id": "restart",
+      "evaluator": "effect_receipt.v1"
+    },
+    {
+      "id": "state_after",
+      "evaluator": "resource_read.v1"
+    }
+  ],
+  "actions": [
+    {
+      "capability": "kubernetes.deployments.get",
+      "effect": "read",
+      "approvalRequired": false
+    },
+    {
+      "capability": "kubernetes.deployments.restart",
+      "effect": "external_side_effect",
+      "approvalRequired": true
+    }
+  ],
+  "authority": {
+    "tenant": "0196f6a0-0000-7000-8000-00000000007e",
+    "owner": "0196f6a0-0000-7000-8000-000000000001",
+    "actor": {
+      "kind": "agent",
+      "id": "0196f6a0-0000-7000-8000-0000000000a2"
+    },
+    "connections": [
+      "0196f6a0-0000-7000-8000-0000000000c3"
+    ]
+  },
+  "attempt": "0196f6a0-0000-7000-8000-0000000000e3"
+}

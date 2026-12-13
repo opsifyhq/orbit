@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "tenant": "0196f6a0-0000-7000-8000-00000000007e",
+  "source": {
+    "kind": "queue",
+    "item": "0196f6a0-0000-7000-8000-000000000053",
+    "externalKey": "acme/platform/api#12"
+  },
+  "subject": {
+    "kind": "code_host_item",
+    "item": {
+      "tenant": "0196f6a0-0000-7000-8000-00000000007e",
+      "repository": {
+        "instance": {
+          "kind": "gitlab",
+          "origin": "https://gitlab.example.test"
+        },
+        "id": 4711,
+        "path": "acme/platform/api"
+      },
+      "issue": 12
+    }
+  },
+  "goal": {
+    "kind": "code",
+    "goal": {
+      "kind": "read_only"
+    }
+  },
+  "evidence": [
+    {
+      "id": "delivery",
+      "evaluator": "code_delivery.v1"
+    }
+  ],
+  "actions": [],
+  "authority": {
+    "tenant": "0196f6a0-0000-7000-8000-00000000007e",
+    "owner": "0196f6a0-0000-7000-8000-000000000001",
+    "actor": {
+      "kind": "team",
+      "id": "0196f6a0-0000-7000-8000-0000000000b1"
+    },
+    "connections": [
+      "0196f6a0-0000-7000-8000-0000000000c2"
+    ]
+  },
+  "attempt": "0196f6a0-0000-7000-8000-0000000000e4"
+}
