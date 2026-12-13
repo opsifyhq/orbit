@@ -8309,6 +8309,114 @@ async fn delivery_result_is_stored_once_and_mirrored_to_the_queue_item() {
 /// #662: issue synchronization is recorded per run and operation, claimed by one
 /// caller at a time, retried on a bounded schedule and ends as `failed` or, when a
 /// write may have landed, `needs_review`. The queue item mirrors the worst state.
+/// The comment and the labels of one run can end in the same moment, each in its own
+/// transaction. The state shown on the queue item must then be the one both rows have,
+/// not what either transaction saw before the other committed.
+#[tokio::test]
+async fn issue_sync_operations_that_end_together_leave_the_item_synchronized() {
+    use orbit_contracts::issue_sync::SyncOperation;
+    use orbit_store::issue_sync::{NewIssueSync, SyncAttempt};
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(org, "sync-together", "", &json!({}), Some(user))
+        .await
+        .unwrap();
+    let pool = store.pool().clone();
+    let labels = vec!["done".to_string()];
+    for round in 0..40 {
+        let run = store
+            .create_team_run(org, team.id, &json!({}), Some(user))
+            .await
+            .unwrap();
+        let item = store
+            .try_enqueue_team_item(
+                org,
+                team.id,
+                &format!("acme/app#{round}"),
+                Some("acme/app"),
+                &json!({}),
+                3,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        sqlx::query("UPDATE team_queue_items SET status='running', team_run_id=$2 WHERE id=$1")
+            .bind(item.id)
+            .bind(run.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let marker = uuid::Uuid::new_v4();
+        store
+            .plan_issue_sync(
+                &orbit_store::issue_sync::IssueSyncTarget {
+                    org_id: org,
+                    team_id: team.id,
+                    team_run_id: run.id,
+                    queue_item_id: item.id,
+                    provider: "gitlab",
+                    instance: Some("https://gitlab.example.test"),
+                    repository_id: Some(4711),
+                    repository: "acme/app",
+                    issue: round,
+                    replace: false,
+                },
+                &[
+                    NewIssueSync {
+                        operation: SyncOperation::Comment,
+                        outcome: "done",
+                        marker,
+                        body: Some("done"),
+                        add_labels: &[],
+                        remove_labels: &[],
+                    },
+                    NewIssueSync {
+                        operation: SyncOperation::Labels,
+                        outcome: "done",
+                        marker,
+                        body: None,
+                        add_labels: &labels,
+                        remove_labels: &[],
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+        let claim = |operation: &'static str| {
+            let store = &store;
+            async move {
+                store
+                    .claim_issue_sync(run.id, operation, true)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            }
+        };
+        let (comment, labelled) = (claim("comment").await, claim("labels").await);
+        let done = || SyncAttempt::Synchronized {
+            remote_id: None,
+            note: None,
+        };
+        let (first, second) = tokio::join!(
+            store.finish_issue_sync(&comment, done()),
+            store.finish_issue_sync(&labelled, done())
+        );
+        first.unwrap();
+        second.unwrap();
+        let shown: Option<String> =
+            sqlx::query_scalar("SELECT sync_state FROM team_queue_items WHERE id = $1")
+                .bind(item.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(shown.as_deref(), Some("synchronized"), "round {round}");
+    }
+}
+
 #[tokio::test]
 async fn issue_sync_is_claimed_once_bounded_and_mirrored() {
     use orbit_contracts::issue_sync::{SyncOperation, SyncState, SYNC_BACKOFF_MINUTES};
