@@ -8350,6 +8350,9 @@ async fn issue_sync_is_claimed_once_bounded_and_mirrored() {
                         team_id: team.id,
                         team_run_id: run.id,
                         queue_item_id: item.id,
+                        provider: "gitlab",
+                        instance: Some("https://gitlab.example.test"),
+                        repository_id: Some(4711),
                         repository: "acme/app",
                         issue: 9,
                         replace: false,
@@ -8393,8 +8396,38 @@ async fn issue_sync_is_claimed_once_bounded_and_mirrored() {
         }
     };
     assert_eq!(mirrored().await.as_deref(), Some("pending"));
-    let due = store.due_issue_sync(200).await.unwrap();
-    assert_eq!(due.iter().filter(|(id, _)| *id == run.id).count(), 2);
+    // A new plan is the planner's to attempt first (#701): it is not due for a
+    // scheduled pass for a minute, and the planner's own attempt ignores the schedule.
+    let mine = |due: Vec<(uuid::Uuid, String)>| due.iter().filter(|(id, _)| *id == run.id).count();
+    assert_eq!(mine(store.due_issue_sync(200, None).await.unwrap()), 0);
+    assert!(store
+        .claim_issue_sync(run.id, "comment", false)
+        .await
+        .unwrap()
+        .is_none());
+    let make_due = || {
+        let pool = &pool;
+        async move {
+            sqlx::query("UPDATE team_issue_sync SET next_attempt_at = now() WHERE team_run_id = $1 AND state = 'pending'")
+                .bind(run.id)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+    };
+    make_due().await;
+    assert_eq!(mine(store.due_issue_sync(200, None).await.unwrap()), 2);
+    // A pass for one organization sees only that organization's operations.
+    assert_eq!(mine(store.due_issue_sync(200, Some(org)).await.unwrap()), 2);
+    assert_eq!(
+        mine(
+            store
+                .due_issue_sync(200, Some(uuid::Uuid::now_v7()))
+                .await
+                .unwrap()
+        ),
+        0
+    );
 
     // One claim per operation; the second caller gets nothing and it is no longer due.
     let comment = store
@@ -8412,8 +8445,40 @@ async fn issue_sync_is_claimed_once_bounded_and_mirrored() {
         .await
         .unwrap()
         .is_none());
-    let due = store.due_issue_sync(200).await.unwrap();
+    let due = store.due_issue_sync(200, None).await.unwrap();
     assert!(!due.contains(&(run.id, "comment".to_string())));
+    // Planned for one code host and instance; no writer until a write is marked.
+    assert_eq!(
+        (comment.provider.as_str(), comment.instance.as_deref()),
+        ("gitlab", Some("https://gitlab.example.test"))
+    );
+    assert_eq!(comment.repository_id, Some(4711));
+    assert!(comment.writer_ids.is_empty() && !comment.writer_unknown);
+    // The accounts the comment goes out as accumulate across attempts and
+    // credentials, each once, and an unknown account is remembered.
+    use orbit_store::issue_sync::SentAs;
+    for sent_as in [
+        SentAs::Account(41),
+        SentAs::Account(41),
+        SentAs::Unknown,
+        SentAs::Account(42),
+    ] {
+        assert!(store
+            .mark_issue_sync_write(&comment, sent_as, Some("https://other.example.test"))
+            .await
+            .unwrap());
+    }
+    let (writers, unknown, instance): (Vec<i64>, bool, Option<String>) = sqlx::query_as(
+        "SELECT writer_ids, writer_unknown, instance FROM team_issue_sync
+         WHERE team_run_id = $1 AND operation = 'comment'",
+    )
+    .bind(run.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((writers, unknown), (vec![41, 42], true));
+    // The instance recorded with the plan is not replaced by a later write.
+    assert_eq!(instance.as_deref(), Some("https://gitlab.example.test"));
     store
         .finish_issue_sync(
             &comment,
@@ -8501,16 +8566,37 @@ async fn issue_sync_is_claimed_once_bounded_and_mirrored() {
         vec!["labels".to_string()]
     );
     assert_eq!(mirrored().await.as_deref(), Some("pending"));
-    let labels = store
+    // Reopened for the operator's own attempt first, like a new plan.
+    assert!(store
         .claim_issue_sync(run.id, "labels", false)
+        .await
+        .unwrap()
+        .is_none());
+    let labels = store
+        .claim_issue_sync(run.id, "labels", true)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(labels.attempts, 1);
     // A write that was sent and has no definite answer ends as needs_review, and a
     // stale holder cannot mark a write.
-    assert!(store.mark_issue_sync_write(&labels).await.unwrap());
-    assert!(!store.mark_issue_sync_write(&comment).await.unwrap());
+    assert!(store
+        .mark_issue_sync_write(&labels, SentAs::NoAuthor, None)
+        .await
+        .unwrap());
+    assert!(!store
+        .mark_issue_sync_write(&comment, SentAs::NoAuthor, None)
+        .await
+        .unwrap());
+    let labels_row: (Vec<i64>, bool) = sqlx::query_as(
+        "SELECT writer_ids, writer_unknown FROM team_issue_sync
+         WHERE team_run_id = $1 AND operation = 'labels'",
+    )
+    .bind(run.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(labels_row, (vec![], false));
     store
         .finish_issue_sync(
             &labels,
@@ -8535,10 +8621,43 @@ async fn issue_sync_is_claimed_once_bounded_and_mirrored() {
         .await
         .unwrap()
         .is_empty());
-    // Synchronized after the operator's retry: the mark is cleared with it.
+    // Held for a person, whether or not a write was sent: no schedule, and only an
+    // operator's retry reopens it.
     store.retry_issue_sync(org, run.id).await.unwrap();
     let labels = store
-        .claim_issue_sync(run.id, "labels", false)
+        .claim_issue_sync(run.id, "labels", true)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .finish_issue_sync(
+            &labels,
+            SyncAttempt::Review {
+                hold: orbit_contracts::issue_sync::MarkerHold::ForeignAuthor,
+            },
+        )
+        .await
+        .unwrap();
+    let now = view().await;
+    assert_eq!(
+        (now.state, now.next_attempt_at, now.hold),
+        (
+            SyncState::NeedsReview,
+            None,
+            Some(orbit_contracts::issue_sync::MarkerHold::ForeignAuthor)
+        )
+    );
+    assert_eq!(
+        now.reason.as_deref(),
+        Some(orbit_contracts::issue_sync::MarkerHold::ForeignAuthor.reason())
+    );
+    assert_eq!(mirrored().await.as_deref(), Some("needs_review"));
+    // Synchronized after the operator's retry: the mark is cleared with it, and so
+    // is the hold as soon as the operation is reopened.
+    store.retry_issue_sync(org, run.id).await.unwrap();
+    assert_eq!(view().await.hold, None);
+    let labels = store
+        .claim_issue_sync(run.id, "labels", true)
         .await
         .unwrap()
         .unwrap();

@@ -44,6 +44,9 @@ export function syncDetail(sync: IssueSync, relative: (at: string) => string): s
     case "failed":
       return [reason, `ORBIT stopped after ${attempts(sync.attempts)}. Nothing was written.`].filter(Boolean).join(" ");
     case "needs_review":
+      // Held for what the issue shows: the reason says what to do, and no write is
+      // in doubt, so the sentence about an unconfirmed write would mislead.
+      if (sync.hold) return reason;
       return [
         reason,
         sync.operation === "comment"

@@ -8136,7 +8136,7 @@
         "tags": [
           "agent-teams"
         ],
-        "summary": "Whether the run's source issue shows its outcome: one entry per operation (#662).\nEmpty when the run has no GitHub issue to update.",
+        "summary": "Whether the run's source issue shows its outcome: one entry per operation (#662).\nEmpty when the run has no source issue to update.",
         "operationId": "get_run_issue_sync",
         "parameters": [
           {
@@ -15375,6 +15375,17 @@
             "type": "integer",
             "format": "int32"
           },
+          "hold": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MarkerHold",
+                "description": "Set while the operation waits for a person because of what the issue shows,\nnot because a write is in doubt. Nothing is written until it is retried."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "issue": {
             "type": "integer",
             "format": "int64",
@@ -15415,7 +15426,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "GitHub's id of the completion comment, once known.",
+            "description": "The code host's id of the completion comment, once known.",
             "minimum": 0
           },
           "repository": {
@@ -15685,6 +15696,15 @@
           "info",
           "warn",
           "error"
+        ]
+      },
+      "MarkerHold": {
+        "type": "string",
+        "description": "Why a marked comment is not taken for ORBIT's own.",
+        "enum": [
+          "duplicate_comment",
+          "foreign_marker",
+          "unknown_writer"
         ]
       },
       "MeResponse": {

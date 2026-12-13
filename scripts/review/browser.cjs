@@ -43,6 +43,11 @@ let drop = false;
 const issues = new Map();
 const pulls = [];
 let lose = null;
+// #701: the account the token writes as, and a completion comment that is stored
+// while its answer is lost.
+const WRITER = 4100;
+let loseComment = false;
+let commentPosts = 0;
 const json = (res, status, value) => {
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify(value));
@@ -65,12 +70,17 @@ function tracked(req, res, body) {
     json(res, 200, labels());
   } else if (match[2] === "comments") {
     if (req.method === "POST") {
+      commentPosts++;
       issue.comments.push({
         id: issue.comments.length + 1,
         body: JSON.parse(body).body,
+        user: { id: WRITER },
         created_at: new Date().toISOString(),
       });
-      json(res, 201, issue.comments.at(-1));
+      if (loseComment) {
+        loseComment = false;
+        res.writeHead(502).end();
+      } else json(res, 201, issue.comments.at(-1));
     } else json(res, 200, issue.comments);
   } else
     json(res, 200, {
@@ -87,6 +97,7 @@ const github = createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
   if (tracked(req, res, body)) return;
+  if (req.method === "GET" && req.url === "/user") return json(res, 200, { id: WRITER });
   if (req.method === "POST" && req.url === "/graphql") {
     const { branch } = JSON.parse(body).variables;
     const head = remote.head(branch);
@@ -947,6 +958,9 @@ async function held({ connection }) {
     await shot(page, "1280-refused");
     assert.equal((await t.row()).recoveryHold, "write_unconfirmed");
     link(t);
+    // #701: the completion comment this reconciliation posts arrives, and its answer
+    // is lost.
+    loseComment = true;
     await page.getByRole("button", { name: "Read GitHub and record", exact: true }).focus();
     await page.keyboard.press("Enter");
     await page.getByText("Pull request accepted").first().waitFor().catch(async (error) => {
@@ -959,8 +973,52 @@ async function held({ connection }) {
     assert.deepEqual([row.status, row.recoveryHold ?? null, row.resolution], ["succeeded", null, "reconciled"]);
     await until(() => issues.get(2).labels.includes("agent-done"), "the issue label");
     assert.equal(issues.get(2).labels.includes("agent-failed"), false);
+    // #701: who wrote the completion comment. The labels are done; the comment is on
+    // the issue and ORBIT has no answer for it.
+    const operation = async (name) =>
+      (await request("team-runs/" + run + "/issue-sync")).find((entry) => entry.operation === name);
+    await until(async () => (await operation("comment"))?.state === "pending", "the unconfirmed comment");
+    assert.equal((await operation("comment")).reason, "GitHub answered 502 to the comment.");
+    assert.equal((await operation("labels")).state, "synchronized");
+    assert.deepEqual([issues.get(2).comments.length, commentPosts], [1, 1]);
+    // Somebody repeats the comment, marker included, under another account, and the
+    // original is gone. That is not ORBIT's comment: it is held, shown with what to
+    // do, and not answered with a second comment.
+    const own = issues.get(2).comments[0];
+    issues.get(2).comments = [{ ...own, id: 900, user: { id: 5 } }];
+    for (const width of [1280, 360]) {
+      const view = await browser.newPage({ viewport: { width, height: 820 } });
+      view.setDefaultTimeout(9000);
+      await view.goto(web + "/agent-teams/runs/" + run);
+      await view.getByRole("heading", { name: "Source issue" }).waitFor();
+      await view.getByRole("button", { name: "Update issue" }).click();
+      await view.getByText(/A comment by another author carries this run's marker/).waitFor();
+      await view.getByText("Check the issue").first().waitFor();
+      assert.equal(await view.getByText(/may or may not be on the issue/).count(), 0);
+      assert.equal(await view.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await view.getByRole("heading", { name: "Source issue" }).scrollIntoViewIfNeeded();
+      await shot(view, width + "-comment-held");
+      await view.close();
+    }
+    assert.equal((await operation("comment")).hold, "foreign_marker");
+    assert.deepEqual([issues.get(2).comments.length, commentPosts], [1, 1]);
+    // The copy is removed. The repair posts the one comment, as the writer.
+    issues.get(2).comments = [];
+    const repaired = await browser.newPage({ viewport: { width: 360, height: 820 } });
+    repaired.setDefaultTimeout(9000);
+    await repaired.goto(web + "/agent-teams/runs/" + run);
+    await repaired.getByRole("button", { name: "Update issue" }).click();
+    await until(async () => (await operation("comment"))?.state === "synchronized", "the repaired comment");
+    await repaired.getByRole("button", { name: "Update issue" }).waitFor({ state: "detached" });
+    assert.equal(await repaired.getByText("Check the issue").count(), 0);
+    await repaired.getByRole("heading", { name: "Source issue" }).scrollIntoViewIfNeeded();
+    await shot(repaired, "360-comment-repaired");
+    await repaired.close();
+    assert.equal(commentPosts, 2);
     assert.equal(issues.get(2).comments.length, 1);
+    assert.equal(issues.get(2).comments[0].user.id, WRITER);
     assert.match(issues.get(2).comments[0].body, /#100/);
+    console.log("completion comment: lost answer, a copy by another author held at 1280 and 360, repaired with one comment");
     assert.equal(pulls.filter((p) => p.head === t.branch).length, 1);
     assert.equal(
       sql("select count(*) from audit_logs where action='team_queue.recovery_resolved' and metadata->>'itemId'='" + t.item.id + "'"),
