@@ -355,8 +355,14 @@ The start is refused in the database, for the Run button, the API and auto-run a
   that issue, the item shows `releaseState: kept` with the reason, and no label is
   touched. The issue is free again once the attempt is reconciled or the code host
   shows that it left nothing. An operator's closure does not free it: a closure
-  verifies nothing about the code host. This holds whether the item was cancelled
-  before or after the hold was placed.
+  verifies nothing about the code host. An item that was cancelled before its hold
+  was placed owns the issue from the moment the hold is placed; a team that took the
+  issue in between keeps it.
+
+  An item cannot be made pending again while it is held. A pending item that had an
+  attempt before therefore had that attempt resolved, and gives the issue up when it
+  is cancelled. No claim label is removed then: since the run started, the issue's
+  labels are the run's.
 
   ORBIT knows of a write only for runs under a completion policy. A cancelled item
   whose earlier run had no policy is not held and gives the issue up as before.

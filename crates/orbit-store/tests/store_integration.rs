@@ -7870,7 +7870,51 @@ async fn a_cancelled_item_keeps_its_issue_until_its_attempt_is_resolved() {
     assert_eq!(release(item).await, ("cancelled".to_string(), None, None));
     assert!(taken(3).await);
 
-    // 4. Cancelled after a run that wrote nothing ORBIT recorded: nothing is held,
+    // 4. The case #700 names: pending again after an attempt, then cancelled. An
+    // item cannot be retried while it is held, so its earlier attempt was resolved
+    // first, here by a verified absence. Nothing of it is uncertain any more, so the
+    // cancelled item gives the issue up. Its labels were the run's since the run
+    // started, so no release of a claim label is scheduled.
+    let (item, run) = started(5).await;
+    assert!(store
+        .hold_team_queue_item(run, "write_unconfirmed")
+        .await
+        .unwrap());
+    sqlx::query("UPDATE team_queue_items SET status='failed' WHERE id=$1")
+        .bind(item)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(
+        store
+            .retry_team_queue_item(org, item, None)
+            .await
+            .unwrap()
+            .is_none(),
+        "a held item was made pending again"
+    );
+    resolve(item, run, "absence").await.unwrap();
+    let pending = store
+        .retry_team_queue_item(org, item, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.status, "pending");
+    assert!(!taken(5).await, "a pending item lost its issue");
+    store
+        .cancel_team_queue_item(org, item, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(release(item).await, ("cancelled".to_string(), None, None));
+    assert!(store
+        .due_claim_releases(owner, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(taken(5).await);
+
+    // 5. Cancelled after a run that wrote nothing ORBIT recorded: nothing is held,
     // and the issue is free, as before.
     let (item, _) = started(4).await;
     store
