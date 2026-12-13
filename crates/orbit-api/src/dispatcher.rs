@@ -390,11 +390,24 @@ async fn dispatch_team_locked(
                 &source.claim_label,
                 source.provider == "github",
             ) {
-                if !state.store.source_work_is_held(&owner_key).await? {
-                    last_error = Some(format!(
-                        "{} already carries the label {} and is not claimed. Remove the label if nobody else is working on it.",
-                        issue.key, source.claim_label
-                    ));
+                use orbit_store::team_queue::SourceHolder;
+                match state
+                    .store
+                    .source_work_holder(&owner_key, declared_key.as_deref())
+                    .await?
+                {
+                    Some(SourceHolder::SameAddress) => {}
+                    // Held by a team of this organization that reaches the same
+                    // instance through another address: the label is that team's.
+                    Some(SourceHolder::OtherAddress) => {
+                        last_error = Some(other_address_reason(&issue.key));
+                    }
+                    None => {
+                        last_error = Some(format!(
+                            "{} already carries the label {} and is not claimed. Remove the label if nobody else is working on it.",
+                            issue.key, source.claim_label
+                        ));
+                    }
                 }
                 continue;
             }
@@ -428,10 +441,7 @@ async fn dispatch_team_locked(
                 // Another team's issue, or one this team already has: not ours to take.
                 EnqueueOutcome::AlreadyQueued | EnqueueOutcome::OwnedElsewhere => {}
                 EnqueueOutcome::OwnedThroughAnotherAddress => {
-                    last_error = Some(format!(
-                        "{} is not claimed: the GitLab instance reports the same address of its own as one that another connection of this organization reaches, and the issue is held there. Use one address for one instance.",
-                        issue.key
-                    ));
+                    last_error = Some(other_address_reason(&issue.key));
                 }
                 EnqueueOutcome::ClaimFailed(error) => last_error = Some(error),
                 EnqueueOutcome::ClaimUnconfirmed(error) => {
@@ -584,6 +594,13 @@ async fn refuse_auto_run(state: &AppState, team: &AgentTeam, message: &str) -> a
         .set_team_poll_status(team.org_id, team.id, Some(message))
         .await?;
     Ok(())
+}
+
+/// Why an issue held through another address of one GitLab instance is left (#700).
+fn other_address_reason(key: &str) -> String {
+    format!(
+        "{key} is not claimed: the GitLab instance reports the same address of its own as one that another connection of this organization reaches, and the issue is held there. Use one address for one instance."
+    )
 }
 
 /// Result of [`enqueue_then_claim`].

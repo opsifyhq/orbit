@@ -9682,8 +9682,25 @@ async fn one_gitlab_instance_behind_two_addresses_has_one_owner_per_issue() {
     let (owner_team, held) = (rows[0].0, 40);
     let other = if owner_team == first { second } else { first };
     fixture.add_label(held, "ready");
-    // The claim label is on it: without the declared key the other team would report
-    // a foreign label. Take it off, as somebody who thinks the issue is free would.
+    // The claim label is still on it, as on every claimed issue: the reason names
+    // the other address, not a label that nobody owns.
+    assert!(fixture
+        .labels(held)
+        .contains(&"agent-in-progress".to_string()));
+    let before = fixture.writes().len();
+    let reason = poll_source(&app, org, other).await.unwrap_or_default();
+    assert!(
+        reason.contains("is not claimed: the GitLab instance reports the same address")
+            && reason.contains("Use one address for one instance"),
+        "{reason}"
+    );
+    assert_eq!(fixture.writes().len(), before, "the refused claim wrote");
+    assert!(source_item(&app, org, other, &fixture.key(held))
+        .await
+        .is_none());
+
+    // The same refusal when the label is gone (somebody took it off, thinking the
+    // issue was free): the store refuses the item itself.
     fixture
         .state
         .lock()
@@ -9693,11 +9710,9 @@ async fn one_gitlab_instance_behind_two_addresses_has_one_owner_per_issue() {
         .unwrap()
         .0
         .retain(|l| l != "agent-in-progress");
-    let before = fixture.writes().len();
     let reason = poll_source(&app, org, other).await.unwrap_or_default();
     assert!(
-        reason.contains("is not claimed: the GitLab instance reports the same address")
-            && reason.contains("Use one address for one instance"),
+        reason.contains("is not claimed: the GitLab instance reports the same address"),
         "{reason}"
     );
     assert_eq!(fixture.writes().len(), before, "the refused claim wrote");

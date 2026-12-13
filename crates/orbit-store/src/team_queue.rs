@@ -100,6 +100,17 @@ pub enum SourceEnqueue {
     OwnedThroughAnotherAddress,
 }
 
+/// Where the item that holds a piece of work was reached (see
+/// [`Store::source_work_holder`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceHolder {
+    /// Under the same owner key: the same address of the instance.
+    SameAddress,
+    /// Under another owner key with the same declared key: another address of the
+    /// instance that reports the same address of its own.
+    OtherAddress,
+}
+
 /// How long an outcome lease lasts when its holder never releases it.
 pub const OUTCOME_LEASE_SECS: i64 = 60;
 
@@ -385,13 +396,42 @@ impl Store {
         if own {
             return Ok(SourceEnqueue::AlreadyQueued);
         }
-        // Held under this owner key: the same address. Otherwise the declared key
-        // stopped it: the same instance through another address.
-        Ok(if self.source_work_is_held(owner_key).await? {
-            SourceEnqueue::OwnedElsewhere
-        } else {
-            SourceEnqueue::OwnedThroughAnotherAddress
-        })
+        // The holder ended in between: nothing to report, the next poll stores it.
+        Ok(
+            match self.source_work_holder(owner_key, declared_key).await? {
+                Some(SourceHolder::OtherAddress) => SourceEnqueue::OwnedThroughAnotherAddress,
+                Some(SourceHolder::SameAddress) | None => SourceEnqueue::OwnedElsewhere,
+            },
+        )
+    }
+
+    /// Which item of this organization holds the work, if any: one under this owner
+    /// key (the same address), or one under another owner key with this declared key
+    /// (the same instance through another address, #700). The same address wins when
+    /// both exist.
+    pub async fn source_work_holder(
+        &self,
+        owner_key: &str,
+        declared_key: Option<&str>,
+    ) -> StoreResult<Option<SourceHolder>> {
+        let same: Option<bool> = sqlx::query_scalar(
+            "SELECT owner_key IS NOT DISTINCT FROM $1 FROM team_queue_items
+             WHERE (owner_key = $1 OR declared_key = $2)
+               AND claim_state IS NOT NULL
+               AND (status IN ('pending', 'running', 'failed') OR recovery_hold IS NOT NULL)
+             ORDER BY 1 DESC LIMIT 1",
+        )
+        .bind(owner_key)
+        .bind(declared_key)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(same.map(|same| {
+            if same {
+                SourceHolder::SameAddress
+            } else {
+                SourceHolder::OtherAddress
+            }
+        }))
     }
 
     /// Whether a source item of this organization holds the work: an unfinished one,

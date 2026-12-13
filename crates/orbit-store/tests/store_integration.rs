@@ -10994,3 +10994,141 @@ async fn task_facts_follow_identity_visibility_and_the_window() {
         .collect();
     assert_eq!(remote, [RemoteState::Open, RemoteState::Merged]);
 }
+
+/// #700: one GitLab instance behind two addresses. Two owner keys, one declared key:
+/// one unfinished or held item may have it, and items without one never meet.
+#[tokio::test]
+async fn one_declared_instance_has_one_owner_whatever_address_reached_it() {
+    use orbit_store::team_queue::{SourceEnqueue, SourceHolder};
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let mut teams = Vec::new();
+    for name in ["inside", "outside"] {
+        let team = store
+            .create_agent_team(org, name, "", &json!({}), Some(user))
+            .await
+            .unwrap();
+        teams.push(team.id);
+    }
+    let (inside, outside) = (teams[0], teams[1]);
+    let owner = |host: &str, issue: u32| format!("{org}:gitlab:https://{host}:42#{issue}");
+    let declared = |issue: u32| format!("{org}:gitlab:declared:gitlab.example.com:42#{issue}");
+    let offer = |team, host: &'static str, issue: u32, declared_key: Option<String>| {
+        let store = store.clone();
+        let owner_key = owner(host, issue);
+        async move {
+            store
+                .enqueue_source_item_declared(
+                    org,
+                    team,
+                    uuid::Uuid::now_v7(),
+                    &format!("group/app#{issue}"),
+                    &owner_key,
+                    declared_key.as_deref(),
+                    None,
+                    &json!({}),
+                    3,
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let stored = |outcome: &SourceEnqueue| matches!(outcome, SourceEnqueue::Stored(_));
+
+    // 1. The service name inside the cluster takes the issue; the public name is
+    // refused, and told that the holder is at another address.
+    let first = offer(inside, "gitlab.svc", 1, Some(declared(1))).await;
+    let SourceEnqueue::Stored(item) = first else {
+        panic!("stored");
+    };
+    assert!(matches!(
+        offer(outside, "gitlab.example.com", 1, Some(declared(1))).await,
+        SourceEnqueue::OwnedThroughAnotherAddress
+    ));
+    assert_eq!(
+        store
+            .source_work_holder(&owner("gitlab.example.com", 1), Some(&declared(1)))
+            .await
+            .unwrap(),
+        Some(SourceHolder::OtherAddress)
+    );
+    assert_eq!(
+        store
+            .source_work_holder(&owner("gitlab.svc", 1), Some(&declared(1)))
+            .await
+            .unwrap(),
+        Some(SourceHolder::SameAddress)
+    );
+    // Another team through the same address: the owner key refuses it, as before.
+    assert!(matches!(
+        offer(outside, "gitlab.svc", 1, Some(declared(1))).await,
+        SourceEnqueue::OwnedElsewhere
+    ));
+
+    // 2. Both at once: one of the two addresses gets each issue.
+    for issue in 10..20 {
+        let (a, b) = tokio::join!(
+            offer(inside, "gitlab.svc", issue, Some(declared(issue))),
+            offer(outside, "gitlab.example.com", issue, Some(declared(issue)))
+        );
+        assert!(
+            stored(&a) != stored(&b),
+            "issue {issue}: {} {}",
+            stored(&a),
+            stored(&b)
+        );
+    }
+
+    // 3. Cancelled while its attempt's write is not resolved: the item still holds
+    // the issue through the declared key (#778 for the owner key).
+    assert!(store.confirm_source_claim(item.id).await.unwrap());
+    sqlx::query(
+    "UPDATE team_queue_items SET status='cancelled', recovery_hold='write_unconfirmed' WHERE id=$1",
+)
+.bind(item.id)
+.execute(store.pool())
+.await
+.unwrap();
+    assert!(matches!(
+        offer(outside, "gitlab.example.com", 1, Some(declared(1))).await,
+        SourceEnqueue::OwnedThroughAnotherAddress
+    ));
+    // Resolved: the other address may take it.
+    sqlx::query("UPDATE team_queue_items SET recovery_hold=NULL WHERE id=$1")
+        .bind(item.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .source_work_holder(&owner("gitlab.example.com", 1), Some(&declared(1)))
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(stored(
+        &offer(outside, "gitlab.example.com", 1, Some(declared(1))).await
+    ));
+
+    // 4. Items without a declared key (GitHub, and everything queued before the
+    // migration) never meet each other through it.
+    assert!(stored(&offer(inside, "one.test", 30, None).await));
+    assert!(stored(&offer(outside, "two.test", 30, None).await));
+    assert_eq!(
+        store
+            .source_work_holder(&owner("three.test", 30), None)
+            .await
+            .unwrap(),
+        None
+    );
+    // 5. Another instance, which reports another address, is other work, under the
+    // same project id and issue number.
+    assert!(stored(
+        &offer(inside, "gitlab.svc", 40, Some(declared(40))).await
+    ));
+    let twin = format!("{org}:gitlab:declared:gitlab-twin.example.com:42#40");
+    assert!(stored(&offer(outside, "twin.svc", 40, Some(twin)).await));
+}

@@ -380,6 +380,8 @@ The start is refused in the database, for the Run button, the API and auto-run a
   - Two instances that report the same address (both left at a default, or a copy
     restored from the other) count as one. The second is refused, not merged
     silently; give each its own external address.
+  - The key keeps the host and not the path: two instances under different paths of
+    one host count as one.
   - A Geo secondary with its own external address reports another address than its
     primary and counts as another instance.
   - This rests on GitLab's behaviour as its documentation implies it. It is shown
