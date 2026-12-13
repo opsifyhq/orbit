@@ -97,6 +97,12 @@ The bundle holds:
 - `provenance.json`: commit, tool versions and sources.
 - `SHA256SUMS`: every other file.
 
+`verify` catches damage and an edit that leaves the bundle inconsistent. All its
+references are inside the bundle, so someone who rewrites the images, the manifest and
+`SHA256SUMS` together passes it. Export prints the SHA-256 of `SHA256SUMS`. Carry that
+value separately, for example in the change ticket, and give it to `verify` and `import`
+as `--expect`; both then refuse a bundle whose `SHA256SUMS` differs.
+
 An image's identity is the digest of its platform manifest. On import, Docker pushes that
 manifest, and the import refuses to go on if the registry reports another digest. The
 generated values set `images.requireDigest` and `images.allowedPrefixes`. Every image the
@@ -115,7 +121,7 @@ What is shown, and what is not:
 | A full linux/amd64 bundle | Not made: the images were not in the local store, and fetching them was not done |
 | Import into a registry, digests after a push, re-import, private pull credentials, pulls only from the mirror, empty node caches | Not observed: no site registry or cluster was used |
 | SBOM | Declared from the inventory, not a scan of the image contents |
-| Provenance | Unsigned: it records how the bundle was made and proves nothing |
+| Provenance | Unsigned: it records how the bundle was made and proves nothing. `--expect` is the only check that does not trust the bundle itself |
 | Licence notices of the third-party software in the images | Not collected; only the repository's licence is included |
 
 ## Reading the tables
@@ -145,10 +151,14 @@ is defined on this page; none has been run.
 
 Blocking rows, by owner:
 
-- **#706 (distribution).** No blocking row is left. Images can be pinned by digest and
-  are required to be with `images.requireDigest` (I5), the NATS pod takes the pull
-  secret (I3), and the bundle refuses moving tags (U3). What has not been observed is
-  listed in [The bundle](#the-bundle).
+- **#706 (distribution).** No blocking row is left:
+  - Images can be pinned by digest, and `images.requireDigest` requires it (I5).
+  - The NATS pod takes the pull secret (I3).
+  - Every bundled image is pinned by the digest it was exported with (U3). The bundle
+    also refuses the tags `latest`, `dev`, `edge` and `main` by name. Any other tag
+    (`17-alpine`, say) may still move upstream; the digest is what holds.
+
+  What has not been observed is listed in [The bundle](#the-bundle).
 - **#707 (network and trust).** The application cannot refuse public hosts; only
   NetworkPolicy and the site firewall can (N11). Workers may ask any resolver on port 53
   (N13). The launcher and the web app have no egress rule, and the API's internal
@@ -352,7 +362,7 @@ The profile runs one harness: **Pi** (proposed). Pi takes a platform provider, s
 |---|---|---|---|---|---|---|
 | U1 | New images and chart | internal | Imported from a new bundle into the site registry. Migrations are embedded and append-only. | #711 | T9 | code |
 | U2 | Harness and tool versions | bundled | Pinned inside the worker and tools images. An upgrade is a new image, never a download on the cluster. | #706 | T9 | code |
-| U3 | Mutable tags | internal | When ORBIT_IMAGE_TAG is unset, the API falls back to its own release version, not latest (#706). The build and push scripts still publish a latest tag. The bundle refuses the latest, dev, edge and main tags and pins every image by digest. | #706 | T9 | code |
+| U3 | Mutable tags | internal | When ORBIT_IMAGE_TAG is unset, the API falls back to its own release version, not latest (#706). The build and push scripts still publish a latest tag. The bundle pins every image by the digest it was exported with and also refuses the latest, dev, edge and main tags by name; other tags may still move upstream. | #706 | T9 | code |
 
 #### Recovery
 

@@ -121,7 +121,8 @@ const VERSION_TAG = /^v?\d+(\.\d+){1,3}(-[0-9A-Za-z.-]+)?$/;
  * older version is "older": `latest` or a branch name is just a different tag.
  */
 export function pinnedTagState(tag: string | null | undefined, platformVersion: string | undefined): PinnedTagState {
-  const pinned = (tag ?? "").trim();
+  // A digest pins the content; the version is the tag before it.
+  const pinned = (tag ?? "").trim().split("@")[0];
   if (!pinned) return "follows";
   if (!platformVersion) return "other";
   if (pinned.replace(/^v/, "") === platformVersion.replace(/^v/, "")) return "current";

@@ -267,11 +267,19 @@ export function imageIssue(image: string): string | null {
   return null;
 }
 
+/**
+ * A tag, optionally pinned to its content with `@sha256:<64 hex digits>`, as a
+ * disconnected site does with the digests from its bundle (#706).
+ */
 export function tagIssue(tag: string): string | null {
   const text = tag.trim();
   if (!text) return null;
-  if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(text)) {
+  const [name, digest, ...rest] = text.split("@");
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(name)) {
     return "Letters, digits, dots, dashes and underscores, at most 128 characters.";
+  }
+  if (rest.length || (digest !== undefined && !/^sha256:[a-f0-9]{64}$/.test(digest))) {
+    return "A digest after the tag is written @sha256: and 64 lowercase hex digits.";
   }
   return null;
 }

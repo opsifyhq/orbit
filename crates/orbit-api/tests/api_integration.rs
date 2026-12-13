@@ -25243,41 +25243,33 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
 }
 
 /// #706: a worker profile pinned by digest keeps it. The tag field takes
-/// `<tag>@sha256:<digest>`, and what is started for the profile names the image by both.
+/// `<tag>@sha256:<digest>` through the API, the profile is not one that follows the
+/// platform tag, and what is started for it names the image by both.
 #[tokio::test]
 async fn a_worker_profile_image_can_be_pinned_by_digest() {
     let Some(app) = test_app(true).await else {
         return;
     };
     let digest = format!("sha256:{}", "b".repeat(64));
-    let profile = app
-        .store
-        .create_worker_profile(
-            app.org_id,
-            &format!("pinned-{}", Uuid::now_v7()),
-            "mock",
-            "kubernetes",
-            "process",
-            "registry.site.example/orbit/orbit-worker-pi",
-            &format!("0.41.1@{digest}"),
-            "all",
-            &[],
-            &[],
-            None,
-            None,
-            None,
-            &json!({}),
-            &json!({}),
-            &json!({}),
-            false,
-            false,
-            false,
-            false,
-            &json!({}),
-        )
-        .await
-        .unwrap()
-        .id;
+    let (status, created) = send(
+        &app.router,
+        post(
+            "/api/v1/worker-profiles",
+            json!({
+                "name": format!("pinned-{}", Uuid::now_v7()),
+                "harnessKind": "mock",
+                "target": "kubernetes",
+                "image": "registry.site.example/orbit/orbit-worker-pi",
+                "imageTag": format!("0.41.1@{digest}"),
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["imageTag"], format!("0.41.1@{digest}"));
+    let profile: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+    let follows = app.store.list_platform_follow_profiles().await.unwrap();
+    assert!(follows.iter().all(|p| p.id != profile));
     let (status, body) = send(
         &app.router,
         post(

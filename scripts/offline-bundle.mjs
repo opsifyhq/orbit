@@ -7,14 +7,16 @@
 //        Connected side. Saves every image the profile runs from the local Docker image
 //        store (it never pulls), packages the chart and writes the manifest, an SBOM,
 //        provenance and SHA256SUMS.
-//   node scripts/offline-bundle.mjs verify DIR [--platform linux/amd64]
+//   node scripts/offline-bundle.mjs verify DIR [--platform linux/amd64] [--expect SHA256]
 //        [--registry HOST/PATH --values FILE ...]
 //        Either side, no network. Fails on a missing, extra or changed file, an image
 //        whose content does not match its recorded digest or platform, a mutable tag, a
 //        missing image, and (with --values) a rendered workload that would pull an image
-//        from anywhere but the site registry or without the bundle's digest.
-//   node scripts/offline-bundle.mjs import DIR --registry HOST/PATH [--values-out FILE]
-//        [--dry-run]
+//        from anywhere but the site registry or without the bundle's digest. Everything
+//        it compares is inside the bundle; --expect, the SHA-256 of SHA256SUMS that
+//        export printed and that travelled separately, is what ties it to its origin.
+//   node scripts/offline-bundle.mjs import DIR --registry HOST/PATH [--expect SHA256]
+//        [--values-out FILE] [--dry-run]
 //        Disconnected side. Verifies, then loads, tags and pushes each image to the site
 //        registry and fails when the registry stores it under another digest. Writes the
 //        values that pin the chart to what was pushed. Running it again changes nothing.
@@ -358,6 +360,8 @@ async function exportBundle(opts) {
   );
   await writeSums(out);
   console.log(`Bundle written to ${out}: ${images.length} images, chart ${chartArchive}.`);
+  console.log(`SHA-256 of ${SUMS}: ${await sha256File(path.join(out, SUMS))}`);
+  console.log('Carry this value separately from the bundle and pass it to verify and import as --expect.');
 }
 
 /** A CycloneDX document from the inventory: what the bundle declares, not a scan. */
@@ -394,6 +398,10 @@ export async function verifyBundle(dir, opts) {
   const problems = [];
   const platform = opts.platform ?? 'linux/amd64';
   if (!existsSync(path.join(dir, SUMS))) return [`${SUMS} is missing`];
+  if (opts.expect) {
+    const actual = await sha256File(path.join(dir, SUMS));
+    if (actual !== opts.expect.toLowerCase()) return [`${SUMS} has SHA-256 ${actual}, expected ${opts.expect}: this is not the bundle that was exported`];
+  }
   const actual = new Map();
   for (const file of listFiles(dir).filter((file) => file !== SUMS)) actual.set(file, await sha256File(path.join(dir, file)));
   problems.push(...sumProblems(parseSums(readFileSync(path.join(dir, SUMS), 'utf8')), actual));

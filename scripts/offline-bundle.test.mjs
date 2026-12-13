@@ -101,6 +101,18 @@ test('a complete bundle verifies', async () => {
   assert.deepEqual(await verify(dir), []);
 });
 
+test('a bundle rewritten consistently passes on its own and fails against the expected checksum list', async () => {
+  const { dir } = await fixtureBundle();
+  const expect = await sha256File(path.join(dir, SUMS));
+  assert.deepEqual(await verify(dir, { expect }), []);
+  writeFileSync(path.join(dir, 'provenance.json'), '{}');
+  await sums(dir);
+  assert.deepEqual(await verify(dir), []);
+  const problems = await verify(dir, { expect });
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /this is not the bundle that was exported/);
+});
+
 test('a changed, missing or added file is refused', async () => {
   const { dir } = await fixtureBundle();
   appendFileSync(path.join(dir, 'images/nats.tar'), 'x');

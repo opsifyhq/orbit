@@ -178,6 +178,9 @@ Production guardrails. Included from templates/validate.yaml so it runs on every
 {{- if and .Values.images.requireDigest .Values.platform.seedWorkerProfile -}}
 {{- fail "images.requireDigest is set and platform.seedWorkerProfile=true: a seeded worker profile names its image by tag only. Set platform.seedWorkerProfile=false and create the profile on site with the image tag and digest from the bundle (imageTag <version>@sha256:...)." -}}
 {{- end -}}
+{{- if and .Values.images.requireDigest .Values.launcher.enabled (or (not .Values.launcher.admissionPolicy.enabled) (not (or (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") (semverCompare ">=1.30-0" .Capabilities.KubeVersion.Version)))) -}}
+{{- fail "images.requireDigest is set but the launcher admission policy is not rendered (launcher.admissionPolicy.enabled=false, or Kubernetes before 1.30), so nothing would refuse a worker image from elsewhere or without a digest. Enable the policy, or enforce the same rule with your own admission controller and leave images.requireDigest off." -}}
+{{- end -}}
 {{- if and .Values.images.requireDigest .Values.launcher.enabled (not .Values.images.allowedPrefixes) -}}
 {{- fail "images.requireDigest is set without images.allowedPrefixes: launched workers could still use an image from any registry. Set images.allowedPrefixes to the site registry path." -}}
 {{- end -}}
