@@ -977,6 +977,184 @@ async fn provider_credentials_are_write_only() {
     assert!(!body.to_string().contains("sk-"), "{body}");
 }
 
+/// #707: in allowlist mode a connection or provider is not saved when it would send
+/// requests to a host off the list, including the public default a connector or provider
+/// uses when a URL is left out. Open mode saves the same documents, as before.
+#[tokio::test]
+async fn allowlist_mode_refuses_implicit_and_unlisted_endpoints_at_save() {
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    let open = app.router.clone();
+    app.state.outbound = orbit_security::OutboundPolicy::new(true, "192.0.2.0/24").allowlist_only();
+    app.router = build_router(app.state.clone());
+    let paths = |body: &Value| -> Vec<String> {
+        let mut paths: Vec<String> = body["error"]["details"]
+            .as_array()
+            .map(|details| {
+                details
+                    .iter()
+                    .map(|d| d["path"].as_str().unwrap_or_default().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        paths.sort();
+        paths
+    };
+    let connection = |slug: &str, config: Value| json!({ "connectorSlug": slug, "name": format!("{slug}-{}", Uuid::now_v7()), "config": config });
+
+    // Left on their defaults, GitLab and GitHub would go to the public hosts.
+    let (status, body) = send(
+        &app.router,
+        post("/api/v1/connections", connection("gitlab", json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(paths(&body), ["baseUrl", "cloneBaseUrl"]);
+    assert!(body.to_string().contains("https://gitlab.com"), "{body}");
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/connections",
+            connection("github", json!({ "baseUrl": "https://192.0.2.10/api/v3" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(paths(&body), ["cloneBaseUrl"]);
+
+    // The Kubernetes connector's in-cluster default is caught too, even for a kubeconfig
+    // credential that ignores it: set apiServer or list kubernetes.default.svc.
+    let (status, body) = send(
+        &app.router,
+        post("/api/v1/connections", connection("kubernetes", json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(paths(&body).contains(&"apiServer".to_string()), "{body}");
+
+    // Named, but off the list.
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/connections",
+            connection(
+                "gitlab",
+                json!({ "baseUrl": "https://198.51.100.7/api/v4", "cloneBaseUrl": "https://192.0.2.10" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(paths(&body), ["baseUrl"]);
+    assert!(body.to_string().contains("not listed"), "{body}");
+
+    // Internal, on a subpath: saved.
+    let internal = json!({
+        "baseUrl": "https://192.0.2.10/gitlab/api/v4",
+        "cloneBaseUrl": "https://192.0.2.10/gitlab"
+    });
+    let (status, created) = send(
+        &app.router,
+        post("/api/v1/connections", connection("gitlab", internal)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap();
+
+    // An edit that drops a field falls back to the default again: refused.
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/connections/{id}"),
+            json!({ "config": { "baseUrl": "https://192.0.2.10/gitlab/api/v4" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(paths(&body), ["cloneBaseUrl"]);
+
+    // Providers: Anthropic's default endpoint is public; an internal gateway is not; a
+    // harness-managed provider names no endpoint ORBIT can see.
+    let provider = |kind: &str, config: Value| json!({ "name": format!("{kind}-{}", Uuid::now_v7()), "kind": kind, "config": config });
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/providers",
+            provider("anthropic", json!({ "model": "m" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(paths(&body), ["baseUrl"]);
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/providers",
+            provider(
+                "openai_compatible",
+                json!({ "baseUrl": "https://198.51.100.7/v1", "model": "m" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, created) = send(
+        &app.router,
+        post(
+            "/api/v1/providers",
+            provider(
+                "openai_compatible",
+                json!({ "baseUrl": "https://192.0.2.20/v1", "model": "m" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let provider_id = created["id"].as_str().unwrap();
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/providers/{provider_id}"),
+            json!({ "config": { "baseUrl": "https://198.51.100.7/v1", "model": "m" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/providers",
+            provider("harness_managed", json!({ "harness": "opencode" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    // Open mode (the connected default) saves the documents refused above.
+    let (status, body) = send(
+        &open,
+        post("/api/v1/connections", connection("gitlab", json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = send(
+        &open,
+        post("/api/v1/connections", connection("github", json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = send(
+        &open,
+        post(
+            "/api/v1/providers",
+            provider("anthropic", json!({ "model": "m" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
 #[tokio::test]
 async fn connections_are_org_scoped_and_credentials_hidden() {
     let Some(app) = test_app(true).await else {
@@ -5080,6 +5258,70 @@ async fn queued_execution(
         .await
         .unwrap();
     execution.id
+}
+
+/// #707: a provider saved before allowlist mode was switched on is refused when a run's
+/// model is resolved, since the harness, not ORBIT, makes the model calls.
+#[tokio::test]
+async fn allowlist_mode_refuses_a_stored_provider_endpoint_before_the_run() {
+    let Some(mut f) = provider_fixture().await else {
+        return;
+    };
+    let issued = orbit_security::issue_worker_token();
+    let token = f
+        .app
+        .store
+        .create_worker_token(
+            f.app.org_id,
+            None,
+            "allowlist",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    let definition: orbit_domain::AgentDefinition =
+        serde_json::from_value(provider_definition("platform", &f.provider_name)).unwrap();
+    let (agent, _) = f
+        .app
+        .store
+        .create_agent(f.app.org_id, Some(f.owner.id), &definition)
+        .await
+        .unwrap();
+    let context = |id: Uuid| format!("/api/v1/worker/executions/{id}/context");
+
+    // The fixture's endpoint (127.0.0.1) is not on the list.
+    f.app.state.outbound =
+        orbit_security::OutboundPolicy::new(true, "192.0.2.0/24").allowlist_only();
+    f.app.router = build_router(f.app.state.clone());
+    let refused = queued_execution(&f, agent.id, Some(f.owner.id), json!({}), token.id).await;
+    let (status, body) = send(
+        &f.app.router,
+        worker_request("GET", &context(refused), &issued.token, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.to_string().contains("endpoint refused (not_listed)"),
+        "{body}"
+    );
+    assert!(!body.to_string().contains("sk-victim-secret"));
+
+    // Listed: the run gets its model as before.
+    f.app.state.outbound = orbit_security::OutboundPolicy::new(true, "127.0.0.1").allowlist_only();
+    f.app.router = build_router(f.app.state.clone());
+    let allowed = queued_execution(&f, agent.id, Some(f.owner.id), json!({}), token.id).await;
+    let (status, body) = send(
+        &f.app.router,
+        worker_request("GET", &context(allowed), &issued.token, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["model"]["endpoint"]["baseUrl"], "http://127.0.0.1:9/v1",
+        "{body}"
+    );
 }
 
 #[tokio::test]
@@ -23765,6 +24007,72 @@ async fn unconfirmed_source_claims_are_bounded_and_left_to_the_operator() {
     Box::pin(unconfirmed_source_claims("github")).await;
 }
 
+/// A poll asked for now waits while another poll holds the team's lock, then polls. It
+/// used to return without polling, so a scheduled pass from another test could make a
+/// test's poll do nothing.
+#[tokio::test]
+async fn a_poll_asked_for_now_waits_for_the_team_lock() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let fixture = ClaimFixture::start("github").await;
+    let connection = fixture.connection(&app).await;
+    let team_id = fixture.team(&app, connection, false).await;
+    let team = app.store.get_agent_team(app.org_id, team_id).await.unwrap();
+    let pool = raw_pool().await;
+    let mut holder = pool.begin().await.unwrap();
+    let (high, low) = team_id.as_u64_pair();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind((high ^ low) as i64)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let reads = fixture.reads();
+    let state = app.state.clone();
+    let poll =
+        tokio::spawn(async move { orbit_api::dispatcher::dispatch_team_now(&state, team).await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!poll.is_finished(), "the poll did not wait for the lock");
+    assert_eq!(fixture.reads(), reads);
+    holder.commit().await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(30), poll)
+        .await
+        .expect("the poll finished once the lock was free")
+        .unwrap()
+        .unwrap();
+    assert!(fixture.reads() > reads, "the poll read the source");
+}
+
+/// A poll decides from the stored team, not the copy it was given, which may have been
+/// read before another poll finished: a wait set after that copy was read is honoured.
+#[tokio::test]
+async fn a_poll_decides_from_the_stored_team() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let fixture = ClaimFixture::start("github").await;
+    let connection = fixture.connection(&app).await;
+    let team_id = fixture.team(&app, connection, false).await;
+    let pool = raw_pool().await;
+    let stale = app.store.get_agent_team(app.org_id, team_id).await.unwrap();
+    sqlx::query(
+        "UPDATE agent_teams SET work_source_not_before = now() + interval '1 hour' WHERE id = $1",
+    )
+    .bind(team_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let reads = fixture.reads();
+    orbit_api::dispatcher::dispatch_team_now(&app.state, stale)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.reads(),
+        reads,
+        "a stale copy of the team was polled"
+    );
+}
+
 /// The same scenario against the GitLab issue API (#699).
 #[tokio::test]
 async fn gitlab_unconfirmed_source_claims_are_bounded_and_left_to_the_operator() {
@@ -26258,11 +26566,33 @@ async fn gitlab_board_selection_is_refused_before_polling() {
     let org = app.org_id;
     let gitlab = GitlabSource::start().await;
     let connection = gitlab.connection(&app, &[]).await;
-    let source = |enabled: bool, board: Value| {
+    // Teams accepted below are briefly enabled in the shared database, so the global tick
+    // of another test may poll them. They name their own project, and the checks count
+    // only requests for the project of the refused team.
+    let source_for = |project: &str, enabled: bool, board: Value| {
         json!({
             "provider": "gitlab", "enabled": enabled, "connectionId": connection,
-            "project": "acme/platform/api", "labels": ["ready"], "boardId": board
+            "project": project, "labels": ["ready"], "boardId": board
         })
+    };
+    let source = |enabled: bool, board: Value| source_for("acme/platform/api", enabled, board);
+    let requests_for_api = |gitlab: &GitlabSource| {
+        let state = gitlab.state.lock().unwrap();
+        state
+            .listings
+            .iter()
+            .filter(|(scope, _)| scope.ends_with("acme/platform/api"))
+            .count()
+            + state
+                .reads
+                .iter()
+                .filter(|(project, _)| project == "acme/platform/api")
+                .count()
+            + state
+                .writes
+                .iter()
+                .filter(|write| write.0 == "acme/platform/api")
+                .count()
     };
     let request = |source: Value| {
         json!({
@@ -26291,7 +26621,10 @@ async fn gitlab_board_selection_is_refused_before_polling() {
     );
     // Without a board the same source is accepted, and a switched-off source may keep
     // the value so its owner can open the team and clear it.
-    for accepted in [source(true, Value::Null), source(false, json!(3))] {
+    for accepted in [
+        source_for("acme/platform/accepted", true, Value::Null),
+        source_for("acme/platform/accepted", false, json!(3)),
+    ] {
         let (status, body) =
             send(&app.router, post("/api/v1/agent-teams", request(accepted))).await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -26304,7 +26637,7 @@ async fn gitlab_board_selection_is_refused_before_polling() {
         .await
         .unwrap();
     }
-    assert_eq!(gitlab.state.lock().unwrap().requests, 0);
+    assert_eq!(requests_for_api(&gitlab), 0);
 
     // A definition stored before this rule existed: not one request, a visible
     // reason, and nothing queued.
@@ -26325,7 +26658,7 @@ async fn gitlab_board_selection_is_refused_before_polling() {
     let stored = store.get_agent_team(org, team).await.unwrap();
     let refused = orbit_api::dispatcher::dispatch_team_now(&app.state, stored).await;
     assert!(refused.is_err());
-    assert_eq!(gitlab.state.lock().unwrap().requests, 0);
+    assert_eq!(requests_for_api(&gitlab), 0);
     let note = store
         .get_agent_team(org, team)
         .await
@@ -28778,9 +29111,9 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     let refused_everywhere = |item: Uuid, run: Uuid| {
         let (app, pool) = (&app, &pool);
         Box::pin(async move {
-            // Counted for this team only: other tests start runs in the same database.
+            // This team's runs only: other tests start runs in the same database.
             let runs_before: i64 =
-                sqlx::query_scalar("SELECT count(*) FROM team_runs WHERE team_id = $1")
+                sqlx::query_scalar("SELECT count(*) FROM team_runs WHERE team_id=$1")
                     .bind(change_team)
                     .fetch_one(pool)
                     .await
@@ -28805,7 +29138,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
                 .is_none());
             let _ = orbit_api::dispatcher::dispatch_tick(&app.state).await;
             let runs_after: i64 =
-                sqlx::query_scalar("SELECT count(*) FROM team_runs WHERE team_id = $1")
+                sqlx::query_scalar("SELECT count(*) FROM team_runs WHERE team_id=$1")
                     .bind(change_team)
                     .fetch_one(pool)
                     .await
@@ -34570,4 +34903,48 @@ async fn github_readiness_reports_repository_access_and_scope() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// #706: a worker profile pinned by digest keeps it. The tag field takes
+/// `<tag>@sha256:<digest>` through the API, the profile is not one that follows the
+/// platform tag, and what is started for it names the image by both.
+#[tokio::test]
+async fn a_worker_profile_image_can_be_pinned_by_digest() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let digest = format!("sha256:{}", "b".repeat(64));
+    let (status, created) = send(
+        &app.router,
+        post(
+            "/api/v1/worker-profiles",
+            json!({
+                "name": format!("pinned-{}", Uuid::now_v7()),
+                "harnessKind": "mock",
+                "target": "kubernetes",
+                "image": "registry.site.example/orbit/orbit-worker-pi",
+                "imageTag": format!("0.41.1@{digest}"),
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["imageTag"], format!("0.41.1@{digest}"));
+    let profile: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+    let follows = app.store.list_platform_follow_profiles().await.unwrap();
+    assert!(follows.iter().all(|p| p.id != profile));
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/worker-profiles/{profile}/bootstrap"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let pinned = format!("registry.site.example/orbit/orbit-worker-pi:0.41.1@{digest}");
+    for output in ["docker", "compose", "kubernetes"] {
+        let text = body[output].as_str().unwrap_or_else(|| panic!("{body}"));
+        assert!(text.contains(&pinned), "{output}: {text}");
+    }
 }

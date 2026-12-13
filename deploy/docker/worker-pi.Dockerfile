@@ -7,9 +7,11 @@ FROM ${WORKER_BASE}
 
 USER root
 # jq, netcat-openbsd and ripgrep are the core tools every harness worker has (ADR 0018).
+# fd-find (as fdfind) backs Pi's find tool; without it Pi downloads fd from GitHub on first
+# use, or in offline mode the tool fails (#708).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl git libatomic1 \
-        jq netcat-openbsd ripgrep \
+        jq netcat-openbsd ripgrep fd-find \
     && rm -rf /var/lib/apt/lists/*
 
 # Opt-in CLI escape hatches (worker-profile allowGlab/allowGh). Pinned for reproducibility;

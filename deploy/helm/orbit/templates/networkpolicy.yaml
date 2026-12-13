@@ -12,11 +12,7 @@ policyTypes:
   - Egress
 ingress: []
 egress:
-  - ports:
-      - protocol: UDP
-        port: 53
-      - protocol: TCP
-        port: 53
+  {{- include "orbit.dnsEgress" . | nindent 2 }}
   - to:
       - podSelector:
           matchLabels:
@@ -51,11 +47,7 @@ egress:
 policyTypes:
   - Egress
 egress:
-  - ports:
-      - protocol: UDP
-        port: 53
-      - protocol: TCP
-        port: 53
+  {{- include "orbit.dnsEgress" . | nindent 2 }}
 {{- if .Values.postgresql.enabled }}
   - to:
       - podSelector:
@@ -189,6 +181,60 @@ spec:
       app.kubernetes.io/component: api
   {{- include "orbit.apiNetworkPolicySpec" . | nindent 2 }}
 ---
+{{- if .Values.networkPolicy.launcher.restrictEgress }}
+# Launcher egress (#707): DNS and the Kubernetes API server given in extraEgress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "orbit.fullname" . }}-launcher-egress
+  labels:
+    {{- include "orbit.labels" . | nindent 4 }}
+    app.kubernetes.io/component: launcher
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "orbit.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: launcher
+  policyTypes:
+    - Egress
+  egress:
+    {{- include "orbit.dnsEgress" . | nindent 4 }}
+    {{- with .Values.networkPolicy.launcher.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+---
+{{- end }}
+{{- if .Values.networkPolicy.web.restrictEgress }}
+# Web egress (#707): DNS, orbit-api and the identity provider given in extraEgress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "orbit.fullname" . }}-web-egress
+  labels:
+    {{- include "orbit.labels" . | nindent 4 }}
+    app.kubernetes.io/component: web
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "orbit.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: web
+  policyTypes:
+    - Egress
+  egress:
+    {{- include "orbit.dnsEgress" . | nindent 4 }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "orbit.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: api
+      ports:
+        - protocol: TCP
+          port: {{ .Values.api.port }}
+    {{- with .Values.networkPolicy.web.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+---
+{{- end }}
 # Fixed worker Deployments from this chart.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
