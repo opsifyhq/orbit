@@ -59,6 +59,11 @@ async fn lock_item_of(
     Ok(())
 }
 
+/// Why a cancelled item's claim is not given up (#700). An attempt that wrote to the
+/// code host and is not resolved may have left something there, so the issue stays
+/// this item's until the attempt is reconciled or shown to have left nothing.
+pub const CLAIM_KEPT_WHILE_HELD: &str = "The last attempt wrote to the code host and is not resolved. The issue stays with this team until the attempt is reconciled or shown to have left nothing.";
+
 impl Store {
     /// Hold the item of `team_run_id` until that attempt is resolved. Applies whatever
     /// the item's status is, so an item cancelled while its run was pushing is held too.
@@ -70,14 +75,19 @@ impl Store {
     pub async fn hold_team_queue_item(&self, team_run_id: Uuid, hold: &str) -> StoreResult<bool> {
         let mut tx = self.pool.begin().await?;
         lock_item_of(&mut tx, team_run_id).await?;
+        // A cancelled source item says why its claim stays (#700).
         let held = sqlx::query(
-            "UPDATE team_queue_items
-             SET recovery_hold = $2, held_run_id = $1, resolution = NULL, updated_at = now()
-             WHERE team_run_id = $1 AND status <> 'succeeded'
+            "UPDATE team_queue_items q
+             SET recovery_hold = $2, held_run_id = $1, resolution = NULL, updated_at = now(),
+                 release_state = CASE WHEN q.status = 'cancelled' AND q.claim_state IS NOT NULL THEN 'kept' ELSE q.release_state END,
+                 release_error = CASE WHEN q.status = 'cancelled' AND q.claim_state IS NOT NULL THEN $3 ELSE q.release_error END,
+                 release_next_at = CASE WHEN q.status = 'cancelled' AND q.claim_state IS NOT NULL THEN NULL ELSE q.release_next_at END
+             WHERE q.team_run_id = $1 AND q.status <> 'succeeded'
                AND NOT EXISTS (SELECT 1 FROM team_run_resolutions r WHERE r.team_run_id = $1)",
         )
         .bind(team_run_id)
         .bind(hold)
+        .bind(CLAIM_KEPT_WHILE_HELD)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -94,7 +104,10 @@ impl Store {
         lock_item_of(&mut tx, team_run_id).await?;
         sqlx::query(
             "UPDATE team_queue_items q
-             SET recovery_hold = 'write_unconfirmed', held_run_id = $1, resolution = NULL
+             SET recovery_hold = 'write_unconfirmed', held_run_id = $1, resolution = NULL,
+                 release_state = CASE WHEN q.status = 'cancelled' AND q.claim_state IS NOT NULL THEN 'kept' ELSE q.release_state END,
+                 release_error = CASE WHEN q.status = 'cancelled' AND q.claim_state IS NOT NULL THEN $2 ELSE q.release_error END,
+                 release_next_at = CASE WHEN q.status = 'cancelled' AND q.claim_state IS NOT NULL THEN NULL ELSE q.release_next_at END
              FROM team_runs r
              WHERE r.id = $1 AND q.team_run_id = $1 AND q.status <> 'succeeded'
                AND (r.input ? 'completionSnapshot' OR r.input ? 'deliveryBinding')
@@ -102,6 +115,7 @@ impl Store {
                AND NOT EXISTS (SELECT 1 FROM team_run_resolutions s WHERE s.team_run_id = $1)",
         )
         .bind(team_run_id)
+        .bind(CLAIM_KEPT_WHILE_HELD)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -112,12 +126,16 @@ impl Store {
     /// touched: its hold is already gone, or it is an operator's closure, which only
     /// a verified absence replaces.
     pub async fn release_team_queue_hold(&self, team_run_id: Uuid) -> StoreResult<()> {
+        // The reason a cancelled item kept its claim no longer applies.
         sqlx::query(
-            "UPDATE team_queue_items SET recovery_hold = NULL, held_run_id = NULL
+            "UPDATE team_queue_items SET recovery_hold = NULL, held_run_id = NULL,
+                 release_state = CASE WHEN release_error = $2 THEN NULL ELSE release_state END,
+                 release_error = CASE WHEN release_error = $2 THEN NULL ELSE release_error END
              WHERE held_run_id = $1 AND recovery_hold IS NOT NULL
                AND recovery_hold <> 'operator_closed'",
         )
         .bind(team_run_id)
+        .bind(CLAIM_KEPT_WHILE_HELD)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -202,13 +220,16 @@ impl Store {
             ));
         };
         if let Some(item) = new.queue_item_id {
+            // A closure keeps the claim: it verifies nothing about the code host.
             let lifted = sqlx::query(
                 "UPDATE team_queue_items
                  SET recovery_hold = CASE WHEN $3 = 'closed' THEN 'operator_closed' END,
                      resolution = $3, updated_at = now(),
                      status = CASE WHEN $3 = 'reconciled' THEN 'succeeded' ELSE status END,
                      error = CASE WHEN $3 = 'reconciled' THEN NULL ELSE error END,
-                     team_run_id = CASE WHEN $3 = 'reconciled' THEN $2 ELSE team_run_id END
+                     team_run_id = CASE WHEN $3 = 'reconciled' THEN $2 ELSE team_run_id END,
+                     release_state = CASE WHEN $3 <> 'closed' AND release_error = $4 THEN NULL ELSE release_state END,
+                     release_error = CASE WHEN $3 <> 'closed' AND release_error = $4 THEN NULL ELSE release_error END
                  WHERE id = $1 AND held_run_id = $2 AND recovery_hold IS NOT NULL
                    AND (recovery_hold <> 'operator_closed' OR $3 = 'absence')
                    AND status IN ('failed', 'cancelled', 'pending')",
@@ -216,6 +237,7 @@ impl Store {
             .bind(item)
             .bind(new.team_run_id)
             .bind(new.kind)
+            .bind(CLAIM_KEPT_WHILE_HELD)
             .execute(&mut *tx)
             .await?;
             if lifted.rows_affected() != 1 {

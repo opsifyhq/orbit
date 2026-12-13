@@ -313,7 +313,14 @@ impl Store {
             INSERT INTO team_queue_items
                 (id, org_id, team_id, external_key, repository, payload, max_attempts,
                  claim_state, source_connection_id, owner_key)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, 'claiming', $8, $9)
+            SELECT $1, $2, $3, $4, $5, $6, $7, 'claiming', $8, $9
+            -- An item that is no longer unfinished still owns the issue while its last
+            -- attempt's write is not resolved (#700). The owner index does not cover
+            -- it, so it is looked for here.
+            WHERE NOT EXISTS (
+                SELECT 1 FROM team_queue_items held
+                WHERE held.owner_key = $9 AND held.claim_state IS NOT NULL
+                  AND held.recovery_hold IS NOT NULL)
             ON CONFLICT DO NOTHING
             RETURNING *
             "#,
@@ -346,12 +353,15 @@ impl Store {
         })
     }
 
-    /// Whether an unfinished source item of this organization holds the work. The key
-    /// names the organization, so another organization's items never match.
+    /// Whether a source item of this organization holds the work: an unfinished one,
+    /// or one whose last attempt wrote to the code host and is not resolved, whatever
+    /// its status (#700). The key names the organization, so another organization's
+    /// items never match.
     pub async fn source_work_is_held(&self, owner_key: &str) -> StoreResult<bool> {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM team_queue_items WHERE owner_key = $1
-               AND claim_state IS NOT NULL AND status IN ('pending', 'running', 'failed'))",
+               AND claim_state IS NOT NULL
+               AND (status IN ('pending', 'running', 'failed') OR recovery_hold IS NOT NULL))",
         )
         .bind(owner_key)
         .fetch_one(&self.pool)
@@ -365,7 +375,8 @@ impl Store {
             "SELECT EXISTS (SELECT 1 FROM team_queue_items mine
                JOIN team_queue_items other ON other.owner_key = mine.owner_key
               WHERE mine.id = $1 AND other.id <> mine.id AND other.claim_state IS NOT NULL
-                AND other.status IN ('pending', 'running', 'failed'))",
+                AND (other.status IN ('pending', 'running', 'failed')
+                     OR other.recovery_hold IS NOT NULL))",
         )
         .bind(item_id)
         .fetch_one(&self.pool)
@@ -1078,11 +1089,20 @@ impl Store {
                 -- failed item's were written when it failed. A confirmed claim whose
                 -- label was released or handed to a run before has nothing left to
                 -- give up: a claim label on the issue now is somebody else's.
-                release_state = CASE WHEN status = 'pending' AND claim_state IS NOT NULL
+                --
+                -- An item whose last attempt wrote to the code host and is not resolved
+                -- gives nothing up: the claim stays, with the reason, until the attempt
+                -- is reconciled or shown to have left nothing.
+                release_state = CASE
+                    WHEN recovery_hold IS NOT NULL AND claim_state IS NOT NULL THEN 'kept'
+                    WHEN status = 'pending' AND claim_state IS NOT NULL
                         AND (claim_held OR claim_state <> 'claimed')
                     THEN 'pending' ELSE release_state END,
-                release_attempts = 0, release_error = NULL,
-                release_next_at = CASE WHEN status = 'pending' AND claim_state IS NOT NULL
+                release_attempts = 0,
+                release_error = CASE WHEN recovery_hold IS NOT NULL AND claim_state IS NOT NULL
+                    THEN $4 END,
+                release_next_at = CASE WHEN recovery_hold IS NULL AND status = 'pending'
+                        AND claim_state IS NOT NULL
                         AND (claim_held OR claim_state <> 'claimed')
                     THEN now() ELSE NULL END
             WHERE org_id = $1 AND id = $2 AND status IN ('pending', 'running', 'failed')
@@ -1092,6 +1112,7 @@ impl Store {
         .bind(org_id)
         .bind(item_id)
         .bind(error)
+        .bind(crate::recovery::CLAIM_KEPT_WHILE_HELD)
         .fetch_optional(&self.pool)
         .await?)
     }

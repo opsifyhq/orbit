@@ -8962,18 +8962,30 @@ async fn gitlab_writes_hold_the_item_until_resolved_or_closed() {
         assert_eq!(status, expected, "{kind}: {body}");
     }
 
-    // Two operators close the attempt at once: one closure is recorded. It says what
-    // the instance showed, claims nothing, and wrote nothing.
+    // Two operators close the attempt at once: two people, each signed in as
+    // themselves and each with their own reason. One closure is recorded. It says
+    // what the instance showed, claims nothing, and wrote nothing.
+    let colleague = store
+        .ensure_user(
+            org,
+            &format!("recovery-admin-{}@test.local", Uuid::now_v7()),
+            "Second operator",
+            UserRole::Admin,
+        )
+        .await
+        .unwrap();
+    let colleague_token = token_for(store, org, colleague.id, "recovery-admin").await;
+    const MINE: &str = "merge request 5 was reviewed and merged by hand";
+    const THEIRS: &str = "merge request 5 is ours; I merged it this morning";
     let (first, second) = tokio::join!(
-        resolve(
-            item,
-            "closed",
-            "merge request 5 was reviewed and merged by hand"
-        ),
-        resolve(
-            item,
-            "closed",
-            "merge request 5 was reviewed and merged by hand"
+        resolve(item, "closed", MINE),
+        send(
+            &app.router,
+            auth_post(
+                &format!("{path}/resolve"),
+                &colleague_token,
+                json!({"kind": "closed", "reason": THEIRS}),
+            ),
         )
     );
     let mut statuses = [first.0, second.0];
@@ -8982,6 +8994,33 @@ async fn gitlab_writes_hold_the_item_until_resolved_or_closed() {
         statuses,
         [StatusCode::OK, StatusCode::CONFLICT],
         "{first:?} {second:?}"
+    );
+    // The closure is the winner's alone: their reason, and their name in the audit
+    // log. The other person is told that the attempt was already resolved.
+    let colleague_won = second.0 == StatusCode::OK;
+    let lost = if colleague_won { &first.1 } else { &second.1 };
+    assert!(message(lost).contains("already resolved"), "{lost}");
+    let (reason, actor): (String, Option<Uuid>) = sqlx::query_as(
+        "SELECT reason, actor_user_id FROM team_run_resolutions WHERE team_run_id = $1",
+    )
+    .bind(run)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(reason, if colleague_won { THEIRS } else { MINE });
+    assert_eq!(actor == Some(colleague.id), colleague_won);
+    let audit: Vec<(Option<Uuid>, Option<String>)> = sqlx::query_as(
+        "SELECT actor_id, metadata->>'reason' FROM audit_logs
+         WHERE action = 'team_queue.recovery_resolved' AND metadata->>'itemId' = $1",
+    )
+    .bind(item.to_string())
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audit.len(), 1, "{audit:?}");
+    assert_eq!(
+        audit[0].0, actor,
+        "the audit entry names the person who closed"
     );
     assert_eq!(writes(), before, "recovery wrote to GitLab");
     let view = item_of(item).await;
@@ -9067,14 +9106,7 @@ async fn gitlab_writes_hold_the_item_until_resolved_or_closed() {
             body["resolution"]["outcome"]["branches"][0]["closedPullRequests"],
             body["resolution"]["outcome"]["closed"]["reason"]
         ]),
-        json!([
-            null,
-            "absence",
-            "failed",
-            "absence",
-            [5],
-            "merge request 5 was reviewed and merged by hand"
-        ]),
+        json!([null, "absence", "failed", "absence", [5], reason]),
         "{body}"
     );
     assert_eq!(writes(), before, "recovery wrote to GitLab");

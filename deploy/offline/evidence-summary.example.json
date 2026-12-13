@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "synthetic": true,
+  "test": "T5",
+  "date": "2026-12-13",
+  "result": "failed",
+  "orbitVersion": "0.1.0",
+  "components": [
+    { "name": "orbit-worker-pi", "version": "0.1.0", "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000" },
+    { "name": "Pi", "version": "1.5.2" }
+  ],
+  "platform": {
+    "kubernetes": "1.30",
+    "cni": { "product": "Calico", "version": "3.28" },
+    "ingress": { "product": "ingress-nginx", "version": "1.11" },
+    "storage": { "product": "Longhorn", "version": "1.7" }
+  },
+  "dns": { "internal": 412, "other": 1 },
+  "outbound": { "internal": 1630, "other": 1 },
+  "publicDestinations": ["registry.npmjs.org"],
+  "failure": {
+    "step": "T5, comparison of the resolver log with the worker Job",
+    "message": "A worker Job asked for registry.npmjs.org; the resolver at 192.0.2.53 refused it and git.site.example was reached as expected."
+  },
+  "review": { "approved": true, "by": "site owner", "date": "2026-12-13" }
+}
