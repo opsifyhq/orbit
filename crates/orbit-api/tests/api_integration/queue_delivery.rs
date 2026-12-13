@@ -3657,6 +3657,67 @@ async fn another_organizations_claim_is_respected_and_not_exposed() {
             .is_none());
         assert_eq!(fixture.write_requests().len(), before);
         assert_eq!(fixture.labels(61), ["agent-in-progress", "ready"]);
+        // The label is the only thing one organization knows of another's claim.
+        // With the label gone (someone removed it at the code host), the database
+        // does not match across organizations: the other one claims the issue under
+        // its own key, and this organization's item is exactly as it was.
+        fixture.issue(62, &["ready"]);
+        assert!(poll_source(&app, org, team)
+            .await
+            .unwrap()
+            .starts_with("acme/app#61 already carries"));
+        let mine_before: (Uuid, String, String, Option<String>) = sqlx::query_as(
+            "SELECT id, status, owner_key, claim_state FROM team_queue_items
+             WHERE team_id = $1 AND external_key = $2",
+        )
+        .bind(team)
+        .bind(fixture.key(62))
+        .fetch_one(&raw_pool().await)
+        .await
+        .unwrap();
+        assert!(mine_before.2.starts_with(&format!("{org}:{provider}:")));
+        fixture.issue(62, &["ready"]);
+        let error = poll_source(&app, other, foreign).await.unwrap();
+        assert!(error.starts_with("acme/app#60 already carries"), "{error}");
+        let theirs_now: (Uuid, String) = sqlx::query_as(
+            "SELECT id, owner_key FROM team_queue_items WHERE team_id = $1 AND external_key = $2",
+        )
+        .bind(foreign)
+        .bind(fixture.key(62))
+        .fetch_one(&raw_pool().await)
+        .await
+        .unwrap();
+        assert!(
+            theirs_now.1.starts_with(&format!("{other}:{provider}:")),
+            "{theirs_now:?}"
+        );
+        assert_ne!(theirs_now.0, mine_before.0);
+        // The two keys differ only in the organization.
+        assert_eq!(
+            theirs_now.1.strip_prefix(&other.to_string()),
+            mine_before.2.strip_prefix(&org.to_string())
+        );
+        let mine_after: (Uuid, String, String, Option<String>) = sqlx::query_as(
+            "SELECT id, status, owner_key, claim_state FROM team_queue_items
+             WHERE team_id = $1 AND external_key = $2",
+        )
+        .bind(team)
+        .bind(fixture.key(62))
+        .fetch_one(&raw_pool().await)
+        .await
+        .unwrap();
+        assert_eq!(mine_after, mine_before);
+        // Neither sees the other's item.
+        assert!(app
+            .store
+            .get_team_queue_item(other, mine_before.0)
+            .await
+            .is_err());
+        assert!(app
+            .store
+            .get_team_queue_item(org, theirs_now.0)
+            .await
+            .is_err());
     }
 }
 
