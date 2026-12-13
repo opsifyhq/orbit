@@ -4973,6 +4973,13 @@ export interface components {
                 orgId: string;
                 payload: unknown;
                 recoveryHold?: components["schemas"]["RecoveryHold"] | null;
+                releaseError?: string | null;
+                /**
+                 * @description Giving up the claim label of an item that was cancelled before it ran (#700):
+                 *     `pending`, `released` (the label is off, or was never on) or `kept` (the label
+                 *     stays; `releaseError` says why). Absent when there was nothing to give up.
+                 */
+                releaseState?: string | null;
                 repository?: string | null;
                 /** @description How that attempt was resolved: `reconciled` or `absence`. */
                 resolution?: string | null;
@@ -5931,6 +5938,13 @@ export interface components {
             orgId: string;
             payload: unknown;
             recoveryHold?: components["schemas"]["RecoveryHold"] | null;
+            releaseError?: string | null;
+            /**
+             * @description Giving up the claim label of an item that was cancelled before it ran (#700):
+             *     `pending`, `released` (the label is off, or was never on) or `kept` (the label
+             *     stays; `releaseError` says why). Absent when there was nothing to give up.
+             */
+            releaseState?: string | null;
             repository?: string | null;
             /** @description How that attempt was resolved: `reconciled` or `absence`. */
             resolution?: string | null;
