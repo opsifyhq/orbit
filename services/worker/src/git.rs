@@ -1759,11 +1759,27 @@ mod cleanup_tests {
     fn askpass_can_be_executed_while_the_guard_is_held() {
         let askpass = write_askpass().unwrap();
         let askpass_path: &std::path::Path = askpass.as_ref();
-        let output = std::process::Command::new(askpass_path)
-            .arg("Password for 'https://git.example.com':")
-            .env("ORBIT_GIT_TOKEN", "test-token")
-            .output()
-            .expect("askpass executes");
+        // Linux refuses to execute a file that any process holds open for writing.
+        // `write_askpass` closes its own handle, but a child another thread forked
+        // while the file was being written holds a copy until that child execs.
+        // Git starts the helper long after that; this test starts it at once and
+        // can meet the copy, so it waits for it to go. Any other error fails.
+        let mut busy = 0;
+        let output = loop {
+            match std::process::Command::new(askpass_path)
+                .arg("Password for 'https://git.example.com':")
+                .env("ORBIT_GIT_TOKEN", "test-token")
+                .output()
+            {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ExecutableFileBusy && busy < 100 =>
+                {
+                    busy += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                other => break other.expect("askpass executes"),
+            }
+        };
         assert!(
             output.status.success(),
             "askpass failed: {}",
