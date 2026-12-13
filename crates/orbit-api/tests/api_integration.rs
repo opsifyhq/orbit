@@ -25111,11 +25111,33 @@ async fn gitlab_board_selection_is_refused_before_polling() {
     let org = app.org_id;
     let gitlab = GitlabSource::start().await;
     let connection = gitlab.connection(&app, &[]).await;
-    let source = |enabled: bool, board: Value| {
+    // Teams accepted below are briefly enabled in the shared database, so the global tick
+    // of another test may poll them. They name their own project, and the checks count
+    // only requests for the project of the refused team.
+    let source_for = |project: &str, enabled: bool, board: Value| {
         json!({
             "provider": "gitlab", "enabled": enabled, "connectionId": connection,
-            "project": "acme/platform/api", "labels": ["ready"], "boardId": board
+            "project": project, "labels": ["ready"], "boardId": board
         })
+    };
+    let source = |enabled: bool, board: Value| source_for("acme/platform/api", enabled, board);
+    let requests_for_api = |gitlab: &GitlabSource| {
+        let state = gitlab.state.lock().unwrap();
+        state
+            .listings
+            .iter()
+            .filter(|(scope, _)| scope.ends_with("acme/platform/api"))
+            .count()
+            + state
+                .reads
+                .iter()
+                .filter(|(project, _)| project == "acme/platform/api")
+                .count()
+            + state
+                .writes
+                .iter()
+                .filter(|write| write.0 == "acme/platform/api")
+                .count()
     };
     let request = |source: Value| {
         json!({
@@ -25144,7 +25166,10 @@ async fn gitlab_board_selection_is_refused_before_polling() {
     );
     // Without a board the same source is accepted, and a switched-off source may keep
     // the value so its owner can open the team and clear it.
-    for accepted in [source(true, Value::Null), source(false, json!(3))] {
+    for accepted in [
+        source_for("acme/platform/accepted", true, Value::Null),
+        source_for("acme/platform/accepted", false, json!(3)),
+    ] {
         let (status, body) =
             send(&app.router, post("/api/v1/agent-teams", request(accepted))).await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -25157,7 +25182,7 @@ async fn gitlab_board_selection_is_refused_before_polling() {
         .await
         .unwrap();
     }
-    assert_eq!(gitlab.state.lock().unwrap().requests, 0);
+    assert_eq!(requests_for_api(&gitlab), 0);
 
     // A definition stored before this rule existed: not one request, a visible
     // reason, and nothing queued.
@@ -25178,7 +25203,7 @@ async fn gitlab_board_selection_is_refused_before_polling() {
     let stored = store.get_agent_team(org, team).await.unwrap();
     let refused = orbit_api::dispatcher::dispatch_team_now(&app.state, stored).await;
     assert!(refused.is_err());
-    assert_eq!(gitlab.state.lock().unwrap().requests, 0);
+    assert_eq!(requests_for_api(&gitlab), 0);
     let note = store
         .get_agent_team(org, team)
         .await
