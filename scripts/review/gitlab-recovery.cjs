@@ -17,6 +17,10 @@
 // what a person said without a claim by ORBIT and opens nothing; that only an absence
 // GitLab shows allows new work; and that recovery never writes to the instance.
 //
+// Two more attempts push and make no merge request: the harness of one fails, and
+// the item of the other is cancelled in the browser while its run works. Both are
+// held like the first two, whatever the item's own status is.
+//
 // Nothing here talks to a real GitLab. An attempt whose worker recorded nothing about
 // an approved write (a worker from before write receipts) cannot be produced with the
 // current worker; the API tests cover it.
@@ -626,6 +630,92 @@ async function main() {
     // The other item is still closed, and still starts nothing.
     assert.equal((await view(b.item)).hold, "operator_closed");
     await refused(b);
+
+    // A harness that breaks after its push, and an item somebody cancels while its
+    // run still works. Neither made a merge request, and both left a branch.
+    console.log("a run that failed and a run that was cancelled, each after its push");
+    const c = await begin("case-mr-fail mr-branch=orbit/failed-c");
+    await ended(c.run);
+    const d = await begin("case-mr-wait mr-branch=orbit/cancelled-d");
+    await until(() => receipts(d.run).some((r) => r.confirmation !== null), "the confirmed push");
+    assert.equal(sql("select status from executions where team_run_id='" + d.run + "'"), "running");
+    // Cancelled from the queue with the keyboard, while the run works.
+    page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+    page.setDefaultTimeout(9000);
+    await page.goto(web + "/agent-teams/" + teamId + "#queue");
+    await page.getByRole("button", { name: "More actions for " + PROJECT + "#" + d.issue }).focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("menuitem", { name: "Cancel item" }).focus();
+    await page.keyboard.press("Enter");
+    // The row does not offer the item again: it asks for a decision.
+    await row(page, d).getByText("The run was cancelled.").waitFor();
+    await row(page, d).getByText("Cannot start: the last attempt wrote to GitLab and needs your decision.").waitFor();
+    await row(page, d).getByRole("button", { name: "Recover", exact: true }).waitFor();
+    await row(page, c).getByText("The run ended as failed.").waitFor();
+    await row(page, c).getByText("Cannot start: the last attempt wrote to GitLab and needs your decision.").waitFor();
+    await shot(page, "1280-failed-and-cancelled");
+    await page.close();
+    await until(() => sql("select status from executions where team_run_id='" + d.run + "'") === "cancelled", "the cancelled execution");
+    const ending = { [c.item]: ["failed", "failed", "partial"], [d.item]: ["cancelled", "cancelled", "cancelled"] };
+    for (const t of [c, d]) {
+      shown = await view(t.item);
+      // A push that arrived and nothing after it: an attempted write, held whatever
+      // the item's own status is.
+      assert.deepEqual(
+        [shown.hold, shown.item.status, shown.attempts[0].status, shown.attempts[0].delivery, shown.pulls.length],
+        ["write_attempted", ...ending[t.item], 0],
+      );
+      assert.deepEqual(
+        receipts(t.run).map((r) => [r.intent.capability, r.confirmation !== null]),
+        [["repo.push", true]],
+      );
+      assert.equal(shown.observedSha, shown.expectedSha);
+      assert.deepEqual(allowed(shown), ["refresh", "resolve_absence", "close"]);
+      await refused(t);
+    }
+    for (const [t, result, branch] of [
+      [c, "partial: The run ended as failed.", "orbit/failed-c"],
+      [d, "cancelled: The run was cancelled.", "orbit/cancelled-d"],
+    ]) {
+      for (const width of [1280, 360]) {
+        page = await open(width, t, "Recover", "Recover");
+        await page.getByText(result, { exact: true }).waitFor();
+        await page.getByText(new RegExp("Push to " + branch + " at ")).waitFor();
+        await page.getByText(/the commit this attempt pushed/).waitFor();
+        await page.getByText("No matching merge request. This attempt recorded no merge request creation.").waitFor();
+        await page.getByText("None at the last read.", { exact: true }).waitFor();
+        for (const action of ["Run now", "Retry", "Requeue"]) await page.getByText(action + " is not available").waitFor();
+        await ownWords(page);
+        await shot(page, width + (t === c ? "-failed" : "-cancelled"));
+        if (width === 1280) {
+          // The branch is still there, so nothing is recorded as absent.
+          await choose(page, "Confirm nothing exists", "the run never finished", "Read GitLab and record");
+          await page.keyboard.press("Enter");
+          await page.getByText("Nothing was changed").waitFor();
+          await page.getByText(new RegExp("the branch " + branch + " exists at [0-9a-f]+; a new attempt would not push over it")).waitFor();
+          await page.getByText(/nothing has to be deleted/).waitFor();
+        }
+        await page.close();
+      }
+      assert.equal((await view(t.item)).hold, "write_attempted");
+    }
+    // Somebody deletes the failed attempt's branch in the project. GitLab now shows
+    // that nothing is there, and the item may be started again.
+    inBare("update-ref", "-d", "refs/heads/orbit/failed-c");
+    page = await open(1280, c, "Recover", "Recover");
+    await choose(page, "Confirm nothing exists", "the branch was deleted in the project", "Read GitLab and record");
+    await page.keyboard.press("Enter");
+    await page.getByText("Confirmed absent").first().waitFor();
+    await page.close();
+    shown = await view(c.item);
+    assert.deepEqual([shown.hold ?? null, shown.resolution.kind, shown.item.status], [null, "absence", "failed"]);
+    // The cancelled attempt's branch stays. A person closes the attempt; the item
+    // stays cancelled and starts nothing.
+    const closedD = await request(queue + "/" + d.item + "/recovery/resolve", { kind: "closed", reason: "the branch is kept for the next attempt by hand" });
+    assert.equal(closedD.status, 200, JSON.stringify(closedD.body));
+    shown = await view(d.item);
+    assert.deepEqual([shown.hold, shown.item.status, shown.resolution.outcome.verifiedByOrbit], ["operator_closed", "cancelled", false]);
+    await refused(d);
   } finally {
     await browser.close();
   }
