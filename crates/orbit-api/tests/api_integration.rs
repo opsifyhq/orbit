@@ -8135,7 +8135,55 @@ async fn gitlab_policy_is_frozen_evaluated_and_never_verified() {
     assert!(label_writes
         .iter()
         .all(|(method, path, _)| method == "PUT" && path.ends_with("/issues/7")));
-    assert!(!label_writes.is_empty());
+    // #701: the labels got there through a recorded operation of their own, planned
+    // for this code host and instance: one request that names what to add and what
+    // to remove, and no completion comment for a result that is not a completion.
+    assert_eq!(label_writes.len(), 1);
+    assert_eq!(
+        label_writes[0].2,
+        json!({"add_labels": "agent-failed", "remove_labels": "agent-in-progress"})
+    );
+    let (_, sync) = send(
+        &app.router,
+        get(&format!("/api/v1/team-runs/{first}/issue-sync")),
+    )
+    .await;
+    assert_eq!(sync.as_array().unwrap().len(), 1, "{sync}");
+    assert_eq!(
+        (
+            &sync[0]["operation"],
+            &sync[0]["outcome"],
+            &sync[0]["state"],
+            &sync[0]["repository"],
+            &sync[0]["issue"]
+        ),
+        (
+            &json!("labels"),
+            &json!("failed"),
+            &json!("synchronized"),
+            &json!(project),
+            &json!(7)
+        ),
+        "{sync}"
+    );
+    let planned: (String, Option<String>) = sqlx::query_as(
+        "SELECT provider, instance FROM team_issue_sync WHERE team_run_id = $1 AND operation = 'labels'",
+    )
+    .bind(first)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(planned, ("gitlab".to_string(), Some(gitlab.origin())));
+    // A repair has nothing to do, and says so without touching the issue.
+    let (status, _) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/team-runs/{first}/issue-sync/retry"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
 
     // Replay: the stored decision, word for word, and nothing written again.
     orbit_api::team_runs::reconcile_team_outcomes(&app.state)
@@ -26567,9 +26615,10 @@ async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
                     json!({"owner":"acme","name":"app","branch":"orbit/issue","ref":"refs/heads/orbit/issue"})
                 );
                 reads += 1;
-            } else if method == "GET" && path == "/repos/acme/app/issues" {
-                // The work source being scanned in the background: a read, and not
-                // one this test counts. Whether it lands here depends on timing.
+            } else if method == "GET" && (path == "/repos/acme/app/issues" || path == "/user") {
+                // The work source being scanned in the background, or the account
+                // read before a completion comment (#701): reads, and not ones this
+                // test counts. Whether the scan lands here depends on timing.
             } else {
                 assert!(
                     path.starts_with("/repos/acme/app/issues/"),
@@ -26973,6 +27022,8 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     const MOVED: &str = "89abcdef0123456789abcdef0123456789abcdef";
     const TREE: &str = "2222222222222222222222222222222222222222";
     const CHECK: &str = "node-test-v1";
+    // The account the connection's token writes as.
+    const WRITER: u64 = 4100;
 
     let remote: Arc<std::sync::Mutex<Value>> = Arc::default();
     let hits: Arc<std::sync::Mutex<Vec<(String, String, Value)>>> = Arc::default();
@@ -26998,6 +27049,10 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
                 .await
                 .unwrap_or_default();
             let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            // The account the token writes as (#701). Not a request about an issue.
+            if path == "/user" {
+                return (StatusCode::OK, axum::Json(json!({"id": WRITER})));
+            }
             recorded
                 .lock()
                 .unwrap()
@@ -27025,13 +27080,13 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             }
             if method == "POST" && parts.get(6) == Some(&"comments") && fault("comment-lost") {
                 injected.lock().unwrap().retain(|name| *name != "comment-lost");
-                comments.push(json!({"id": comments.len() + 1, "body": body["body"]}));
+                comments.push(json!({"id": comments.len() + 1, "body": body["body"], "user": {"id": WRITER}}));
                 return (StatusCode::BAD_GATEWAY, axum::Json(Value::Null));
             }
             let answer = match (method.as_str(), parts.get(6).copied()) {
                 ("GET", Some("comments")) => json!(comments),
                 ("POST", Some("comments")) => {
-                    let comment = json!({"id": comments.len() + 1, "body": body["body"]});
+                    let comment = json!({"id": comments.len() + 1, "body": body["body"], "user": {"id": WRITER}});
                     comments.push(comment.clone());
                     comment
                 }
@@ -28279,7 +28334,9 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     let restarted = build_router(app.state.clone());
     // Not due yet: neither a replay of the outcome nor the schedule writes anything.
     replay(run).await.unwrap();
-    orbit_api::issue_sync::run_due(&app.state).await.unwrap();
+    orbit_api::issue_sync::run_due_in(&app.state, Some(app.org_id))
+        .await
+        .unwrap();
     let (labels, comments, reads) = writes(issue);
     assert!(labels.is_empty() && comments.is_empty() && reads == 0);
     sqlx::query("UPDATE team_issue_sync SET next_attempt_at = now() WHERE team_run_id = $1")
@@ -28288,8 +28345,8 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         .await
         .unwrap();
     let (first, second) = tokio::join!(
-        orbit_api::issue_sync::run_due(&app.state),
-        orbit_api::issue_sync::run_due(&app.state)
+        orbit_api::issue_sync::run_due_in(&app.state, Some(app.org_id)),
+        orbit_api::issue_sync::run_due_in(&app.state, Some(app.org_id))
     );
     first.unwrap();
     second.unwrap();
@@ -28484,8 +28541,8 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     assert_eq!(held_now(issue).1, 1);
     due(run).await;
     let (first, second) = tokio::join!(
-        orbit_api::issue_sync::run_due(&app.state),
-        orbit_api::issue_sync::run_due(&app.state)
+        orbit_api::issue_sync::run_due_in(&app.state, Some(app.org_id)),
+        orbit_api::issue_sync::run_due_in(&app.state, Some(app.org_id))
     );
     first.unwrap();
     second.unwrap();
@@ -28536,9 +28593,14 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         .await
         .unwrap()
         .unwrap();
-    assert!(store.mark_issue_sync_write(&claimed).await.unwrap());
+    assert!(store
+        .mark_issue_sync_write(&claimed, orbit_store::issue_sync::SentAs::NoAuthor, None)
+        .await
+        .unwrap());
     // Held by the crashed attempt: nobody else takes it, not even an operator.
-    orbit_api::issue_sync::run_due(&app.state).await.unwrap();
+    orbit_api::issue_sync::run_due_in(&app.state, Some(app.org_id))
+        .await
+        .unwrap();
     assert_eq!(retry(run).await.0, StatusCode::CONFLICT);
     assert_eq!(held_now(issue).0, vec!["agent-in-progress".to_string()]);
     sqlx::query("UPDATE team_issue_sync SET claimed_until = now() - interval '1 second' WHERE team_run_id = $1")
@@ -28546,7 +28608,9 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         .execute(&pool)
         .await
         .unwrap();
-    orbit_api::issue_sync::run_due(&app.state).await.unwrap();
+    orbit_api::issue_sync::run_due_in(&app.state, Some(app.org_id))
+        .await
+        .unwrap();
     assert_eq!(held_now(issue), (vec!["agent-done".to_string()], 1));
     // The crashed attempt's late report changes nothing.
     store
@@ -28580,7 +28644,9 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         for _ in 0..orbit_contracts::issue_sync::SYNC_BACKOFF_MINUTES.len() {
             assert_eq!(sync_of(run).await.1["state"], "pending");
             due(run).await;
-            orbit_api::issue_sync::run_due(&app.state).await.unwrap();
+            orbit_api::issue_sync::run_due_in(&app.state, Some(app.org_id))
+                .await
+                .unwrap();
         }
         let (comment, labels) = sync_of(run).await;
         assert_eq!(comment["state"], "synchronized");
@@ -28593,7 +28659,9 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         // No further automatic attempt, and nothing about the task itself moved.
         writes(issue);
         due(run).await;
-        orbit_api::issue_sync::run_due(&app.state).await.unwrap();
+        orbit_api::issue_sync::run_due_in(&app.state, Some(app.org_id))
+            .await
+            .unwrap();
         assert!(hits.lock().unwrap().is_empty());
         let item = queue_item(change_team, item_id).await;
         assert_eq!(
@@ -28802,7 +28870,9 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     );
     // The outcome reconciler looks at the run again: the resolution stands.
     replay(run).await.unwrap();
-    orbit_api::issue_sync::run_due(&app.state).await.unwrap();
+    orbit_api::issue_sync::run_due_in(&app.state, Some(app.org_id))
+        .await
+        .unwrap();
     let done = queue_item(change_team, item_id).await;
     assert_eq!(
         (&done["status"], &done["recoveryHold"]),
@@ -29184,7 +29254,9 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         .await
         .unwrap();
     due(run).await;
-    orbit_api::issue_sync::run_due(&app.state).await.unwrap();
+    orbit_api::issue_sync::run_due_in(&app.state, Some(app.org_id))
+        .await
+        .unwrap();
     let (_, labels) = sync_of(run).await;
     assert_eq!(
         (&labels["state"], &labels["reason"]),
@@ -31035,4 +31107,1246 @@ async fn gitlab_delivery_is_verified_by_project_id_and_never_written() {
         .await
         .unwrap();
     assert_eq!(runs, 7);
+}
+
+/// #701: a code host that keeps each issue's labels and comments and counts every
+/// request. It speaks GitHub's or GitLab's REST shapes; the scenarios are the same.
+#[derive(Clone)]
+struct HostComment {
+    id: u64,
+    author: u64,
+    body: String,
+    /// GitLab's note about an event, such as a label change.
+    system: bool,
+    /// Written long before any plan.
+    old: bool,
+}
+
+#[derive(Default)]
+struct IssueHostState {
+    gitlab: bool,
+    labels: std::collections::BTreeMap<u64, Vec<String>>,
+    comments: std::collections::BTreeMap<u64, Vec<HostComment>>,
+    next_id: u64,
+    /// Token to account, and whether the host says so when asked.
+    accounts: std::collections::HashMap<String, (u64, bool)>,
+    /// `comment-lost` and `labels-lost` apply one write and lose its answer.
+    /// `labels-race` lets a person add `urgent` just before one label write. The
+    /// others stay until removed: `comment-refused` and `labels-refused` answer 403,
+    /// `remove-down` answers 500 to a GitHub label removal, `no-access` answers 404
+    /// to everything about an issue.
+    faults: Vec<&'static str>,
+    /// Comment write requests received, per issue, whatever became of them.
+    posts: std::collections::BTreeMap<u64, usize>,
+    /// Label write requests received: GitLab's body, or what GitHub's request named.
+    label_writes: Vec<(u64, Value)>,
+    /// Queries of the comment list, per issue.
+    listings: Vec<(u64, String)>,
+    /// Requests per issue, of any kind.
+    touched: std::collections::BTreeMap<u64, usize>,
+    /// Times the host was asked which account a token belongs to.
+    account_reads: usize,
+    unexpected: Vec<String>,
+}
+
+#[derive(Clone)]
+struct IssueHost {
+    state: Arc<std::sync::Mutex<IssueHostState>>,
+    addr: std::net::SocketAddr,
+}
+
+impl IssueHost {
+    const WRITER: u64 = 41;
+    const ROTATED: u64 = 42;
+    const HIDDEN: u64 = 43;
+    const STRANGER: u64 = 77;
+
+    async fn start(gitlab: bool) -> Self {
+        let state: Arc<std::sync::Mutex<IssueHostState>> = Arc::default();
+        {
+            let mut state = state.lock().unwrap();
+            state.gitlab = gitlab;
+            state.next_id = 1000;
+            for (token, account) in [
+                ("token-a", (Self::WRITER, true)),
+                ("token-b", (Self::ROTATED, true)),
+                ("token-hidden", (Self::HIDDEN, false)),
+            ] {
+                state.accounts.insert(token.into(), account);
+            }
+        }
+        let shared = state.clone();
+        let mock = axum::Router::new().fallback(move |request: axum::extract::Request| {
+            let shared = shared.clone();
+            async move {
+                let method = request.method().to_string();
+                let path = request.uri().path().to_string();
+                let query = request.uri().query().unwrap_or_default().to_string();
+                // Read before the body: a borrow of the request must not outlive this.
+                let token = {
+                    let header = |name: &str| {
+                        request
+                            .headers()
+                            .get(name)
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_owned)
+                    };
+                    header("private-token").or_else(|| {
+                        header("authorization")
+                            .and_then(|v| v.strip_prefix("Bearer ").map(str::to_owned))
+                    })
+                };
+                let body = axum::body::to_bytes(request.into_body(), 1 << 20)
+                    .await
+                    .unwrap_or_default();
+                let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let mut guard = shared.lock().unwrap();
+                let state = &mut *guard;
+                let gitlab = state.gitlab;
+                let answer = |status: u16, body: Value| {
+                    (StatusCode::from_u16(status).unwrap(), axum::Json(body))
+                };
+                let account = token.as_deref().and_then(|t| state.accounts.get(t)).copied();
+                let path = path.strip_prefix("/api/v4").unwrap_or(&path).to_string();
+                if path == "/user" {
+                    state.account_reads += 1;
+                    return match account {
+                        Some((id, true)) => answer(200, json!({"id": id})),
+                        _ => answer(403, json!({"message": "fixture"})),
+                    };
+                }
+                let parts: Vec<&str> = path.split('/').collect();
+                let at = parts.iter().position(|part| *part == "issues");
+                let expected = if gitlab {
+                    path.starts_with("/projects/acme%2Fplatform%2Fapi/issues/")
+                } else {
+                    path.starts_with("/repos/acme/app/issues/")
+                };
+                let number = at
+                    .and_then(|at| parts.get(at + 1))
+                    .and_then(|n| n.parse::<u64>().ok());
+                let (Some(at), Some(issue), true) = (at, number, expected) else {
+                    state.unexpected.push(format!("{method} {path}"));
+                    return answer(404, json!({"message": "fixture"}));
+                };
+                *state.touched.entry(issue).or_default() += 1;
+                let tail = &parts[at + 2..];
+                let fault = |state: &IssueHostState, name: &str| state.faults.contains(&name);
+                let once = |state: &mut IssueHostState, name: &str| {
+                    let had = state.faults.contains(&name);
+                    state.faults.retain(|f| *f != name);
+                    had
+                };
+                if fault(state, "no-access") {
+                    return answer(404, json!({"message": "404 Not Found"}));
+                }
+                state
+                    .labels
+                    .entry(issue)
+                    .or_insert_with(|| vec!["agent-in-progress".into(), "keep".into()]);
+                let shown = |state: &IssueHostState| {
+                    let labels = state.labels[&issue].clone();
+                    if gitlab {
+                        json!({"iid": issue, "labels": labels})
+                    } else {
+                        json!({"number": issue, "labels": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()})
+                    }
+                };
+                let written = |comment: &HostComment| {
+                    let at = if comment.old {
+                        "2020-01-01T00:00:00Z".to_string()
+                    } else {
+                        chrono::Utc::now().to_rfc3339()
+                    };
+                    if gitlab {
+                        json!({"id": comment.id, "body": comment.body, "system": comment.system,
+                            "author": {"id": comment.author}, "created_at": at})
+                    } else {
+                        json!({"id": comment.id, "body": comment.body, "user": {"id": comment.author},
+                            "created_at": at})
+                    }
+                };
+                let comments = if gitlab { "notes" } else { "comments" };
+                match (method.as_str(), tail) {
+                    ("GET", []) => answer(200, shown(state)),
+                    ("GET", [list]) if *list == comments => {
+                        state.listings.push((issue, query.clone()));
+                        let param = |name: &str| {
+                            query
+                                .split('&')
+                                .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+                                .and_then(|value| value.parse::<usize>().ok())
+                        };
+                        let size = param("per_page").unwrap_or(if gitlab { 20 } else { 30 });
+                        let page = param("page").unwrap_or(1);
+                        let mut all = state.comments.get(&issue).cloned().unwrap_or_default();
+                        if gitlab {
+                            // Newest first; what was written before the plan comes last.
+                            all.sort_by_key(|c| (c.old, std::cmp::Reverse(c.id)));
+                        } else {
+                            all.retain(|c| !c.old);
+                        }
+                        let listed: Vec<Value> = all
+                            .iter()
+                            .skip((page - 1) * size)
+                            .take(size)
+                            .map(written)
+                            .collect();
+                        answer(200, json!(listed))
+                    }
+                    ("POST", [list]) if *list == comments => {
+                        *state.posts.entry(issue).or_default() += 1;
+                        if fault(state, "comment-refused") {
+                            return answer(403, json!({"message": "fixture"}));
+                        }
+                        state.next_id += 1;
+                        let comment = HostComment {
+                            id: state.next_id,
+                            author: account.map(|(id, _)| id).unwrap_or(0),
+                            body: body["body"].as_str().unwrap_or_default().to_owned(),
+                            system: false,
+                            old: false,
+                        };
+                        let created = written(&comment);
+                        state.comments.entry(issue).or_default().push(comment);
+                        if once(state, "comment-lost") {
+                            return answer(502, Value::Null);
+                        }
+                        answer(201, created)
+                    }
+                    // GitLab: one request names the labels to add and to remove.
+                    ("PUT", []) if gitlab => {
+                        state.label_writes.push((issue, body.clone()));
+                        if fault(state, "labels-refused") {
+                            return answer(403, json!({"message": "fixture"}));
+                        }
+                        let list = |name: &str| -> Vec<String> {
+                            body[name]
+                                .as_str()
+                                .unwrap_or_default()
+                                .split(',')
+                                .filter(|label| !label.is_empty())
+                                .map(str::to_string)
+                                .collect()
+                        };
+                        let (add, remove) = (list("add_labels"), list("remove_labels"));
+                        let raced = once(state, "labels-race");
+                        let labels = state.labels.get_mut(&issue).unwrap();
+                        if raced {
+                            labels.push("urgent".into());
+                        }
+                        labels.retain(|label| !remove.contains(label));
+                        for label in add {
+                            if !labels.contains(&label) {
+                                labels.push(label);
+                            }
+                        }
+                        if once(state, "labels-lost") {
+                            return answer(502, Value::Null);
+                        }
+                        answer(200, shown(state))
+                    }
+                    ("POST", [labels]) if !gitlab && *labels == "labels" => {
+                        state
+                            .label_writes
+                            .push((issue, json!({"add": body["labels"]})));
+                        if fault(state, "labels-refused") {
+                            return answer(403, json!({"message": "fixture"}));
+                        }
+                        let raced = once(state, "labels-race");
+                        let labels = state.labels.get_mut(&issue).unwrap();
+                        if raced {
+                            labels.push("urgent".into());
+                        }
+                        for label in body["labels"].as_array().unwrap() {
+                            let label = label.as_str().unwrap().to_owned();
+                            if !labels.contains(&label) {
+                                labels.push(label);
+                            }
+                        }
+                        if once(state, "labels-lost") {
+                            return answer(502, Value::Null);
+                        }
+                        answer(200, json!([]))
+                    }
+                    ("DELETE", [labels, name]) if !gitlab && *labels == "labels" => {
+                        state.label_writes.push((issue, json!({"remove": name})));
+                        if fault(state, "labels-refused") {
+                            return answer(403, json!({"message": "fixture"}));
+                        }
+                        if fault(state, "remove-down") {
+                            return answer(500, Value::Null);
+                        }
+                        state
+                            .labels
+                            .get_mut(&issue)
+                            .unwrap()
+                            .retain(|label| label != name);
+                        answer(200, json!([]))
+                    }
+                    _ => {
+                        state.unexpected.push(format!("{method} {path}"));
+                        answer(404, json!({"message": "fixture"}))
+                    }
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        Self { state, addr }
+    }
+
+    fn gitlab(&self) -> bool {
+        self.state.lock().unwrap().gitlab
+    }
+
+    fn origin(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    fn repository(&self) -> &'static str {
+        if self.gitlab() {
+            "acme/platform/api"
+        } else {
+            "acme/app"
+        }
+    }
+
+    /// A team whose work source is this host, without a completion policy, that
+    /// polls nothing during the test. Returns the team and the credential reference.
+    async fn team(&self, app: &TestApp, token: &str) -> (Uuid, String) {
+        let gitlab = self.gitlab();
+        let slug = if gitlab { "gitlab" } else { "github" };
+        let connector = app
+            .store
+            .get_connector_by_slug(app.org_id, slug)
+            .await
+            .unwrap()
+            .unwrap();
+        let reference = orbit_security::new_secret_ref("connection");
+        self.use_token(app, &reference, token).await;
+        let base = if gitlab {
+            format!("{}/api/v4", self.origin())
+        } else {
+            self.origin()
+        };
+        let connection = app
+            .store
+            .create_connection(
+                app.org_id,
+                connector.id,
+                &format!("issue-host-{}", Uuid::now_v7()),
+                &json!({ "baseUrl": base }),
+                &[],
+                Some(&reference),
+                None,
+            )
+            .await
+            .unwrap()
+            .id;
+        let mut source = json!({
+            "provider": slug, "enabled": true, "connectionId": connection,
+            "labels": ["ready"], "pollSeconds": 86400
+        });
+        source[if gitlab { "project" } else { "repository" }] = json!(self.repository());
+        let team = make_team(app, vec![app.agent_id], json!({ "workSource": source })).await;
+        sqlx::query("UPDATE agent_teams SET last_poll_at = now() WHERE id = $1")
+            .bind(team)
+            .execute(&raw_pool().await)
+            .await
+            .unwrap();
+        (team, reference)
+    }
+
+    /// Rotate the connection's credential.
+    async fn use_token(&self, app: &TestApp, reference: &str, token: &str) {
+        app.store
+            .put_secret(
+                Some(app.org_id),
+                reference,
+                &orbit_security::SecretValue::new(token),
+                "test",
+            )
+            .await
+            .unwrap();
+    }
+
+    fn fault(&self, name: &'static str) {
+        self.state.lock().unwrap().faults.push(name);
+    }
+
+    fn clear_faults(&self) {
+        self.state.lock().unwrap().faults.clear();
+    }
+
+    fn labels(&self, issue: u64) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap()
+            .labels
+            .get(&issue)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn add_label(&self, issue: u64, label: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .labels
+            .entry(issue)
+            .or_insert_with(|| vec!["agent-in-progress".into(), "keep".into()])
+            .push(label.into());
+    }
+
+    fn comments(&self, issue: u64) -> Vec<HostComment> {
+        self.state
+            .lock()
+            .unwrap()
+            .comments
+            .get(&issue)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// A comment somebody else writes, or one from before the plan.
+    fn write(&self, issue: u64, author: u64, body: &str, system: bool, old: bool) -> u64 {
+        let mut state = self.state.lock().unwrap();
+        state.next_id += 1;
+        let id = state.next_id;
+        state.comments.entry(issue).or_default().push(HostComment {
+            id,
+            author,
+            body: body.into(),
+            system,
+            old,
+        });
+        id
+    }
+
+    fn remove_comment(&self, issue: u64, id: u64) {
+        self.state
+            .lock()
+            .unwrap()
+            .comments
+            .entry(issue)
+            .or_default()
+            .retain(|comment| comment.id != id);
+    }
+
+    fn posts(&self, issue: u64) -> usize {
+        self.state
+            .lock()
+            .unwrap()
+            .posts
+            .get(&issue)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn label_writes(&self, issue: u64) -> Vec<Value> {
+        self.state
+            .lock()
+            .unwrap()
+            .label_writes
+            .iter()
+            .filter(|(at, _)| *at == issue)
+            .map(|(_, body)| body.clone())
+            .collect()
+    }
+
+    fn listings(&self, issue: u64) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap()
+            .listings
+            .iter()
+            .filter(|(at, _)| *at == issue)
+            .map(|(_, query)| query.clone())
+            .collect()
+    }
+
+    fn touched(&self, issue: u64) -> usize {
+        self.state
+            .lock()
+            .unwrap()
+            .touched
+            .get(&issue)
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+/// What a planned issue synchronization is for.
+struct PlannedSync {
+    run: Uuid,
+    marker: Uuid,
+    body: String,
+}
+
+/// Record the operations of a finished run for `issue`, as the outcome code does
+/// when a delivery result is decided. The run is a direct one: nothing here depends
+/// on how the run ended.
+async fn plan_sync(
+    app: &TestApp,
+    host: &IssueHost,
+    team: Uuid,
+    issue: u64,
+    comment: bool,
+    pinned: Option<(&str, Option<&str>)>,
+) -> PlannedSync {
+    use orbit_contracts::issue_sync::{comment_marker, label_plan, SyncOperation};
+    use orbit_store::issue_sync::{IssueSyncTarget, NewIssueSync};
+    let run = start_run(app, team).await;
+    let marker = Uuid::new_v4();
+    let body = format!(
+        "ORBIT agent team completed this issue.\n\n{}",
+        comment_marker(marker)
+    );
+    let (add, remove) = label_plan(
+        "done",
+        "agent-in-progress",
+        "agent-done",
+        "agent-failed",
+        &["ready".to_string()],
+    );
+    let mut operations = vec![];
+    if comment {
+        operations.push(NewIssueSync {
+            operation: SyncOperation::Comment,
+            outcome: "done",
+            marker,
+            body: Some(&body),
+            add_labels: &[],
+            remove_labels: &[],
+        });
+    }
+    operations.push(NewIssueSync {
+        operation: SyncOperation::Labels,
+        outcome: "done",
+        marker,
+        body: None,
+        add_labels: &add,
+        remove_labels: &remove,
+    });
+    let own = if host.gitlab() { "gitlab" } else { "github" };
+    let (provider, instance) = pinned.unwrap_or((own, None));
+    app.store
+        .plan_issue_sync(
+            &IssueSyncTarget {
+                org_id: app.org_id,
+                team_id: team,
+                team_run_id: run,
+                queue_item_id: Uuid::now_v7(),
+                provider,
+                instance,
+                repository: host.repository(),
+                issue,
+                replace: false,
+            },
+            &operations,
+        )
+        .await
+        .unwrap();
+    PlannedSync { run, marker, body }
+}
+
+/// The operator's "Update issue": attempts what is outstanding now. Returns the
+/// status and, by operation name, each operation as the API shows it afterwards.
+async fn update_issue(app: &TestApp, run: Uuid) -> (StatusCode, Value, Value) {
+    let (status, _) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/team-runs/{run}/issue-sync/retry"),
+            json!({}),
+        ),
+    )
+    .await;
+    let (_, listed) = send(
+        &app.router,
+        get(&format!("/api/v1/team-runs/{run}/issue-sync")),
+    )
+    .await;
+    let of = |name: &str| {
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|operation| operation["operation"] == name)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    (status, of("comment"), of("labels"))
+}
+
+/// #701: the completion comment and the labels are separate durable operations on
+/// both code hosts, a marked comment counts only from an account ORBIT wrote as, and
+/// no retry posts a second comment or sends a label it does not own.
+async fn issue_sync_is_reconciled_per_operation(gitlab: bool) {
+    use orbit_contracts::issue_sync::MarkerHold;
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let pool = raw_pool().await;
+    let host = IssueHost::start(gitlab).await;
+    let (team, reference) = host.team(&app, "token-a").await;
+    let name = if gitlab { "GitLab" } else { "GitHub" };
+    let done = ["keep", "agent-done"];
+    let mut runs = vec![];
+    let mut next = 0u64;
+    let mut plan = |comment: bool| {
+        next += 1;
+        (next, comment)
+    };
+    let writers = |run: Uuid| {
+        let pool = &pool;
+        async move {
+            sqlx::query_as::<_, (Vec<i64>, bool, Option<String>, String)>(
+                "SELECT writer_ids, writer_unknown, instance, provider FROM team_issue_sync
+                 WHERE team_run_id = $1 AND operation = 'comment'",
+            )
+            .bind(run)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        }
+    };
+    let marked = |issue: u64, marker: Uuid| {
+        host.comments(issue)
+            .into_iter()
+            .filter(|c| c.body.contains(&marker.to_string()))
+            .collect::<Vec<_>>()
+    };
+
+    // One comment and the labels, each on its own. The label the source does not
+    // own stays, and the request names only what has to change.
+    let (issue, with) = plan(true);
+    let planned = plan_sync(&app, &host, team, issue, with, None).await;
+    runs.push(planned.run);
+    let (status, comment, labels) = update_issue(&app, planned.run).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(comment["state"], "synchronized", "{comment}");
+    assert_eq!(labels["state"], "synchronized", "{labels}");
+    let on_issue = marked(issue, planned.marker);
+    assert_eq!(on_issue.len(), 1);
+    assert_eq!(
+        (on_issue[0].author, on_issue[0].body.as_str()),
+        (IssueHost::WRITER, planned.body.as_str())
+    );
+    assert_eq!(comment["remoteId"], json!(on_issue[0].id));
+    assert_eq!(host.labels(issue), done);
+    let expected_writes = if gitlab {
+        vec![json!({"add_labels": "agent-done", "remove_labels": "agent-in-progress"})]
+    } else {
+        vec![
+            json!({"add": ["agent-done"]}),
+            json!({"remove": "agent-in-progress"}),
+        ]
+    };
+    assert_eq!(host.label_writes(issue), expected_writes);
+    // The account and the instance the comment went out to are on record.
+    let (ids, unknown, instance, provider) = writers(planned.run).await;
+    assert_eq!((ids, unknown), (vec![IssueHost::WRITER as i64], false));
+    assert_eq!(instance.as_deref(), Some(host.origin().as_str()));
+    assert_eq!(provider, if gitlab { "gitlab" } else { "github" });
+    // Nothing is outstanding: a repair has nothing to do and writes nothing.
+    let (status, ..) = update_issue(&app, planned.run).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(host.posts(issue), 1);
+    assert_eq!(host.label_writes(issue).len(), expected_writes.len());
+
+    // A lost answer: the comment is on the issue, ORBIT does not know. The labels
+    // are not held back by it. The retry finds its own comment and posts nothing.
+    let (issue, with) = plan(true);
+    let planned = plan_sync(&app, &host, team, issue, with, None).await;
+    runs.push(planned.run);
+    host.fault("comment-lost");
+    let (_, comment, labels) = update_issue(&app, planned.run).await;
+    assert_eq!(comment["state"], "pending", "{comment}");
+    assert_eq!(
+        comment["reason"],
+        json!(format!("{name} answered 502 to the comment."))
+    );
+    assert_eq!(labels["state"], "synchronized");
+    assert_eq!(host.labels(issue), done);
+    let (status, comment, _) = update_issue(&app, planned.run).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(comment["state"], "synchronized", "{comment}");
+    assert_eq!(
+        comment["remoteId"],
+        json!(marked(issue, planned.marker)[0].id)
+    );
+    assert_eq!(
+        (host.posts(issue), marked(issue, planned.marker).len()),
+        (1, 1)
+    );
+
+    // The credential is rotated to another account between the lost answer and the
+    // retry. The comment is recognised by the account it was sent as.
+    let (issue, with) = plan(true);
+    let planned = plan_sync(&app, &host, team, issue, with, None).await;
+    runs.push(planned.run);
+    host.fault("comment-lost");
+    let (_, comment, _) = update_issue(&app, planned.run).await;
+    assert_eq!(comment["state"], "pending");
+    host.use_token(&app, &reference, "token-b").await;
+    let (_, comment, _) = update_issue(&app, planned.run).await;
+    assert_eq!(comment["state"], "synchronized", "{comment}");
+    assert_eq!(
+        (host.posts(issue), marked(issue, planned.marker).len()),
+        (1, 1)
+    );
+    assert_eq!(
+        writers(planned.run).await.0,
+        vec![IssueHost::WRITER as i64],
+        "no write went out as the new account"
+    );
+    host.use_token(&app, &reference, "token-a").await;
+
+    // A copied marker. Someone repeats the marker in a comment of their own and the
+    // original is gone: that is not ORBIT's comment. It is held, not accepted and
+    // not answered with a second comment, however often the repair is asked for.
+    let (issue, with) = plan(true);
+    let planned = plan_sync(&app, &host, team, issue, with, None).await;
+    runs.push(planned.run);
+    host.fault("comment-lost");
+    update_issue(&app, planned.run).await;
+    let original = marked(issue, planned.marker)[0].id;
+    host.remove_comment(issue, original);
+    let copy = host.write(issue, IssueHost::STRANGER, &planned.body, false, false);
+    for _ in 0..2 {
+        let (status, comment, _) = update_issue(&app, planned.run).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(comment["state"], "needs_review", "{comment}");
+        assert_eq!(comment["reason"], json!(MarkerHold::ForeignAuthor.reason()));
+        assert_eq!(comment["hold"], "foreign_marker");
+        assert!(comment.get("nextAttemptAt").is_none(), "{comment}");
+        assert!(comment.get("remoteId").is_none(), "{comment}");
+    }
+    assert_eq!(host.posts(issue), 1);
+    // The person removes the copy and asks again: now nothing carries the marker,
+    // and the one comment is posted.
+    host.remove_comment(issue, copy);
+    let (_, comment, _) = update_issue(&app, planned.run).await;
+    assert_eq!(comment["state"], "synchronized", "{comment}");
+    assert!(comment.get("hold").is_none(), "{comment}");
+    let on_issue = marked(issue, planned.marker);
+    assert_eq!((host.posts(issue), on_issue.len()), (2, 1));
+    assert_eq!(on_issue[0].author, IssueHost::WRITER);
+
+    // A copy next to the original changes nothing: ORBIT's own comment is the one
+    // recorded, and the copy is mentioned.
+    let (issue, with) = plan(true);
+    let planned = plan_sync(&app, &host, team, issue, with, None).await;
+    runs.push(planned.run);
+    host.fault("comment-lost");
+    update_issue(&app, planned.run).await;
+    let original = marked(issue, planned.marker)[0].id;
+    host.write(issue, IssueHost::STRANGER, &planned.body, false, false);
+    let (_, comment, _) = update_issue(&app, planned.run).await;
+    assert_eq!(comment["state"], "synchronized", "{comment}");
+    assert_eq!(comment["remoteId"], json!(original));
+    assert_eq!(
+        comment["reason"],
+        "Another comment on the issue repeats this run's marker."
+    );
+    assert_eq!(host.posts(issue), 1);
+
+    // The comment is there twice from ORBIT's own account: held until one is gone.
+    let (issue, with) = plan(true);
+    let planned = plan_sync(&app, &host, team, issue, with, None).await;
+    runs.push(planned.run);
+    host.fault("comment-lost");
+    update_issue(&app, planned.run).await;
+    let extra = host.write(issue, IssueHost::WRITER, &planned.body, false, false);
+    let (_, comment, _) = update_issue(&app, planned.run).await;
+    assert_eq!(comment["state"], "needs_review");
+    assert_eq!(comment["reason"], json!(MarkerHold::Duplicate.reason()));
+    assert_eq!(comment["hold"], "duplicate_comment");
+    host.remove_comment(issue, extra);
+    let (_, comment, _) = update_issue(&app, planned.run).await;
+    assert_eq!(comment["state"], "synchronized");
+    assert_eq!(host.posts(issue), 1);
+
+    // The marker is on the issue before ORBIT sent anything: nobody could have it
+    // from ORBIT's comment, so it is held whoever wrote it.
+    let (issue, with) = plan(true);
+    let planned = plan_sync(&app, &host, team, issue, with, None).await;
+    runs.push(planned.run);
+    host.write(issue, IssueHost::WRITER, &planned.body, false, false);
+    let (_, comment, labels) = update_issue(&app, planned.run).await;
+    assert_eq!(comment["state"], "needs_review", "{comment}");
+    assert_eq!(comment["reason"], json!(MarkerHold::ForeignAuthor.reason()));
+    assert_eq!(labels["state"], "synchronized");
+    assert_eq!(host.posts(issue), 0);
+
+    // A credential whose account the code host does not reveal. An answered write
+    // needs no author. After a lost answer the marked comment cannot be attributed,
+    // so it is held; it is never posted again.
+    host.use_token(&app, &reference, "token-hidden").await;
+    let (issue, with) = plan(true);
+    let planned = plan_sync(&app, &host, team, issue, with, None).await;
+    runs.push(planned.run);
+    let (_, comment, _) = update_issue(&app, planned.run).await;
+    assert_eq!(comment["state"], "synchronized", "{comment}");
+    let (ids, unknown, ..) = writers(planned.run).await;
+    assert_eq!((ids, unknown), (vec![], true));
+    let (issue, with) = plan(true);
+    let planned = plan_sync(&app, &host, team, issue, with, None).await;
+    runs.push(planned.run);
+    host.fault("comment-lost");
+    update_issue(&app, planned.run).await;
+    for _ in 0..2 {
+        let (_, comment, _) = update_issue(&app, planned.run).await;
+        assert_eq!(comment["state"], "needs_review", "{comment}");
+        assert_eq!(comment["reason"], json!(MarkerHold::UnknownWriter.reason()));
+        assert_eq!(comment["hold"], "unknown_writer");
+    }
+    assert_eq!(host.posts(issue), 1);
+    host.use_token(&app, &reference, "token-a").await;
+
+    // An operation whose write went out before accounts were recorded keeps the
+    // earlier rule: the marker decides.
+    let (issue, with) = plan(true);
+    let planned = plan_sync(&app, &host, team, issue, with, None).await;
+    runs.push(planned.run);
+    sqlx::query(
+        "UPDATE team_issue_sync SET write_sent_at = now() WHERE team_run_id = $1 AND operation = 'comment'",
+    )
+    .bind(planned.run)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let earlier = host.write(issue, IssueHost::ROTATED, &planned.body, false, false);
+    let (_, comment, _) = update_issue(&app, planned.run).await;
+    assert_eq!(comment["state"], "synchronized", "{comment}");
+    assert_eq!(comment["remoteId"], json!(earlier));
+    assert_eq!(host.posts(issue), 0);
+
+    // Pagination. The lost comment sits between 250 others, with a system note that
+    // repeats the marker and, on GitLab, hundreds of notes from before the plan. It
+    // is found in pages of 100, and the old notes are not read.
+    let (issue, with) = plan(true);
+    let planned = plan_sync(&app, &host, team, issue, with, None).await;
+    runs.push(planned.run);
+    for at in 0..400 {
+        host.write(
+            issue,
+            IssueHost::STRANGER,
+            &format!("old {at}"),
+            false,
+            true,
+        );
+    }
+    for at in 0..120 {
+        host.write(
+            issue,
+            IssueHost::STRANGER,
+            &format!("before {at}"),
+            false,
+            false,
+        );
+    }
+    host.fault("comment-lost");
+    update_issue(&app, planned.run).await;
+    let own = marked(issue, planned.marker)[0].id;
+    for at in 0..130 {
+        host.write(
+            issue,
+            IssueHost::STRANGER,
+            &format!("after {at}"),
+            false,
+            false,
+        );
+    }
+    if gitlab {
+        host.write(issue, IssueHost::STRANGER, &planned.body, true, false);
+    }
+    let before = host.listings(issue).len();
+    let (_, comment, _) = update_issue(&app, planned.run).await;
+    assert_eq!(comment["state"], "synchronized", "{comment}");
+    assert_eq!(comment["remoteId"], json!(own));
+    assert_eq!(host.posts(issue), 1);
+    let pages = host.listings(issue)[before..].to_vec();
+    // 251 comments (252 with the system note): three pages, and the fourth is
+    // never asked for because the third is short or ends in an old note.
+    assert_eq!(pages.len(), 3, "{pages:?}");
+    for (at, query) in pages.iter().enumerate() {
+        assert!(query.contains("per_page=100"), "{query}");
+        assert!(query.contains(&format!("page={}", at + 1)), "{query}");
+        if gitlab {
+            assert!(
+                query.contains("sort=desc")
+                    && query.contains("order_by=created_at")
+                    && query.contains("activity_filter=only_comments"),
+                "{query}"
+            );
+        } else {
+            assert!(query.contains("since="), "{query}");
+        }
+    }
+
+    // More comments than ORBIT reads, and a write that was never confirmed: it
+    // cannot tell, says so, and posts nothing.
+    let (issue, with) = plan(true);
+    let planned = plan_sync(&app, &host, team, issue, with, None).await;
+    runs.push(planned.run);
+    host.fault("comment-lost");
+    update_issue(&app, planned.run).await;
+    host.remove_comment(issue, marked(issue, planned.marker)[0].id);
+    for at in 0..1000 {
+        host.write(
+            issue,
+            IssueHost::STRANGER,
+            &format!("noise {at}"),
+            false,
+            false,
+        );
+    }
+    let (_, comment, _) = update_issue(&app, planned.run).await;
+    assert_eq!(comment["state"], "needs_review", "{comment}");
+    assert_eq!(
+        comment["reason"],
+        "The issue has too many comments to tell whether the completion comment was posted."
+    );
+    assert!(
+        comment.get("hold").is_none(),
+        "an unconfirmed write, not a hold"
+    );
+    assert_eq!(host.posts(issue), 1);
+
+    // Missing permissions. A refusal changed nothing: each operation says what was
+    // refused, is retried on the schedule and ends as failed, not as uncertain.
+    let (issue, with) = plan(true);
+    let planned = plan_sync(&app, &host, team, issue, with, None).await;
+    runs.push(planned.run);
+    host.fault("comment-refused");
+    host.fault("labels-refused");
+    let (_, comment, labels) = update_issue(&app, planned.run).await;
+    assert_eq!(
+        (&comment["state"], &comment["reason"]),
+        (
+            &json!("pending"),
+            &json!(format!("{name} answered 403 to the comment."))
+        )
+    );
+    assert_eq!(
+        (&labels["state"], &labels["reason"]),
+        (
+            &json!("pending"),
+            &json!(format!("{name} answered 403 to the label update."))
+        )
+    );
+    for _ in 0..orbit_contracts::issue_sync::SYNC_BACKOFF_MINUTES.len() {
+        sqlx::query(
+            "UPDATE team_issue_sync SET next_attempt_at = now() WHERE team_run_id = $1 AND state = 'pending'",
+        )
+        .bind(planned.run)
+        .execute(&pool)
+        .await
+        .unwrap();
+        orbit_api::issue_sync::run_due_in(&app.state, Some(app.org_id))
+            .await
+            .unwrap();
+    }
+    let (_, listed) = send(
+        &app.router,
+        get(&format!("/api/v1/team-runs/{}/issue-sync", planned.run)),
+    )
+    .await;
+    for operation in listed.as_array().unwrap() {
+        assert_eq!(operation["state"], "failed", "{operation}");
+        assert!(operation.get("nextAttemptAt").is_none());
+    }
+    assert!(marked(issue, planned.marker).is_empty());
+    assert_eq!(host.labels(issue), ["agent-in-progress", "keep"]);
+    // Access is granted: the repair writes each once.
+    host.clear_faults();
+    let (_, comment, labels) = update_issue(&app, planned.run).await;
+    assert_eq!(
+        (&comment["state"], &labels["state"]),
+        (&json!("synchronized"), &json!("synchronized"))
+    );
+    assert_eq!(marked(issue, planned.marker).len(), 1);
+    assert_eq!(host.labels(issue), done);
+
+    // No access at all answers 404, as GitLab does for a project the token cannot
+    // see: a refusal like any other, named by what was asked.
+    let (issue, with) = plan(true);
+    let planned = plan_sync(&app, &host, team, issue, with, None).await;
+    runs.push(planned.run);
+    host.fault("no-access");
+    let (_, comment, labels) = update_issue(&app, planned.run).await;
+    assert_eq!(
+        comment["reason"],
+        json!(format!("{name} answered 404 to the comment list."))
+    );
+    assert_eq!(
+        labels["reason"],
+        json!(format!("{name} answered 404 to the issue read."))
+    );
+    assert_eq!(host.posts(issue), 0);
+    host.clear_faults();
+    let (_, comment, labels) = update_issue(&app, planned.run).await;
+    assert_eq!(
+        (&comment["state"], &labels["state"]),
+        (&json!("synchronized"), &json!("synchronized"))
+    );
+
+    // Partial success of a label update, and a person's label added meanwhile.
+    let (issue, with) = plan(false);
+    let planned = plan_sync(&app, &host, team, issue, with, None).await;
+    runs.push(planned.run);
+    if gitlab {
+        // The one request arrived and its answer was lost: the next attempt reads
+        // the issue, finds nothing left to do and sends nothing.
+        host.fault("labels-lost");
+        let (_, _, labels) = update_issue(&app, planned.run).await;
+        assert_eq!(
+            (&labels["state"], &labels["reason"]),
+            (
+                &json!("pending"),
+                &json!("GitLab answered 502 to the label update.")
+            )
+        );
+        host.add_label(issue, "urgent");
+        let (_, _, labels) = update_issue(&app, planned.run).await;
+        assert_eq!(labels["state"], "synchronized", "{labels}");
+        assert_eq!(host.label_writes(issue).len(), 1);
+    } else {
+        // The label was added and the removal failed: the next attempt sends only
+        // the removal.
+        host.fault("remove-down");
+        let (_, _, labels) = update_issue(&app, planned.run).await;
+        assert_eq!(
+            (&labels["state"], &labels["reason"]),
+            (
+                &json!("pending"),
+                &json!("GitHub answered 500 to the label update.")
+            )
+        );
+        assert_eq!(
+            host.labels(issue),
+            ["agent-in-progress", "keep", "agent-done"]
+        );
+        host.clear_faults();
+        host.add_label(issue, "urgent");
+        let (_, _, labels) = update_issue(&app, planned.run).await;
+        assert_eq!(labels["state"], "synchronized", "{labels}");
+        assert_eq!(
+            host.label_writes(issue)[2..],
+            [json!({"remove": "agent-in-progress"})]
+        );
+    }
+    assert_eq!(host.labels(issue), ["keep", "agent-done", "urgent"]);
+    // A label added between ORBIT's read and its write stays: the write names its
+    // own labels only.
+    let (issue, with) = plan(false);
+    let planned = plan_sync(&app, &host, team, issue, with, None).await;
+    runs.push(planned.run);
+    host.fault("labels-race");
+    let (_, _, labels) = update_issue(&app, planned.run).await;
+    assert_eq!(labels["state"], "synchronized", "{labels}");
+    assert_eq!(host.labels(issue), ["keep", "urgent", "agent-done"]);
+
+    // Concurrent repairs and a scheduled pass: one comment, one label update.
+    let (issue, with) = plan(true);
+    let planned = plan_sync(&app, &host, team, issue, with, None).await;
+    runs.push(planned.run);
+    let (first, second, third, pass) = tokio::join!(
+        update_issue(&app, planned.run),
+        update_issue(&app, planned.run),
+        update_issue(&app, planned.run),
+        orbit_api::issue_sync::run_due_in(&app.state, Some(app.org_id)),
+    );
+    pass.unwrap();
+    assert!(
+        [first.0, second.0, third.0].contains(&StatusCode::OK),
+        "one of them did the work"
+    );
+    let (_, listed) = send(
+        &app.router,
+        get(&format!("/api/v1/team-runs/{}/issue-sync", planned.run)),
+    )
+    .await;
+    for operation in listed.as_array().unwrap() {
+        assert_eq!(operation["state"], "synchronized", "{operation}");
+    }
+    assert_eq!(
+        (host.posts(issue), marked(issue, planned.marker).len()),
+        (1, 1)
+    );
+    assert_eq!(host.label_writes(issue), expected_writes);
+    assert_eq!(host.labels(issue), done);
+
+    // An operation belongs to the code host and the instance it was planned for.
+    // A team pointed elsewhere since then sends nothing anywhere.
+    let other = if gitlab { "github" } else { "gitlab" };
+    for (pinned, reason) in [
+        (
+            (
+                if gitlab { "gitlab" } else { "github" },
+                Some("https://elsewhere.example.test"),
+            ),
+            "The work source connection now points at another instance.",
+        ),
+        (
+            (other, None),
+            "The team's work source now points at another code host.",
+        ),
+    ] {
+        let (issue, with) = plan(true);
+        let planned = plan_sync(&app, &host, team, issue, with, Some(pinned)).await;
+        runs.push(planned.run);
+        let (_, comment, labels) = update_issue(&app, planned.run).await;
+        for operation in [&comment, &labels] {
+            assert_eq!(
+                (&operation["state"], &operation["reason"]),
+                (&json!("failed"), &json!(reason)),
+                "{operation}"
+            );
+        }
+        assert_eq!(host.touched(issue), 0);
+    }
+
+    // Every request was about one of these issues, and no run was started, stepped
+    // or repeated by any of the repairs: each still has the one execution it began
+    // with.
+    assert_eq!(host.state.lock().unwrap().unexpected, Vec::<String>::new());
+    for run in runs {
+        assert_eq!(
+            app.store
+                .team_run_execution_statuses(run)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn github_issue_sync_is_reconciled_per_operation() {
+    issue_sync_is_reconciled_per_operation(false).await;
+}
+
+#[tokio::test]
+async fn gitlab_issue_sync_is_reconciled_per_operation() {
+    issue_sync_is_reconciled_per_operation(true).await;
+}
+
+/// #701, the path that did not change: a team without a completion policy has no
+/// stored decision, so its issue is updated in one pass when the run ends, on both
+/// code hosts. No operations are recorded and there is nothing to repair on its own.
+/// Its known limit is shown here as it is: the comment goes first, so a pass whose
+/// label update fails is repeated with its comment.
+async fn runs_without_a_policy_keep_the_single_pass(gitlab: bool) {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let host = IssueHost::start(gitlab).await;
+    let (team, _) = host.team(&app, "token-a").await;
+    let replay = |run: Uuid| {
+        let app = &app;
+        async move {
+            let run = app.store.get_team_run(app.org_id, run).await.unwrap();
+            orbit_api::team_runs::replay_outcome(&app.state, &run).await
+        }
+    };
+    let start = |issue: u64| {
+        let (app, key) = (&app, format!("{}#{issue}", host.repository()));
+        async move {
+            let (status, body, item) =
+                run_queue_item(app, team, &key, json!({"task": "do it"})).await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            let run: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+            app.store
+                .finish_team_run(run, "succeeded", Some(&json!({"summary": "done"})), None)
+                .await
+                .unwrap()
+                .unwrap();
+            (run, item)
+        }
+    };
+
+    // One pass: the comment, then the labels by name. The label the source does not
+    // own stays.
+    let (run, item) = start(1).await;
+    replay(run).await.unwrap();
+    let closed = store.get_team_queue_item(app.org_id, item).await.unwrap();
+    assert_eq!(
+        (closed.status.as_str(), closed.delivery.as_deref()),
+        ("succeeded", None)
+    );
+    let comments = host.comments(1);
+    assert_eq!(comments.len(), 1);
+    // Plain text without a marker: nothing looks for this comment again.
+    assert_eq!(comments[0].body, "ORBIT agent team completed this issue.");
+    assert_eq!(host.labels(1), ["keep", "agent-done"]);
+    // No recorded operations, so the run page shows no issue state and a repair has
+    // nothing to act on. The pass never asks which account it writes as.
+    let (_, listed) = send(
+        &app.router,
+        get(&format!("/api/v1/team-runs/{run}/issue-sync")),
+    )
+    .await;
+    assert_eq!(listed, json!([]));
+    let (status, _) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/team-runs/{run}/issue-sync/retry"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(host.state.lock().unwrap().account_reads, 0);
+    // The done label means the pass was applied: a replay writes nothing.
+    replay(run).await.unwrap();
+    assert_eq!(host.posts(1), 1);
+
+    // The known limit. The label update is refused, so the pass fails as a whole and
+    // the item stays open; each repetition posts the comment again until the labels
+    // can be written.
+    let (run, item) = start(2).await;
+    host.fault("labels-refused");
+    assert!(replay(run).await.is_err());
+    assert_eq!(
+        store
+            .get_team_queue_item(app.org_id, item)
+            .await
+            .unwrap()
+            .status,
+        "running"
+    );
+    assert_eq!(host.posts(2), 1);
+    assert!(replay(run).await.is_err());
+    assert_eq!(host.posts(2), 2, "the comment is repeated with the pass");
+    host.clear_faults();
+    replay(run).await.unwrap();
+    assert_eq!((host.posts(2), host.comments(2).len()), (3, 3));
+    assert_eq!(host.labels(2), ["keep", "agent-done"]);
+    assert_eq!(
+        store
+            .get_team_queue_item(app.org_id, item)
+            .await
+            .unwrap()
+            .status,
+        "succeeded"
+    );
+    replay(run).await.unwrap();
+    assert_eq!(host.posts(2), 3);
+    assert_eq!(host.state.lock().unwrap().unexpected, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn github_runs_without_a_policy_keep_the_single_pass() {
+    runs_without_a_policy_keep_the_single_pass(false).await;
+}
+
+#[tokio::test]
+async fn gitlab_runs_without_a_policy_keep_the_single_pass() {
+    runs_without_a_policy_keep_the_single_pass(true).await;
 }

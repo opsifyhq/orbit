@@ -1909,7 +1909,7 @@ export interface paths {
         };
         /**
          * Whether the run's source issue shows its outcome: one entry per operation (#662).
-         *     Empty when the run has no GitHub issue to update.
+         *     Empty when the run has no source issue to update.
          */
         get: operations["get_run_issue_sync"];
         put?: never;
@@ -4066,6 +4066,7 @@ export interface components {
         IssueSync: {
             /** Format: int32 */
             attempts: number;
+            hold?: components["schemas"]["MarkerHold"] | null;
             /** Format: int64 */
             issue: number;
             /** Format: date-time */
@@ -4085,7 +4086,7 @@ export interface components {
             reason?: string | null;
             /**
              * Format: int64
-             * @description GitHub's id of the completion comment, once known.
+             * @description The code host's id of the completion comment, once known.
              */
             remoteId?: number | null;
             repository: string;
@@ -4189,6 +4190,11 @@ export interface components {
         };
         /** @enum {string} */
         LogLevel: "debug" | "info" | "warn" | "error";
+        /**
+         * @description Why a marked comment is not taken for ORBIT's own.
+         * @enum {string}
+         */
+        MarkerHold: "duplicate_comment" | "foreign_marker" | "unknown_writer";
         MeResponse: {
             authMethod: string;
             organization: components["schemas"]["Organization"];

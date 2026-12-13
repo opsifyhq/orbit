@@ -1164,7 +1164,7 @@ pub async fn verify_run_delivery(
 }
 
 /// Whether the run's source issue shows its outcome: one entry per operation (#662).
-/// Empty when the run has no GitHub issue to update.
+/// Empty when the run has no source issue to update.
 #[utoipa::path(get, path = "/api/v1/team-runs/{run_id}/issue-sync", tag = "agent-teams", responses((status = 200, body = Vec<orbit_contracts::issue_sync::IssueSync>)))]
 pub async fn get_run_issue_sync(
     State(state): State<AppState>,
