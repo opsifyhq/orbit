@@ -362,6 +362,9 @@ jobs:
             --set postgresql.password=render-check-only \
             | kubeconform -strict -summary -kubernetes-version "${KUBE_VERSION}"
           node scripts/offline-bom.mjs render
+          # The offline bundle (#706): fixture bundles, tampered and incomplete ones, and the
+          # chart rendered with the values an import writes.
+          node --test scripts/offline-bundle.test.mjs
 
       # Worker pods (agent code) must not reach an unauthenticated /metrics (#398).
       - name: helm template (metrics are not reachable from workers)

@@ -40,8 +40,8 @@ The checks fail when:
 
 Three negative cases run with the render, so the check is known to detect what it looks
 for: `imageRegistry` on its own leaves PostgreSQL and NATS on their public names, the
-NATS pod has no pull secret, and the chart's default worker policy allows every public
-address.
+NATS pod has the pull secret (it had none before #706), and the chart's default worker
+policy allows every public address.
 
 ## Connected preparation and the boundary
 
@@ -54,8 +54,69 @@ Work is split in two, and only the first part may touch the internet:
    From then on nodes pull from that registry only, and workloads reach only the
    services in the topology table.
 
+The commands for both parts are in [The bundle](#the-bundle).
+
 Public GitHub is a separate, connected configuration. It is not part of this profile, and
 a pass here says nothing about it.
+
+## The bundle
+
+`scripts/offline-bundle.mjs` makes, checks and imports the bundle. It needs Node.js,
+`tar`, and for export and import Docker and Helm. It never pulls an image and calls no
+host but the local Docker daemon and, on import, the site registry.
+
+```bash
+# Connected side: every image the profile runs must already be in the local image
+# store for the site's platform (docker pull --platform linux/amd64 ...).
+node scripts/offline-bundle.mjs export --out orbit-bundle --platform linux/amd64
+
+# Either side, no network: checksums, every image's content against its digest and
+# platform, and no moving tag.
+node scripts/offline-bundle.mjs verify orbit-bundle
+
+# Inside the boundary: verify, load, tag and push to the site registry. Fails when the
+# registry stores an image under another digest. Writes the values that pin the chart.
+node scripts/offline-bundle.mjs import orbit-bundle --registry registry.site.example/orbit \
+  --values-out values-site-images.yaml
+
+# Before installing: render the chart from the bundle with the site values and refuse
+# any image that is not from the site registry, has no digest or is not the bundle's.
+node scripts/offline-bundle.mjs verify orbit-bundle --registry registry.site.example/orbit \
+  --values deploy/helm/orbit/values-offline.example.yaml --values values-site-images.yaml
+```
+
+The bundle holds:
+
+- `images/<name>.tar`: one OCI image layout per image, for one platform, as
+  `docker save --platform` writes it.
+- `chart/orbit-<version>.tgz`: the chart archive.
+- `profile/`: the inventory, the profile values and this page.
+- `licenses/`: the repository's licence.
+- `manifest.json`: each image's name, source, tag, platform and digest.
+- `sbom.cdx.json`: a CycloneDX list declared from the inventory.
+- `provenance.json`: commit, tool versions and sources.
+- `SHA256SUMS`: every other file.
+
+An image's identity is the digest of its platform manifest. On import, Docker pushes that
+manifest, and the import refuses to go on if the registry reports another digest. The
+generated values set `images.requireDigest` and `images.allowedPrefixes`. Every image the
+chart renders, and the tools image the launcher starts, then carries the bundle's digest.
+The launcher's admission policy refuses a worker pod whose image is from elsewhere or has
+no digest. Worker profiles are created on site with the image under the site registry
+and the tag `<version>@sha256:<digest>`; the generated values list them.
+
+What is shown, and what is not:
+
+| Part | State |
+| --- | --- |
+| Chart: digests, `requireDigest`, NATS pull secret, admission rules | Rendered; the connected values files render the same images as before |
+| Refusing a changed, missing or extra file, an image whose content is not its digest, a changed layer, another platform, a missing image, a moving tag, an image from another registry or without the bundle's digest | Tested with fixture bundles (`scripts/offline-bundle.test.mjs`) |
+| Export, verify and a refused platform with real Docker archives | Run on this machine with linux/arm64 images, for two of the seven images |
+| A full linux/amd64 bundle | Not made: the images were not in the local store, and fetching them was not done |
+| Import into a registry, digests after a push, re-import, private pull credentials, pulls only from the mirror, empty node caches | Not observed: no site registry or cluster was used |
+| SBOM | Declared from the inventory, not a scan of the image contents |
+| Provenance | Unsigned: it records how the bundle was made and proves nothing |
+| Licence notices of the third-party software in the images | Not collected; only the repository's licence is included |
 
 ## Reading the tables
 
@@ -84,8 +145,10 @@ is defined on this page; none has been run.
 
 Blocking rows, by owner:
 
-- **#706 (distribution).** The chart identifies images by tag only (I5). The NATS pod
-  gets no pull secret (I3). The scripts publish a `latest` tag (U3).
+- **#706 (distribution).** No blocking row is left. Images can be pinned by digest and
+  are required to be with `images.requireDigest` (I5), the NATS pod takes the pull
+  secret (I3), and the bundle refuses moving tags (U3). What has not been observed is
+  listed in [The bundle](#the-bundle).
 - **#707 (network and trust).** The application cannot refuse public hosts; only
   NetworkPolicy and the site firewall can (N11). Workers may ask any resolver on port 53
   (N13). The launcher and the web app have no egress rule, and the API's internal
@@ -230,9 +293,9 @@ The profile runs one harness: **Pi** (proposed). Pi takes a platform provider, s
 |---|---|---|---|---|---|---|
 | I1 | ORBIT images for the API, web app and launcher | internal | imageRegistry and imagePullSecrets | #706 | T1 | rendered |
 | I2 | PostgreSQL image | internal | postgresql.image set to the full mirror reference; the key ignores imageRegistry | #706 | T1 | rendered |
-| I3 | NATS image | blocking | nats.image set to the full mirror reference. The NATS pod gets no imagePullSecrets, so a registry that requires sign-in cannot serve it unless the nodes hold the credential. | #706 | T1 | rendered |
-| I4 | Helm chart | bundled | No subcharts, no hooks and no install Jobs. Install from a local chart archive. | #706 | T1 | rendered |
-| I5 | Image identity | blocking | The chart has no digest setting, so an image is identified by a tag only. A tag can be overwritten in the site registry. | #706 | T1 | code |
+| I3 | NATS image | internal | nats.image set to the full mirror reference with its digest. The NATS pod takes imagePullSecrets like every other pod (#706). | #706 | T1 | rendered |
+| I4 | Helm chart | bundled | No subcharts, no hooks and no install Jobs. Installed from the chart archive in the bundle (scripts/offline-bundle.mjs). | #706 | T1 | rendered |
+| I5 | Image identity | internal | Each ORBIT component takes a digest (<component>.digest), and PostgreSQL and NATS a full reference ending in @sha256. images.requireDigest refuses to render an image without one. scripts/offline-bundle.mjs import writes these values from what the site registry stored. | #706 | T1 | rendered |
 | I6 | Names for the ingress, registry, GitLab, inference and identity provider | internal | Site DNS | #707 | T1, T5 | unverified |
 | I7 | Certificates and CA bundle | internal | caCertificates and the ingress TLS Secret | #707 | T2 | rendered |
 | I8 | Secrets: master key, database password, registry credential, OIDC client secret | internal | Five Secrets created on site before the install (see the table). The bundled PostgreSQL also takes its password as a plain chart value. | #707 | T1 | rendered |
@@ -247,7 +310,7 @@ The profile runs one harness: **Pi** (proposed). Pi takes a platform provider, s
 | F4 | Demo data and seeded worker profile | disabled | platform.seedDemo and platform.seedWorkerProfile set to false; the worker profile is created on site with the mirrored image | #706 | T2 | rendered |
 | F5 | Fonts, scripts and styles in the browser | bundled | Served by the web app. The content security policy allows the ORBIT origin only. | #707 | T4 | code |
 | F6 | Next.js telemetry | disabled | NEXT_TELEMETRY_DISABLED=1 in the image and in the chart | #707 | T5 | rendered |
-| F7 | Worker and tools images for the first Job | internal | ORBIT_IMAGE_PREFIX, ORBIT_IMAGE_TAG and ORBIT_LAUNCHER_TOOLS_IMAGE follow imageRegistry; one pull secret from launcher.imagePullSecret | #706 | T2, T3 | rendered |
+| F7 | Worker and tools images for the first Job | internal | ORBIT_IMAGE_PREFIX, ORBIT_IMAGE_TAG and ORBIT_LAUNCHER_TOOLS_IMAGE follow imageRegistry; one pull secret from launcher.imagePullSecret. images.allowedPrefixes and images.requireDigest make the launcher admission policy refuse worker pods with an image from elsewhere or without a digest; a profile created on site sets its tag to <version>@sha256:... | #706 | T2, T3 | rendered |
 
 #### Normal operation
 
@@ -289,7 +352,7 @@ The profile runs one harness: **Pi** (proposed). Pi takes a platform provider, s
 |---|---|---|---|---|---|---|
 | U1 | New images and chart | internal | Imported from a new bundle into the site registry. Migrations are embedded and append-only. | #711 | T9 | code |
 | U2 | Harness and tool versions | bundled | Pinned inside the worker and tools images. An upgrade is a new image, never a download on the cluster. | #706 | T9 | code |
-| U3 | Mutable tags | blocking | The build and push scripts also publish a latest tag, and the API falls back to latest when ORBIT_IMAGE_TAG is unset. The chart always sets it; the bundle must not carry latest. | #706 | T9 | code |
+| U3 | Mutable tags | internal | When ORBIT_IMAGE_TAG is unset, the API falls back to its own release version, not latest (#706). The build and push scripts still publish a latest tag. The bundle refuses the latest, dev, edge and main tags and pins every image by digest. | #706 | T9 | code |
 
 #### Recovery
 

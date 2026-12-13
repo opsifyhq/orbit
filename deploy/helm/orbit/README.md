@@ -103,6 +103,12 @@ replicas are safe.
 | `opencodeWorker.image` / `.tag` | `orbit-worker-opencode` / appVersion | |
 | `piWorker.image` / `.tag` | `orbit-worker-pi` / appVersion | |
 | `launcher.image` / `.tag` | `orbit-launcher` / appVersion | |
+| `<component>.digest` | `""` | `sha256:...`; pins the image (`<registry>/<image>:<tag>@<digest>`). Also `launcher.tools.digest` |
+| `images.requireDigest` | `false` | refuse to render any image without a digest, including `postgresql.image` and `nats.image`; also refuses `platform.seedWorkerProfile` |
+| `images.allowedPrefixes` | `[]` | image prefixes the launcher admission policy lets worker pods use; with `requireDigest` it also requires their digest |
+
+The disconnected profile sets all three from the bundle; see
+`docs/development/disconnected-kubernetes.md` (#706).
 
 ### Control plane
 
