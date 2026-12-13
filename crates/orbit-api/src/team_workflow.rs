@@ -13,8 +13,9 @@
 use serde_json::Value;
 
 use orbit_domain::{
-    final_steps, outcome_directive, parse_outcome, plan, without_outcome_line, WorkflowActivation,
-    WorkflowDefinition, WorkflowNode, WorkflowStepState, WorkflowStepStatus, WorkflowVerdict,
+    final_steps, outcome_directive, parse_outcome, plan, without_line_naming, without_outcome_line,
+    WorkflowActivation, WorkflowDefinition, WorkflowNode, WorkflowStepState, WorkflowStepStatus,
+    WorkflowVerdict,
 };
 use orbit_store::{TeamRun, TeamStep};
 
@@ -72,13 +73,18 @@ fn answer_text(output: Option<&Value>) -> &str {
 
 /// One value for the outputs of several steps: the output itself when there is one,
 /// otherwise an object keyed by step name.
-fn combined_output(steps: &[&TeamStep]) -> Option<Value> {
+fn combined_output(workflow: &WorkflowDefinition, steps: &[&TeamStep]) -> Option<Value> {
     match steps {
         [] => None,
-        [only] => handed_on(only),
+        [only] => handed_on(workflow, only),
         many => Some(Value::Object(
             many.iter()
-                .map(|step| (step.name.clone(), handed_on(step).unwrap_or(Value::Null)))
+                .map(|step| {
+                    (
+                        step.name.clone(),
+                        handed_on(workflow, step).unwrap_or(Value::Null),
+                    )
+                })
                 .collect(),
         )),
     }
@@ -86,17 +92,33 @@ fn combined_output(steps: &[&TeamStep]) -> Option<Value> {
 
 /// A step's output as the next step receives it: without the `OUTCOME:` line a step with
 /// outcomes ends its answer with. The stored output keeps the line.
-fn handed_on(step: &TeamStep) -> Option<Value> {
+///
+/// A step routed by its report through the broker (#610) may still have written a
+/// line, and that line may name another of its labels. Any such line is left out: the
+/// next step must not read an outcome that did not route the workflow.
+fn handed_on(workflow: &WorkflowDefinition, step: &TeamStep) -> Option<Value> {
     let mut output = step.output.clone()?;
     let Some(outcome) = step.outcome.as_deref() else {
         return Some(output);
     };
+    let by_tool = step.reported_via.as_deref()
+        == Some(orbit_contracts::step_result::ReportedVia::Tool.as_str());
+    let declared = step
+        .node_id
+        .as_deref()
+        .and_then(|id| workflow.node(id))
+        .map(|node| node.outcomes.as_slice())
+        .filter(|_| by_tool);
+    let strip = |text: &str| match declared {
+        Some(labels) => without_line_naming(text, labels),
+        None => without_outcome_line(text, outcome),
+    };
     match &mut output {
-        Value::String(text) => *text = without_outcome_line(text, outcome),
+        Value::String(text) => *text = strip(text),
         Value::Object(fields) => {
             for key in ["text", "summary"] {
                 if let Some(Value::String(text)) = fields.get_mut(key) {
-                    *text = without_outcome_line(text, outcome);
+                    *text = strip(text);
                     break;
                 }
             }
@@ -174,6 +196,14 @@ async fn settle(
             .and_then(|id| workflow.node(id))
             .map(|node| node.outcomes.as_slice())
             .unwrap_or_default();
+        // The step as it is now that its execution has ended. `steps` was read before
+        // the execution was, and a report is accepted until the execution ends, so one
+        // may have been stored in between. None can be stored after this read.
+        let current = state.store.team_step_by_execution(execution_id).await?;
+        let step = current
+            .as_ref()
+            .filter(|now| now.id == step.id)
+            .unwrap_or(step);
         // A report never rescues an execution: only a step that succeeded has an
         // outcome. What it reported through the broker wins (#610); the `OUTCOME:`
         // line of its answer is read when it reported nothing that way, as before.
@@ -256,7 +286,7 @@ async fn start_activation(
         .filter_map(|token| token.step)
         .filter_map(|index| steps.iter().find(|step| step.step_index == index))
         .collect();
-    let previous = combined_output(&sources);
+    let previous = combined_output(workflow, &sources);
     let model_override = node
         .model
         .as_ref()
@@ -357,7 +387,7 @@ pub(crate) async fn advance(
                 .iter()
                 .filter(|step| finals.contains(&step.step_index))
                 .collect();
-            let output = combined_output(&outputs);
+            let output = combined_output(workflow, &outputs);
             return finalize_run(state, run, "succeeded", output.as_ref(), None).await;
         }
         WorkflowVerdict::Failed(failure) => {

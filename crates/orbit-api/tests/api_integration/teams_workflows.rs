@@ -1374,6 +1374,14 @@ async fn a_workflow_step_reports_its_outcome_through_the_broker() {
         .unwrap()
         .input;
     assert!(input["team"]["step"].get("outcomes").is_none(), "{input}");
+    // It receives the answer without the line that named another outcome than the
+    // one that routed the run. The stored output of the step keeps it.
+    assert_eq!(input["payload"]["previous"], json!({"text": "all green"}));
+    assert!(!input.to_string().contains("OUTCOME: pass"), "{input}");
+    assert_eq!(
+        settled.output,
+        Some(json!({"text": "all green\n\nOUTCOME: pass"}))
+    );
     let (status, body) = report_outcome(
         &app,
         &token,

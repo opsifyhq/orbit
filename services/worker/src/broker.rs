@@ -1956,6 +1956,12 @@ async fn report_refused(
         }),
     )
     .await;
+    record_audit(
+        state,
+        "tool.call.failed",
+        json!({ "tool": tool, "error": truncate(&message, 500) }),
+    )
+    .await;
     mcp_text(json!({ "error": message }), true)
 }
 
@@ -2010,6 +2016,12 @@ async fn report_outcome(state: &BrokerState, arguments: &Value) -> axum::respons
                         recorded.outcome
                     ),
                     json!({ "tool": REPORT_TOOL, "outcome": recorded.outcome, "via": "tool" }),
+                )
+                .await;
+                record_audit(
+                    state,
+                    "tool.call.executed",
+                    json!({ "tool": REPORT_TOOL, "outcome": recorded.outcome }),
                 )
                 .await;
                 return mcp_text(
@@ -5322,9 +5334,17 @@ mod tests {
     type Reports = Arc<std::sync::Mutex<Vec<Value>>>;
 
     /// A control plane that answers `step-outcome` with `answers` in turn (the last one
-    /// repeats) and keeps what it was sent. Events and audit rows are accepted.
+    /// repeats) and keeps what it was sent. Events are accepted.
     async fn outcome_api(answers: Vec<(u16, Value)>) -> (WorkerClient, Reports) {
+        let (client, reports, _) = audited_outcome_api(answers).await;
+        (client, reports)
+    }
+
+    /// `outcome_api` that also keeps the audit rows it was sent.
+    async fn audited_outcome_api(answers: Vec<(u16, Value)>) -> (WorkerClient, Reports, Reports) {
         let reports: Reports = Default::default();
+        let audits: Reports = Default::default();
+        let audited = audits.clone();
         let seen = reports.clone();
         let answers = Arc::new(answers);
         let app = Router::new()
@@ -5345,11 +5365,24 @@ mod tests {
                 "/api/v1/worker/executions/{id}/events",
                 post(|| async { Json(json!({})) }),
             )
-            .route("/api/v1/worker/audit", post(|| async { Json(json!({})) }));
+            .route(
+                "/api/v1/worker/audit",
+                post(move |Json(body): Json<Value>| {
+                    let audited = audited.clone();
+                    async move {
+                        audited.lock().unwrap().push(body);
+                        Json(json!({}))
+                    }
+                }),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        (WorkerClient::new(url, "worker-token").unwrap(), reports)
+        (
+            WorkerClient::new(url, "worker-token").unwrap(),
+            reports,
+            audits,
+        )
     }
 
     async fn step_broker(client: WorkerClient, input: Value) -> Option<BrokerHandle> {
@@ -5387,7 +5420,7 @@ mod tests {
     #[tokio::test]
     async fn a_step_with_outcomes_is_served_the_report_tool() {
         let recorded = (200, json!({ "outcome": "fail", "recorded": true }));
-        let (client, reports) = outcome_api(vec![recorded]).await;
+        let (client, reports, audits) = audited_outcome_api(vec![recorded]).await;
         let handle = step_broker(client, outcome_step()).await.expect("broker");
         assert_eq!(handle.tool_names, ["report_outcome"]);
         assert_eq!(handle.tool_count, 1);
@@ -5439,6 +5472,25 @@ mod tests {
         assert!(!sent[0]["callId"].as_str().unwrap().is_empty());
         // Only the label and the call id are sent: the labels come from the run.
         assert_eq!(sent[0].as_object().unwrap().len(), 2);
+        // Audited like every brokered call: six refused, one recorded.
+        let actions: Vec<String> = audits
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|row| row["action"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            actions.iter().filter(|a| *a == "tool.call.failed").count(),
+            6,
+            "{actions:?}"
+        );
+        assert_eq!(
+            actions.last().map(String::as_str),
+            Some("tool.call.executed")
+        );
+        let last = audits.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(last["metadata"]["tool"], "report_outcome", "{last}");
+        assert_eq!(last["metadata"]["outcome"], "fail", "{last}");
 
         // The policy hook lets the tool through as the ORBIT server's; the same name
         // from anywhere else is an ordinary native tool.

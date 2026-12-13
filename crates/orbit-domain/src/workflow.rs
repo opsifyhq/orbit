@@ -657,11 +657,17 @@ fn declared_outcome<'a>(text: &str, declared: &'a [String]) -> Option<&'a String
 /// instruction to the next agent, which then tends to repeat it. Other lines that happen
 /// to start with "Outcome:" stay.
 pub fn without_outcome_line(text: &str, outcome: &str) -> String {
+    without_line_naming(text, std::slice::from_ref(&outcome.to_string()))
+}
+
+/// The answer without its last `OUTCOME:` line that names any of `labels`. For a step
+/// whose outcome was reported through the broker (#610): its answer may still end with
+/// a line, and that line may name another label than the one that routed the step.
+/// Handed on, it would contradict what happened.
+pub fn without_line_naming(text: &str, labels: &[String]) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let is_line = |line: &&str| {
-        outcome_text(line).is_some_and(|rest| {
-            declared_outcome(rest, std::slice::from_ref(&outcome.to_string())).is_some()
-        })
+        outcome_text(line).is_some_and(|rest| declared_outcome(rest, labels).is_some())
     };
     match lines.iter().rposition(is_line) {
         Some(at) => {
@@ -1063,6 +1069,34 @@ mod tests {
             edges: vec![],
         };
         assert_eq!(workflow.agent_ids(), [Uuid::nil(), Uuid::from_u128(7)]);
+    }
+
+    #[test]
+    fn a_line_naming_any_listed_label_is_removed_and_prose_stays() {
+        let labels = vec!["pass".to_string(), "fail".to_string()];
+        assert_eq!(
+            without_line_naming("all green\n\nOUTCOME: pass", &labels),
+            "all green"
+        );
+        assert_eq!(
+            without_line_naming("Outcome: see above\nred\n**OUTCOME: fail**\n", &labels),
+            "Outcome: see above\nred"
+        );
+        // Only the last such line goes, as only the last one is read.
+        assert_eq!(
+            without_line_naming("OUTCOME: fail\nretried\nOUTCOME: pass", &labels),
+            "OUTCOME: fail\nretried"
+        );
+        assert_eq!(without_line_naming("no line", &labels), "no line");
+        assert_eq!(
+            without_line_naming("OUTCOME: maybe", &labels),
+            "OUTCOME: maybe"
+        );
+        assert_eq!(
+            without_outcome_line("OUTCOME: pass", "fail"),
+            "OUTCOME: pass",
+            "the single-label form is unchanged"
+        );
     }
 
     #[test]
