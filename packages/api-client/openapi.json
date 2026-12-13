@@ -8032,7 +8032,7 @@
         "tags": [
           "agent-teams"
         ],
-        "summary": "The stored comparison of this run's GitHub write receipts with the remote state.",
+        "summary": "The stored comparison of this run's write receipts with the code host: GitHub\nfor a run with a completion snapshot, GitLab for a run held to a delivery binding.",
         "operationId": "get_run_delivery",
         "parameters": [
           {
@@ -8084,7 +8084,7 @@
         "tags": [
           "agent-teams"
         ],
-        "summary": "Read GitHub again and replace the stored result. Read-only: it never pushes,\ncreates, closes or merges anything, and it does not change the run or its issue.",
+        "summary": "Read the code host again and replace the stored result. Read-only: it never pushes,\ncreates, closes or merges anything, and it does not change the run or its issue.",
         "operationId": "verify_run_delivery",
         "parameters": [
           {

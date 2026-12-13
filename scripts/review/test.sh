@@ -12,3 +12,4 @@ NODE_PATH="$deps/node_modules" node scripts/review/gitlab-claims.cjs
 NODE_PATH="$deps/node_modules" node scripts/review/gitlab-intent.cjs
 node scripts/review/gitlab-checks.cjs
 NODE_PATH="$deps/node_modules" node scripts/review/gitlab-review.cjs
+NODE_PATH="$deps/node_modules" node scripts/review/gitlab-delivery.cjs

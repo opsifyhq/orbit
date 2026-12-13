@@ -192,7 +192,7 @@ pub struct BoundProposal {
 }
 
 /// The connector and the name of its change request operation on one kind of host.
-fn host_names(kind: orbit_domain::work::CodeHostKind) -> (&'static str, &'static str) {
+pub(crate) fn host_names(kind: orbit_domain::work::CodeHostKind) -> (&'static str, &'static str) {
     match kind {
         orbit_domain::work::CodeHostKind::Github => ("github", "pulls.create"),
         orbit_domain::work::CodeHostKind::Gitlab => ("gitlab", "merge_requests.create"),

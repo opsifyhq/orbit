@@ -1052,6 +1052,27 @@ pub async fn github_write(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Broker receipt for a write to a repository named by instance and stable id
+/// (version 2, #698): a GitLab push or merge request. A refused intent must stop the
+/// write, so the worker treats any error here as "do not proceed". The queue item is
+/// not held here as it is for GitHub: holds and recovery for GitLab are #702, and a
+/// version 2 run is never started again on its own.
+pub async fn bound_write(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(id): Path<Uuid>,
+    crate::extract::ApiJson(receipt): crate::extract::ApiJson<
+        orbit_contracts::delivery::BoundWriteReceipt,
+    >,
+) -> Result<StatusCode, ApiError> {
+    let execution = ensure_execution(&state, &auth, id).await?;
+    state
+        .store
+        .record_bound_write(&execution, auth.token_id, &receipt)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn check_receipt(
     State(state): State<AppState>,
     auth: WorkerAuth,

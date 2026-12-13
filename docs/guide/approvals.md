@@ -140,9 +140,11 @@ request request shows the source and target branch and the diff between them.
   GitLab or start a pipeline.
 - If the source or target branch moves after the agent asked, the approval is
   not used and the agent has to ask again.
-- If GitLab's answer after the write does not match what you reviewed, the
-  agent is told the write is unconfirmed and nothing is retried. Check the
-  project before running the work again.
+- If GitLab's answer after the write does not match what you reviewed, or
+  never arrives, the agent is told the write is unconfirmed and nothing is
+  retried. The write stays on record without a result, and the run cannot
+  push or open a merge request again. Check the project before running the
+  work again.
 - Workers older than this feature cannot ask for these approvals: the request
   is refused and the tool call fails. Upgrade the workers. A request recorded
   before the upgrade can only be rejected.

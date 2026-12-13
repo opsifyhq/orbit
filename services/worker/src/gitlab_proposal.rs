@@ -35,17 +35,31 @@ fn checkout_of(
     Ok(root)
 }
 
-pub(super) async fn prepare(
-    state: &BrokerState,
+/// The project a GitLab write is for, as this run and the instance know it.
+pub(super) struct Resolved<'a> {
+    pub config: &'a GitLabClientConfig,
+    pub instance: CodeHost,
+    pub project_id: u64,
+    /// The project's path on the instance now.
+    pub path: String,
+    /// The run's checkout of the project, when the write was named through it.
+    pub checkout: Option<std::path::PathBuf>,
+    /// The attempt the run is held to, if any.
+    pub attempt_digest: Option<String>,
+}
+
+/// Resolve the project a commit, push or merge request names to its id and current
+/// path on the connection's own instance (#697). Refuses a project outside the
+/// connection, a checkout whose project moved, and a project other than the one a
+/// run is bound to. Used before a review and, for a write that needs none, before the
+/// write is recorded (#698).
+pub(super) async fn resolve<'a>(
+    state: &'a BrokerState,
     tool: &ToolSpec,
     args: &Value,
-) -> anyhow::Result<Proposal> {
+) -> anyhow::Result<Resolved<'a>> {
     let binding = state.binding(tool);
     let config = client(binding)?;
-    anyhow::ensure!(
-        args.is_object() && serde_json::to_vec(args)?.len() <= APPROVAL_ARGUMENTS_LIMIT,
-        "incomplete arguments"
-    );
     let instance = CodeHost::from_api_base(CodeHostKind::Gitlab, &config.base_url)
         .map_err(anyhow::Error::msg)?;
     let merge_request = tool.capability == "merge_requests.create";
@@ -90,10 +104,6 @@ pub(super) async fn prepare(
     // A checkout is cloned and pushed by name. If the instance now knows the project
     // under another path, the name no longer says which project is written.
     anyhow::ensure!(explicit || names(&named), "the checkout's project moved");
-    let root = match checkout {
-        Some(root) => root,
-        None => checkout_of(state, binding, config, &path)?,
-    };
     // A run held to a delivery binding writes to the project it is bound to.
     let attempt_digest = match &state.attempt {
         Some(attempt) => {
@@ -106,6 +116,43 @@ pub(super) async fn prepare(
             Some(attempt.attempt_digest.clone())
         }
         None => None,
+    };
+    Ok(Resolved {
+        config,
+        instance,
+        project_id,
+        path,
+        checkout,
+        attempt_digest,
+    })
+}
+
+pub(super) async fn prepare(
+    state: &BrokerState,
+    tool: &ToolSpec,
+    args: &Value,
+) -> anyhow::Result<Proposal> {
+    let binding = state.binding(tool);
+    anyhow::ensure!(
+        args.is_object() && serde_json::to_vec(args)?.len() <= APPROVAL_ARGUMENTS_LIMIT,
+        "incomplete arguments"
+    );
+    let merge_request = tool.capability == "merge_requests.create";
+    let Resolved {
+        config,
+        instance,
+        project_id,
+        path,
+        checkout,
+        attempt_digest,
+    } = resolve(state, tool, args).await?;
+    let names = |value: &str| {
+        let value = value.trim().trim_matches('/');
+        value.eq_ignore_ascii_case(&path) || value == project_id.to_string()
+    };
+    let root = match checkout {
+        Some(root) => root,
+        None => checkout_of(state, binding, config, &path)?,
     };
 
     let (base, branch) = if merge_request {
@@ -200,23 +247,5 @@ pub(super) async fn still_current(
             anyhow::ensure!(&head == expected, "branch changed");
         }
     }
-    Ok(())
-}
-
-/// After a reviewed push: the branch of the reviewed project, read by id, points at
-/// the reviewed commit. Anything else is reported, never assumed to have worked.
-pub(super) async fn confirm_push(
-    state: &BrokerState,
-    tool: &ToolSpec,
-    p: &BoundProposal,
-) -> anyhow::Result<()> {
-    let config = client(state.binding(tool))?;
-    let head = gitlab::branch_head(&state.http, config, p.repository_id, &p.change.branch)
-        .await
-        .map_err(|_| anyhow::anyhow!("unconfirmed GitLab push: the branch could not be read"))?;
-    anyhow::ensure!(
-        head == p.change.head,
-        "unconfirmed GitLab push: the branch does not point at the reviewed commit"
-    );
     Ok(())
 }
