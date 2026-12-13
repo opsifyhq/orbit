@@ -93,7 +93,7 @@ delivery result of the row.
 | `push-unsent` | write boundary, recovery | The push request is dropped before the code host stores it: the result says what the code host holds, whichever way Git's transport went | Pass | Pass |
 | `note-lost` | sync, write boundary | The completion note is stored and its answer is lost: one note exists, and a repair adds no second | Pass (`completed`) | Skipped: No completion note is written while a GitLab result is capped at unverified. Recognising ORBIT's own note on GitLab is in the API tests of #701. |
 | `sync-fault` | sync, write boundary | The code host refuses the outcome label once: it is not applied, and one repair applies it once | Pass (`rejected`) | Pass (`rejected`) |
-| `label-lost` | sync, write boundary | The outcome label is applied and its answer is lost: the label is there once, and nothing is left to repair by hand | Pass (`rejected`) | Pass (`rejected`) |
+| `label-lost` | sync, write boundary | The outcome label is applied and its answer is lost: the update stays open, and one repair settles it without a second label. GitHub changes labels one at a time, so the in-progress label is still there and the repair removes it; GitLab's one update had changed both, and its repair only reads | Pass (`rejected`) | Pass (`rejected`) |
 | `claim-refused` | claims, write boundary | The code host refuses the claim label: nothing is claimed or started, and the next poll claims once | Pass | Pass |
 | `claim` | claims | A poll claims an offered issue once, a later poll claims nothing again, and cancelling gives the claim up | Pass | Pass |
 | `run-again` | recovery | A person runs a completed run again: the new attempt asks for its own review, and rejected it writes nothing and leaves the completed work as it was | Pass (`rejected`) | Skipped: No GitLab run completes while its result is capped. |
@@ -102,17 +102,18 @@ delivery result of the row.
 | `twin` | identity | Work on a second instance under the same repository path and issue number writes only there | Pass (`completed`) | Pass (`unverified`) |
 | `web` | web | The run page of the delivered change at 1280 and 360 px speaks of its own code host only and does not scroll sideways | Pass | Pass |
 
-Where the two columns differ, the reason is one of three:
+Where the two columns differ, the reason is one of four:
 
 - **The cap.** GitLab's adapter declares no guarantee
   (`orbit_domain::guarantees::adapter_guarantees`), so a result that the same
   evidence completes on GitHub is `unverified` on GitLab: the item is held for a
   person, gets the failed label, and no completion note. The suite asserts that the
-  cap is the only difference in every row but one: every requirement is in the same
-  state on both.
+  cap is the only difference in every row but two (`credential-revoked` and
+  `renamed`, below): every requirement is in the same state on both.
 - **Label requests.** GitHub adds a label and removes one in two requests, GitLab
   changes both in one. The suite counts them per code host and compares the labels
-  the issue ends with.
+  the issue ends with. With the answer to the first of GitHub's two requests lost
+  (`label-lost`), the issue has both labels until the repair removes one.
 - **Where a revoked credential is noticed** (`credential-revoked` only). Neither
   code host receives a write. GitLab's path reads the project again under the
   credential before it spends the approval. The read is refused, so the approval
@@ -122,6 +123,13 @@ Where the two columns differ, the reason is one of three:
   is `uncertain` and the item is held. While the credential is refused, neither
   can write the outcome label, so the issue keeps its in-progress label until the
   connection works again.
+- **What a binding names** (`renamed` only). GitHub's delivery binding names the
+  repository by its path. After a rename GitHub reports the pull request under the
+  new name, which is not the bound repository, so the write is not confirmed: the
+  result is `uncertain` and the item is held. GitLab's binding names the project
+  by its id, and the review of a push names the project it was assembled for: the
+  approved push is not made, nothing is written and the result is `incomplete`.
+  Neither completes, and neither writes twice.
 
 ## The same rules without a process
 

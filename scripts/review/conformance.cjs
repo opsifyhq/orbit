@@ -601,27 +601,36 @@ const table = [
   {
     id: "label-lost",
     area: "sync, write boundary",
-    title: "The outcome label is applied and its answer is lost: the label is there once, and nothing is left to repair by hand",
+    title: "The outcome label is applied and its answer is lost: the update stays open, and one repair settles it without a second label",
     async run(p) {
       const t = await begin(p, p.reviewed);
       p.f.lose("label", "after");
       await decide(t, "repo.push", "reject");
       const delivery = await ended(t);
+      await settled(t);
       const operations = async () => (await request("team-runs/" + t.run + "/issue-sync")).body ?? [];
-      // ORBIT repeats an update whose answer it did not get, by itself.
-      await until(async () => (await operations()).every((entry) => entry.state === "synchronized"), "the issue update").catch(async (error) => {
+      const outcome = () => p.f.labels(t.issue).filter((label) => label.startsWith("agent-"));
+      const sent = () => written(p.f).label - t.before.label;
+      const seen = {
+        result: delivery.result,
+        // The code host has the label; ORBIT has no answer and does not count it done.
+        labelsAfterLoss: outcome().sort(),
+        operation: (await operations()).filter((entry) => entry.operation === "labels").map((entry) => entry.state),
+      };
+      const before = sent();
+      // ORBIT would try again by itself a minute later; a person's repair is the same pass now.
+      seen.repair = (await request("team-runs/" + t.run + "/issue-sync/retry", {})).status;
+      await until(async () => (await operations()).every((entry) => entry.state === "synchronized"), "the repaired issue").catch(async (error) => {
         console.error(JSON.stringify(await operations()));
         throw error;
       });
       await settled(t);
-      const outcome = p.f.labels(t.issue).filter((label) => label.startsWith("agent-"));
-      return {
-        result: delivery.result,
-        labels: outcome.sort(),
-        // The same label is never on the issue twice.
-        duplicates: outcome.length - new Set(outcome).size,
-        repair: (await request("team-runs/" + t.run + "/issue-sync/retry", {})).status,
-      };
+      seen.labelWritesOfRepair = sent() - before;
+      seen.labels = outcome().sort();
+      // The same label is never on the issue twice.
+      seen.duplicates = outcome().length - new Set(outcome()).size;
+      seen.secondRepair = (await request("team-runs/" + t.run + "/issue-sync/retry", {})).status;
+      return seen;
     },
   },
   {
@@ -803,8 +812,9 @@ const table = [
 ];
 
 // What each row leaves behind, per code host. Where the columns differ the reason is
-// one of three: GitLab's result is capped, the two APIs change labels differently,
-// or the two bindings name their repository differently (`renamed`).
+// one of four: GitLab's result is capped, the two APIs change labels differently,
+// a revoked credential is noticed at another step (`credential-revoked`), or the
+// two bindings name their repository differently (`renamed`).
 const FULL = Object.fromEntries(
   ["execution", "approved_revision", "check:" + CHECK, "write_accounting", "push", "pull_request", "issue_link"].map((id) => [id, "satisfied"]),
 );
@@ -943,7 +953,19 @@ const EXPECT = {
           afterTheApprovedPush: "the push is not made and the run ends",
           restart: "not held",
         },
-  "label-lost": () => ({ result: "rejected", labels: ["agent-failed"], duplicates: 0, repair: 409 }),
+  // GitHub changes labels one at a time: the outcome label is added, and with its
+  // answer lost the in-progress label is still there for the repair to remove.
+  // GitLab changes both in the one update that was stored, so its repair only reads.
+  "label-lost": (kind) => ({
+    result: "rejected",
+    labelsAfterLoss: kind === "github" ? ["agent-failed", "agent-in-progress"] : ["agent-failed"],
+    operation: ["pending"],
+    repair: 200,
+    labelWritesOfRepair: kind === "github" ? 1 : 0,
+    labels: ["agent-failed"],
+    duplicates: 0,
+    secondRepair: 409,
+  }),
   "claim-refused": () => ({
     afterRefusal: { labels: ["ready"], claimed: 0, runs: 0 },
     afterLaterPolls: { labels: ["agent-in-progress"], items: 1, runs: 0 },
