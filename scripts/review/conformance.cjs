@@ -170,8 +170,9 @@ const pending = (run, capability) =>
   ).split("\n")[0];
 const finished = (run) =>
   sql("select bool_and(status in ('failed','succeeded','cancelled')) from executions where team_run_id='" + run + "'") === "t";
-// A person reads the proposal and decides on the commit it names.
-async function decide(t, capability, verdict) {
+// A person reads the proposal and decides on the commit it names. `first` runs once
+// the request waits and before the decision is given.
+async function decide(t, capability, verdict, first = () => {}) {
   await until(() => {
     if (finished(t.run)) throw Error("the run ended before asking for " + capability);
     return pending(t.run, capability);
@@ -180,6 +181,7 @@ async function decide(t, capability, verdict) {
     throw error;
   });
   const id = pending(t.run, capability);
+  first();
   const head = sql("select coalesce(requested_action->'proposal'->'change'->>'head', requested_action->'proposal'->>'head') from approvals where id='" + id + "'");
   const r = await request("approvals/" + id + "/" + verdict, { comment: "reviewed " + head });
   assert.equal(r.status, 200, JSON.stringify(r.body));
@@ -371,6 +373,40 @@ const table = [
     title: "The code host refuses the push (403): no branch, no change request, no completion",
     async run(p) {
       p.f.lose("push", "refuse");
+      const t = await begin(p, p.automatic);
+      const seen = await observed(t, await ended(t));
+      seen.restart = await restarts(t);
+      return seen;
+    },
+  },
+  {
+    id: "credential-revoked",
+    area: "negative capability, review, write boundary",
+    title: "The credential is revoked between the approval and the push (401): no branch, no change request, no completion",
+    differs:
+      "GitLab reads the project again under the credential before it spends the approval, so nothing is attempted and nothing is held. GitHub records the push and attempts it; refused, it is a write without a confirmed result, as in push-refused. Neither can write the outcome label while the credential is refused.",
+    // The one row where the evidence itself differs, for the reason above.
+    unequal: true,
+    async run(p) {
+      const t = await begin(p, p.reviewed);
+      try {
+        // The reviewer reads the proposal while the credential still works; it is
+        // revoked before the decision reaches the worker.
+        await decide(t, "repo.push", "approve", () => p.f.revoke());
+        const seen = await observed(t, await ended(t));
+        seen.restart = await restarts(t);
+        return seen;
+      } finally {
+        p.f.restore();
+      }
+    },
+  },
+  {
+    id: "garbled-answer",
+    area: "write boundary, recovery",
+    title: "The change request is created and the answer is a success that is not a change request: one exists, nothing is repeated",
+    async run(p) {
+      p.f.lose("change", "garble");
       const t = await begin(p, p.automatic);
       const seen = await observed(t, await ended(t));
       seen.restart = await restarts(t);
@@ -710,6 +746,28 @@ const EXPECT = {
   }),
   refused: () => ({ pushes: 1, changeRequestsSent: 1, changeRequests: [], branch: "on the code host", ...unconfirmed }),
   "push-refused": () => ({ pushes: 1, changeRequestsSent: 0, changeRequests: [], branch: "absent", ...unconfirmed }),
+  // Nothing reaches either code host. On GitHub the attempt is recorded and held; on
+  // GitLab the approval is never spent, so there is nothing to hold.
+  "credential-revoked": (kind) => ({
+    pushes: 0,
+    changeRequestsSent: 0,
+    changeRequests: [],
+    branch: "absent",
+    ...(kind === "github"
+      ? unconfirmed
+      : { result: "incomplete", next: "inspect_remote", requirements: { execution: "failed" }, item: "failed", hold: null, notes: 0, restart: "not held" }),
+    labels: ["agent-in-progress"],
+  }),
+  // As for a lost answer: reading the code host settles it.
+  "garbled-answer": (kind) => ({
+    pushes: 1,
+    changeRequestsSent: 1,
+    changeRequests: ["closes the issue"],
+    branch: "on the code host",
+    requirements: FULL,
+    ...verdict(kind, "write_unconfirmed"),
+    restart: kind === "github" ? "not held" : HELD,
+  }),
   // ORBIT recorded one push, and it is the one without a confirmed result.
   "push-lost": () => ({ pushes: "arrived", changeRequestsSent: 0, changeRequests: [], branch: "on the code host", ...unconfirmed, writesRecorded: [1, 1] }),
   // A completed run is not held, so a person may run it again. The new attempt is
@@ -836,7 +894,7 @@ async function main() {
       cells[p.f.kind] = seen;
     }
     // The same evidence on both code hosts: every requirement in the same state.
-    if (!OBSERVE && cells.github?.requirements && cells.gitlab?.requirements)
+    if (!OBSERVE && !scenario.unequal && cells.github?.requirements && cells.gitlab?.requirements)
       assert.deepEqual(cells.github.requirements, cells.gitlab.requirements, scenario.id + ": the requirements differ");
     results.push({ scenario, cells });
     if (!OBSERVE) console.log("pass  " + scenario.id + (scenario.skip ? "  (skipped on " + Object.keys(scenario.skip).join(", ") + ")" : ""));

@@ -20,7 +20,11 @@
 //   changes(branch)           change requests of a branch: { number, sha, closes }
 //   labels(issue), notes(issue)
 //   lose(kind, when)          the next write of a kind: "before" it is stored, "after"
-//                             it is stored (the answer never arrives), or "refuse" (403)
+//                             it is stored (the answer never arrives), "refuse" (403),
+//                             or, for a change request, "garble": it is stored and the
+//                             answer is a success that is not a change request
+//   revoke(), restore()       the credential stops being accepted (401 to every
+//                             request that carries it), and is accepted again
 //   offer(issue)              list the issue to the work source's poll
 //   link(branch, issue)       what a person does: make the change request close the issue
 //   remove(branch)            what a person does: delete the branch
@@ -120,6 +124,7 @@ function common(kind, name, change, path, token) {
     offered: new Set(),
     requests: [],
     faults: {},
+    revoked: false,
     repo,
   };
   const issue = (number) => {
@@ -153,9 +158,11 @@ function common(kind, name, change, path, token) {
       labels: (number) => [...issue(number).labels],
       notes: (number) => issue(number).notes.map((note) => note.body),
       lose(write, when) {
-        assert.ok(["before", "after", "refuse"].includes(when));
+        assert.ok(["before", "after", "refuse"].includes(when) || (write === "change" && when === "garble"));
         state.faults[write] = when;
       },
+      revoke: () => void (state.revoked = true),
+      restore: () => void (state.revoked = false),
       offer: (number) => {
         issue(number).labels = ["ready"];
         state.offered.add(number);
@@ -183,6 +190,13 @@ exports.github = () => {
     const entry = { method: req.method, path: url.pathname, ok, kind: push ? "push" : null };
     state.log.push(entry);
     if (!ok) {
+      if (smart) return res.writeHead(401, { "WWW-Authenticate": 'Basic realm="GitHub"' }).end();
+      return json(res, 401, { message: "Bad credentials" });
+    }
+    // The right credential, no longer accepted. It is kept apart in the log from a
+    // request that carried none.
+    if (state.revoked) {
+      entry.revoked = true;
       if (smart) return res.writeHead(401, { "WWW-Authenticate": 'Basic realm="GitHub"' }).end();
       return json(res, 401, { message: "Bad credentials" });
     }
@@ -258,6 +272,7 @@ exports.github = () => {
       };
       state.requests.push(request);
       if (when === "after") return req.socket.destroy();
+      if (when === "garble") return res.writeHead(201, { "Content-Type": "text/html" }).end("<html><body>Created</body></html>");
       return json(res, 201, shown(request));
     }
     function shown(request) {
@@ -366,6 +381,11 @@ exports.gitlab = () => {
       if (smart) return res.writeHead(401, { "WWW-Authenticate": 'Basic realm="GitLab"' }).end();
       return json(res, 401, { message: "401 Unauthorized" });
     }
+    if (state.revoked) {
+      entry.revoked = true;
+      if (smart) return res.writeHead(401, { "WWW-Authenticate": 'Basic realm="GitLab"' }).end();
+      return json(res, 401, { message: "401 Unauthorized" });
+    }
     const pushed = push ? fate("push") : null;
     if (pushed === "refuse") return res.writeHead(403).end();
     if (pushed === "after") {
@@ -426,6 +446,7 @@ exports.gitlab = () => {
       };
       state.requests.push(request);
       if (when === "after") return req.socket.destroy();
+      if (when === "garble") return res.writeHead(201, { "Content-Type": "text/html" }).end("<html><body>Created</body></html>");
       return json(res, 201, shown(request));
     }
     if (req.method === "GET" && pathname === all) {
