@@ -64,7 +64,17 @@ impl GitLabClientConfig {
         })
     }
 
-    fn project(&self, args: &Value) -> Result<String, String> {
+    /// Whether a project the instance resolved, by id and canonical path, is inside
+    /// the connection's allowlist.
+    pub(crate) fn allows(&self, id: u64, path: &str) -> bool {
+        self.allowed_projects.is_empty()
+            || self
+                .allowed_projects
+                .iter()
+                .any(|allowed| *allowed == normalize_path(path) || *allowed == id.to_string())
+    }
+
+    pub(crate) fn project(&self, args: &Value) -> Result<String, String> {
         let project = args
             .get("project")
             .and_then(Value::as_str)
@@ -176,6 +186,212 @@ fn query_string(args: &Value, defaults: &[(&str, &str)]) -> String {
         .map(|(key, value)| format!("{key}={}", encode(&value)))
         .collect::<Vec<_>>()
         .join("&")
+}
+
+/// One request to the instance, with the connection's token. The body of a refusal
+/// is not passed on: it can quote the request.
+async fn call(
+    client: &reqwest::Client,
+    config: &GitLabClientConfig,
+    method: reqwest::Method,
+    url: String,
+    body: Option<&Value>,
+) -> Result<Value, String> {
+    let mut request = client
+        .request(method, url)
+        .header("PRIVATE-TOKEN", config.token("review")?);
+    if let Some(body) = body {
+        request = request.json(body);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|_| "GitLab request failed".to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("GitLab API returned {status}"));
+    }
+    response
+        .json()
+        .await
+        .map_err(|_| "unreadable GitLab response".to_string())
+}
+
+/// The project a path or id names on this instance: its id and its canonical path.
+pub(crate) async fn resolve_project(
+    client: &reqwest::Client,
+    config: &GitLabClientConfig,
+    reference: &str,
+) -> Result<(u64, String), String> {
+    let url = format!("{}/projects/{}", config.base_url, encode(reference));
+    let project = call(client, config, reqwest::Method::GET, url, None).await?;
+    match (
+        project["id"].as_u64(),
+        project["path_with_namespace"].as_str(),
+    ) {
+        (Some(id), Some(path)) if id > 0 && !path.is_empty() => Ok((id, path.to_owned())),
+        _ => Err("GitLab did not identify the project".into()),
+    }
+}
+
+/// The commit a branch of a project points at, read by project id.
+pub(crate) async fn branch_head(
+    client: &reqwest::Client,
+    config: &GitLabClientConfig,
+    project: u64,
+    branch: &str,
+) -> Result<String, String> {
+    let url = format!(
+        "{}/projects/{project}/repository/branches/{}",
+        config.base_url,
+        encode(branch)
+    );
+    let found = call(client, config, reqwest::Method::GET, url, None).await?;
+    match (found["name"].as_str(), found["commit"]["id"].as_str()) {
+        (Some(name), Some(id)) if name == branch && orbit_contracts::proposal::valid_oid(id) => {
+            Ok(id.to_owned())
+        }
+        _ => Err("GitLab did not identify the branch".into()),
+    }
+}
+
+/// The source and target branch of a merge request call. Either spelling of a name
+/// is accepted; two spellings that disagree are refused.
+pub(crate) fn merge_request_branches(args: &Value) -> Result<(String, String), String> {
+    let one = |a: &str, b: &str| match (args[a].as_str(), args[b].as_str()) {
+        (Some(x), Some(y)) if x != y => Err(format!("{a} and {b} name different branches")),
+        (x, y) => Ok(x.or(y)),
+    };
+    let source = one("sourceBranch", "source_branch")?
+        .ok_or_else(|| "source branch is required".to_string())?;
+    let target = one("targetBranch", "target_branch")?.unwrap_or("main");
+    Ok((source.to_owned(), target.to_owned()))
+}
+
+/// Open exactly the reviewed merge request (#697): the project by id, both branches
+/// where the reviewer saw them, and the result confirmed against the instance. A
+/// merge request that cannot be confirmed is reported as unconfirmed, with its
+/// reference, never as created.
+pub(crate) async fn reviewed_merge_request(
+    client: &reqwest::Client,
+    config: &GitLabClientConfig,
+    args: &Value,
+    p: &orbit_contracts::proposal::BoundProposal,
+) -> Result<Value, String> {
+    let stale = "merge request target changed or could not be verified";
+    let change = &p.change;
+    let id = p.repository_id;
+    // The project is the reviewed one, by id. A project argument must still name it.
+    let named = match ["project", "projectId"]
+        .into_iter()
+        .any(|key| args[key].is_string())
+    {
+        true => config.project(args)?,
+        false => id.to_string(),
+    };
+    let title = args["title"]
+        .as_str()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "merge request title is required".to_string())?;
+    if change.operation != "merge_requests.create"
+        || merge_request_branches(args)? != (change.branch.clone(), change.base.clone())
+        || resolve_project(client, config, &named)
+            .await
+            .map_err(|_| stale)?
+            != (id, change.repository.clone())
+        || !config.allows(id, &change.repository)
+        || branch_head(client, config, id, &change.base)
+            .await
+            .map_err(|_| stale)?
+            != change.base_sha
+        || branch_head(client, config, id, &change.branch)
+            .await
+            .map_err(|_| stale)?
+            != change.head
+    {
+        return Err(stale.into());
+    }
+    let mut payload = json!({
+        "title": title,
+        "source_branch": change.branch,
+        "target_branch": change.base,
+    });
+    if let Some(description) = args
+        .get("description")
+        .or_else(|| args.get("body"))
+        .and_then(Value::as_str)
+    {
+        payload["description"] = json!(description);
+    }
+    if let Some(draft) = args.get("draft") {
+        payload["draft"] = draft.clone();
+    }
+    // Addressed by id: a path that is re-pointed after the review cannot redirect it.
+    let base = &config.base_url;
+    let mut mr = call(
+        client,
+        config,
+        reqwest::Method::POST,
+        format!("{base}/projects/{id}/merge_requests"),
+        Some(&payload),
+    )
+    .await?;
+    let reference = match mr["iid"].as_u64() {
+        Some(iid) => format!("!{iid}"),
+        None => "the merge request".to_owned(),
+    };
+    let unconfirmed = |what: &str| {
+        format!("unconfirmed GitLab merge request identity: {reference} was created, but {what}")
+    };
+    // The head commit is not always known in the answer to the create call.
+    for _ in 0..3 {
+        if mr["sha"].is_string() {
+            break;
+        }
+        let Some(iid) = mr["iid"].as_u64() else { break };
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        mr = call(
+            client,
+            config,
+            reqwest::Method::GET,
+            format!("{base}/projects/{id}/merge_requests/{iid}"),
+            None,
+        )
+        .await
+        .map_err(|_| unconfirmed("it could not be read back"))?;
+    }
+    let same_project = ["project_id", "source_project_id", "target_project_id"]
+        .into_iter()
+        .all(|key| mr[key].as_u64() == Some(id));
+    // `diff_refs` is filled in later; when it is there, its head must agree.
+    let diff_head = mr["diff_refs"]["head_sha"].as_str();
+    if !same_project
+        || mr["source_branch"] != change.branch
+        || mr["target_branch"] != change.base
+        || mr["sha"] != change.head
+        || diff_head.is_some_and(|head| head != change.head)
+    {
+        return Err(unconfirmed("it is not the reviewed change"));
+    }
+    // Both branches are read again: a branch that moved while the merge request was
+    // opened makes it a request for something nobody reviewed.
+    for (branch, expected) in [
+        (&change.base, &change.base_sha),
+        (&change.branch, &change.head),
+    ] {
+        let head = branch_head(client, config, id, branch)
+            .await
+            .map_err(|_| unconfirmed("its branches could not be read back"))?;
+        if &head != expected {
+            return Err(unconfirmed("a branch moved while it was opened"));
+        }
+    }
+    let mut result = summarize_mr(&mr);
+    result["sha"] = json!(change.head);
+    result["baseSha"] = json!(change.base_sha);
+    result["projectId"] = json!(id);
+    result["project"] = json!(change.repository);
+    Ok(result)
 }
 
 pub async fn invoke(

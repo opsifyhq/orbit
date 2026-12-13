@@ -8476,3 +8476,220 @@ async fn held_queue_items_start_nothing_until_resolved_once() {
     store.restore_absence_resolution(run).await.unwrap();
     assert!(store.consume_absence_resolution(run).await.unwrap());
 }
+
+/// #697: a GitLab proposal (version 2) and a GitHub proposal (version 1) on one
+/// execution are separate requests. A changed commit withdraws only the request of
+/// its own code host, evidence is stored for the digest that names the project, and
+/// the approval is spent with that digest, once.
+#[tokio::test]
+async fn gitlab_and_github_proposals_are_superseded_and_spent_separately() {
+    use orbit_contracts::proposal::{BoundProposal, GitProposal, Proposal};
+    use orbit_contracts::review::ReviewEvidence;
+    use orbit_domain::work::{CodeHost, CodeHostKind};
+    use orbit_store::StoreError;
+    use serde_json::json;
+    use uuid::Uuid;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Two hosts"))
+        .await
+        .unwrap();
+    let run = queued_execution(&store, org, user, &agent, &version).await;
+    let issued = orbit_security::issue_worker_token();
+    let worker = store
+        .create_worker_token(org, None, "two-hosts", &issued.prefix, &issued.hash, &[])
+        .await
+        .unwrap();
+    store.claim_execution(run.id, "two-hosts").await.unwrap();
+    store
+        .bind_execution_worker_token(run.id, worker.id)
+        .await
+        .unwrap();
+    store.mark_execution_running(run.id, None).await.unwrap();
+    let execution = store.get_execution(org, run.id).await.unwrap();
+    // An execution outside a team run is held to no delivery binding.
+    assert!(store.delivery_binding(&execution).await.unwrap().is_none());
+
+    let args = json!({"branch": "orbit/12"});
+    let change = |version: u8, repository: &str, head: &str| GitProposal {
+        version,
+        operation: "repo.push".into(),
+        connection_id: Uuid::now_v7(),
+        repository: repository.into(),
+        base: "main".into(),
+        branch: "orbit/12".into(),
+        head: head.repeat(40),
+        tree: "b".repeat(40),
+        base_sha: "c".repeat(40),
+        paths: vec!["a.txt".into()],
+        dispatched_at: execution.started_at.unwrap(),
+        arguments_hash: orbit_domain::canonical_checksum(&args),
+        policy_hash: "d".repeat(64),
+    };
+    let action = |proposal: &Proposal| {
+        json!({"capability": "repo.push", "connector": proposal.connector(),
+            "connectionId": proposal.git().connection_id, "arguments": args,
+            "argumentsTruncated": false, "proposal": proposal.to_value(),
+            "proposalDigest": proposal.digest()})
+    };
+    let github = |head: &str| Proposal::V1(change(1, "acme/app", head));
+    let gitlab = |head: &str| {
+        Proposal::V2(BoundProposal {
+            version: 2,
+            instance: CodeHost::from_api_base(
+                CodeHostKind::Gitlab,
+                "https://gitlab.example.com/api/v4",
+            )
+            .unwrap(),
+            repository_id: 4711,
+            attempt_digest: None,
+            change: change(2, "acme/platform/app", head),
+        })
+    };
+    let ask = |proposal: Proposal| {
+        let (store, action) = (store.clone(), action(&proposal));
+        async move {
+            let expires = chrono::Utc::now() + chrono::Duration::minutes(5);
+            store
+                .create_approval(org, run.id, action, Some(expires))
+                .await
+        }
+    };
+    let status = |id: Uuid| {
+        let store = store.clone();
+        async move { store.get_approval(org, id).await.unwrap().status }
+    };
+
+    let on_github = ask(github("1")).await.unwrap();
+    let first = gitlab("2");
+    let on_gitlab = ask(first.clone()).await.unwrap();
+    assert_ne!(on_github.id, on_gitlab.id);
+    assert_eq!(status(on_github.id).await, "pending");
+    // The agent moves its GitLab branch: only the GitLab request is withdrawn.
+    let second = gitlab("3");
+    let next = ask(second.clone()).await.unwrap();
+    assert_eq!(
+        (
+            status(on_github.id).await,
+            status(on_gitlab.id).await,
+            status(next.id).await
+        ),
+        ("pending".into(), "expired".into(), "pending".into())
+    );
+    // And the other way around.
+    let moved = ask(github("4")).await.unwrap();
+    assert_eq!(
+        (
+            status(on_github.id).await,
+            status(next.id).await,
+            status(moved.id).await
+        ),
+        ("expired".into(), "pending".into(), "pending".into())
+    );
+
+    // A GitLab request without a proposal is kept as a record that nobody can approve.
+    let bare = json!({"capability": "repo.push", "connector": "gitlab", "arguments": args});
+    let legacy = store
+        .create_approval(org, run.id, bare, None)
+        .await
+        .unwrap();
+    assert!(store
+        .decide_approval(org, legacy.id, "approved", user, Some("yes"))
+        .await
+        .is_err());
+    // A version 2 body under a version 1 name, or without its project, is no proposal.
+    let Proposal::V2(bound) = &second else {
+        unreachable!()
+    };
+    let mut unnamed = action(&second);
+    unnamed["proposal"] = json!(bound.change);
+    assert!(matches!(
+        store.create_approval(org, run.id, unnamed, None).await,
+        Err(StoreError::Invalid(_))
+    ));
+
+    // Evidence is stored for the digest that names the project, not for the change.
+    let evidence = |digest: String| -> ReviewEvidence {
+        serde_json::from_value(json!({"version":1,"digest":digest,
+            "base":bound.change.base_sha,"target":bound.change.head,"filesOmitted":0,"files":[
+            {"path":"a.txt","change":"added","kind":"text","oldMode":null,"newMode":"100644","oldId":null,
+             "newId":"4".repeat(40),"oldBytes":null,"newBytes":2,"additions":1,"deletions":0,
+             "sameContentAs":null,"patch":"@@ -0,0 +1 @@\n+a\n","withheld":null,"redacted":false}]}))
+        .unwrap()
+    };
+    assert_ne!(bound.digest(), bound.change.digest());
+    assert!(matches!(
+        store
+            .record_proposal_evidence(
+                &execution,
+                worker.id,
+                &second,
+                &evidence(bound.change.digest())
+            )
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
+    assert!(matches!(
+        store
+            .record_proposal_evidence(
+                &execution,
+                Uuid::now_v7(),
+                &second,
+                &evidence(bound.digest())
+            )
+            .await,
+        Err(StoreError::Conflict(_))
+    ));
+    store
+        .record_proposal_evidence(&execution, worker.id, &second, &evidence(bound.digest()))
+        .await
+        .unwrap();
+    assert!(store
+        .review_evidence(org, run.id, &bound.digest())
+        .await
+        .unwrap()
+        .is_some());
+    assert!(store
+        .review_evidence(org, run.id, &bound.change.digest())
+        .await
+        .unwrap()
+        .is_none());
+
+    // Confirmed with the commit, spent with the bound digest, once.
+    assert!(store
+        .decide_approval(org, next.id, "approved", user, Some("yes"))
+        .await
+        .is_err());
+    let decided = store
+        .decide_approval(
+            org,
+            next.id,
+            "approved",
+            user,
+            Some(&second.review_comment()),
+        )
+        .await
+        .unwrap();
+    assert!(store
+        .consume_git_approval(&decided, worker.id, &bound.change.digest())
+        .await
+        .is_err());
+    assert!(store
+        .consume_git_approval(&decided, Uuid::now_v7(), &bound.digest())
+        .await
+        .is_err());
+    store
+        .consume_git_approval(&decided, worker.id, &bound.digest())
+        .await
+        .unwrap();
+    let spent = store.get_approval(org, next.id).await.unwrap();
+    assert!(store
+        .consume_git_approval(&spent, worker.id, &bound.digest())
+        .await
+        .is_err());
+    // The GitHub request of the same execution is untouched by all of it.
+    assert_eq!(status(moved.id).await, "pending");
+}

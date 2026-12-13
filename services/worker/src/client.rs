@@ -81,6 +81,9 @@ pub struct WorkerExecutionContext {
     /// The plan of a run held to a version 2 delivery binding (ADR 0020, #696).
     #[serde(default)]
     pub bound_check_plan: Option<orbit_contracts::checks::BoundCheckPlan>,
+    /// The attempt of a run held to a version 2 delivery binding (#697).
+    #[serde(default)]
+    pub delivery_attempt: Option<orbit_contracts::binding::AttemptRef>,
     pub execution: ExecutionRecord,
     pub spec: AgentSpec,
     pub model: Option<WorkerModel>,
@@ -456,7 +459,7 @@ impl WorkerClient {
     pub async fn review_evidence(
         &self,
         id: Uuid,
-        upload: &orbit_contracts::review::ReviewUpload,
+        upload: &orbit_contracts::review::AnyReviewUpload,
     ) -> anyhow::Result<()> {
         self.post_empty(
             &format!("/api/v1/worker/executions/{id}/review-evidence"),

@@ -82,15 +82,23 @@ pub struct ReviewChecks {
     pub items: Vec<ReviewCheck>,
 }
 
-/// Everything a reviewer needs to decide one GitHub change request in the web app.
+/// Everything a reviewer needs to decide one proposed Git change (a commit, a push,
+/// or a pull request or merge request) in the web app.
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalReview {
     pub approval_id: Uuid,
     pub execution_id: Uuid,
     pub status: String,
-    /// `repo.commit`, `repo.push` or `pulls.create`.
+    /// `repo.commit`, `repo.push`, and `pulls.create` on GitHub or
+    /// `merge_requests.create` on GitLab.
     pub operation: String,
+    /// The kind of code host the change is for: `github` or `gitlab`.
+    pub code_host: String,
+    /// The instance and the repository's id on it, for a proposal that names them
+    /// (GitLab). Absent for GitHub proposals, which name the repository by path.
+    pub instance: Option<String>,
+    pub repository_id: Option<u64>,
     pub effect: Option<String>,
     pub agent_name: String,
     /// Who started the run, when a person did.
@@ -167,12 +175,12 @@ pub struct ReviewQuery {
 }
 
 /// Strip what a decided approval gained, so its proposal still parses.
-fn proposal_of(action: &serde_json::Value) -> Option<orbit_contracts::proposal::GitProposal> {
+fn proposal_of(action: &serde_json::Value) -> Option<orbit_contracts::proposal::Proposal> {
     let mut action = action.clone();
     if let Some(fields) = action.as_object_mut() {
         fields.remove("consumedAt");
     }
-    orbit_contracts::proposal::GitProposal::read(&action)
+    orbit_contracts::proposal::Proposal::read(&action)
         .ok()
         .flatten()
 }
@@ -217,8 +225,10 @@ pub async fn review(
     let approval = state.store.get_approval(auth.org_id, approval_id).await?;
     let execution = require_decider(&state, &auth, &approval).await?;
     let action = &approval.requested_action;
-    let p = proposal_of(action).ok_or_else(|| ApiError::not_found("approval review"))?;
-    let digest = p.digest();
+    use orbit_contracts::proposal::Proposal;
+    let proposal = proposal_of(action).ok_or_else(|| ApiError::not_found("approval review"))?;
+    let digest = proposal.digest();
+    let p = proposal.git();
     let commit = p.operation == "repo.commit";
 
     let stale_reason = if approval.status == "pending" {
@@ -235,15 +245,33 @@ pub async fn review(
         .await?
         // Stored evidence was checked against its proposal on upload; check again so a
         // record can never be shown for another change.
-        .filter(|evidence| evidence.valid_for(&p));
+        .filter(|evidence| evidence.valid_for_proposal(&proposal));
 
-    // A plan that cannot be read is not "no required checks".
-    let (plan, plan_known) = match state.store.check_plan(&execution).await {
-        Ok(plan) => (
-            plan.filter(|plan| plan.repository.eq_ignore_ascii_case(&p.repository)),
-            true,
-        ),
-        Err(_) => (None, false),
+    // A plan that cannot be read is not "no required checks". The plan is the one of
+    // the proposal's own contract version, for the repository the proposal names.
+    enum Plan {
+        V1(orbit_contracts::checks::CheckPlan),
+        V2(orbit_contracts::checks::BoundCheckPlan),
+    }
+    let (plan, plan_known) = match &proposal {
+        Proposal::V1(_) => match state.store.check_plan(&execution).await {
+            Ok(plan) => (
+                plan.filter(|plan| plan.repository.eq_ignore_ascii_case(&p.repository))
+                    .map(Plan::V1),
+                true,
+            ),
+            Err(_) => (None, false),
+        },
+        Proposal::V2(bound) => match state.store.bound_check_plan(&execution).await {
+            Ok(plan) => (
+                plan.filter(|plan| {
+                    plan.instance == bound.instance && plan.repository_id == bound.repository_id
+                })
+                .map(Plan::V2),
+                true,
+            ),
+            Err(_) => (None, false),
+        },
     };
     let mut items = Vec::new();
     if let Some(plan) = &plan {
@@ -251,7 +279,17 @@ pub async fn review(
             .store
             .execution_checks(auth.org_id, execution.id)
             .await?;
-        for check in &plan.required {
+        let required = match plan {
+            Plan::V1(plan) => &plan.required,
+            Plan::V2(plan) => &plan.required,
+        };
+        let proves = |report: &orbit_contracts::checks::CheckReport| match plan {
+            Plan::V1(plan) => report.proves(plan, &p.head, &p.tree),
+            // Rows of this execution were stored for this attempt's digest.
+            Plan::V2(plan) => orbit_contracts::checks::BoundCheckReport::new(plan, report.clone())
+                .proves(plan, &p.head, &p.tree),
+        };
+        for check in required {
             let report = reports.iter().map(|(_, report)| &report.0).find(|report| {
                 &report.check == check
                     && report.phase == Phase::Final
@@ -259,7 +297,7 @@ pub async fn review(
             });
             let state = match report {
                 None => "missing".to_owned(),
-                Some(report) if !commit && report.proves(plan, &p.head, &p.tree) => "passed".into(),
+                Some(report) if !commit && proves(report) => "passed".into(),
                 Some(report) if report.result == orbit_contracts::checks::ResultKind::Passed => {
                     "other_revision".into()
                 }
@@ -297,6 +335,15 @@ pub async fn review(
         execution_id: execution.id,
         status: approval.status.clone(),
         operation: p.operation.clone(),
+        code_host: proposal.connector().into(),
+        instance: match &proposal {
+            Proposal::V2(bound) => Some(bound.instance.origin.clone()),
+            Proposal::V1(_) => None,
+        },
+        repository_id: match &proposal {
+            Proposal::V2(bound) => Some(bound.repository_id),
+            Proposal::V1(_) => None,
+        },
         effect: action["effect"].as_str().map(str::to_owned),
         agent_name: execution.agent_name.clone(),
         requested_by,
@@ -309,7 +356,7 @@ pub async fn review(
         head: p.head.clone(),
         tree: p.tree.clone(),
         reviewed_kind: if commit { "tree" } else { "commit" }.into(),
-        reviewed_object: ReviewEvidence::target_of(&p).to_owned(),
+        reviewed_object: ReviewEvidence::target_of(p).to_owned(),
         digest,
         stale_reason,
         superseded_by: state.store.approval_superseded_by(&approval).await?,

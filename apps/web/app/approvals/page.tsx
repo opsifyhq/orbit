@@ -301,6 +301,8 @@ function approvalTitle(approval: ApprovalWithExecution): string {
       return `Push branch${args.branch ? ` ${args.branch}` : ""}`;
     case "pulls.create":
       return `Open pull request${args.title ? `: ${String(args.title).slice(0, 80)}` : ""}`;
+    case "merge_requests.create":
+      return `Open merge request${args.title ? `: ${String(args.title).slice(0, 80)}` : ""}`;
     case "issues.comment":
       return `Comment on issue${args.number ? ` #${args.number}` : ""}`;
     case "issues.update":
@@ -324,7 +326,7 @@ function decisionLine(approval: ApprovalWithExecution): string {
   const who = decider.decidedByEmail || (approval.decidedBy ? "a teammate" : null);
   const status = endedEarly(approval) ? "Withdrawn before its deadline" : titleCase(approval.status);
   const head = decided && who ? `${status} by ${who}` : status;
-  // A GitHub change approval's comment is the object confirmation, not the reviewer's words.
+  // A Git change approval's comment is the object confirmation, not the reviewer's words.
   const action = (approval.requestedAction ?? {}) as { proposal?: unknown; consumedAt?: unknown };
   const comment = approval.comment?.trim();
   const words = approval.reviewNote?.trim() || (comment && !/^reviewed [0-9a-f]{40}$/.test(comment) ? comment : "");
