@@ -14,6 +14,7 @@ pub mod execution;
 pub mod guarantees;
 pub mod harness_kind;
 pub mod ids;
+pub mod measures;
 pub mod names;
 pub mod outbound_env;
 pub mod pagination;

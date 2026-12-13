@@ -10155,3 +10155,404 @@ async fn an_execution_waits_for_a_worker_credited_with_what_its_run_requires() {
         vec![Some(declaration)]
     );
 }
+
+/// #670: the facts of a task follow the issue across teams and connections, show only
+/// what the caller may see, keep the two GitLab instances apart, stop at the end of
+/// the window and are the same when read again.
+#[tokio::test]
+async fn task_facts_follow_identity_visibility_and_the_window() {
+    use chrono::{Duration, TimeZone, Utc};
+    use orbit_domain::delivery::DeliveryVerification::Verified;
+    use orbit_domain::measures::{
+        aggregate, measure_task, CostBasis, Disposition, RemoteState, Verdict,
+    };
+    use orbit_store::access::ResourceAccess;
+    use orbit_store::measures::NewModelPrice;
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let viewer = store
+        .ensure_user(org, "viewer@test.local", "Viewer", UserRole::Operator)
+        .await
+        .unwrap()
+        .id;
+    let pool = store.pool().clone();
+    // Ten days ago, to the second: every time below is minutes after it.
+    let t0 = Utc
+        .timestamp_opt(Utc::now().timestamp() - 10 * 86_400, 0)
+        .unwrap();
+    let at = |minutes: i64| t0 + Duration::minutes(minutes);
+
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Measured"))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE agent_versions SET spec = jsonb_set(spec, '{model}', $2) WHERE id = $1")
+        .bind(version.id)
+        .bind(json!({"management": "platform", "provider": "anthropic", "model": "sonnet"}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let open = store
+        .create_agent_team(org, "open", "", &json!({}), Some(user))
+        .await
+        .unwrap();
+    let closed = store
+        .create_agent_team(org, "closed", "", &json!({}), Some(user))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE agent_teams SET visibility = 'private' WHERE id = $1")
+        .bind(closed.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let item = |team: uuid::Uuid, key: &'static str, owner: Option<String>| {
+        let (store, pool) = (&store, &pool);
+        async move {
+            let item = store
+                .try_enqueue_team_item(org, team, key, Some("acme/app"), &json!({}), 3)
+                .await
+                .unwrap()
+                .unwrap();
+            sqlx::query("UPDATE team_queue_items SET owner_key = $2 WHERE id = $1")
+                .bind(item.id)
+                .bind(owner)
+                .execute(pool)
+                .await
+                .unwrap();
+            item.id
+        }
+    };
+    // One attempt: a run from `start` to `end` with one execution and its tokens.
+    let attempt = |team: uuid::Uuid,
+                   item: uuid::Uuid,
+                   start: i64,
+                   end: i64,
+                   result: &'static str,
+                   started_by: &'static str,
+                   tokens: Option<(i64, i64)>| {
+        let (store, pool, agent, version) = (&store, &pool, &agent, &version);
+        async move {
+            let run = store
+                .create_team_run(
+                    org,
+                    team,
+                    &json!({"queueItemId": item, "startedBy": started_by}),
+                    Some(user),
+                )
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE team_runs SET created_at = $2, finished_at = $3, status = 'succeeded',
+                        delivery = $4 WHERE id = $1",
+            )
+            .bind(run.id)
+            .bind(at(start))
+            .bind(at(end))
+            .bind(json!({"result": result}))
+            .execute(pool)
+            .await
+            .unwrap();
+            let execution = queued_execution(store, org, user, agent, version).await;
+            sqlx::query(
+                "UPDATE executions SET team_run_id = $2, created_at = $3, status = 'succeeded',
+                        usage = $4, finished_at = $5 WHERE id = $1",
+            )
+            .bind(execution.id)
+            .bind(run.id)
+            .bind(at(start))
+            .bind(match tokens {
+                Some((input, output)) => json!({"inputTokens": input, "outputTokens": output}),
+                None => json!({}),
+            })
+            .bind(at(end))
+            .execute(pool)
+            .await
+            .unwrap();
+            (run.id, execution.id)
+        }
+    };
+    let one = format!("{org}:gitlab:https://gitlab.one.example:7#12");
+    let two = format!("{org}:gitlab:https://gitlab.two.example:7#12");
+
+    // Issue 12 of project 7 on the first instance: one attempt in the open team that
+    // delivers nothing, then the issue is reached through the closed team, which
+    // delivers. One task, two queue items.
+    let first = item(open.id, "acme/app#12", Some(one.clone())).await;
+    let (_, rejected) = attempt(
+        open.id,
+        first,
+        0,
+        30,
+        "rejected",
+        "automatic",
+        Some((100_000, 10_000)),
+    )
+    .await;
+    let second = item(closed.id, "acme/renamed#12", Some(one.clone())).await;
+    let (delivered, _) = attempt(
+        closed.id,
+        second,
+        60,
+        100,
+        "completed",
+        "person",
+        Some((200_000, 20_000)),
+    )
+    .await;
+    // The same project id and issue number on the second instance: another task.
+    let far = item(open.id, "acme/app#12-two", Some(two.clone())).await;
+    attempt(open.id, far, 10, 50, "unverified", "automatic", None).await;
+    // An item without an ownership key is its own task.
+    let loose = item(open.id, "by-hand", None).await;
+    attempt(
+        open.id,
+        loose,
+        20,
+        40,
+        "partial",
+        "person",
+        Some((1_000, 1_000)),
+    )
+    .await;
+
+    // A decision that waited fifteen minutes and was rejected by a person.
+    let approval = store
+        .create_approval(org, rejected, json!({"capability": "repo.push"}), None)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE approvals SET created_at = $2, decided_at = $3, decided_by = $4,
+                status = 'rejected' WHERE id = $1",
+    )
+    .bind(approval.id)
+    .bind(at(10))
+    .bind(at(25))
+    .bind(user)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // The code host is read three times: open, open again, merged. Two changes.
+    let observed = |state: &str| {
+        json!({"pull": 7, "remote": {"pulls": [
+            {"id": 9001, "number": 7, "state": state},
+            {"id": 9002, "number": 8, "state": "closed"}
+        ]}})
+    };
+    for state in ["open", "open", "merged"] {
+        store
+            .save_delivery_verification(org, delivered, Verified, "ok", &observed(state))
+            .await
+            .unwrap();
+    }
+    let states: Vec<String> = sqlx::query_scalar(
+        "SELECT state FROM task_remote_states WHERE team_run_id = $1 ORDER BY id",
+    )
+    .bind(delivered)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(states, ["open", "merged"]);
+
+    // A person retries the first item at minute 35; the platform's own entry and an
+    // entry about another item are not interventions.
+    for (actor, item_id, minute) in [
+        ("user", first, 35),
+        ("system", first, 36),
+        ("user", far, 37),
+    ] {
+        sqlx::query(
+            "INSERT INTO audit_logs (org_id, actor_type, action, target_type, target_id, metadata, created_at)
+             VALUES ($1, $2, 'team_queue.retried', 'agent_team', $3, $4, $5)",
+        )
+        .bind(org)
+        .bind(actor)
+        .bind(open.id)
+        .bind(json!({"itemId": item_id}))
+        .bind(at(minute))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    // A reviewer accepts the task on the item they can see.
+    store
+        .record_task_verdict(org, first, Verdict::Accepted, Some(user))
+        .await
+        .unwrap();
+    assert!(store
+        .record_task_verdict(uuid::Uuid::now_v7(), first, Verdict::Accepted, None)
+        .await
+        .is_err());
+
+    // 3.00 and 15.00 per million tokens. A stored line is never replaced.
+    let line = || NewModelPrice {
+        model: "anthropic/sonnet".into(),
+        basis: CostBasis::Metered,
+        input_micros_per_million: 3_000_000,
+        output_micros_per_million: 15_000_000,
+    };
+    store
+        .add_model_prices(org, Some(user), "2026-11", "EUR", at(-60), &[line()])
+        .await
+        .unwrap();
+    assert!(store
+        .add_model_prices(org, Some(user), "2026-11", "EUR", at(-60), &[line()])
+        .await
+        .is_err());
+    let prices: Vec<_> = store
+        .list_model_prices(org)
+        .await
+        .unwrap()
+        .iter()
+        .filter_map(|row| row.price())
+        .collect();
+    assert_eq!(prices.len(), 1);
+
+    let until = Utc::now() + Duration::minutes(1);
+    let measured = |access: Option<ResourceAccess>, from: i64, until, team| {
+        let (store, prices) = (&store, &prices);
+        async move {
+            let facts = store
+                .task_facts(org, access.as_ref(), at(from), until, team)
+                .await
+                .unwrap();
+            facts
+                .iter()
+                .filter_map(|facts| measure_task(facts, prices, until))
+                .collect::<Vec<_>>()
+        }
+    };
+
+    // Everything, as an administrator sees it.
+    let all = measured(None, -1, until, None).await;
+    assert_eq!(all.len(), 3);
+    let task = |key: &str| all.iter().find(|task| task.key == key).unwrap();
+    let issue = task(&one);
+    assert!(issue.stable_key && !issue.partial);
+    assert_eq!(
+        (issue.code_host.as_deref(), issue.instance.as_deref()),
+        (Some("gitlab"), Some("https://gitlab.one.example"))
+    );
+    assert_eq!(
+        issue.change.as_deref(),
+        Some("gitlab:https://gitlab.one.example:9001")
+    );
+    assert_eq!((issue.attempts, issue.retries, issue.executions), (2, 1, 2));
+    assert_eq!(issue.disposition, Disposition::AcceptedByHuman);
+    assert!(issue.merged);
+    assert_eq!(issue.first_result_seconds, Some(100 * 60));
+    assert_eq!(issue.wait_seconds, 15 * 60);
+    assert_eq!(
+        (
+            issue.decisions_requested,
+            issue.decisions_made,
+            issue.decisions_rejected
+        ),
+        (1, 1, 1)
+    );
+    // The second attempt was started by a person, after a rejection, and the first
+    // item was retried by a person.
+    assert_eq!((issue.interventions, issue.rework), (2, 1));
+    assert_eq!(task(&two).interventions, 1);
+    // 0.30 + 0.15 and 0.60 + 0.30.
+    assert_eq!(issue.cost.by_currency["EUR"].metered_micros, 1_350_000);
+    let twin = task(&two);
+    assert_eq!(twin.instance.as_deref(), Some("https://gitlab.two.example"));
+    assert_eq!((twin.attempts, twin.executions_with_usage), (1, 0));
+    assert_eq!(twin.disposition, Disposition::Unresolved);
+    assert_eq!(twin.cost.unknown_executions, 1);
+    let by_hand = task(&format!("item:{loose}"));
+    assert!(!by_hand.stable_key);
+    assert_eq!(by_hand.code_host, None);
+    assert_eq!(by_hand.disposition, Disposition::Unknown);
+    let total = aggregate(&all);
+    assert_eq!(
+        (total.tasks, total.accepted_changes, total.merged_changes),
+        (3, 1, 1)
+    );
+    assert_eq!(
+        total.cost.by_currency["EUR"].metered_micros,
+        1_350_000 + 18_000
+    );
+    assert_eq!(total.unstable_keys, 1);
+
+    // Read again: the same.
+    assert_eq!(measured(None, -1, until, None).await, all);
+
+    // Someone who may not see the closed team gets the open team's attempt only, and
+    // is told that the task has more.
+    let limited = measured(
+        Some(ResourceAccess::new(viewer, false, vec![])),
+        -1,
+        until,
+        None,
+    )
+    .await;
+    assert_eq!(limited.len(), 3);
+    let issue = limited.iter().find(|task| task.key == one).unwrap();
+    assert!(issue.partial);
+    assert_eq!((issue.attempts, issue.executions), (1, 1));
+    assert_eq!(issue.change, None);
+    assert!(!issue.merged);
+    assert_eq!(issue.cost.by_currency["EUR"].metered_micros, 450_000);
+    assert_eq!(aggregate(&limited).partial_tasks, 1);
+    // The same through a team filter.
+    let filtered = measured(None, -1, until, Some(open.id)).await;
+    assert!(
+        filtered
+            .iter()
+            .find(|task| task.key == one)
+            .unwrap()
+            .partial
+    );
+    let only_closed = measured(None, -1, until, Some(closed.id)).await;
+    assert_eq!(only_closed.len(), 1);
+
+    // The window holds the tasks that started in it: from minute 5, the first
+    // instance's issue (started at 0) is out, and from minute 20 only the loose item.
+    let later = measured(None, 5, until, None).await;
+    assert_eq!(later.len(), 2);
+    assert!(later.iter().all(|task| task.key != one));
+    assert_eq!(measured(None, 20, until, None).await.len(), 1);
+    assert_eq!(measured(None, 21, until, None).await.len(), 0);
+    // A window that ends at minute 100 does not hold the end of the second attempt,
+    // the reads of the code host or the verdict, which all came later.
+    let early = measured(None, -1, at(100), None).await;
+    let issue = early.iter().find(|task| task.key == one).unwrap();
+    assert_eq!(issue.attempts, 2);
+    assert_eq!(issue.disposition, Disposition::Unknown);
+    assert_eq!(
+        (issue.first_result_seconds, issue.change.clone()),
+        (None, None)
+    );
+    // And one that ends at minute 60 does not hold the second attempt at all.
+    let earlier = measured(None, -1, at(60), None).await;
+    assert_eq!(
+        earlier
+            .iter()
+            .find(|task| task.key == one)
+            .unwrap()
+            .attempts,
+        1
+    );
+
+    // The facts name the states in order.
+    let facts = store
+        .task_facts(org, None, at(-1), until, None)
+        .await
+        .unwrap();
+    let remote: Vec<RemoteState> = facts
+        .iter()
+        .find(|facts| facts.key == one)
+        .unwrap()
+        .remote
+        .iter()
+        .map(|(state, _)| *state)
+        .collect();
+    assert_eq!(remote, [RemoteState::Open, RemoteState::Merged]);
+}

@@ -1237,6 +1237,24 @@ pub async fn reconcile_team_outcomes(state: &AppState) -> anyhow::Result<()> {
 }
 
 /// Claim a queue item, then create and start its TeamRun.
+/// Who started an attempt of a queue item. Kept on the run (`startedBy`), because the
+/// dispatcher starts work as the team's owner and the run's requester cannot tell the
+/// two apart (#670: a restart by a person is an intervention, an automatic one is not).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartedBy {
+    Person,
+    Automatic,
+}
+
+impl StartedBy {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::Automatic => "automatic",
+        }
+    }
+}
+
 ///
 /// The claim (`pending|failed -> running`) is a single conditional UPDATE, so concurrent
 /// callers (double click, manual run vs auto-run, two replicas) cannot both start a run.
@@ -1247,6 +1265,7 @@ pub(crate) async fn start_queue_item(
     auth: &AuthContext,
     team: &AgentTeam,
     item: &TeamQueueItem,
+    started_by: StartedBy,
 ) -> Result<crate::team_runs::TeamRunDetail, ApiError> {
     let definition = crate::team_runs::parse_definition(team)?;
     let Some(item) = state
@@ -1308,6 +1327,7 @@ pub(crate) async fn start_queue_item(
         "autoApprove": false,
         "queueItemId": item.id,
         "externalKey": item.external_key,
+        "startedBy": started_by.as_str(),
     });
     // Chosen now: a version 2 delivery binding names its attempt (ADR 0020).
     let run_id = orbit_domain::new_id();

@@ -17,6 +17,7 @@ pub mod health;
 pub mod import;
 pub mod import_portable;
 pub mod license;
+pub mod measures;
 pub mod outputs;
 pub mod readiness;
 pub mod roles;
