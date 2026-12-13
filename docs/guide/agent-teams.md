@@ -27,6 +27,8 @@ An Agent Team coordinates several agents for one outcome. Teams have three modes
   use its agents and connections.
   An item whose claim at the work source is not confirmed cannot start. The queue says
   why and offers **Check again**, **Confirm claim** and **Cancel item**.
+  Cancelling an item that has not run takes the claim label off the issue again when
+  ORBIT put it there. When it cannot, the label stays and the queue says why.
 
 `native` mode runs on OpenCode; use `pipeline` mode for Pi and other harnesses. The API
 and Team Studio both refuse a native team whose harness is set to anything else. Without a
@@ -152,6 +154,15 @@ double-dispatch. Manual add, run one, retry, requeue and cancel are available in
 after another. On success the issue gets a comment
 with PR/MR links and the done label; failures apply the failed label or release the claim.
 
+An issue has one owner in your organization. Two teams that reach the same repository,
+also through different connections, never both take it: the first to queue it owns it
+until its item is finished or cancelled. ORBIT adds and removes its own labels by name
+and leaves every other label on the issue alone. Other organizations and other ORBIT
+installations are not coordinated with yours. An issue that already carries the claim
+label and that none of your teams holds is skipped, and the team page says so; remove
+the label on the issue if nobody is working on it. Details:
+[Source claims](../architecture/agent-teams.md#source-claims).
+
 ### GitLab work sources
 
 A GitLab source reads the open issues of one `project` (its full path, such as
@@ -168,7 +179,8 @@ Limits to know:
   removed; the team page says why. Select issues with labels instead.
 - **Use the project path, not its number.** A project given by its numeric id works, but
   its items are named after that id (`42#7`). The same issue reached through a group
-  source is named after its path, so the two are not recognised as one issue (#695).
+  source is named after its path, so the two show under different names in the queue.
+  Only one team can own the issue either way: ownership follows the project's id.
 - **A record without a project is skipped.** If GitLab returns an issue that does not
   name its project, it is left alone and the poll note counts it.
 - **Not verified against a live GitLab.** The behaviour above is tested with the real

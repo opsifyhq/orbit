@@ -161,7 +161,7 @@ user-supplied config is covered:
 | `probe_connection` / `probe_supported_connection` (`crates/orbit-api/src/handlers/catalog.rs`) | connection `baseUrl` or `url` | Yes, on each test; URL fields are also checked when saved |
 | Webhook delivery (`crates/orbit-api/src/handlers/outputs.rs` on save, `crates/orbit-api/src/output_delivery.rs` on delivery) | write-only webhook URL | Yes, on save and on each delivery |
 | `send_telegram` (`crates/orbit-api/src/output_delivery.rs`) | `api.telegram.org`, or `ORBIT_TELEGRAM_API_BASE_URL` set by an operator | Yes, on each send; the token is confined to the URL path |
-| Work-source dispatcher (`crates/orbit-api/src/dispatcher.rs`, `crates/orbit-api/src/work_sources.rs`) | connection `baseUrl` | Yes, before each dispatch |
+| Work-source dispatcher (`crates/orbit-api/src/dispatcher.rs`, `crates/orbit-api/src/work_sources.rs`) | connection `baseUrl` | Yes, before each dispatch and before the claim of a cancelled item is released |
 | Team outcome delivery (`crates/orbit-api/src/team_outcomes.rs`) | connection `baseUrl` | Yes, on each delivery |
 | Delivery verification (`crates/orbit-api/src/github_delivery.rs`, `crates/orbit-api/src/gitlab_delivery.rs`) | connection `baseUrl`; for GitLab it must still be the instance the run was bound to | Yes, before each read and on every request of the guarded client. Reads only (`POST` to GitHub's GraphQL endpoint for a query, `GET` to GitLab); the credential goes in a header and is never stored with the result |
 | Kubernetes client (`crates/orbit-kubernetes/src/lib.rs`) | API server / kubeconfig `server` | Yes, before each request; only Kubernetes `Status` messages are forwarded, never other response bodies |
@@ -311,6 +311,12 @@ These are known gaps. They are not mitigated by ORBIT today:
   execution event log redacts the payload, but the agent can put the value into its output,
   files or another tool call. Grant the capability narrowly, scope the ServiceAccount and
   namespace, and use approvals where the value is sensitive.
+- **A claim label is not a lock between organizations or installations.** Inside one
+  organization the database decides who owns an issue. Across organizations and
+  separate ORBIT installations only the label on the issue does: two of them that read
+  an issue in the same moment can both claim it, and anyone who may label issues can
+  keep ORBIT from picking one up by adding the claim label. ORBIT never removes a
+  claim label it did not confirm writing.
 - **The in-memory event bus is not durable.** It is refused in production, where the
   NATS bus is required; PostgreSQL remains the source of truth.
 
