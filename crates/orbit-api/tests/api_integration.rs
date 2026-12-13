@@ -33592,7 +33592,41 @@ async fn policy_work_waits_for_a_worker_that_guarantees_broker_only_access() {
         json!([{"envVar": "GITHUB_TOKEN", "value": "not-a-real-token"}]),
     )
     .await;
-    for (profile, worker) in [(gh, "gh-profile"), (mapped, "mapping-profile")] {
+    // And for a profile that maps a variable of any name to a GitHub connection: the
+    // work waits for another worker instead of being claimed and then refused.
+    let github = app
+        .store
+        .get_connector_by_slug(app.org_id, "github")
+        .await
+        .unwrap()
+        .unwrap();
+    let carried = app
+        .store
+        .create_connection(
+            app.org_id,
+            github.id,
+            &format!("carried-{}", Uuid::now_v7()),
+            &json!({}),
+            &[],
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .id;
+    let connected = cli_profile(
+        &app,
+        "maps a connection",
+        false,
+        false,
+        json!([{"envVar": "DEPLOY_KEY", "connectionId": carried}]),
+    )
+    .await;
+    for (profile, worker) in [
+        (gh, "gh-profile"),
+        (mapped, "mapping-profile"),
+        (connected, "connection-profile"),
+    ] {
         let (profile_token, _) = profile_worker_token(&app, Some(profile), worker).await;
         let (status, body) = send(
             &app.router,
@@ -33748,9 +33782,10 @@ async fn a_launched_worker_that_does_not_cover_the_policy_is_handed_nothing() {
 }
 
 /// #703: a run under a completion policy is given no credential for its code host.
-/// A team variable that `gh` reads refuses the start, and a variable of any name
-/// that carries the connection's own credential refuses the context. Both name the
-/// variable and neither repeats a value.
+/// A team variable that `gh` reads, or one of any name mapped to a GitHub
+/// connection, refuses the start. A variable whose value is the credential of a
+/// GitHub connection, the run's own or another, refuses the context. Each names
+/// the variable and none repeats a value.
 #[tokio::test]
 async fn a_policy_run_is_refused_a_code_host_credential_in_its_environment() {
     let Some(app) = test_app_allowing_loopback().await else {
@@ -34481,6 +34516,33 @@ async fn github_readiness_reports_repository_access_and_scope() {
         "{view}"
     );
     assert_eq!(view["ready"], false, "{view}");
+    // Seeing the team does not show its connection: someone who may not see the
+    // connection is told nothing of it, and GitHub is not asked on their behalf.
+    store
+        .set_resource_visibility(org, "connections", connection, "private", None)
+        .await
+        .unwrap();
+    let viewer = operator(&app, &format!("readiness-{}@test.local", Uuid::now_v7())).await;
+    let viewer_token = token_for(store, org, viewer.id, "readiness-viewer").await;
+    let asked = seen.lock().unwrap().len();
+    let (status, hidden) = send(
+        &app.router,
+        auth_get(
+            &format!("/api/v1/agent-teams/{team}/readiness"),
+            &viewer_token,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{hidden}");
+    assert_eq!(hidden["host"], Value::Null, "{hidden}");
+    assert_eq!(hidden["scope"], json!([]), "{hidden}");
+    assert_eq!(hidden["permission"]["status"], "not_checked", "{hidden}");
+    assert!(
+        problem_codes(&hidden).contains(&("connection_hidden".into(), false)),
+        "{hidden}"
+    );
+    assert!(!hidden.to_string().contains(&addr.to_string()), "{hidden}");
+    assert_eq!(seen.lock().unwrap().len(), asked);
     // Every request was one read of the repository, with the connection's credential.
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 4);

@@ -207,9 +207,10 @@ harness runs elsewhere than the worker that claimed.
 
 **What the control plane credits.** Less than declared when it would itself
 hand the harness a credential: a worker profile with `allowGh` or `allowGlab`,
-or with an environment mapping that sets one of the variables above, is not
+with an environment mapping that sets one of the variables above, or with one
+that maps a variable of any name to a connection of that code host, is not
 credited with `broker_only_writes` for that code host, whatever the worker
-says.
+says. The work then waits for another worker; it is not claimed and refused.
 
 **Dispatch.** When a run under a completion policy starts, what it asks of a
 worker is frozen with it as `host:guarantee` entries (`workerRequirement` in
@@ -255,7 +256,9 @@ credential may do, read with one request (`sufficient`, `insufficient`,
 decide for the first agent's reads and writes; each required check with the
 tool it starts; each worker with what keeps it from the work; and a list of
 problems, each blocking or not, with what to do. It reads and never writes,
-and it does not repeat a credential.
+and it does not repeat a credential. Someone who may see the team and not its
+connection is shown nothing of the connection, and the code host is not asked
+on their behalf.
 
 A GitLab completion policy is not started on a connection without a
 `baseUrl`: the public default would be sent the credential of what is far more

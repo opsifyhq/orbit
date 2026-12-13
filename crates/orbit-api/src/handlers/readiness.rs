@@ -258,6 +258,7 @@ pub async fn get_readiness(
         .filter_map(|check| check.runtime.clone())
         .collect();
 
+    let access = AccessScope::load(&state, &auth).await?;
     // The connection: its host, its scope, and what its credential may do.
     match source.connection_id {
         None => view.problems.push(problem(
@@ -272,6 +273,27 @@ pub async fn get_readiness(
                     true,
                     format!("The {name} connection cannot be used: {error}."),
                 )),
+                // Seeing a team does not show its connection. A viewer who may not
+                // see the connection is told nothing of it, and the code host is
+                // not asked on their behalf.
+                Ok(connection)
+                    if !(auth.can(Permission::ConnectionsRead)
+                        && access.can_view(
+                            connection.owner_user_id,
+                            connection.owner_team_id,
+                            &connection.visibility,
+                        )) =>
+                {
+                    view.problems.push(problem(
+                        "connection_hidden",
+                        false,
+                        format!(
+                            "You may not see this team's {name} connection, so its instance, \
+                             scope and access are not shown here."
+                        ),
+                    ));
+                    view.permission.detail = "Not checked: you may not see the connection.".into();
+                }
                 Ok(connection) => {
                     let config = &connection.config;
                     let list = |key: &str| -> Vec<String> {
@@ -397,7 +419,6 @@ pub async fn get_readiness(
     }
 
     // What the broker would allow the first step's agent.
-    let access = AccessScope::load(&state, &auth).await?;
     if let Some(step) = def.steps.first() {
         match team_step_spec(&state, auth.org_id, &access, &def, step.agent_id, false).await {
             Ok((agent, spec)) => {

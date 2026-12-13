@@ -197,7 +197,27 @@ async fn profile_hands_out(
     let Some(profile) = profile else {
         return Ok(Vec::new());
     };
-    let names = profile_env_names(state, profile).await?;
+    // By name (a variable `gh`, `glab` or Git reads) and by what it is mapped to (a
+    // variable of any name that carries the credential of a connection of that
+    // code host). Either way the harness would be handed a credential, so a worker
+    // under such a profile is not credited and the work waits for another one,
+    // rather than being claimed and then refused.
+    let mappings = profile_env_mappings(state, profile).await?;
+    let mut carried: Vec<String> = Vec::new();
+    for mapping in &mappings {
+        let Some(connection_id) = mapping.connection_id else {
+            continue;
+        };
+        match state
+            .store
+            .get_connection_with_connector(profile.org_id, connection_id)
+            .await
+        {
+            Ok(row) => carried.push(row.connector_slug),
+            Err(StoreError::NotFound(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
     Ok(CodeHostKind::ALL
         .into_iter()
         .filter(|host| {
@@ -205,21 +225,11 @@ async fn profile_hands_out(
                 CodeHostKind::Github => profile.allow_gh,
                 CodeHostKind::Gitlab => profile.allow_glab,
             };
-            cli || names
-                .iter()
-                .any(|name| orbit_domain::guarantees::is_ambient_credential_name(*host, name))
+            cli || carried.iter().any(|slug| slug == host.as_str())
+                || mappings.iter().any(|mapping| {
+                    orbit_domain::guarantees::is_ambient_credential_name(*host, &mapping.env_var)
+                })
         })
-        .collect())
-}
-
-async fn profile_env_names(
-    state: &AppState,
-    profile: &WorkerProfile,
-) -> Result<Vec<String>, ApiError> {
-    Ok(profile_env_mappings(state, profile)
-        .await?
-        .into_iter()
-        .map(|mapping| mapping.env_var)
         .collect())
 }
 
@@ -937,12 +947,22 @@ async fn refuse_code_host_credentials(
         let Some(reference) = row.connection.credential_ref else {
             continue;
         };
-        if let Some(secret) = state
+        match state
             .store
             .get_secret_value_for_org(org_id, &reference)
-            .await?
+            .await
         {
-            credentials.push(secret.expose().to_string());
+            Ok(Some(secret)) => credentials.push(secret.expose().to_string()),
+            Ok(None) => {}
+            // The run's own connection must be readable: its credential is the one
+            // most likely to be carried. A secret of another connection that cannot
+            // be read cannot be handed out either, and must not fail this run.
+            Err(error) if row.connection.id == policy.connection_id => return Err(error.into()),
+            Err(error) => tracing::warn!(
+                connection_id = %row.connection.id,
+                error = %error,
+                "could not read a connection's credential while checking a policy run's environment"
+            ),
         }
     }
     refuse_values(
