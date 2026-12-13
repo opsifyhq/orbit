@@ -17,13 +17,20 @@ pub fn image_prefix() -> String {
         .unwrap_or_else(|| "ghcr.io/opsifyhq/orbit".into())
 }
 
-/// Tag used for generated profile defaults. Empty/unset falls back to `latest`.
+/// Tag used for generated profile defaults. Empty/unset falls back to this release's
+/// version, never to `latest`: a tag that moves would let a worker run another release
+/// than the API, and a disconnected site never holds it (#706).
 pub fn image_tag() -> String {
     std::env::var("ORBIT_IMAGE_TAG")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "latest".into())
+        .unwrap_or_else(release_tag)
+}
+
+/// The tag CI publishes for this build: the workspace version.
+pub fn release_tag() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
 }
 
 pub fn default_image(harness: HarnessKind) -> String {
@@ -34,4 +41,16 @@ pub fn default_image(harness: HarnessKind) -> String {
         _ => "orbit-worker",
     };
     format!("{}/{name}", image_prefix())
+}
+
+#[cfg(test)]
+mod tests {
+    /// #706: the fallback is the release this API was built as, never a tag that moves.
+    #[test]
+    fn the_fallback_tag_is_this_release() {
+        let tag = super::release_tag();
+        assert_ne!(tag, "latest");
+        assert_eq!(tag, env!("CARGO_PKG_VERSION"));
+        assert!(tag.split('.').count() >= 3, "{tag}");
+    }
 }

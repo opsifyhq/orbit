@@ -430,8 +430,17 @@ async fn translate(
             if config.is_null() {
                 config = json!({});
             }
+            let schema = resolver
+                .state
+                .store
+                .get_connector_by_slug(resolver.org_id, &spec.connector)
+                .await
+                .ok()
+                .flatten()
+                .map(|connector| connector.config_schema);
             if let Err(error) = crate::handlers::catalog::validate_connection_config(
                 &config,
+                schema.as_ref(),
                 &resolver.state.outbound,
             )
             .await

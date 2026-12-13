@@ -38,7 +38,7 @@ spec:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
         - name: worker
-          image: {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.worker.image "tag" .Values.worker.tag) | quote }}
+          image: {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.worker.image "tag" .Values.worker.tag "digest" .Values.worker.digest) | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
@@ -62,6 +62,9 @@ spec:
               value: {{ .Values.worker.pollIntervalMs | quote }}
             - name: ORBIT_MAX_APPROVAL_WAIT_SECONDS
               value: {{ .Values.maxApprovalWaitSeconds | quote }}
+            {{- if eq .Values.outbound.mode "allowlist" }}
+            {{- include "orbit.outboundEnv" . | nindent 12 }}
+            {{- end }}
             - name: ORBIT_WORKSPACE_ROOT
               value: "/tmp/orbit-workspaces"
             - name: ORBIT_LOG_FORMAT

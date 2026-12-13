@@ -61,7 +61,8 @@ pub struct ReviewCheck {
     /// The fixed command the ID stands for; absent when this version does not know the ID.
     pub command: Option<Vec<String>>,
     /// `passed` (ran on exactly this commit and tree), `other_revision` (ran, on another
-    /// commit), `missing` (no result for this dispatch), or the result that was recorded:
+    /// commit), `missing` (no result for this dispatch, or the worker reported that it could
+    /// not run the check, for example without its toolchain), or the result that was recorded:
     /// `failed`, `skipped`, `timed_out`, `cancelled`, `stale`, `terminated`.
     pub state: String,
     /// The commit the check ran on.

@@ -151,6 +151,24 @@ pub struct HarnessManagedConfig {
     pub settings: serde_json::Value,
 }
 
+/// The endpoint a provider config sends model requests to, after defaults: the
+/// `baseUrl` of an OpenAI-compatible or Anthropic config (Anthropic's public API when
+/// left out). `None` for a harness-managed provider, whose endpoint the harness owns, and
+/// for a config that does not parse.
+pub fn provider_endpoint(kind: ProviderKind, config: &serde_json::Value) -> Option<String> {
+    match kind {
+        ProviderKind::OpenAiCompatible => {
+            serde_json::from_value::<OpenAiCompatibleConfig>(config.clone())
+                .ok()
+                .map(|c| c.base_url)
+        }
+        ProviderKind::Anthropic => serde_json::from_value::<AnthropicConfig>(config.clone())
+            .ok()
+            .map(|c| c.base_url),
+        ProviderKind::HarnessManaged => None,
+    }
+}
+
 /// Validate a provider configuration document for the given kind.
 pub fn validate_provider_config(
     kind: ProviderKind,
@@ -329,6 +347,33 @@ impl ResolvedModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_endpoint_applies_the_default() {
+        assert_eq!(
+            provider_endpoint(
+                ProviderKind::Anthropic,
+                &serde_json::json!({ "model": "m" })
+            )
+            .as_deref(),
+            Some("https://api.anthropic.com/v1")
+        );
+        assert_eq!(
+            provider_endpoint(
+                ProviderKind::OpenAiCompatible,
+                &serde_json::json!({ "baseUrl": "https://llm.site.example/v1", "model": "m" })
+            )
+            .as_deref(),
+            Some("https://llm.site.example/v1")
+        );
+        assert_eq!(
+            provider_endpoint(
+                ProviderKind::HarnessManaged,
+                &serde_json::json!({ "harness": "opencode" })
+            ),
+            None
+        );
+    }
 
     #[test]
     fn endpoint_configs_keep_the_model_catalog() {
