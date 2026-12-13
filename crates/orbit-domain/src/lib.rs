@@ -14,6 +14,7 @@ pub mod execution;
 pub mod guarantees;
 pub mod harness_kind;
 pub mod ids;
+pub mod measures;
 pub mod names;
 pub mod pagination;
 pub mod recovery;
