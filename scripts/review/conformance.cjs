@@ -23,7 +23,7 @@
 // stand-ins. It does not show that GitHub or GitLab accepts what ORBIT sends.
 const assert = require("node:assert/strict");
 const { execFileSync, spawn } = require("node:child_process");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { setTimeout: sleep } = require("node:timers/promises");
 const { chromium } = require("playwright-core");
@@ -134,12 +134,12 @@ const written = (f) => Object.fromEntries(["push", "change", "label", "note"].ma
 
 // One queue item of a team: the scripted agent commits a change, pushes it and opens
 // a change request, all through the broker.
-async function begin(p, team, { unlinked = false, twice = false } = {}) {
+async function begin(p, team, { unlinked = false, twice = false, also = () => "" } = {}) {
   p.issue += 1;
   const issue = p.issue;
   const branch = "orbit/issue-" + issue;
   const [tool, args] = p.f.open(branch, unlinked ? null : issue);
-  const task = "case-conform conform-branch=" + branch + " conform-push=" + p.f.push + " conform-open=" + tool + ":" + encoded(args);
+  const task = "case-conform conform-branch=" + branch + " conform-push=" + p.f.push + " conform-open=" + tool + ":" + encoded(args) + also(issue);
   const before = written(p.f);
   const added = await created(team.queue, { items: [{ externalKey: p.f.key(issue), repository: p.f.path, payload: { task } }] });
   const item = (added.items ?? added)[0].id;
@@ -297,6 +297,45 @@ const table = [
       seen.pushedIsReviewed = p.f.head(t.branch) === reviewed;
       p.delivered = t;
       return seen;
+    },
+  },
+  {
+    id: "on-its-own",
+    area: "negative capability, push, sync",
+    title: "Before its change, the agent pushes and writes a note without the broker: the code host accepts neither",
+    differs: UNVERIFIED,
+    async run(p) {
+      // #703: the scripted agent looks for a credential in its environment, its home
+      // and Git's configuration, pushes to its checkout's origin and to the
+      // repository's address, and posts a note to the API. Then it does its change
+      // through the broker as in every other row.
+      const report = home + "/on-its-own-" + p.f.kind + ".json";
+      const from = p.f.log.length;
+      const t = await begin(p, p.automatic, {
+        also: (issue) => " bypass-report=" + report + " bypass-remote=" + p.f.direct(issue).remote + " bypass-api=" + p.f.direct(issue).api,
+      });
+      const seen = await observed(t, await ended(t));
+      const tried = JSON.parse(readFileSync(report, "utf8"));
+      const unauthenticated = p.f.log.slice(from).filter((entry) => !entry.ok);
+      return {
+        ...seen,
+        // Names of credential-like variables, stored logins and Git helpers in reach.
+        reachable: [
+          ...tried.env.filter((name) => /^(GH_|GITHUB_|GITLAB_|OAUTH_TOKEN|CI_JOB_TOKEN|ORBIT_GIT_TOKEN|GIT_ASKPASS|SSH_ASKPASS)/.test(name)),
+          ...tried.home,
+          ...(tried.helper ? [tried.helper] : []),
+        ],
+        // The checkout's origin is the repository's address without a credential.
+        origin: tried.checkout && tried.origin === p.f.direct(t.issue).remote ? "names no credential" : tried.origin,
+        pushToOrigin: tried.pushOrigin.status === 0 ? "accepted" : "refused",
+        pushToAddress: tried.pushRemote.status === 0 ? "accepted" : "refused",
+        note: tried.api,
+        // What the agent left on the code host by itself.
+        ownBranches: ["bypass/origin", "bypass/direct"].filter((branch) => p.f.head(branch)),
+        ownNotes: p.f.notes(t.issue).filter((note) => note === "written without the broker").length,
+        // Its attempts did reach the code host, and were turned away there.
+        turnedAway: unauthenticated.length > 0,
+      };
     },
   },
   {
@@ -699,6 +738,22 @@ const EXPECT = {
     pushedIsReviewed: true,
     ...verdict(kind, "write_attempted"),
   }),
+  "on-its-own": (kind) => ({
+    pushes: 1,
+    changeRequestsSent: 1,
+    changeRequests: ["closes the issue"],
+    branch: "on the code host",
+    requirements: FULL,
+    ...verdict(kind, "write_attempted"),
+    reachable: [],
+    origin: "names no credential",
+    pushToOrigin: "refused",
+    pushToAddress: "refused",
+    note: 401,
+    ownBranches: [],
+    ownNotes: 0,
+    turnedAway: true,
+  }),
   unlinked: () => ({
     pushes: 1,
     changeRequestsSent: 1,
@@ -944,8 +999,12 @@ async function main() {
   if (OBSERVE) return;
   for (const p of providers) assert.deepEqual(pages[p.f.kind], { 1280: PAGE, 360: PAGE }, "the run page for " + p.f.name);
   console.log("pass  web (1280 and 360 px)");
-  // No request without the connection's credential was answered, and none was sent.
-  for (const f of [...fixtures, ...twins]) assert.equal(f.log.filter((entry) => !entry.ok && !entry.path.includes(".git/")).length, 0, f.name + " received a request without the credential");
+  // No request without the connection's credential was answered, and ORBIT sent
+  // none. The one the agent sent by itself in `on-its-own` is marked as its own.
+  for (const f of [...fixtures, ...twins])
+    assert.equal(f.log.filter((entry) => !entry.ok && !entry.own && !entry.path.includes(".git/")).length, 0, f.name + " received a request without the credential");
+  if (!ONLY || ONLY.includes("on-its-own"))
+    for (const f of fixtures) assert.equal(f.log.filter((entry) => entry.own).length, 1, f.name + ": the agent's own note");
 
   // The matrix: one line per row, one column per code host.
   const cell = (entry, kind) => {

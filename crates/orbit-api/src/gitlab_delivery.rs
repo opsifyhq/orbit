@@ -735,9 +735,18 @@ pub(crate) async fn verify_finished_run(
 
 /// Re-read GitLab for results that were unreadable. Bounded by the store's backoff.
 pub async fn retry_unreadable(state: &AppState) -> anyhow::Result<()> {
+    retry_unreadable_in(state, None).await
+}
+
+/// `retry_unreadable` for one organization's results. Tests that share a database use
+/// it, so one test's pass does not read another test's run.
+pub async fn retry_unreadable_in(
+    state: &AppState,
+    org_id: Option<uuid::Uuid>,
+) -> anyhow::Result<()> {
     for (org_id, run_id) in state
         .store
-        .claim_due_bound_delivery_verifications(20)
+        .claim_due_bound_delivery_verifications(20, org_id)
         .await?
     {
         let run = match state.store.get_team_run(org_id, run_id).await {

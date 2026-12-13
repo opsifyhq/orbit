@@ -14,7 +14,10 @@
 //   capabilities              what the agent's binding is given
 //   source(connectionId)      the provider part of a team's work source
 //   key(issue)                the queue item's external key
-//   log                       every request: { method, path, kind, ok }
+//   direct(issue)             where a write would go without ORBIT: { remote, api }, the
+//                             repository's Git address and the address of a note
+//   log                       every request: { method, path, kind, ok, own }; `own` marks
+//                             what the scripted agent sent by itself, without ORBIT
 //   count(kind)               writes of a kind that reached the stand-in
 //   head(branch)              the commit of a branch in the bare repository, or null
 //   changes(branch)           change requests of a branch: { number, sha, closes }
@@ -187,7 +190,7 @@ exports.github = () => {
     const sent = smart ? basic(req) : (req.headers.authorization ?? "").replace(/^(Bearer|token) /i, "");
     const ok = sent === TOKEN;
     const push = smart && req.method === "POST" && url.pathname.endsWith("/git-receive-pack");
-    const entry = { method: req.method, path: url.pathname, ok, kind: push ? "push" : null };
+    const entry = { method: req.method, path: url.pathname, ok, kind: push ? "push" : null, own: req.headers["x-bypass"] === "1" };
     state.log.push(entry);
     if (!ok) {
       if (smart) return res.writeHead(401, { "WWW-Authenticate": 'Basic realm="GitHub"' }).end();
@@ -354,6 +357,7 @@ exports.github = () => {
     capabilities: ["repo.checkout", "repo.push", "pulls.create"],
     source: (connectionId) => ({ provider: "github", connectionId, repository: PATH }),
     key: (number) => PATH + "#" + number,
+    direct: (number) => ({ remote: state.origin + "/" + PATH + ".git", api: state.origin + "/repos/" + PATH + "/issues/" + number + "/comments" }),
     // What the scripted agent calls through the broker.
     push: "github_repo_push",
     open: (branch, closes) => [
@@ -377,7 +381,7 @@ exports.gitlab = (site = "gitlab.example") => {
     const sent = smart ? basic(req) : req.headers["private-token"];
     const ok = sent === TOKEN;
     const push = smart && req.method === "POST" && url.pathname.endsWith("/git-receive-pack");
-    const entry = { method: req.method, path: url.pathname, ok, kind: push ? "push" : null };
+    const entry = { method: req.method, path: url.pathname, ok, kind: push ? "push" : null, own: req.headers["x-bypass"] === "1" };
     state.log.push(entry);
     if (!ok) {
       if (smart) return res.writeHead(401, { "WWW-Authenticate": 'Basic realm="GitLab"' }).end();
@@ -530,6 +534,7 @@ exports.gitlab = (site = "gitlab.example") => {
     capabilities: ["repo.checkout", "repo.push", "merge_requests.create"],
     source: (connectionId) => ({ provider: "gitlab", connectionId, project: PATH, labels: ["ready"] }),
     key: (number) => PATH + "#" + number,
+    direct: (number) => ({ remote: state.origin + "/" + PATH + ".git", api: state.origin + "/api/v4/projects/" + ID + "/issues/" + number + "/notes" }),
     push: "gitlab_repo_push",
     open: (branch, closes) => [
       "gitlab_merge_requests_create",

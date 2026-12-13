@@ -171,6 +171,41 @@ async fn concurrent_first_login_resolves_to_the_same_user() {
     };
     let (a, b) = tokio::join!(login(store.clone()), login(store.clone()));
     assert_eq!(a.expect("first").id, b.expect("second").id);
+    // Many at once, several times: every order of the two lookups and the insert of
+    // one login against another's ends with the same user and no conflict.
+    for round in 0..20 {
+        let subject = format!("sub-race-{round}");
+        let email = format!("race-{round}@test.local");
+        let logins = (0..6).map(|_| {
+            let (store, subject, email) = (store.clone(), subject.clone(), email.clone());
+            let issuer = issuer.to_owned();
+            async move {
+                store
+                    .upsert_oidc_user(
+                        org,
+                        &issuer,
+                        &subject,
+                        Some(&email),
+                        None,
+                        UserRole::Viewer,
+                        true,
+                    )
+                    .await
+            }
+        });
+        let mut ids = Vec::new();
+        for login in logins.map(tokio::spawn).collect::<Vec<_>>() {
+            ids.push(
+                login
+                    .await
+                    .unwrap()
+                    .unwrap_or_else(|e| panic!("round {round}: {e}"))
+                    .id,
+            );
+        }
+        ids.dedup();
+        assert_eq!(ids.len(), 1, "round {round}");
+    }
 }
 
 /// Users created after migration 0032 used to stay outside the Default access team, so
