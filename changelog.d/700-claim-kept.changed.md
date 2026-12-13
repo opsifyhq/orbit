@@ -1,0 +1,1 @@
+- A cancelled queue item keeps its issue while its last attempt's write to the code host is not resolved: no other team queues or claims that issue, and the item shows why (`releaseState: kept`). The issue is free again once the attempt is reconciled or the code host shows that it left nothing; an operator's closure does not free it (#700).

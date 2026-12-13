@@ -335,7 +335,7 @@ The start is refused in the database, for the Run button, the API and auto-run a
   | absent | Nothing to give up: a manual item, an item that has had a run (its labels follow the run's outcome), a claim that was released before, or an item claimed before the upgrade to this release |
   | `pending` | Not settled yet; tried again when the team's work source is polled, after 1, 5, 30 and 120 minutes |
   | `released` | The claim label is off the issue, or was not on it |
-  | `kept` | The label stays; `releaseError` says why |
+  | `kept` | The label stays, or the issue stays with this team; `releaseError` says why |
 
   The label is kept when the claim was never confirmed (it may be another
   installation's), when the source refuses the removal or the read, when the work
@@ -348,6 +348,21 @@ The start is refused in the database, for the Run button, the API and auto-run a
   requeueing the item forgets the release and does not claim the issue again.
   A pending item that already had a run keeps its label when it is cancelled, as
   before.
+- **An attempt that is not resolved keeps the issue.** An item whose last attempt
+  wrote to the code host and is held for a decision (see
+  [Run advancement and recovery](#run-advancement-and-recovery)) still owns its issue when it is
+  cancelled, whatever its status. No other team of the organization queues or claims
+  that issue, the item shows `releaseState: kept` with the reason, and no label is
+  touched. The issue is free again once the attempt is reconciled or the code host
+  shows that it left nothing. An operator's closure does not free it: a closure
+  verifies nothing about the code host. This holds whether the item was cancelled
+  before or after the hold was placed.
+
+  ORBIT knows of a write only for runs under a completion policy. A cancelled item
+  whose earlier run had no policy is not held and gives the issue up as before.
+  Ownership of such an item is looked up when another team's poll finds the issue;
+  it is not part of the owner index, so two items that both existed before this
+  release are left as they are.
 - **Operator.** `claimState`, `claimAttempts`, `claimNextAt` and `claimError` are on
   every queue item, the queue shows them, and `lastPollError` counts the items that
   wait for a decision. `POST …/queue/{itemId}/claim` with `{"action": "recheck"}`
