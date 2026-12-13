@@ -3496,6 +3496,8 @@ mod tests {
             input: json!({}),
             skills: vec![],
             required_tools: vec![],
+            required_guarantees: Vec::new(),
+            worker_guarantees: None,
             output: None,
             error: None,
             usage: json!({}),

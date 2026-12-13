@@ -15,6 +15,12 @@ pub struct WorkerHeartbeat {
     pub connectors: Vec<String>,
     /// Command-line tools the worker found on its PATH (ADR 0018). Empty for older workers.
     pub tools: sqlx::types::Json<Vec<orbit_contracts::WorkerToolReport>>,
+    /// The guarantees the worker declared (ADR 0020). `None` for a worker that sent none.
+    #[sqlx(default)]
+    pub guarantees: Option<serde_json::Value>,
+    /// What the worker found when it looked for credentials its harness could reach (#703).
+    #[sqlx(default)]
+    pub isolation: Option<serde_json::Value>,
     pub started_at: DateTime<Utc>,
     pub last_heartbeat_at: DateTime<Utc>,
     pub boot_id: Option<Uuid>,
@@ -564,6 +570,28 @@ impl Store {
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())
+    }
+
+    /// Store what a worker declared with its heartbeat (#703). Only the token that owns
+    /// the worker record may change it.
+    pub async fn set_worker_declaration(
+        &self,
+        worker_id: &str,
+        token_id: Uuid,
+        guarantees: Option<&serde_json::Value>,
+        isolation: &serde_json::Value,
+    ) -> StoreResult<()> {
+        sqlx::query(
+            "UPDATE worker_heartbeats SET guarantees = $3, isolation = $4
+             WHERE worker_id = $1 AND token_id = $2",
+        )
+        .bind(worker_id)
+        .bind(token_id)
+        .bind(guarantees)
+        .bind(isolation)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     pub async fn list_worker_heartbeats(&self, org_id: Uuid) -> StoreResult<Vec<WorkerHeartbeat>> {

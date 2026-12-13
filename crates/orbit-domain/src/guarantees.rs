@@ -201,6 +201,17 @@ impl WorkerGuarantees {
         }
     }
 
+    /// The declaration without one guarantee for one code host: what the control
+    /// plane credits when it knows the guarantee cannot hold there, for instance
+    /// because it would itself hand the harness a token for that host.
+    pub fn without(mut self, host: CodeHostKind, guarantee: Guarantee) -> Self {
+        if let Some(set) = self.code_hosts.remove(host.as_str()) {
+            self.code_hosts
+                .insert(host.as_str().to_owned(), set.without(guarantee));
+        }
+        self
+    }
+
     /// The declaration as `host:guarantee` entries, the form a queued execution's
     /// requirement is compared with (`worker_requirement`). Only what `for_provider`
     /// would credit is listed.
@@ -239,7 +250,7 @@ pub fn worker_requirement(
 }
 
 /// How an attempt under a completion policy may touch its code host (#703).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionProfile {
     /// The task reads the issue and changes nothing: the broker is given the read
