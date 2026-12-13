@@ -66,10 +66,11 @@ pub fn toolchain(id: &str) -> Option<&'static [&'static str]> {
 }
 
 /// The whole environment of a check process besides `PATH`, `HOME` (an empty directory
-/// per check) and, when the worker has one, `RUSTUP_HOME`. A check never fetches: these
-/// keep package managers and toolchain installers that a check starts from going to the
-/// network, and `rustup` from installing a toolchain (#709). Inputs come from the
-/// committed tree and the image.
+/// per check) and the Rust toolchain store. A check never fetches: its fixed command
+/// installs nothing, and its inputs come from the committed tree and the image. These
+/// settings are a second line for tools a test starts; they are not a guarantee (npm
+/// 11.21 still contacted its registry during `npm ci` with `npm_config_offline=true`).
+/// `RUSTUP_AUTO_INSTALL=0` does stop rustup from installing a toolchain (#709).
 pub const CHECK_OFFLINE_ENV: [(&str, &str); 6] = [
     ("CARGO_NET_OFFLINE", "true"),
     ("RUSTUP_AUTO_INSTALL", "0"),

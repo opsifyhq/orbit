@@ -271,6 +271,12 @@ toolchain in the worker image.
   `CARGO_NET_OFFLINE`, `RUSTUP_AUTO_INSTALL=0`, `npm_config_offline`,
   `YARN_ENABLE_NETWORK=0`, `PIP_NO_INDEX` and `UV_OFFLINE`.
 
+The offline settings are a second line for tools a test starts, not a guarantee: npm
+11.21.3 in the Pi image still looked up and connected to `registry.npmjs.org` during
+`npm ci` with `npm_config_offline=true` (below). What keeps a check off the network is
+that its fixed command installs nothing, and NetworkPolicy. `RUSTUP_AUTO_INSTALL=0` does
+stop rustup from installing a toolchain.
+
 No credential, proxy, registry, cargo home or package cache of the worker reaches a
 check. The export, the check's `HOME` and what it builds there are removed when the check
 ends. `PATH` and the toolchain store are the image's, shared by every run in the pod;
@@ -328,17 +334,29 @@ Other tests in the same file cover:
 - timeout and cancellation;
 - the process group being killed.
 
+**In the Pi image, on a network with no route out.** The commands ran directly in
+`orbit-worker-pi` (arm64, built locally), with the offline settings, on the recorder
+network from #708. They did not run through the worker binary.
+
+| Command | Result | Lookups and connections |
+|---|---|---|
+| `node --test`, `node_modules` in the tree | exit 0 | none |
+| `node --test`, no `node_modules` | exit 1 | none |
+| `python3 -I --version`, `cargo --version` | not found | none |
+| `npm ci` with the offline settings | timed out after 60 s | 8, all to `registry.npmjs.org` |
+| `npm ci` without them | network error | 8, all to `registry.npmjs.org` |
+
 **Not shown:**
 - a worker Job on a cluster, or T5's records;
-- the Linux images;
-- a fixture on an internal GitLab;
-- the network attempts of a check with no route out (Docker was not available for the
-  recorded run).
+- the checks through the worker binary on Linux;
+- a fixture on an internal GitLab.
 
 **Packages an agent installs during a task (N10).** These are not checks. They run in
 the harness's environment, and nothing in the profile names an internal package source
-yet. Until one is set through a worker profile environment mapping, `npm install` or
-`pip install` in a task fails, or tries a public registry.
+yet. As the `npm ci` rows show, a task that runs a package manager tries the public
+registry, and offline settings alone do not stop it. Until an internal source is set
+through a worker profile environment mapping, such a task fails, and NetworkPolicy is
+what refuses the attempt.
 
 ## Reading the tables
 

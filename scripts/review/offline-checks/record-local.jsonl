@@ -1,0 +1,9 @@
+{"case":"image","image":"orbit-worker-pi (arm64, built locally, Pi 1.5.2, npm 11.21.3)","network":"docker network create --internal; the recorder is the only other host"}
+{"case":"node-with","exit":0}
+{"case":"node-without","exit":1}
+{"case":"python-probe","exit":"not found"}
+{"case":"cargo-probe","exit":"not found"}
+{"case":"npm-ci-check-env","exit":"timeout 60s"}
+{"case":"npm-ci-default","exit":1}
+{"case":"record, npm ci with offline settings","events":[{"kind":"dns","from":"10.231.209.3","name":"registry.npmjs.org","type":"A"},{"kind":"connect","from":"10.231.209.3","port":443,"host":"registry.npmjs.org"},{"kind":"connect","from":"10.231.209.3","port":443,"host":"registry.npmjs.org"},{"kind":"connect","from":"10.231.209.3","port":443,"host":"registry.npmjs.org"},{"kind":"connect","from":"10.231.209.3","port":443,"host":"registry.npmjs.org"},{"kind":"connect","from":"10.231.209.3","port":443,"host":"registry.npmjs.org"},{"kind":"connect","from":"10.231.209.3","port":443,"host":"registry.npmjs.org"},{"kind":"connect","from":"10.231.209.3","port":443,"host":"registry.npmjs.org"}]}
+{"case":"record, npm ci without them","events":[{"kind":"dns","from":"10.231.209.3","name":"registry.npmjs.org","type":"A"},{"kind":"connect","from":"10.231.209.3","port":443,"host":"registry.npmjs.org"},{"kind":"connect","from":"10.231.209.3","port":443,"host":"registry.npmjs.org"},{"kind":"connect","from":"10.231.209.3","port":443,"host":"registry.npmjs.org"},{"kind":"connect","from":"10.231.209.3","port":443,"host":"registry.npmjs.org"},{"kind":"connect","from":"10.231.209.3","port":443,"host":"registry.npmjs.org"},{"kind":"connect","from":"10.231.209.3","port":443,"host":"registry.npmjs.org"},{"kind":"connect","from":"10.231.209.3","port":443,"host":"registry.npmjs.org"}]}
