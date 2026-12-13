@@ -39,7 +39,7 @@ import type { AgentTeam } from "@/lib/types";
 import { claimReleaseLine } from "@/lib/claim-release";
 import { nextStep } from "@/lib/delivery-result";
 import { queueSyncBadge } from "@/lib/issue-sync";
-import { holdLine, needsDecision } from "@/lib/recovery";
+import { holdButton, holdLine, needsDecision } from "@/lib/recovery";
 import { relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
@@ -186,8 +186,8 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                       {nextStep(item.nextAction, false, source?.provider, item.delivery)}
                     </p>
                   ) : null}
-                  {holdLine(item) ? (
-                    <p className="break-words text-[13px] text-destructive">{holdLine(item)}</p>
+                  {holdLine(item, source?.provider) ? (
+                    <p className="break-words text-[13px] text-destructive">{holdLine(item, source?.provider)}</p>
                   ) : null}
                   {released(item) ? (
                     <p
@@ -227,7 +227,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                   ) : null}
                   {needsDecision(item) ? (
                     <Button size="sm" variant="outline" onClick={() => setRecovering(item)}>
-                      Recover
+                      {holdButton(item)}
                     </Button>
                   ) : null}
                   {item.status === "pending" && !claimUnconfirmed(item) && !needsDecision(item) ? (

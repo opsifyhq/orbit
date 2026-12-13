@@ -20,10 +20,14 @@ import {
   actionLabel,
   branchState,
   canRefresh,
+  confirmLabel,
+  earlierClosure,
   holdText,
+  hostWords,
   needsReason,
   offered,
   readWords,
+  reasonExample,
   resolutionLabel,
   shortSha,
   unavailable,
@@ -48,8 +52,9 @@ const SECTION = "space-y-2";
 const HEADING = "text-[13px] font-semibold";
 
 /**
- * What ORBIT recorded about a queue item's last attempt, what GitHub held at the last
- * read, and the actions that apply now. Every action goes through the API, which
+ * What ORBIT recorded about a queue item's last attempt, what its code host (GitHub or
+ * GitLab) held at the last read, and the actions that apply now. Every sentence uses
+ * that code host's own words. Every action goes through the API, which
  * decides again; nothing here starts work on its own.
  */
 export function QueueRecovery({
@@ -101,6 +106,8 @@ function Body({
           return resolveQueueRecovery(teamId, item.id, "reconciled", reason.trim());
         case "resolve_absence":
           return resolveQueueRecovery(teamId, item.id, "absence", reason.trim());
+        case "close":
+          return resolveQueueRecovery(teamId, item.id, "closed", reason.trim());
         case "sync":
           if (view?.runId) await retryIssueSync(view.runId);
           return getQueueRecovery(teamId, item.id);
@@ -126,11 +133,11 @@ function Body({
       queryClient.setQueryData(key, view);
       setChosen(null);
       setReason("");
-      if (action === "refresh") toast.success("GitHub read again");
+      if (action === "refresh") toast.success(`${hostWords(view.provider).name} read again`);
       else if (needsReason(action)) toast.success("Resolution recorded");
       else toast.success("Issue update requested");
     },
-    // The refusal stays on screen: it says what GitHub holds and what to do about it.
+    // The refusal stays on screen: it says what the code host holds and what to do about it.
     onError: (error) => setRefused(errorMessage(error)),
   });
 
@@ -138,10 +145,12 @@ function Body({
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{item.recoveryHold ? "Recover" : "Runs of"} {item.externalKey}</DialogTitle>
+        <DialogTitle>
+          {item.recoveryHold === "operator_closed" ? "Closed attempt of" : item.recoveryHold ? "Recover" : "Runs of"} {item.externalKey}
+        </DialogTitle>
         <DialogDescription>
           {view
-            ? (holdText(view.hold) ?? "Nothing of the last attempt is unresolved. This is what was recorded.")
+            ? (holdText(view.hold, view.provider) ?? "Nothing of the last attempt is unresolved. This is what was recorded.")
             : "What the last attempt recorded."}
         </DialogDescription>
       </DialogHeader>
@@ -157,7 +166,7 @@ function Body({
       ) : (
         <div className="min-w-0 space-y-5">
           <Recorded view={view} />
-          {view.provider === "github" ? (
+          {view.provider ? (
             <Remote
               view={view}
               reading={perform.isPending && perform.variables === "refresh"}
@@ -170,10 +179,15 @@ function Body({
             <section className={SECTION} aria-label="Resolution">
               <h3 className={HEADING}>Resolution</h3>
               <p className="break-words text-[13px]">
-                <span className="font-medium">{resolutionLabel(view.resolution.kind)}</span>
+                <span className="font-medium">{resolutionLabel(view.resolution.kind, view.provider)}</span>
                 {`, ${relativeTime(view.resolution.createdAt)}. `}
                 <span className="text-muted-foreground">Reason: {view.resolution.reason}</span>
               </p>
+              {earlierClosure(view.resolution) ? (
+                <p className="break-words text-[13px] text-muted-foreground">
+                  Closed by an operator before that, without a verification. Reason: {earlierClosure(view.resolution)!.reason}
+                </p>
+              ) : null}
             </section>
           ) : null}
           <Actions
@@ -207,7 +221,7 @@ function Body({
                     <span className="text-muted-foreground">
                       {attempt.delivery ?? attempt.status}, {relativeTime(attempt.createdAt)}
                     </span>
-                    {attempt.resolution ? <Badge variant="outline">{resolutionLabel(attempt.resolution)}</Badge> : null}
+                    {attempt.resolution ? <Badge variant="outline">{resolutionLabel(attempt.resolution, view.provider)}</Badge> : null}
                   </li>
                 ))}
               </ul>
@@ -221,8 +235,9 @@ function Body({
 
 function Recorded({ view }: { view: RecoveryView }) {
   const attempt = view.attempts.find((entry) => entry.runId === view.runId);
+  const host = hostWords(view.provider);
   const write = (entry: NonNullable<RecoveryView["lastConfirmed"]>) =>
-    `${writeLabel(entry.capability)} to ${entry.branch}${entry.pull ? `, pull request #${entry.pull}` : ""}${
+    `${writeLabel(entry.capability)} to ${entry.branch}${entry.pull ? `, ${host.request} ${host.mark}${entry.pull}` : ""}${
       entry.sha ? ` at ${shortSha(entry.sha)}` : ""
     }, ${relativeTime(entry.at)}`;
   return (
@@ -250,6 +265,10 @@ function Recorded({ view }: { view: RecoveryView }) {
               </ul>
             ),
           },
+          view.unrecordedWrites > 0 && {
+            label: "Approved without a record",
+            value: `${view.unrecordedWrites} ${view.unrecordedWrites === 1 ? "write" : "writes"}. The worker recorded neither a branch nor a ${host.request}, so ORBIT does not know what was written.`,
+          },
           view.expectedSha && { label: "Commit pushed", value: view.expectedSha, mono: true },
         ]}
       />
@@ -272,24 +291,25 @@ function Remote({
 }) {
   const refresh = canRefresh(view);
   const sync = view.sync.filter((operation) => operation.state !== "synchronized");
+  const host = hostWords(view.provider);
   return (
-    <section className={SECTION} aria-label="What GitHub holds">
+    <section className={SECTION} aria-label={`What ${host.name} holds`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className={HEADING}>
-          What GitHub holds
+          What {host.name} holds
           <span className="font-normal text-muted-foreground">
             {view.checkedAt ? `, read ${relativeTime(view.checkedAt)}` : ", not read yet"}
           </span>
         </h3>
         {refresh?.allowed ? (
           <Button size="sm" variant="outline" loading={reading} disabled={busy} onClick={onRead}>
-            <RotateCw /> Read GitHub again
+            <RotateCw /> {actionLabel("refresh", view.provider)}
           </Button>
         ) : null}
       </div>
       {refresh && !refresh.allowed ? <p className="break-words text-[13px] text-muted-foreground">{refresh.detail}</p> : null}
       {refused ? (
-        <Callout tone="danger" title="GitHub was not read">
+        <Callout tone="danger" title={`${host.name} was not read`}>
           {refused}
         </Callout>
       ) : null}
@@ -301,7 +321,9 @@ function Remote({
           branchState(view) && { label: "Branch head", value: branchState(view) },
           view.verification && {
             label: "Comparison",
-            value: view.verificationReason ? `${readWords(view.verification)}. ${view.verificationReason}` : readWords(view.verification),
+            value: view.verificationReason
+              ? `${readWords(view.verification, view.provider)}. ${view.verificationReason}`
+              : readWords(view.verification, view.provider),
           },
           {
             label: "Source issue",
@@ -310,7 +332,7 @@ function Remote({
         ]}
       />
       <div className="space-y-1">
-        <p className="text-[13px] text-muted-foreground">Pull requests of the branch, open and closed</p>
+        <p className="text-[13px] text-muted-foreground">{host.Request}s of the branch, open and closed</p>
         {view.pulls.length === 0 ? (
           <p className="text-[13px]">{view.checkedAt && view.branch ? "None at the last read." : "Not read."}</p>
         ) : (
@@ -319,10 +341,14 @@ function Remote({
               <li key={pull.number} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
                 {pull.url ? (
                   <a className="font-medium underline-offset-2 hover:underline" href={pull.url} target="_blank" rel="noreferrer noopener">
-                    #{pull.number}
+                    {host.mark}
+                    {pull.number}
                   </a>
                 ) : (
-                  <span className="font-medium">#{pull.number}</span>
+                  <span className="font-medium">
+                    {host.mark}
+                    {pull.number}
+                  </span>
                 )}
                 <Badge variant={pull.state === "open" ? "success" : "outline"}>{pull.state}</Badge>
                 <span className="break-all font-mono text-xs text-muted-foreground">
@@ -390,7 +416,7 @@ function Actions({
           }}
         >
           <p className="text-[13px]">
-            <span className="font-medium">{actionLabel(selected.action)}.</span>{" "}
+            <span className="font-medium">{actionLabel(selected.action, view.provider)}.</span>{" "}
             <span className="text-muted-foreground">{selected.detail}</span>
           </p>
           <Field label="Reason" hint="Stored with your name in the audit log and shown with this attempt.">
@@ -400,7 +426,7 @@ function Actions({
               maxLength={500}
               value={reason}
               onChange={(event) => onReason(event.target.value)}
-              placeholder={selected.action === "reconcile" ? "Pull request 12 holds the reviewed change" : "The push never reached GitHub"}
+              placeholder={reasonExample(selected.action, view.provider)}
             />
           </Field>
           <div className="flex flex-wrap justify-end gap-2">
@@ -408,7 +434,7 @@ function Actions({
               Back
             </Button>
             <Button type="submit" size="sm" loading={pending === selected.action} disabled={!reason.trim() || Boolean(pending)}>
-              Read GitHub and record
+              {confirmLabel(selected.action, view.provider)}
             </Button>
           </div>
         </form>
@@ -427,7 +453,7 @@ function Actions({
                 disabled={Boolean(pending)}
                 onClick={() => onChoose(action.action)}
               >
-                {actionLabel(action.action)}
+                {actionLabel(action.action, view.provider)}
               </Button>
             </li>
           ))}
@@ -437,7 +463,7 @@ function Actions({
         <dl className="space-y-1 text-[13px] text-muted-foreground">
           {rest.map((action) => (
             <div key={action.action} className="flex flex-col gap-x-2 sm:flex-row">
-              <dt className="shrink-0 font-medium sm:w-44">{actionLabel(action.action)} is not available</dt>
+              <dt className="shrink-0 font-medium sm:w-44">{actionLabel(action.action, view.provider)} is not available</dt>
               <dd className="min-w-0 break-words">{action.detail}</dd>
             </div>
           ))}
