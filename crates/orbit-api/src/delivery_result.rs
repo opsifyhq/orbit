@@ -439,10 +439,6 @@ async fn decide_bound(
         .map(|at| decisions[at].2.as_str())
         .collect();
     let refused_write = (0..decisions.len()).any(|at| stands(at) && task_write(at));
-    // An approved write was handed to the worker. Nothing records what became of it.
-    let approved_writes = (0..decisions.len())
-        .filter(|at| decisions[*at].0 == "approved" && task_write(*at))
-        .count();
     let executions = store.team_run_execution_statuses(run.id).await?;
     let status = if executions.iter().any(|s| s == "rejected") && run.status != "cancelled" {
         ExecutionStatus::Rejected
@@ -455,9 +451,10 @@ async fn decide_bound(
     );
     let all = store.bound_write_receipts(run.id).await?;
     let receipts = crate::gitlab_delivery::own_receipts(binding, &all);
-    // A worker from before version 2 receipts: a write was approved and handed to it,
-    // and nothing records what became of it.
-    let unrecorded = if all.is_empty() { approved_writes } else { 0 };
+    // A push or change request that was approved and handed to a worker without a
+    // receipt, as a worker from before version 2 receipts does: nothing records what
+    // became of it.
+    let unrecorded = store.unrecorded_bound_writes(run.id, host.as_str()).await?;
     let verification = if tested {
         settle_bound(state, run, binding).await?
     } else {

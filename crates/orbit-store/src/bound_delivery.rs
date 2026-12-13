@@ -24,6 +24,26 @@ pub struct BoundWriteRow {
 }
 
 impl Store {
+    /// Approved pushes and change requests of the run that were handed to a worker
+    /// and have no receipt: the approval was spent, or it predates reviewed proposals
+    /// (a worker of that time wrote without spending anything). An approval with a
+    /// proposal that was never spent was never written, and is not counted.
+    pub async fn unrecorded_bound_writes(&self, run: Uuid, connector: &str) -> StoreResult<i64> {
+        Ok(sqlx::query_scalar(
+            "SELECT count(*) FROM approvals a JOIN executions e ON e.id=a.execution_id
+              WHERE e.team_run_id=$1 AND a.status='approved'
+                AND a.requested_action->>'connector'=$2
+                AND lower(a.requested_action->>'capability') IN ('repo.push','merge_requests.create')
+                AND (a.requested_action ? 'consumedAt' OR NOT a.requested_action ? 'proposal')
+                AND NOT EXISTS (SELECT 1 FROM bound_write_receipts r
+                                 WHERE r.intent->>'approvalId'=a.id::text)",
+        )
+        .bind(run)
+        .bind(connector)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// The authenticated worker reports identities for its own current dispatch. A
     /// refused intent must stop the write. A replay of the same receipt is a no-op.
     pub async fn record_bound_write(

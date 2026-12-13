@@ -71,11 +71,14 @@ struct Answer {
     body: Value,
 }
 
-async fn get(client: &reqwest::Client, url: &str, token: &str) -> Result<Answer, String> {
-    let response = client
+async fn get(client: &reqwest::Client, url: &str, token: Option<&str>) -> Result<Answer, String> {
+    let mut request = client
         .get(url)
-        .header("PRIVATE-TOKEN", token)
-        .header(reqwest::header::USER_AGENT, "orbit-agent-platform")
+        .header(reqwest::header::USER_AGENT, "orbit-agent-platform");
+    if let Some(token) = token {
+        request = request.header("PRIVATE-TOKEN", token);
+    }
+    let response = request
         .send()
         .await
         .map_err(|_| "GitLab did not answer in time.".to_owned())?;
@@ -186,11 +189,14 @@ async fn read(
     }
     let token = match &connection.credential_ref {
         Some(reference) => match state.store.get_secret_value(reference).await {
-            Ok(Some(secret)) => secret.expose().to_string(),
-            _ => return unreadable("The connection has no usable credential."),
+            Ok(Some(secret)) => Some(secret.expose().to_string()),
+            _ => return unreadable("The connection's credential is unavailable."),
         },
-        None => return unreadable("The connection has no usable credential."),
+        // As for every other GitLab read: without a credential only what the instance
+        // shows to anyone is readable, and anything else answers as unreadable.
+        None => None,
     };
+    let token = token.as_deref();
     if orbit_security::check_outbound_url(&base, &state.outbound)
         .await
         .is_err()
@@ -204,7 +210,7 @@ async fn read(
     };
     macro_rules! fetch {
         ($url:expr) => {
-            match get(&client, &$url, &token).await {
+            match get(&client, &$url, token).await {
                 Ok(answer) => answer,
                 Err(reason) => return unreadable(reason),
             }
@@ -236,7 +242,7 @@ async fn read(
     }
     let default_branch = project.body["default_branch"].as_str();
     let auto_close = project.body["autoclose_referenced_issues"].as_bool();
-    let version = match get(&client, &format!("{base}/version"), &token).await {
+    let version = match get(&client, &format!("{base}/version"), token).await {
         Ok(answer) if answer.status.is_success() => answer.body["version"].clone(),
         _ => Value::Null,
     };
@@ -507,25 +513,21 @@ pub(crate) async fn verify_run(
         "receipts": rows.iter().map(|row| receipt_json(row)).collect::<Vec<_>>(),
         "excludedReceipts": all.len() - rows.len(),
     });
-    if all.is_empty() {
-        // A worker from before version 2 receipts wrote after an approval and left
-        // no identities. Nothing can be compared.
-        let approved = state.store.team_run_decisions(run.id).await?.iter().any(
-            |(status, connector, capability)| {
-                status == "approved"
-                    && connector == "gitlab"
-                    && matches!(capability.as_str(), "repo.push" | "merge_requests.create")
-            },
-        );
-        if approved {
-            return save(
-                Unsupported,
-                "The worker recorded writes without identities. Inspect the project manually."
-                    .into(),
-                observed,
-            )
-            .await;
-        }
+    // A worker from before version 2 receipts wrote after an approval and left no
+    // identities. Nothing can be compared.
+    if all.is_empty()
+        && state
+            .store
+            .unrecorded_bound_writes(run.id, "gitlab")
+            .await?
+            > 0
+    {
+        return save(
+            Unsupported,
+            "The worker recorded writes without identities. Inspect the project manually.".into(),
+            observed,
+        )
+        .await;
     }
     let facts: Vec<WriteFact<'_>> = rows
         .iter()
