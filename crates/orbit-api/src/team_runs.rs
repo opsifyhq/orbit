@@ -1218,18 +1218,38 @@ pub async fn replay_outcome(state: &AppState, run: &TeamRun) -> anyhow::Result<(
 /// Retry queue outcomes that were never applied (terminal run, item still `running`) and
 /// release queue claims that never got a run attached. Called from the team-run loop.
 pub async fn reconcile_team_outcomes(state: &AppState) -> anyhow::Result<()> {
-    for run in state.store.list_team_runs_pending_outcome(50).await? {
+    reconcile_team_outcomes_in(state, None).await
+}
+
+/// `reconcile_team_outcomes` for one organization's runs and items. Tests that share
+/// a database use it, so one test's pass does not replay another test's run.
+pub async fn reconcile_team_outcomes_in(
+    state: &AppState,
+    org_id: Option<Uuid>,
+) -> anyhow::Result<()> {
+    for run in state
+        .store
+        .list_team_runs_pending_outcome(50, org_id)
+        .await?
+    {
         if let Err(error) = replay_outcome(state, &run).await {
             tracing::warn!(%error, run_id = %run.id, "retrying queue outcome failed");
         }
     }
     // A pending delivery result without an open queue item, such as a direct rerun.
-    for run in state.store.list_team_runs_pending_delivery(50).await? {
+    for run in state
+        .store
+        .list_team_runs_pending_delivery(50, org_id)
+        .await?
+    {
         if let Err(error) = crate::delivery_result::decide(state, &run, None, false).await {
             tracing::warn!(%error, run_id = %run.id, "deciding a pending delivery failed");
         }
     }
-    let released = state.store.release_stale_team_queue_claims(600).await?;
+    let released = state
+        .store
+        .release_stale_team_queue_claims(600, org_id)
+        .await?;
     if released > 0 {
         tracing::warn!(released, "released stale team queue claims");
     }

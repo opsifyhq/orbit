@@ -3067,7 +3067,7 @@ async fn the_outcome_reconciler_does_not_retry_a_lost_worker_run() {
         .unwrap();
     assert_eq!(queue_state(&app, item).await.0, "running");
 
-    reconcile_all_outcomes(&app.state).await.unwrap();
+    reconcile_own_outcomes(&app).await.unwrap();
     assert_eq!(
         queue_state(&app, item).await,
         ("failed".to_string(), 0, Some(run_id))
@@ -5984,7 +5984,7 @@ async fn gitlab_proposals_are_bound_to_the_project_and_attempt_and_used_once() {
     orbit_api::team_runs::advance(&app.state, ended)
         .await
         .unwrap();
-    reconcile_all_outcomes(&app.state).await.unwrap();
+    reconcile_own_outcomes(&app).await.unwrap();
     let (status, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
     assert_eq!(status, StatusCode::OK, "{shown}");
     let delivery = &shown["run"]["delivery"];
@@ -6062,4 +6062,223 @@ async fn a_worker_profile_image_can_be_pinned_by_digest() {
         let text = body[output].as_str().unwrap_or_else(|| panic!("{body}"));
         assert!(text.contains(&pinned), "{output}: {text}");
     }
+}
+
+async fn make_runtime_due(pool: &sqlx::PgPool, runtime_id: uuid::Uuid) {
+    sqlx::query(
+        "UPDATE agent_runtimes SET next_run_at = now() - interval '1 second' WHERE id = $1",
+    )
+    .bind(runtime_id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn runtime_stops_after_consecutive(ended_as: &str) {
+    let Some(app) = test_app(false).await else {
+        return;
+    };
+    let _serial = RUNTIME_TICK_LOCK.lock().await;
+    let user = app
+        .store
+        .ensure_user(app.org_id, "api@test.local", "API Test", UserRole::Owner)
+        .await
+        .unwrap();
+    let agent_id = create_demo_agent(&app.store, app.org_id, user.id).await;
+    let runtime = app
+        .store
+        .create_agent_runtime(app.org_id, agent_id, "t", "mock", 60, None)
+        .await
+        .unwrap();
+    let pool = raw_pool().await;
+    let limit = orbit_api::background::RUNTIME_MAX_CONSECUTIVE_FAILURES;
+
+    for round in 1..=limit {
+        make_runtime_due(&pool, runtime.id).await;
+        orbit_api::background::runtime_tick(&app.state)
+            .await
+            .unwrap();
+        let id = runtime_row(&app, agent_id).await.last_execution_id.unwrap();
+        end_execution(&pool, id, ended_as).await;
+        make_runtime_due(&pool, runtime.id).await;
+        orbit_api::background::runtime_tick(&app.state)
+            .await
+            .unwrap();
+        let row = runtime_row(&app, agent_id).await;
+        assert_eq!(row.consecutive_failures, round);
+        if round < limit {
+            assert_eq!(row.status, "running");
+        }
+    }
+    let row = runtime_row(&app, agent_id).await;
+    assert_eq!(row.status, "stopped");
+    assert!(row.last_error.as_deref().unwrap().contains(&format!(
+        "stopped after {limit} consecutive failed executions"
+    )));
+}
+
+async fn new_approval(app: &TestApp, execution_id: Uuid) -> Uuid {
+    app.store
+        .create_approval(
+            app.org_id,
+            execution_id,
+            json!({ "action": "deploy" }),
+            None,
+        )
+        .await
+        .unwrap()
+        .id
+}
+
+async fn runtime_with_first_execution(
+    app: &TestApp,
+) -> (
+    orbit_store::agent_runtimes::AgentRuntime,
+    uuid::Uuid,
+    uuid::Uuid,
+) {
+    let user = app
+        .store
+        .ensure_user(app.org_id, "api@test.local", "API Test", UserRole::Owner)
+        .await
+        .unwrap();
+    let agent_id = create_demo_agent(&app.store, app.org_id, user.id).await;
+    let runtime = app
+        .store
+        .create_agent_runtime(app.org_id, agent_id, "t", "mock", 60, None)
+        .await
+        .unwrap();
+    orbit_api::background::runtime_tick(&app.state)
+        .await
+        .unwrap();
+    let first = runtime_row(app, agent_id).await.last_execution_id.unwrap();
+    (runtime, agent_id, first)
+}
+
+// ---------------------------------------------------------------------------
+// #343: runtime termination reasons (OOM, eviction, exit, node loss)
+// ---------------------------------------------------------------------------
+
+/// A mock launcher answering `GET /launches/{id}` with one canned status.
+async fn mock_launcher_status(status: Value) -> String {
+    let mock = axum::Router::new().route(
+        "/launches/{id}",
+        axum::routing::get(
+            move |axum::extract::Path(_id): axum::extract::Path<String>| {
+                let status = status.clone();
+                async move { axum::Json(status) }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    format!("http://{addr}")
+}
+
+/// A live launch already bound to `worker_id`, as the launcher would have reported it.
+async fn live_launch_for_worker(
+    app: &TestApp,
+    worker_id: &str,
+    target: &str,
+) -> orbit_store::WorkerLaunch {
+    let profile = app
+        .store
+        .create_worker_profile(
+            app.org_id,
+            "Terminated worker",
+            "mock",
+            target,
+            "process",
+            "orbit-worker",
+            "test",
+            "all",
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            &json!({}),
+            &json!({}),
+            &json!({}),
+            false,
+            false,
+            false,
+            false,
+            &json!({}),
+        )
+        .await
+        .unwrap();
+    let launch = app
+        .store
+        .create_worker_launch(
+            app.org_id,
+            profile.id,
+            &profile.name,
+            target,
+            "orbit-worker:test",
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    app.store
+        .update_worker_launch(
+            app.org_id,
+            launch.id,
+            "running",
+            Some("orbit-worker-abc123"),
+            Some(worker_id),
+            None,
+            true,
+            false,
+        )
+        .await
+        .unwrap()
+}
+
+/// A team run whose current step is claimed by `worker_id`, plus a queue item that would
+/// retry three times if the platform let it.
+async fn team_work_on_worker(app: &TestApp, token: &str, worker_id: &str) -> (Uuid, Uuid, Uuid) {
+    let team = make_team(app, vec![app.agent_id], json!({})).await;
+    let item = queue_item(app, team, "gh#terminated", 3).await;
+    app.store
+        .claim_team_queue_item(app.org_id, item)
+        .await
+        .unwrap()
+        .unwrap();
+    let run_id = start_run(app, team).await;
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    assert!(app
+        .store
+        .attach_team_run_to_queue_item(app.org_id, item, run.id)
+        .await
+        .unwrap());
+    let step = app.store.current_team_step(run.id).await.unwrap().unwrap();
+    let execution_id = step.execution_id.unwrap();
+    assert_eq!(claim_as(app, token, worker_id).await, Some(execution_id));
+    (item, run.id, execution_id)
+}
+
+/// Queue item status, attempts and attached run, for retry assertions.
+async fn queue_state(app: &TestApp, item: Uuid) -> (String, i32, Option<Uuid>) {
+    let queue = app
+        .store
+        .get_team_queue_item(app.org_id, item)
+        .await
+        .unwrap();
+    (queue.status, queue.attempts, queue.team_run_id)
+}
+
+/// What the runtime loop records when a quota delays the next execution.
+async fn state_store_delay(app: &TestApp, runtime_id: Uuid) {
+    app.store
+        .advance_agent_runtime(
+            runtime_id,
+            Some("run delayed: too many runs this hour"),
+            chrono::Utc::now() + chrono::Duration::minutes(5),
+        )
+        .await
+        .unwrap();
 }

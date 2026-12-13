@@ -812,16 +812,22 @@ impl Store {
 
     /// Items claimed (`running`) that never got a run attached, e.g. the process died
     /// between the claim and run creation. Returns them to `pending`.
-    pub async fn release_stale_team_queue_claims(&self, older_than_secs: i64) -> StoreResult<u64> {
+    pub async fn release_stale_team_queue_claims(
+        &self,
+        older_than_secs: i64,
+        org_id: Option<Uuid>,
+    ) -> StoreResult<u64> {
         let result = sqlx::query(
             r#"
             UPDATE team_queue_items
             SET status = 'pending', error = 'start interrupted; re-queued', updated_at = now()
             WHERE status = 'running' AND team_run_id IS NULL
               AND updated_at < now() - make_interval(secs => $1::double precision)
+              AND ($2::uuid IS NULL OR org_id = $2)
             "#,
         )
         .bind(older_than_secs as f64)
+        .bind(org_id)
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())
@@ -956,6 +962,7 @@ impl Store {
     pub async fn list_team_runs_pending_delivery(
         &self,
         limit: i64,
+        org_id: Option<Uuid>,
     ) -> StoreResult<Vec<crate::TeamRun>> {
         Ok(sqlx::query_as::<_, crate::TeamRun>(
             r#"SELECT r.* FROM team_runs r
@@ -963,9 +970,11 @@ impl Store {
                  AND r.status IN ('succeeded', 'failed', 'cancelled')
                  AND NOT EXISTS (SELECT 1 FROM team_queue_items q
                                  WHERE q.team_run_id = r.id AND q.status = 'running')
+                 AND ($2::uuid IS NULL OR r.org_id = $2)
                ORDER BY r.updated_at ASC LIMIT $1"#,
         )
         .bind(limit.clamp(1, 500))
+        .bind(org_id)
         .fetch_all(&self.pool)
         .await?)
     }
@@ -1033,17 +1042,20 @@ impl Store {
     pub async fn list_team_runs_pending_outcome(
         &self,
         limit: i64,
+        org_id: Option<Uuid>,
     ) -> StoreResult<Vec<crate::TeamRun>> {
         Ok(sqlx::query_as::<_, crate::TeamRun>(
             r#"
             SELECT r.* FROM team_runs r
             JOIN team_queue_items q ON q.team_run_id = r.id
             WHERE q.status = 'running' AND r.status IN ('succeeded', 'failed', 'cancelled')
+              AND ($2::uuid IS NULL OR r.org_id = $2)
             ORDER BY r.updated_at ASC
             LIMIT $1
             "#,
         )
         .bind(limit.clamp(1, 500))
+        .bind(org_id)
         .fetch_all(&self.pool)
         .await?)
     }
