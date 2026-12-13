@@ -37,6 +37,50 @@ The API tests apply the migrations themselves and create a fresh organization pe
 so they can share the development database. CI runs the same command against a PostgreSQL 17
 service.
 
+### The API suite by area
+
+`crates/orbit-api/tests/api_integration.rs` is one test binary. Its tests are grouped
+in modules under `crates/orbit-api/tests/api_integration/`, so one area runs alone
+and a new test has an obvious home (#665):
+
+| Area | File | Tests | Command |
+|---|---|---:|---|
+| Team queues, work sources and claims, completion policies, delivery results, issue synchronisation, recovery holds | `api_integration/queue_delivery.rs` | 61 | `cargo test -p orbit-api --test api_integration queue_delivery::` |
+| Worker API, profiles and launches, runtimes, approvals with their proposals and reviews | `api_integration/worker_approvals.rs` | 58 | `cargo test -p orbit-api --test api_integration worker_approvals::` |
+| Providers, connections, skills, visibility, roles, tokens, settings, environment mappings | `api_integration/catalog_permissions.rs` | 73 | `cargo test -p orbit-api --test api_integration catalog_permissions::` |
+| Output delivery | `output_delivery` in `api_integration.rs` | 13 | `cargo test -p orbit-api --test api_integration output_delivery::` |
+| Not sorted yet: agents, executions, teams and workflows, licence limits, metrics, docs, envelopes | `api_integration.rs` | 95 | by test name |
+
+All 300 run with `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-api --test
+api_integration`, and with the workspace command above. None is ignored. A test keeps
+its name; the module is a prefix, so a filter by name (`… api_integration
+delivery_result`) works as before.
+
+- **A delivery regression** goes into `queue_delivery.rs`, next to the test of the
+  same code host: GitHub cases are named `github_…`, GitLab ones `gitlab_…`, and a
+  case that runs on both is one function called by two tests.
+- **Fixtures** are in `api_integration.rs` and reach every module through `use
+  super::*`: the app (`test_app`, `test_app_allowing_loopback`), a worker token
+  (`worker_token`), PostgreSQL (`raw_pool`), and the stand-ins of the code hosts.
+  GitHub and GitLab have separate ones (`github_outcome_fixture`, `ClaimFixture`,
+  `IssueHost`; `GitlabIntentFixture`, `GitlabSource`). Scenarios that must hold for
+  both code hosts against running processes are in
+  [the conformance suite](provider-conformance.md).
+- **Passes that span organizations** see other tests' rows, because the tests share
+  one database. A test either runs the pass for its own organization
+  (`dispatch_tick_in`, `refresh_active_launches_in`, `issue_sync::run_due_in`), or
+  takes the lock of that pass: `reconcile_all_outcomes` and `OUTCOME_PASS` for the
+  outcome reconciler, `approvals_without_four_eyes` for a test that decides an approval while another
+  turns four-eyes on, and the locks named in `api_integration.rs` for runtime ticks
+  and installation-wide counts.
+- **A reused database** is fine for a few dozen runs. Some tests assert that a
+  bounded pass (200 rows) reaches their own row; after about 40 runs of the suite on
+  one database, rows left by earlier runs fill that bound and those tests fail. Use
+  a new database then. CI starts from an empty one.
+
+The database-backed step of the Rust job takes about three minutes in CI and the
+job about eight; the API suite itself runs in 15 to 50 seconds.
+
 ### Query plans at execution scale
 
 The test databases are tiny, so plan tests only prove that an index *can* serve a query

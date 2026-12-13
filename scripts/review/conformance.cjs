@@ -210,6 +210,17 @@ async function ended(t) {
 }
 const row = async (t) => (await request(t.team.queue + "?limit=200")).body.items.find((item) => item.id === t.item);
 // The issue as the stand-in holds it, once ORBIT has stopped writing to it.
+// Send what a row left unsent on its issue, so that no retry reaches a later row.
+async function repaired(t) {
+  const operations = async () => (await request("team-runs/" + t.run + "/issue-sync")).body ?? [];
+  const open = (await operations()).filter((entry) => entry.state !== "synchronized");
+  if (OBSERVE) console.log("   left unsent: " + JSON.stringify(open.map((entry) => [entry.operation, entry.state])));
+  if (!open.length) return;
+  await request("team-runs/" + t.run + "/issue-sync/retry", {});
+  await until(async () => (await operations()).every((entry) => entry.state === "synchronized"), "the issue updates that were refused");
+  await settled(t);
+}
+
 async function settled(t) {
   const read = () => JSON.stringify([t.p.f.labels(t.issue), t.p.f.notes(t.issue).length, written(t.p.f)]);
   let last = read();
@@ -398,6 +409,9 @@ const table = [
         return seen;
       } finally {
         p.f.restore();
+        // The outcome's issue updates were refused with the credential. Left alone
+        // they are sent again a minute later, in the middle of another row's count.
+        await repaired(t);
       }
     },
   },
