@@ -381,7 +381,24 @@ async fn upgrade(url: String) {
         snapshot("github_delivery_verifications").await,
         verifications_before
     );
-    assert_eq!(snapshot("team_runs").await, runs_before);
+    // Runs got one column since (0113), empty on every row; nothing else differs.
+    let runs_after: Value = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(t) - 'work_advance_claimed_at'
+                                   ORDER BY (to_jsonb(t) - 'work_advance_claimed_at')::text),
+                         '[]'::jsonb)
+         FROM team_runs t",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(runs_after, runs_before);
+    let turns: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM team_runs WHERE work_advance_claimed_at IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(turns, 0);
     for table in ["bound_write_receipts", "bound_delivery_verifications"] {
         assert_eq!(snapshot(table).await, json!([]), "{table}");
     }

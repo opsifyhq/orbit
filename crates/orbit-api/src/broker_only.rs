@@ -226,6 +226,17 @@ mod tests {
         let required = [orbit_domain::guarantees::CONTROL_PLANE_NARROWS.to_owned()];
         assert_eq!(missing(&required, Some(&everything)), required);
         assert_eq!(missing(&required, None), required);
+        // The same for what a team's step asks, which the replica that first
+        // narrowed runs does not set aside as the control plane's own.
+        let team = [orbit_domain::guarantees::CONTROL_PLANE_NARROWS_TEAM.to_owned()];
+        assert_eq!(missing(&team, Some(&everything)), team);
+        assert!(orbit_domain::guarantees::owed_by_control_plane(&team[0]));
+        assert!(orbit_domain::guarantees::owed_by_control_plane(
+            &required[0]
+        ));
+        assert!(!orbit_domain::guarantees::owed_by_control_plane(
+            "github:broker_only_writes"
+        ));
     }
     use CodeHostKind::*;
 

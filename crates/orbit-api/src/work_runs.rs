@@ -37,7 +37,7 @@ const FOLLOW_LIMIT: i64 = 200;
 const START_LIMIT: usize = 20;
 /// The highest autonomy level a run from a read-only contract is given: Recommend.
 /// Levels 1 and 2 deny every write outright (`orbit_domain::evaluate_capability`).
-const READ_ONLY_LEVEL: u8 = 2;
+pub(crate) const READ_ONLY_LEVEL: u8 = 2;
 
 /// Whether this build runs the work of `contract`: the kinds it declares, done by one
 /// agent. A team's run refuses a work contract in its input, so a team's work waits.
@@ -783,13 +783,26 @@ pub async fn narrow_to_contract(
             "the work this run belongs to may not go on: {reason}"
         )));
     }
-    let for_this_agent = matches!(
-        contract.authority.actor,
-        Actor::Agent { id } if id == execution.agent_id
-    );
-    if contract.tenant != execution.org_id || !for_this_agent {
+    // The contract's actor does the work: the agent itself, or a team, and then this
+    // is a step of a run of that team (the step's agent comes from the run's own
+    // frozen definition).
+    let for_this_run = match contract.authority.actor {
+        Actor::Agent { id } => id == execution.agent_id && execution.team_run_id.is_none(),
+        Actor::Team { id } => match execution.team_run_id {
+            Some(run) => {
+                state
+                    .store
+                    .get_team_run(execution.org_id, run)
+                    .await?
+                    .team_id
+                    == id
+            }
+            None => false,
+        },
+    };
+    if contract.tenant != execution.org_id || !for_this_run {
         return Err(ApiError::conflict(
-            "the run's work contract names another organization or agent",
+            "the run's work contract names another organization or actor",
         ));
     }
     let writes = contract
