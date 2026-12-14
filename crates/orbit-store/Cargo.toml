@@ -24,6 +24,8 @@ tokio.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true
+chrono-tz.workspace = true
+futures.workspace = true
 base64.workspace = true
 orbit-harness.workspace = true
 orbit-contracts.workspace = true

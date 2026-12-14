@@ -34,6 +34,7 @@ pub mod preflight;
 pub mod rate_limit;
 pub mod recovery;
 pub mod request_id;
+pub mod responsibilities;
 pub mod routes;
 pub mod smtp_output;
 pub mod state;

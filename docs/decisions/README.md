@@ -27,3 +27,4 @@ new decision; do not edit an accepted one, supersede it.
 - [0022 — Observe continuously without calling a model while nothing happens](0022-observation-without-idle-model-calls.md) (proposed)
 - [0023 — A work contract that does not need a repository](0023-work-contracts.md)
 - [0024 — One intake contract for watches, polls, queues and webhooks](0024-intake-contract.md) (proposed)
+- [0025 — Owned responsibilities](0025-owned-responsibilities.md) (proposed)

@@ -54,8 +54,9 @@ and a new test has an obvious home (#665):
 | Licence phases, premium features and the limits on agents, workers and executions | `api_integration/licence_limits.rs` | 18 | `cargo test -p orbit-api --test api_integration licence_limits::` |
 | Output delivery | `api_integration/output_delivery.rs` | 15 | `cargo test -p orbit-api --test api_integration output_delivery::` |
 | The metrics endpoint | `api_integration/metrics.rs` | 5 | `cargo test -p orbit-api --test api_integration metrics::` |
+| Owned responsibilities: versions, what the owner may do for each occurrence, pause and retire | `api_integration/responsibilities.rs` | 2 | `cargo test -p orbit-api --test api_integration responsibilities::` |
 
-All 305 run with `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-api --test
+All 307 run with `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-api --test
 api_integration`, and with the workspace command above. None is ignored, and
 `api_integration.rs` itself holds no test: it declares the modules and the imports
 they share. A test keeps its name; the module is a prefix, so a filter by name (`…

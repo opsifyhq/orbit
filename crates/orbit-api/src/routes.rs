@@ -440,6 +440,40 @@ pub fn build_router(state: AppState) -> Router {
             patch(handlers::triggers::update_trigger).delete(handlers::triggers::delete_trigger),
         )
         .route(
+            "/api/v1/responsibilities",
+            get(handlers::responsibilities::list_responsibilities)
+                .post(handlers::responsibilities::create_responsibility),
+        )
+        .route(
+            "/api/v1/responsibilities/{responsibility_id}",
+            get(handlers::responsibilities::get_responsibility),
+        )
+        .route(
+            "/api/v1/responsibilities/{responsibility_id}/versions",
+            get(handlers::responsibilities::list_responsibility_versions)
+                .post(handlers::responsibilities::add_responsibility_version),
+        )
+        .route(
+            "/api/v1/responsibilities/{responsibility_id}/versions/{version}",
+            get(handlers::responsibilities::get_responsibility_version),
+        )
+        .route(
+            "/api/v1/responsibilities/{responsibility_id}/pause",
+            post(handlers::responsibilities::pause_responsibility),
+        )
+        .route(
+            "/api/v1/responsibilities/{responsibility_id}/resume",
+            post(handlers::responsibilities::resume_responsibility),
+        )
+        .route(
+            "/api/v1/responsibilities/{responsibility_id}/retire",
+            post(handlers::responsibilities::retire_responsibility),
+        )
+        .route(
+            "/api/v1/responsibilities/{responsibility_id}/occurrences",
+            get(handlers::responsibilities::list_responsibility_occurrences),
+        )
+        .route(
             "/api/v1/approvals",
             get(handlers::approvals::list_approvals),
         )

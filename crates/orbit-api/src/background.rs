@@ -407,7 +407,61 @@ const TRIGGER_CLAIM_SIZE: i64 = 10;
 /// Each batch advances `next_run_at` before it fires, so nothing is fired twice.
 const MAX_TRIGGER_BATCHES_PER_TICK: usize = 10;
 
+/// How many responsibilities one tick claims, and how many occurrences it ends.
+const RESPONSIBILITY_BATCH: i64 = 100;
+
+/// Claim the responsibilities that are due and decide every occurrence that waits
+/// (#738). Draining also on a tick with no new claim picks up what a replica that
+/// stopped left behind. `org` limits the drain to one organization.
+pub async fn responsibility_tick(state: &AppState, org: Option<Uuid>) -> anyhow::Result<()> {
+    state
+        .store
+        .claim_due_responsibilities(RESPONSIBILITY_BATCH)
+        .await?;
+    for _ in 0..RESPONSIBILITY_BATCH {
+        if state.shutdown.is_cancelled() {
+            break;
+        }
+        let Some(pending) = state.store.next_pending_occurrence(org).await? else {
+            break;
+        };
+        dispatch_occurrence(state, pending).await?;
+    }
+    Ok(())
+}
+
+/// Decide one occurrence of a responsibility and record what became of it.
+///
+/// Nothing is started: see `responsibilities::occurrence_gate`. When storage is away
+/// the occurrence is left as it is and decided on a later tick.
+pub async fn dispatch_occurrence(
+    state: &AppState,
+    pending: orbit_store::responsibilities::PendingOccurrence,
+) -> anyhow::Result<&'static str> {
+    let (responsibility, version) = (pending.responsibility_id, pending.version);
+    let reason = match crate::responsibilities::occurrence_gate(
+        state,
+        pending.org_id,
+        responsibility,
+        version,
+    )
+    .await
+    {
+        Ok(reason) => reason,
+        Err(error) if error.is_transient() => return Err(error.into()),
+        Err(error) => {
+            tracing::warn!(%responsibility, version, %error, "responsibility check failed");
+            "responsibility_check_failed"
+        }
+    };
+    state.store.finish_occurrence(pending, reason).await?;
+    Ok(reason)
+}
+
 async fn scheduler_tick(state: &AppState) -> anyhow::Result<()> {
+    if let Err(error) = responsibility_tick(state, None).await {
+        tracing::warn!(%error, "responsibility tick failed");
+    }
     match state.store.repair_stuck_schedule_triggers().await {
         Ok(0) => {}
         Ok(count) => tracing::warn!(count, "repaired schedule triggers with no next run"),

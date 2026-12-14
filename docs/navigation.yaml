@@ -226,3 +226,5 @@ sections:
         title: 0023 Work contracts
       - path: decisions/0024-intake-contract.md
         title: 0024 Intake contract
+      - path: decisions/0025-owned-responsibilities.md
+        title: 0025 Owned responsibilities

@@ -303,6 +303,55 @@ pub struct Trigger {
     pub updated_at: DateTime<Utc>,
 }
 
+/// A standing duty that somebody owns (#738).
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Responsibility {
+    pub id: Uuid,
+    pub org_id: Uuid,
+    pub name: String,
+    /// `active`, `paused` or `retired`. Retired is final.
+    pub state: String,
+    pub current_version: i32,
+    pub owner_user_id: Uuid,
+    /// When the next occurrence is due. Absent while paused, when retired, and for a
+    /// responsibility that does not occur on a schedule.
+    pub next_occurrence_at: Option<DateTime<Utc>>,
+    pub created_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub retired_at: Option<DateTime<Utc>>,
+}
+
+/// One version of a responsibility. Never changed after it was written.
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ResponsibilityVersion {
+    pub responsibility_id: Uuid,
+    pub version: i32,
+    /// `orbit_contracts::responsibility::ResponsibilitySpec`.
+    #[schema(value_type = Object)]
+    pub spec: serde_json::Value,
+    pub digest: String,
+    pub created_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// One occurrence of a responsibility and the version it froze.
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ResponsibilityOccurrence {
+    pub responsibility_id: Uuid,
+    /// The version that was current when the occurrence was claimed.
+    pub version: i32,
+    pub scheduled_at: DateTime<Utc>,
+    /// `started`, `skipped` or `failed`; absent while it waits.
+    pub outcome: Option<String>,
+    pub reason: Option<String>,
+    pub run_id: Option<Uuid>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionRecord {

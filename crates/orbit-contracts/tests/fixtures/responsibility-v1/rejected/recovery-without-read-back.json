@@ -1,0 +1,80 @@
+{
+  "refusal": "work that may change something requires evidence read back from the subject",
+  "spec": {
+    "contract": 1,
+    "tenant": "0196f6a0-0000-7000-8000-00000000007e",
+    "name": "Restart checkout when it is stuck",
+    "owner": "0196f6a0-0000-7000-8000-000000000001",
+    "actor": {
+      "kind": "agent",
+      "id": "0196f6a0-0000-7000-8000-0000000000a2"
+    },
+    "subjects": [
+      {
+        "kind": "cluster_resource",
+        "resource": {
+          "tenant": "0196f6a0-0000-7000-8000-00000000007e",
+          "cluster": {
+            "server": "https://k8s.example.test:6443",
+            "uid": "7c1e7f0a-2b9d-4c55-9a51-0d3b6f1e2a10"
+          },
+          "namespace": "shop",
+          "group": "apps",
+          "kind": "Deployment",
+          "name": "checkout",
+          "uid": "b8f2a6de-51c3-4e0f-8a77-64c1d2e9f003"
+        }
+      }
+    ],
+    "goal": {
+      "kind": "approved_recovery",
+      "action": "kubernetes.deployments.restart",
+      "limits": {
+        "max_unavailable": 1,
+        "wait_seconds": 300
+      }
+    },
+    "evidence": [
+      {
+        "id": "approval",
+        "evaluator": "approval_recorded.v1"
+      }
+    ],
+    "actions": [
+      {
+        "capability": "kubernetes.deployments.get",
+        "effect": "read",
+        "approvalRequired": false
+      },
+      {
+        "capability": "kubernetes.deployments.restart",
+        "effect": "external_side_effect",
+        "approvalRequired": true
+      }
+    ],
+    "connections": [
+      "0196f6a0-0000-7000-8000-0000000000c3"
+    ],
+    "occurs": {
+      "by": "cadence",
+      "cron": "*/30 * * * *"
+    },
+    "budgets": {
+      "attemptsPerOccurrence": 2,
+      "minutesPerAttempt": 30,
+      "occurrencesPerDay": 24
+    },
+    "escalation": {
+      "afterFailures": 3,
+      "notify": [
+        {
+          "kind": "user",
+          "id": "0196f6a0-0000-7000-8000-000000000001"
+        }
+      ]
+    },
+    "retention": {
+      "historyDays": 365
+    }
+  }
+}

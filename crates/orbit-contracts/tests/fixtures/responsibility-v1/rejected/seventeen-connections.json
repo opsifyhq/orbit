@@ -1,0 +1,76 @@
+{
+  "refusal": "name each connection once, sixteen at most",
+  "spec": {
+    "contract": 1,
+    "tenant": "0196f6a0-0000-7000-8000-00000000007e",
+    "name": "Weekly delivery summary",
+    "owner": "0196f6a0-0000-7000-8000-000000000001",
+    "actor": {
+      "kind": "agent",
+      "id": "0196f6a0-0000-7000-8000-0000000000a1"
+    },
+    "subjects": [],
+    "goal": {
+      "kind": "report",
+      "title": "Weekly delivery summary",
+      "sections": [
+        "Completed work",
+        "Work waiting for a person",
+        "Failed runs"
+      ],
+      "windowHours": 168
+    },
+    "evidence": [
+      {
+        "id": "report",
+        "evaluator": "artifact_stored.v1"
+      },
+      {
+        "id": "delivery",
+        "evaluator": "output_delivered.v1"
+      }
+    ],
+    "actions": [],
+    "connections": [
+      "0196f6a0-0000-7000-8000-000000000000",
+      "0196f6a0-0000-7000-8000-000000000001",
+      "0196f6a0-0000-7000-8000-000000000002",
+      "0196f6a0-0000-7000-8000-000000000003",
+      "0196f6a0-0000-7000-8000-000000000004",
+      "0196f6a0-0000-7000-8000-000000000005",
+      "0196f6a0-0000-7000-8000-000000000006",
+      "0196f6a0-0000-7000-8000-000000000007",
+      "0196f6a0-0000-7000-8000-000000000008",
+      "0196f6a0-0000-7000-8000-000000000009",
+      "0196f6a0-0000-7000-8000-00000000000a",
+      "0196f6a0-0000-7000-8000-00000000000b",
+      "0196f6a0-0000-7000-8000-00000000000c",
+      "0196f6a0-0000-7000-8000-00000000000d",
+      "0196f6a0-0000-7000-8000-00000000000e",
+      "0196f6a0-0000-7000-8000-00000000000f",
+      "0196f6a0-0000-7000-8000-000000000010"
+    ],
+    "occurs": {
+      "by": "cadence",
+      "cron": "0 6 * * 1",
+      "timezone": "Europe/Amsterdam"
+    },
+    "budgets": {
+      "attemptsPerOccurrence": 2,
+      "minutesPerAttempt": 30,
+      "occurrencesPerDay": 24
+    },
+    "escalation": {
+      "afterFailures": 3,
+      "notify": [
+        {
+          "kind": "user",
+          "id": "0196f6a0-0000-7000-8000-000000000001"
+        }
+      ]
+    },
+    "retention": {
+      "historyDays": 365
+    }
+  }
+}

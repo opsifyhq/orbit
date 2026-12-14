@@ -95,6 +95,12 @@ pub(crate) async fn connection_used_by(
               AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.env_mappings) = 'array' THEN p.env_mappings ELSE '[]'::jsonb END) m
                     WHERE m ->> 'connectionId' = $2::text
                        OR (SELECT credential_ref FROM connections WHERE id=$2 AND org_id=$1) IN (m->>'secretRef',m->>'secretKey'))
+            UNION
+            SELECT 'responsibility ' || r.name
+            FROM responsibilities r
+            JOIN responsibility_versions rv ON rv.responsibility_id = r.id AND rv.version = r.current_version
+            WHERE r.org_id = $1 AND r.state <> 'retired'
+              AND rv.spec -> 'connections' @> to_jsonb($2::text)
         ) used
         ORDER BY label
         LIMIT $3
@@ -125,6 +131,12 @@ pub(crate) async fn agent_used_by(
             SELECT 'worker profile ' || p.name
             FROM worker_profiles p
             WHERE p.org_id = $1 AND $2 = ANY(p.agent_ids)
+            UNION
+            SELECT 'responsibility ' || r.name
+            FROM responsibilities r
+            JOIN responsibility_versions rv ON rv.responsibility_id = r.id AND rv.version = r.current_version
+            WHERE r.org_id = $1 AND r.state <> 'retired'
+              AND rv.spec -> 'actor' ->> 'id' = $2::text
         ) used
         ORDER BY label
         LIMIT $3
@@ -245,4 +257,28 @@ impl Store {
     ) -> StoreResult<Vec<String>> {
         agent_cascade(tx, org_id, agent_id).await
     }
+}
+
+/// Responsibilities that are not retired and act through the team (#738). A delete
+/// would leave them with nobody to act and no schedule.
+pub(crate) async fn team_used_by(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    team_id: Uuid,
+) -> StoreResult<Vec<String>> {
+    let query = r#"
+        SELECT 'responsibility ' || r.name AS label
+        FROM responsibilities r
+        JOIN responsibility_versions rv ON rv.responsibility_id = r.id AND rv.version = r.current_version
+        WHERE r.org_id = $1 AND r.state <> 'retired'
+          AND rv.spec -> 'actor' ->> 'id' = $2::text
+        ORDER BY label
+        LIMIT $3
+        "#;
+    Ok(sqlx::query_scalar(query)
+        .bind(org_id)
+        .bind(team_id)
+        .bind(IN_USE_LIMIT)
+        .fetch_all(&mut **tx)
+        .await?)
 }

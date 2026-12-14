@@ -1,0 +1,563 @@
+//! Owned responsibilities over HTTP (#738, ADR 0025): versions, what the owner may
+//! do when a version is written and again for every occurrence, and the schedule
+//! that only the responsibility itself can start or stop.
+
+use super::*;
+use orbit_api::background::dispatch_occurrence;
+
+/// A responsibility that reports every hour through `agent`.
+/// `tell` is who hears of repeated failures.
+fn report(name: &str, agent: Uuid, connections: &[Uuid], tell: Uuid) -> Value {
+    json!({
+        "contract": 1,
+        "name": name,
+        "actor": { "kind": "agent", "id": agent },
+        "subjects": [],
+        "goal": { "kind": "report", "title": name, "sections": ["Failed runs"], "windowHours": 24 },
+        "evidence": [{ "id": "report", "evaluator": "artifact_stored.v1" }],
+        "actions": [],
+        "connections": connections,
+        "occurs": { "by": "cadence", "cron": "0 * * * *", "timezone": "Europe/Amsterdam" },
+        "budgets": { "attemptsPerOccurrence": 2, "minutesPerAttempt": 30, "occurrencesPerDay": 24 },
+        "escalation": { "afterFailures": 3, "notify": [{ "kind": "user", "id": tell }] },
+        "retention": { "historyDays": 365 }
+    })
+}
+
+fn with(mut spec: Value, pointer: &str, value: Value) -> Value {
+    *spec.pointer_mut(pointer).expect(pointer) = value;
+    spec
+}
+
+async fn create(app: &TestApp, token: &str, spec: Value) -> (StatusCode, Value) {
+    send(
+        &app.router,
+        auth_post("/api/v1/responsibilities", token, json!({ "spec": spec })),
+    )
+    .await
+}
+
+fn id_of(body: &Value) -> Uuid {
+    body["responsibility"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{body}"))
+        .parse()
+        .unwrap()
+}
+
+/// Make the schedule due and wait for its occurrence. A claim in another test may
+/// hold the schedule for a moment, and a claim skips what is locked.
+async fn occur(app: &TestApp, id: Uuid) {
+    let moved = sqlx::query(
+        "UPDATE responsibilities SET next_occurrence_at = now() - interval '30 seconds' WHERE id = $1",
+    )
+    .bind(id)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(moved.rows_affected(), 1);
+    for _ in 0..500 {
+        app.store.claim_due_responsibilities(1000).await.unwrap();
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM responsibility_occurrences WHERE responsibility_id = $1 AND outcome IS NULL",
+        )
+        .bind(id)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+        if waiting == 1 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the schedule was never claimed");
+}
+
+/// One occurrence, taken through the dispatcher: what became of it.
+async fn occurrence(app: &TestApp, id: Uuid) -> &'static str {
+    occur(app, id).await;
+    let pending = app
+        .store
+        .next_pending_occurrence(Some(app.org_id))
+        .await
+        .unwrap()
+        .expect("an occurrence waits");
+    assert_eq!(pending.responsibility_id, id);
+    dispatch_occurrence(&app.state, pending).await.unwrap()
+}
+
+async fn history(app: &TestApp, token: &str, id: Uuid) -> Vec<Value> {
+    let (status, body) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/responsibilities/{id}/occurrences"), token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body.as_array().unwrap().clone()
+}
+
+async fn act(app: &TestApp, token: &str, id: Uuid, action: &str) -> (StatusCode, Value) {
+    send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/responsibilities/{id}/{action}"),
+            token,
+            json!({}),
+        ),
+    )
+    .await
+}
+
+fn first_detail(body: &Value) -> (String, String) {
+    let detail = &body["error"]["details"][0];
+    (
+        detail["path"].as_str().unwrap_or_default().to_owned(),
+        detail["message"].as_str().unwrap_or_default().to_owned(),
+    )
+}
+
+#[tokio::test]
+async fn a_responsibility_is_versioned_paused_and_retired_over_http() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let token = token_for(&app.store, app.org_id, owner.id, "duty").await;
+    let spec = report("Hourly failures", app.agent_id, &[], owner.id);
+
+    // The organization and the owner default to the caller's.
+    let (status, created) = create(&app, &token, spec.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = id_of(&created);
+    let duty = &created["responsibility"];
+    assert_eq!(duty["state"], "active");
+    assert_eq!(duty["currentVersion"], 1);
+    assert_eq!(duty["ownerUserId"], json!(owner.id));
+    assert!(duty["nextOccurrenceAt"].is_string(), "{duty}");
+    assert_eq!(created["runsWork"], false);
+    assert_eq!(created["current"]["spec"]["tenant"], json!(app.org_id));
+    assert_eq!(created["current"]["spec"]["owner"], json!(owner.id));
+    let digest = created["current"]["digest"].as_str().unwrap().to_owned();
+    assert_eq!(digest.len(), 64);
+
+    // What is refused, and where.
+    for (bad, path, says) in [
+        (
+            with(spec.clone(), "/contract", json!(2)),
+            "spec.contract",
+            "not supported",
+        ),
+        (
+            with(spec.clone(), "/budgets/attemptsPerOccurrence", json!(0)),
+            "spec.budgets.attemptsPerOccurrence",
+            "between one and ten",
+        ),
+        (
+            with(spec.clone(), "/occurs/cron", json!("every day")),
+            "spec.occurs",
+            "",
+        ),
+        (
+            with(spec.clone(), "/actor/id", json!(Uuid::now_v7())),
+            "spec.actor",
+            "does not exist",
+        ),
+        (
+            with(spec.clone(), "/connections", json!([Uuid::now_v7()])),
+            "spec.connections",
+            "does not exist",
+        ),
+        (
+            with(
+                spec.clone(),
+                "/escalation/notify",
+                json!([{ "kind": "user", "id": Uuid::now_v7() }]),
+            ),
+            "spec.escalation.notify",
+            "of this organization",
+        ),
+    ] {
+        let (status, body) = create(&app, &token, with(bad, "/name", json!("Refused"))).await;
+        assert_envelope(
+            status,
+            &body,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_error",
+        );
+        let (at, message) = first_detail(&body);
+        assert_eq!(at, path, "{body}");
+        assert!(message.contains(says), "{message}");
+    }
+    // Another organization's name on it, or a field nobody defined.
+    let mut foreign = spec.clone();
+    foreign["tenant"] = json!(Uuid::now_v7());
+    foreign["name"] = json!("Refused");
+    let (status, body) = create(&app, &token, foreign).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(first_detail(&body).0, "spec.tenant");
+    let mut unknown = spec.clone();
+    unknown["permissions"] = json!(["*"]);
+    let (status, body) = create(&app, &token, unknown).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // The name is taken while the first one is not retired.
+    let (status, body) = create(&app, &token, spec.clone()).await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+    let (_, listed) = send(&app.router, auth_get("/api/v1/responsibilities", &token)).await;
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1, "{listed}");
+
+    // Two people edit version 1. The second is told, and nothing of theirs is kept.
+    let versions = format!("/api/v1/responsibilities/{id}/versions");
+    let daily = with(spec.clone(), "/occurs/cron", json!("0 6 * * *"));
+    let (status, second) = send(
+        &app.router,
+        auth_post(
+            &versions,
+            &token,
+            json!({ "expectedVersion": 1, "spec": daily }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["responsibility"]["currentVersion"], 2);
+    assert_ne!(second["current"]["digest"], json!(digest));
+    let weekly = with(spec.clone(), "/occurs/cron", json!("0 6 * * 1"));
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &versions,
+            &token,
+            json!({ "expectedVersion": 1, "spec": weekly }),
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("current version is 2"));
+    let (_, all) = send(&app.router, auth_get(&versions, &token)).await;
+    assert_eq!(
+        all.as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["version"].as_i64().unwrap())
+            .collect::<Vec<_>>(),
+        [2, 1]
+    );
+    // Version 1 reads as it was written.
+    let (_, first) = send(&app.router, auth_get(&format!("{versions}/1"), &token)).await;
+    assert_eq!(first["digest"], json!(digest));
+    assert_eq!(first["spec"]["occurs"]["cron"], "0 * * * *");
+    let (status, _) = send(&app.router, auth_get(&format!("{versions}/3"), &token)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Its cadence is its own: no trigger of the organization carries it, so nothing
+    // that starts, stops, copies or deletes a trigger touches it.
+    let (_, before) = send(&app.router, auth_get("/api/v1/triggers", &token)).await;
+    let (status, body) = act(&app, &token, id, "pause").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["responsibility"]["state"], "paused");
+    assert!(body["responsibility"]["nextOccurrenceAt"].is_null());
+    let (_, after) = send(&app.router, auth_get("/api/v1/triggers", &token)).await;
+    assert_eq!(before["items"], after["items"]);
+    for trigger in after["items"].as_array().unwrap() {
+        assert_ne!(trigger["config"]["cron"], "0 6 * * *", "{trigger}");
+    }
+    let (_, body) = act(&app, &token, id, "resume").await;
+    assert_eq!(body["responsibility"]["state"], "active");
+    assert!(body["responsibility"]["nextOccurrenceAt"].is_string());
+
+    // Retired is final.
+    let (status, body) = act(&app, &token, id, "retire").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["responsibility"]["state"], "retired");
+    assert!(body["responsibility"]["retiredAt"].is_string());
+    for action in ["resume", "pause"] {
+        let (status, body) = act(&app, &token, id, action).await;
+        assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+    }
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &versions,
+            &token,
+            json!({ "expectedVersion": 2, "spec": spec }),
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+    let (status, _) = act(&app, &token, id, "retire").await;
+    assert_eq!(status, StatusCode::OK);
+    // Its versions stay readable.
+    let (status, first) = send(&app.router, auth_get(&format!("{versions}/1"), &token)).await;
+    assert_eq!((status, &first["digest"]), (StatusCode::OK, &json!(digest)));
+
+    // Who did what is in the audit log, once each.
+    for (action, count) in [
+        ("responsibility.created", 1),
+        ("responsibility.versioned", 1),
+        ("responsibility.paused", 1),
+        ("responsibility.resumed", 1),
+        ("responsibility.retired", 1),
+    ] {
+        let rows = app
+            .store
+            .list_audit_logs(app.org_id, 10, None, Some(action))
+            .await
+            .unwrap();
+        assert_eq!(rows.0.len(), count, "{action}");
+    }
+    // A viewer reads and does not write; an id nobody has is not found.
+    let viewer = app
+        .store
+        .ensure_user(app.org_id, "viewer@duty.test", "Viewer", UserRole::Viewer)
+        .await
+        .unwrap();
+    let viewer_token = token_for(&app.store, app.org_id, viewer.id, "viewer").await;
+    let (status, body) = create(
+        &app,
+        &viewer_token,
+        report("Refused", app.agent_id, &[], owner.id),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    let (status, body) = act(&app, &viewer_token, id, "pause").await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    let (status, _) = send(
+        &app.router,
+        auth_get(
+            &format!("/api/v1/responsibilities/{}", Uuid::now_v7()),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn what_the_owner_may_do_is_checked_when_written_and_for_every_occurrence() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let admin = owner_user(&app).await;
+    let admin_token = token_for(&app.store, app.org_id, admin.id, "admin").await;
+    let bob = operator(&app, "bob@duty.test").await;
+    let token = token_for(&app.store, app.org_id, bob.id, "bob").await;
+    let carol = operator(&app, "carol@duty.test").await;
+    let carol_token = token_for(&app.store, app.org_id, carol.id, "carol").await;
+    // The admin's connection, private to the admin.
+    let connection = webhook_connection(&app, "Reports", admin.id).await;
+    let spec = report("Bob's report", app.agent_id, &[connection], admin.id);
+
+    // Bob may not use the connection, and may not make somebody else the owner.
+    let (status, body) = create(&app, &token, spec.clone()).await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    assert_eq!(first_detail(&body).0, "spec.connections");
+    let mut for_carol = report("Carol's report", app.agent_id, &[], admin.id);
+    for_carol["owner"] = json!(carol.id);
+    let (status, body) = create(&app, &token, for_carol.clone()).await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    // An admin may, and the owner's permissions are the ones that count: Carol may
+    // not use the private connection either, whoever asks.
+    for_carol["connections"] = json!([connection]);
+    let (status, body) = create(&app, &admin_token, for_carol).await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    assert!(app
+        .store
+        .list_responsibilities(app.org_id)
+        .await
+        .unwrap()
+        .is_empty());
+
+    share_org(&app, "connections", connection).await;
+    let (status, created) = create(&app, &token, spec.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = id_of(&created);
+    // Carol cannot change it. Whether she sees it depends on team isolation, a
+    // setting of the whole database that other tests switch: hidden (404) or
+    // refused (403), never done.
+    let (status, _) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/responsibilities/{id}"), &carol_token),
+    )
+    .await;
+    assert!(
+        matches!(status, StatusCode::OK | StatusCode::NOT_FOUND),
+        "{status}"
+    );
+    for request in [
+        auth_post(
+            &format!("/api/v1/responsibilities/{id}/retire"),
+            &carol_token,
+            json!({}),
+        ),
+        auth_post(
+            &format!("/api/v1/responsibilities/{id}/pause"),
+            &carol_token,
+            json!({}),
+        ),
+        auth_post(
+            &format!("/api/v1/responsibilities/{id}/versions"),
+            &carol_token,
+            json!({ "expectedVersion": 1, "spec": spec }),
+        ),
+    ] {
+        let (status, body) = send(&app.router, request).await;
+        assert!(
+            matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+            "{status} {body}"
+        );
+    }
+    let unchanged = app.store.get_responsibility(app.org_id, id).await.unwrap();
+    assert_eq!(
+        (unchanged.state.as_str(), unchanged.current_version),
+        ("active", 1)
+    );
+
+    // An admin edits it without naming an owner: Bob stays the owner.
+    let (status, edited) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/responsibilities/{id}/versions"),
+            &admin_token,
+            json!({ "expectedVersion": 1, "spec": spec }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(edited["responsibility"]["ownerUserId"], json!(bob.id));
+    assert_eq!(edited["current"]["spec"]["owner"], json!(bob.id));
+
+    // Every check passes: the occurrence is recorded with its version and nothing
+    // runs, because this release runs no work contract.
+    let runs = execution_count(app.store.pool(), app.agent_id).await;
+    assert_eq!(occurrence(&app, id).await, "work_contracts_not_run");
+
+    // Each thing the owner can lose, lost and given back in turn. The same version,
+    // the same schedule: only what is true now differs.
+    let org = app.org_id;
+    let store = &app.store;
+    make_private(store, org, "connections", connection, admin.id).await;
+    assert_eq!(occurrence(&app, id).await, "connection_revoked");
+    // Resuming is acting again, so it is refused while the connection is out of reach.
+    let (status, _) = act(&app, &token, id, "pause").await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = act(&app, &token, id, "resume").await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    share_org(&app, "connections", connection).await;
+    let (status, _) = act(&app, &token, id, "resume").await;
+    assert_eq!(status, StatusCode::OK);
+
+    store
+        .set_user_status(org, bob.id, "disabled")
+        .await
+        .unwrap();
+    assert_eq!(occurrence(&app, id).await, "owner_lost");
+    store.set_user_status(org, bob.id, "active").await.unwrap();
+
+    store
+        .set_user_role(org, bob.id, UserRole::Viewer)
+        .await
+        .unwrap();
+    assert_eq!(occurrence(&app, id).await, "permission_revoked");
+    store
+        .set_user_role(org, bob.id, UserRole::Operator)
+        .await
+        .unwrap();
+
+    make_private(store, org, "agents", app.agent_id, admin.id).await;
+    assert_eq!(occurrence(&app, id).await, "permission_revoked");
+    share_org(&app, "agents", app.agent_id).await;
+
+    store
+        .set_agent_status(org, app.agent_id, orbit_domain::AgentStatus::Paused)
+        .await
+        .unwrap();
+    assert_eq!(occurrence(&app, id).await, "actor_inactive");
+    store
+        .set_agent_status(org, app.agent_id, orbit_domain::AgentStatus::Active)
+        .await
+        .unwrap();
+    // This one through the scheduler's own tick.
+    occur(&app, id).await;
+    orbit_api::background::responsibility_tick(&app.state, Some(org))
+        .await
+        .unwrap();
+    assert_eq!(
+        history(&app, &token, id).await[0]["reason"],
+        "work_contracts_not_run"
+    );
+
+    // The connection it names cannot be deleted from under it. (Deleting an agent
+    // over HTTP archives it, which the check above answers; the permanent delete
+    // is refused in the store tests.)
+    let (status, body) = send(
+        &app.router,
+        auth_delete(&format!("/api/v1/connections/{connection}"), &admin_token),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+    assert!(
+        body.to_string().contains("responsibility Bob's report"),
+        "{body}"
+    );
+
+    // Paused while the dispatcher holds an occurrence: the occurrence is ended by
+    // the dispatcher, with the reason, and not started.
+    occur(&app, id).await;
+    let held = store
+        .next_pending_occurrence(Some(org))
+        .await
+        .unwrap()
+        .unwrap();
+    let (status, _) = act(&app, &token, id, "pause").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        dispatch_occurrence(&app.state, held).await.unwrap(),
+        "responsibility_paused"
+    );
+    let (status, _) = act(&app, &token, id, "resume").await;
+    assert_eq!(status, StatusCode::OK);
+    // Retired with an occurrence waiting, as after a restart: nothing is left to run.
+    occur(&app, id).await;
+    let (status, _) = act(&app, &token, id, "retire").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(store
+        .next_pending_occurrence(Some(org))
+        .await
+        .unwrap()
+        .is_none());
+
+    // The history says what happened to each, newest first, all with version 2.
+    let occurrences = history(&app, &token, id).await;
+    let reasons: Vec<&str> = occurrences
+        .iter()
+        .map(|occurrence| occurrence["reason"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "responsibility_retired",
+            "responsibility_paused",
+            "work_contracts_not_run",
+            "actor_inactive",
+            "permission_revoked",
+            "permission_revoked",
+            "owner_lost",
+            "connection_revoked",
+            "work_contracts_not_run",
+        ]
+    );
+    for occurrence in &occurrences {
+        assert_eq!(occurrence["version"], 2);
+        assert_eq!(occurrence["outcome"], "skipped");
+        assert!(occurrence["runId"].is_null());
+    }
+    // Nothing ran, and each occurrence the dispatcher ended is in the audit log.
+    assert_eq!(execution_count(store.pool(), app.agent_id).await, runs);
+    let (audited, _) = store
+        .list_audit_logs(org, 50, None, Some("responsibility.occurrence_skipped"))
+        .await
+        .unwrap();
+    assert_eq!(audited.len(), 8);
+}
