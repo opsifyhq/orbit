@@ -5483,9 +5483,59 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the OpenCode CLI, provider auth and ORBIT_HOOK_BIN; spends model credits"]
     async fn opencode_reports_a_step_outcome_through_this_broker_with_a_real_model() {
+        let Some((model, sent, refused)) = real_opencode_report(None).await else {
+            return;
+        };
+        assert!(sent[0].get("data").is_none(), "{sent:?}");
+        eprintln!(
+            "model {model}: report {}; {refused} refused call(s) before it",
+            sent[0]
+        );
+    }
+
+    /// The same run for a step that hands on data (#610): the tool's input carries
+    /// the step's nested schema over the MCP bridge, and the model's call arrives
+    /// with an object of that shape.
+    ///
+    ///   cargo test -p orbit-worker opencode_hands_on_typed_data -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "requires the OpenCode CLI, provider auth and ORBIT_HOOK_BIN; spends model credits"]
+    async fn opencode_hands_on_typed_data_through_this_broker_with_a_real_model() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "verdict": { "type": "string", "enum": ["accept", "revise"] },
+                "findings": { "type": "array", "items": { "type": "string", "maxLength": 300 }, "maxItems": 5 },
+                "change": {
+                    "type": "object",
+                    "properties": {
+                        "function": { "type": "string" },
+                        "lines": { "type": "integer", "minimum": 1 }
+                    },
+                    "required": ["function"]
+                }
+            },
+            "required": ["verdict", "findings", "change"]
+        });
+        let Some((model, sent, refused)) = real_opencode_report(Some(schema.clone())).await else {
+            return;
+        };
+        let data = &sent[0]["data"];
+        orbit_domain::step_data::check_data(&schema, data).expect("data of the declared shape");
+        assert!(data["change"]["function"].is_string(), "{data}");
+        eprintln!(
+            "model {model}: report {}; {refused} refused call(s) before it",
+            sent[0]
+        );
+    }
+
+    /// One real OpenCode run of a review step. Returns the model, the reports the
+    /// control plane was sent and how many calls the broker refused; `None` when the
+    /// run is not enabled.
+    async fn real_opencode_report(schema: Option<Value>) -> Option<(String, Vec<Value>, usize)> {
         if std::env::var("ORBIT_OPENCODE_E2E").ok().as_deref() != Some("1") {
             eprintln!("set ORBIT_OPENCODE_E2E=1 to run");
-            return;
+            return None;
         }
         let worker = std::env::var("ORBIT_HOOK_BIN").expect(
             "set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)",
@@ -5498,10 +5548,20 @@ mod tests {
         let (client, reports, audits) = audited_outcome_api(vec![recorded]).await;
         let task = "Review this change: `fn add(a: i32, b: i32) -> i32 { a - b }`. \
                     It is meant to add two numbers. Decide whether it passes review.";
-        let input = json!({
+        let mut input = json!({
             "task": task,
             "team": { "step": { "id": "review", "outcomes": ["pass", "fail"] } }
         });
+        if let Some(schema) = &schema {
+            // What the API adds for such a step: the shape, and the goal that says
+            // the data goes with the outcome through the tool.
+            input["team"]["step"]["outputSchema"] = schema.clone();
+            input["team"]["goal"] = json!(format!(
+                "Your step in this workflow: Review\n\n{}\n\n{}",
+                orbit_domain::workflow::outcome_directive(&["pass".into(), "fail".into()]).unwrap(),
+                orbit_domain::workflow::data_directive(schema)
+            ));
+        }
         let spec: AgentSpec = serde_json::from_value(json!({
             "instructions": { "system": "You review small code changes. Do not modify any files." },
             "autonomy": { "level": 1, "approvalMode": "auto" }
@@ -5587,11 +5647,11 @@ mod tests {
                 .any(|row| row["metadata"]["tool"] == "report_outcome"),
             "{audited:?}"
         );
-        eprintln!(
-            "model {model}: reported {label}; report {}; answer {:?}",
-            sent[0],
-            outcome.output.as_ref().map(|output| output.to_string())
-        );
+        let refused = audited
+            .iter()
+            .filter(|row| row["action"] == "tool.call.failed")
+            .count();
+        Some((model, sent, refused))
     }
 
     /// A step that hands on data: its schema is the tool's `data`, wrong data is

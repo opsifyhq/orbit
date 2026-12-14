@@ -7143,6 +7143,12 @@ export interface components {
             /** Format: date-time */
             reportedAt?: string | null;
             /**
+             * @description The object the step reported with that label, for a step that declares an
+             *     `outputSchema`. Its shape was checked when it was stored; what it says is the
+             *     agent's statement.
+             */
+            reportedData?: Record<string, never> | null;
+            /**
              * @description The label the step reported through the broker while it ran, if it did. It
              *     stays when the step's execution failed afterwards; `outcome` is then `null`.
              */
@@ -7764,6 +7770,13 @@ export interface components {
              *     Empty when the step has no outcome lines.
              */
             outcomes?: string[];
+            /**
+             * @description The shape of a small object this step hands to the steps after it, reported
+             *     with its outcome through the `report_outcome` tool (#610). A closed subset of
+             *     JSON Schema: see [`crate::step_data`]. A step with a schema needs outcomes,
+             *     and counts as failed when it succeeds without reporting the object.
+             */
+            outputSchema?: Record<string, never> | null;
             position?: components["schemas"]["WorkflowPosition"] | null;
         };
         /** @description Where a step sits on the canvas. Presentation only; the engine ignores it. */

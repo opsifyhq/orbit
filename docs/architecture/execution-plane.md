@@ -112,8 +112,12 @@ refuses calls between turns.
   `tool_call` event. The API checks the label again against the run and stores the
   first report. A step with outcomes gets a broker for this tool even when its agent
   has no connector tools. A recorded or refused report writes a `tool.call.executed`
-  or `tool.call.failed` audit row. No run of a real harness through this tool is
-  recorded yet.
+  or `tool.call.failed` audit row. A step that declares an `outputSchema` reports one
+  object of that shape with the label ([ADR 0027](../decisions/0027-step-data-handoff.md)):
+  the broker checks it, the API checks it again and stores it with the label, and
+  events and audit rows carry its size and digest, not its text. A real OpenCode has
+  reported through the tool, with and without data
+  ([runtime contract](runtime-contract.md)); Pi and Claude Code have not.
 - The harness reaches those tools over MCP. The harness spawns a stdio bridge,
   `orbit-worker mcp-broker` by default (`ORBIT_MCP_BROKER_BIN` overrides it), which
   forwards `tools/list` and `tools/call` to the broker with `ORBIT_BROKER_URL` and

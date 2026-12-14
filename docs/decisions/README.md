@@ -29,3 +29,4 @@ new decision; do not edit an accepted one, supersede it.
 - [0024 — One intake contract for watches, polls, queues and webhooks](0024-intake-contract.md) (proposed)
 - [0025 — Owned responsibilities](0025-owned-responsibilities.md) (proposed)
 - [0026 — One ledger for work](0026-work-ledger.md) (proposed)
+- [0027 — Typed data between workflow steps](0027-step-data-handoff.md) (proposed)

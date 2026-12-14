@@ -45,6 +45,9 @@ Facts that shaped the answer:
   reported and never inferred: the control plane compares a label with a list. A
   report routes the workflow only; it is not evidence of a delivery (ADR 0019, 0020)
   or of a work contract (ADR 0023).
+
+  A step can also hand one small typed object to the next step with that report:
+  see [ADR 0027](0027-step-data-handoff.md).
 - **One start rule instead of join types.** A finished step delivers on every matching
   line. A step with deliveries waiting starts when no step that is still running can
   reach it through the graph; it then takes everything that is waiting. This gives

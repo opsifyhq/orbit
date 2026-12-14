@@ -26,6 +26,11 @@ export interface WorkflowNode {
   agentId: string;
   instructions?: string;
   outcomes?: string[];
+  /**
+   * The shape of the object this step hands to the next steps (#610). Set through the
+   * API; the editor has no field for it and keeps what is there.
+   */
+  outputSchema?: Record<string, unknown> | null;
   maxRuns?: number | null;
   model?: WorkflowModel | null;
   position?: { x: number; y: number } | null;
@@ -759,6 +764,7 @@ export function cleanWorkflow(workflow: Workflow): Workflow {
         agentId: node.agentId,
         instructions: node.instructions?.trim() || undefined,
         outcomes: node.outcomes?.length ? node.outcomes : undefined,
+        outputSchema: node.outputSchema ?? undefined,
         maxRuns: node.maxRuns ?? undefined,
         model: provider || model ? { ...node.model, provider, model } : undefined,
         position: node.position ? { x: Math.round(node.position.x), y: Math.round(node.position.y) } : undefined,

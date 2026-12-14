@@ -112,6 +112,41 @@ output of the step that handed over. After a join it receives the outputs of all
 them, by step name. The `OUTCOME:` line of a step is for ORBIT: the next step, and the
 result of the run, get the answer without it.
 
+**Handing on data.** A step can also hand the next step one small object with named
+fields, such as a verdict with its findings or the branch it worked on. Declare its
+shape on the step as `outputSchema` (through the API; the editor keeps it and has no
+field for it yet):
+
+```json
+{
+  "id": "review", "name": "Review", "agentId": "…", "outcomes": ["accept", "revise"],
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "verdict": { "type": "string", "enum": ["accept", "revise"] },
+      "findings": { "type": "array", "items": { "type": "string" }, "maxItems": 5 }
+    },
+    "required": ["verdict", "findings"]
+  }
+}
+```
+
+- The step needs at least one outcome: the object is reported with the outcome,
+  through the `report_outcome` tool. ORBIT checks it against the shape and tells the
+  agent what is wrong, so it can correct the call.
+- The next step finds it as `previousData` in its input. After a join that is one
+  object per step, by step name.
+- A step that finishes without the object fails, with a reason that says so. That
+  includes a harness that is not served the ORBIT tools: the `OUTCOME:` line cannot
+  carry an object.
+- The shape is a small part of JSON Schema: strings (with `enum`, `maxLength`),
+  integers and numbers (`minimum`, `maximum`), booleans, lists of those, and one
+  object inside the object. Anything else is refused when you save the team. The
+  object is at most 8 KiB; larger material belongs in a repository or an artifact.
+- The object is what the agent said. ORBIT checks its shape, not whether it is true,
+  and does not redact it: do not ask for secrets in it. See
+  [ADR 0027](../decisions/0027-step-data-handoff.md).
+
 Parallel steps are separate executions on separate workers, so they do not share files.
 Let them push to branches, and let the joining step combine the branches.
 
