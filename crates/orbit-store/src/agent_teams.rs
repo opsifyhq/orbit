@@ -492,8 +492,8 @@ impl Store {
     ///
     /// A run from a work contract keeps `advance_claimed_at` far in the future, which
     /// shuts out replicas from before the contract was applied to steps
-    /// ([`WORK_RUN_GATE_YEARS`]). Its turns are taken on `work_advance_claimed_at`,
-    /// and every turn puts the far time back should it be missing.
+    /// ([`WORK_RUN_GATE_YEARS`]). It is written with the run and never changed here;
+    /// the run's turns are taken on `work_advance_claimed_at`.
     pub async fn claim_team_run_advance(
         &self,
         run_id: Uuid,
@@ -503,7 +503,7 @@ impl Store {
             r#"
             UPDATE team_runs
             SET advance_claimed_at = CASE WHEN jsonb_exists(input, 'workContract')
-                    THEN GREATEST(advance_claimed_at, now() + interval '99 years')
+                    THEN advance_claimed_at
                     ELSE clock_timestamp() END,
                 work_advance_claimed_at = CASE WHEN jsonb_exists(input, 'workContract')
                     THEN clock_timestamp() ELSE work_advance_claimed_at END
