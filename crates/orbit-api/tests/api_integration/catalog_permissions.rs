@@ -2515,6 +2515,14 @@ async fn settings_updates_are_validated_enveloped_and_audited() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    // The setting is one for the whole platform and the tests of this suite share a
+    // database: put back at once, without an audit entry, so that tests which rely
+    // on the default do not read this one's value (and a second run on the same
+    // database does not start with it).
+    app.store
+        .set_platform_setting("team_isolation", &json!({ "enabled": true }), None)
+        .await
+        .unwrap();
     let (status, _) = send(
         &app.router,
         put(

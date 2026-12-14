@@ -1563,6 +1563,9 @@ async fn work_a_team_queue_runs_is_shown_and_steered_only_in_its_queue() {
     let Some(app) = test_app(true).await else {
         return;
     };
+    // The tick is one for all organizations: taken in turn with the other tests
+    // that run it, so that it starts none of their work under them.
+    let _guard = guard().lock().await;
     let team = make_team(&app, vec![app.agent_id], json!({})).await;
     let item = queue_item(&app, team, "acme/app#41", 3).await;
     let queue = || async {
