@@ -991,22 +991,11 @@ async fn run_execution_inner(
     // mock harness calls no tools.
     if execution.harness_kind != "mock" {
         if let Some(handle) = broker.as_ref() {
-            let serves = |tool: &str| handle.tool_names.iter().any(|name| name == tool);
-            let declared = if serves(orbit_contracts::artifact::STORE_TOOL) {
-                orbit_contracts::artifact::step_artifacts(&execution.input)
-            } else {
-                Vec::new()
-            };
-            let handed = if serves(orbit_contracts::artifact::READ_TOOL) {
-                orbit_contracts::artifact::previous_artifacts(&execution.input)
-            } else {
-                Vec::new()
-            };
-            let directive = orbit_contracts::artifact::tools_directive(&declared, &handed);
-            if !directive.is_empty() {
-                system_instructions.push_str("\n\n## Artifacts (tools)\n\n");
-                system_instructions.push_str(&directive);
-            }
+            crate::prompt::add_artifact_tools(
+                &mut system_instructions,
+                &execution.input,
+                &handle.tool_names,
+            );
         }
     }
     append_harness_event(

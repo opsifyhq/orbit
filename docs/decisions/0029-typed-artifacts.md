@@ -175,7 +175,10 @@ then do is bounded by the same tool policy and autonomy as before.
   stored, and the reading step's hold up to 8 KiB of what it read. **Revoking an
   artifact does not remove these.** Who may see them is who may see the execution.
 - Not the next step's input, not audit rows, and not the broker's own events:
-  those carry the size and digest.
+  those carry the size and digest. A refused call is recorded there by its code
+  or a fixed sentence, with the name only when the step declares it. The text of
+  the refusal, which may quote what the agent sent, goes to the agent alone (and
+  so into the harness's record of the call, as above).
 
 ### Mixed versions
 
