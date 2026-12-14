@@ -482,6 +482,18 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::responsibilities::get_responsibility_work),
         )
         .route(
+            "/api/v1/responsibilities/{responsibility_id}/work/{work_id}/cancel",
+            post(handlers::responsibilities::cancel_responsibility_work),
+        )
+        .route(
+            "/api/v1/responsibilities/{responsibility_id}/work/{work_id}/reconcile",
+            post(handlers::responsibilities::reconcile_responsibility_work),
+        )
+        .route(
+            "/api/v1/responsibilities/{responsibility_id}/work/{work_id}/reopen",
+            post(handlers::responsibilities::reopen_responsibility_work),
+        )
+        .route(
             "/api/v1/approvals",
             get(handlers::approvals::list_approvals),
         )

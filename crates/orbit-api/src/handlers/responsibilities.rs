@@ -78,6 +78,27 @@ pub struct WorkDetail {
     pub transitions: Vec<WorkTransition>,
 }
 
+/// Why work is cancelled. Kept with the transition.
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CancelWorkRequest {
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// What a person found after an attempt left work uncertain.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReconcileWorkRequest {
+    /// `done`: the effect is there and the work is complete. `failed`: the effect is
+    /// there and the work failed. `nothing`: nothing was changed, verified and not
+    /// assumed; the work is tried again if attempts are left.
+    #[schema(value_type = String, example = "nothing")]
+    pub found: orbit_contracts::work::Found,
+    /// How it was established. Required: it is the only record of the check.
+    pub reason: String,
+}
+
 fn refused(denied: Denied) -> ApiError {
     let issue = ValidationIssue::new(format!("spec.{}", denied.field), denied.message);
     match denied.reason {
@@ -500,4 +521,158 @@ pub async fn get_responsibility_work(
             .await?,
         work,
     }))
+}
+
+/// The work, for a caller who may change the responsibility it belongs to.
+async fn managed_work(
+    state: &AppState,
+    auth: &AuthContext,
+    id: Uuid,
+    work_id: Uuid,
+) -> Result<WorkItem, ApiError> {
+    auth.require(Permission::TriggersWrite)?;
+    let access = AccessScope::load(state, auth).await?;
+    let responsibility = state.store.get_responsibility(auth.org_id, id).await?;
+    require_manage(&access, &responsibility)?;
+    let work = state.store.get_work(auth.org_id, work_id).await?;
+    if work.responsibility_id != Some(id) {
+        return Err(ApiError::not_found("work"));
+    }
+    Ok(work)
+}
+
+async fn work_detail(state: &AppState, work: WorkItem) -> Result<Json<WorkDetail>, ApiError> {
+    Ok(Json(WorkDetail {
+        attempts: state.store.list_work_attempts(work.org_id, work.id).await?,
+        transitions: state
+            .store
+            .list_work_transitions(work.org_id, work.id)
+            .await?,
+        work,
+    }))
+}
+
+fn bounded_reason(reason: Option<&str>) -> Result<Option<&str>, ApiError> {
+    let reason = reason.map(str::trim).filter(|reason| !reason.is_empty());
+    if reason.is_some_and(|reason| reason.chars().count() > 500) {
+        return Err(ApiError::bad_request(
+            "reason must be at most 500 characters",
+        ));
+    }
+    Ok(reason)
+}
+
+fn actor(auth: &AuthContext) -> String {
+    format!("user:{}", auth.user_id)
+}
+
+/// Cancel work. Work nobody holds ends as cancelled at once. For work under attempt
+/// the request is recorded and passed to its run; the run's end settles the work.
+/// Work whose last attempt may have changed something stays uncertain until it is
+/// reconciled: cancelling it does not release it.
+#[utoipa::path(post, path = "/api/v1/responsibilities/{responsibility_id}/work/{work_id}/cancel", tag = "responsibilities", request_body = CancelWorkRequest, responses((status = 200, body = WorkDetail), (status = 409, description = "The work is settled")))]
+pub async fn cancel_responsibility_work(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path((id, work_id)): Path<(Uuid, Uuid)>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<CancelWorkRequest>,
+) -> Result<Json<WorkDetail>, ApiError> {
+    let before = managed_work(&state, &auth, id, work_id).await?;
+    let reason = bounded_reason(body.reason.as_deref())?;
+    let work = state
+        .store
+        .cancel_work(auth.org_id, work_id, reason, Some(&actor(&auth)))
+        .await?;
+    audit::record(
+        &state,
+        &auth,
+        "work.cancel_requested",
+        Some("work"),
+        Some(work_id),
+        json!({ "responsibilityId": id, "from": before.state, "to": work.state, "reason": reason }),
+    )
+    .await;
+    work_detail(&state, work).await
+}
+
+/// Say what the last attempt of uncertain work changed. Only uncertain work is
+/// reconciled, and only by someone who may change the responsibility.
+#[utoipa::path(post, path = "/api/v1/responsibilities/{responsibility_id}/work/{work_id}/reconcile", tag = "responsibilities", request_body = ReconcileWorkRequest, responses((status = 200, body = WorkDetail), (status = 409, description = "The work is not uncertain")))]
+pub async fn reconcile_responsibility_work(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path((id, work_id)): Path<(Uuid, Uuid)>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<ReconcileWorkRequest>,
+) -> Result<Json<WorkDetail>, ApiError> {
+    managed_work(&state, &auth, id, work_id).await?;
+    let Some(reason) = bounded_reason(Some(&body.reason))? else {
+        return Err(ApiError::bad_request(
+            "reason is required: say how it was established",
+        ));
+    };
+    // Nothing can be said about a run that is still going. Its work would be tried
+    // again beside it.
+    let attempts = state.store.list_work_attempts(auth.org_id, work_id).await?;
+    if let Some(execution_id) = attempts.last().and_then(|attempt| attempt.execution_id) {
+        match state.store.get_execution(auth.org_id, execution_id).await {
+            Ok(execution)
+                if !execution
+                    .status
+                    .parse::<orbit_domain::ExecutionStatus>()
+                    .is_ok_and(|status| status.is_terminal()) =>
+            {
+                return Err(ApiError::conflict(format!(
+                    "the run of its last attempt has not ended (execution {execution_id} is {}); cancel that run first",
+                    execution.status
+                )));
+            }
+            Ok(_) | Err(orbit_store::StoreError::NotFound(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let work = state
+        .store
+        .reconcile_work(
+            auth.org_id,
+            work_id,
+            body.found,
+            reason,
+            Some(&actor(&auth)),
+        )
+        .await?;
+    audit::record(
+        &state,
+        &auth,
+        "work.reconciled",
+        Some("work"),
+        Some(work_id),
+        json!({ "responsibilityId": id, "found": body.found, "to": work.state, "outcome": work.outcome, "reason": reason }),
+    )
+    .await;
+    work_detail(&state, work).await
+}
+
+/// Try failed or cancelled work again, with its attempts again. What the owner may
+/// do is checked when it starts, as for any work.
+#[utoipa::path(post, path = "/api/v1/responsibilities/{responsibility_id}/work/{work_id}/reopen", tag = "responsibilities", responses((status = 200, body = WorkDetail), (status = 409, description = "The work is not failed or cancelled")))]
+pub async fn reopen_responsibility_work(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path((id, work_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<WorkDetail>, ApiError> {
+    let before = managed_work(&state, &auth, id, work_id).await?;
+    let work = state
+        .store
+        .reopen_work(auth.org_id, work_id, Some(&actor(&auth)))
+        .await?;
+    audit::record(
+        &state,
+        &auth,
+        "work.reopened",
+        Some("work"),
+        Some(work_id),
+        json!({ "responsibilityId": id, "outcomeBefore": before.outcome }),
+    )
+    .await;
+    work_detail(&state, work).await
 }

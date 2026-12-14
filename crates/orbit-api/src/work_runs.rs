@@ -46,12 +46,14 @@ pub fn runs(contract: &WorkContract) -> bool {
             .is_some_and(|value| admit(&value, &Support::of_this_build()).is_ok())
 }
 
-/// The idempotency key of the execution an attempt starts. `attempts` counts only
-/// attempts that were not given back, so a dispatcher that died between creating the
-/// execution and recording it finds the same execution again instead of starting a
-/// second one.
-pub fn execution_key(work: &WorkItem) -> String {
-    format!("work:{}:{}", work.id, work.attempts)
+/// The idempotency key of the execution an attempt starts. `run` numbers the runs
+/// the work has started, this one included (`Store::work_runs_started` + 1). A
+/// claim that was given back before it recorded a run does not count, so a
+/// dispatcher that died between creating the execution and recording it finds the
+/// same execution again instead of starting a second one. Reopened work goes on
+/// counting, so it never finds the run of an earlier round.
+pub fn execution_key(work: &WorkItem, run: i64) -> String {
+    format!("work:{}:{run}", work.id)
 }
 
 /// One pass: follow what is being attempted, take back what was lost, start what is
@@ -481,7 +483,7 @@ async fn start(state: &AppState, claimed: &Claimed) -> Result<(), ApiError> {
         RUN_INPUT_KEY: contract,
     });
     let budget = u64::from(responsibility.budgets.minutes_per_attempt).saturating_mul(60);
-    let key = execution_key(work);
+    let key = execution_key(work, state.store.work_runs_started(work.id).await? + 1);
     let execution = match crate::preflight::create_execution_within_agent_limits(
         state,
         orbit_store::executions::NewExecution {

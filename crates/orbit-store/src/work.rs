@@ -744,6 +744,20 @@ impl Store {
         Ok(attempted)
     }
 
+    /// How many of the work's ended attempts started a run. One more than this
+    /// numbers the run of the attempt in flight: it does not grow when a claim is
+    /// given back before it started anything, and it does not start over when
+    /// settled work is opened again.
+    pub async fn work_runs_started(&self, work_id: Uuid) -> StoreResult<i64> {
+        Ok(sqlx::query_scalar(
+            "SELECT count(*) FROM work_attempts \
+             WHERE work_id = $1 AND result IS NOT NULL AND execution_id IS NOT NULL",
+        )
+        .bind(work_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Where the deliveries of one run's output stand: the status of each, for the
     /// evaluator `output_delivered.v1`. Empty when no output covers the run.
     pub async fn output_delivery_states(
