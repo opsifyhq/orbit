@@ -21,6 +21,7 @@ pub mod review;
 pub mod source_claim;
 pub mod step_result;
 pub mod tools;
+pub mod work;
 pub mod work_contract;
 pub mod worker;
 

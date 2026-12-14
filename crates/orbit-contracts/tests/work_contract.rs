@@ -86,7 +86,7 @@ fn generic_work_needs_no_repository_issue_text_convention_or_harness() {
     let report = accepted("scheduled-report");
     assert_eq!(report.subject, SubjectRef::None {});
     assert_eq!(report.subject.strength(), None);
-    assert!(matches!(report.source, SourceRef::Schedule { .. }));
+    assert!(matches!(report.source, SourceRef::Cadence { .. }));
     // No field anywhere names a harness: the type refuses one.
     assert!(matches!(refused("harness-field"), Refusal::Malformed(_)));
     assert!(matches!(

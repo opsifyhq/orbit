@@ -67,6 +67,13 @@ pub enum SourceRef {
     },
     /// One occurrence of a schedule: the trigger and the time it was due (RFC 3339).
     Schedule { trigger: Uuid, occurrence: String },
+    /// One time a responsibility's own cadence came due (RFC 3339). A responsibility
+    /// has no trigger (ADR 0025): the responsibility is the source, and the
+    /// contract's authority names the same one.
+    Cadence {
+        responsibility: Uuid,
+        occurrence: String,
+    },
     /// An item of a team's queue, as a work source offered it.
     Queue {
         item: Uuid,
@@ -83,6 +90,7 @@ impl SourceRef {
         match self {
             Self::Manual { .. } => "manual",
             Self::Schedule { .. } => "schedule",
+            Self::Cadence { .. } => "cadence",
             Self::Queue { .. } => "queue",
             Self::Event { .. } => "event",
         }
@@ -91,9 +99,11 @@ impl SourceRef {
     fn validate(&self) -> Result<(), &'static str> {
         match self {
             Self::Manual { .. } => Ok(()),
-            Self::Schedule { occurrence, .. } => chrono::DateTime::parse_from_rfc3339(occurrence)
-                .map(|_| ())
-                .map_err(|_| "a schedule's occurrence is a time (RFC 3339)"),
+            Self::Schedule { occurrence, .. } | Self::Cadence { occurrence, .. } => {
+                chrono::DateTime::parse_from_rfc3339(occurrence)
+                    .map(|_| ())
+                    .map_err(|_| "a schedule's occurrence is a time (RFC 3339)")
+            }
             Self::Queue { external_key, .. } => name(external_key, 300, "the queue item's key"),
             Self::Event { occurrence, .. } => name(occurrence, 300, "the occurrence key"),
         }
@@ -144,6 +154,12 @@ impl SubjectRef {
     /// cluster's address are left out wherever a stable id is known, so a rename or a
     /// new address is not another subject. Where no id is known the place is all
     /// there is, and it is what identifies.
+    /// What identifies the subject for `tenant`, as one string. A rename or a new
+    /// address does not change it. `WorkContract::resource_digest` is this.
+    pub fn resource_digest(&self, tenant: Uuid) -> String {
+        canonical_checksum(&(tenant, self.identity()))
+    }
+
     fn identity(&self) -> serde_json::Value {
         use serde_json::json;
         match self {
@@ -511,7 +527,7 @@ impl Support {
                 "code",
             ]),
             subjects: BTreeSet::from(["none", "code_host_item", "cluster_resource"]),
-            sources: BTreeSet::from(["manual", "schedule", "queue", "event"]),
+            sources: BTreeSet::from(["manual", "schedule", "cadence", "queue", "event"]),
             evaluators: BTreeSet::from(Evaluator::ALL),
         }
     }
@@ -624,6 +640,13 @@ impl WorkContract {
             .is_some_and(|r| r.version == 0)
         {
             return Err(invalid("a responsibility's version starts at 1"));
+        }
+        if let SourceRef::Cadence { responsibility, .. } = &self.source {
+            if self.authority.responsibility.as_ref().map(|r| r.id) != Some(*responsibility) {
+                return Err(invalid(
+                    "work from a responsibility's cadence is held to that responsibility",
+                ));
+            }
         }
 
         // Evidence: named once each, by a stable name.
@@ -789,7 +812,7 @@ impl WorkContract {
     /// how the subject is addressed: as in `DeliveryBinding::resource_digest`, a
     /// rename does not change it.
     pub fn resource_digest(&self) -> String {
-        canonical_checksum(&(self.tenant, self.subject.identity()))
+        self.subject.resource_digest(self.tenant)
     }
 
     /// The work: the resource and what is expected of it. Two attempts at the same
