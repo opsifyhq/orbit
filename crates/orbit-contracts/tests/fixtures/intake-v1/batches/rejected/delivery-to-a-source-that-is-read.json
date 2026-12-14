@@ -1,0 +1,23 @@
+{
+  "source": "kafka",
+  "refusal": "not declared by the source: the source does not receive deliveries",
+  "batch": {
+    "contract": 1,
+    "tenant": "018f3c1e-7b2a-7c44-9d2e-3a5b6c7d8e9f",
+    "source": "018f3c1e-7b2a-7c44-9d2e-00000000a001",
+    "order": {
+      "by": "delivery",
+      "id": "d-1"
+    },
+    "records": [
+      {
+        "kind": "event",
+        "key": "e-1",
+        "attention": false,
+        "payload": {
+          "type": "order.created"
+        }
+      }
+    ]
+  }
+}

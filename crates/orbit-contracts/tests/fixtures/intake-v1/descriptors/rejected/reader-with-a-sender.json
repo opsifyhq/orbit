@@ -1,0 +1,16 @@
+{
+  "refusal": "inconsistent source descriptor: only a push has a sender and a request to answer",
+  "descriptor": {
+    "contract": 1,
+    "kind": "issues.poll",
+    "records": "state",
+    "modes": [
+      "scheduled_read"
+    ],
+    "revisions": "ordered",
+    "positions": false,
+    "redelivery": "sender_retries",
+    "acknowledgement": "none",
+    "detectsLoss": false
+  }
+}

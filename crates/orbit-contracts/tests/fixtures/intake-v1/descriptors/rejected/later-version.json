@@ -1,0 +1,16 @@
+{
+  "refusal": "intake contract version 2 is not supported",
+  "descriptor": {
+    "contract": 2,
+    "kind": "kafka",
+    "records": "event",
+    "modes": [
+      "resumable_watch"
+    ],
+    "revisions": "none",
+    "positions": true,
+    "redelivery": "from_position",
+    "acknowledgement": "position",
+    "detectsLoss": true
+  }
+}

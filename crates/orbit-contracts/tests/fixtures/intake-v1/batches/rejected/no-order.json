@@ -1,0 +1,20 @@
+{
+  "source": "kafka",
+  "refusal": "malformed batch",
+  "batch": {
+    "contract": 1,
+    "tenant": "018f3c1e-7b2a-7c44-9d2e-3a5b6c7d8e9f",
+    "source": "018f3c1e-7b2a-7c44-9d2e-00000000a001",
+    "records": [
+      {
+        "kind": "event",
+        "key": "orders.created:0:1",
+        "attention": false,
+        "payload": {
+          "type": "order.created"
+        }
+      }
+    ],
+    "checkpoint": "2"
+  }
+}

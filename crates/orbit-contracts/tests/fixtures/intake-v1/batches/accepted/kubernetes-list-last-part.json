@@ -1,0 +1,34 @@
+{
+  "source": "kubernetes.watch",
+  "batch": {
+    "contract": 1,
+    "tenant": "018f3c1e-7b2a-7c44-9d2e-3a5b6c7d8e9f",
+    "source": "018f3c1e-7b2a-7c44-9d2e-00000000a001",
+    "order": {
+      "by": "reader",
+      "generation": 3,
+      "after": 1
+    },
+    "records": [
+      {
+        "kind": "state",
+        "key": "apps/v1/Deployment/shop/worker",
+        "revision": {
+          "order": "opaque",
+          "value": "rv702"
+        },
+        "present": true,
+        "attention": false,
+        "payload": {
+          "availableReplicas": 2
+        }
+      }
+    ],
+    "scope": {
+      "of": "snapshot",
+      "id": "list-1",
+      "last": true
+    },
+    "checkpoint": "812"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "refusal": "inconsistent source descriptor: events cannot be read as a picture of the present",
+  "descriptor": {
+    "contract": 1,
+    "kind": "kafka",
+    "records": "event",
+    "modes": [
+      "scheduled_read",
+      "resumable_watch"
+    ],
+    "revisions": "none",
+    "positions": true,
+    "redelivery": "from_position",
+    "acknowledgement": "position",
+    "detectsLoss": true
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "contract": 1,
+  "kind": "issues.poll",
+  "records": "state",
+  "modes": [
+    "scheduled_read"
+  ],
+  "revisions": "ordered",
+  "positions": false,
+  "redelivery": "never",
+  "acknowledgement": "none",
+  "detectsLoss": false
+}

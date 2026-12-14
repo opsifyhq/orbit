@@ -1,0 +1,16 @@
+{
+  "refusal": "inconsistent source descriptor: events have no revisions",
+  "descriptor": {
+    "contract": 1,
+    "kind": "kafka",
+    "records": "event",
+    "modes": [
+      "resumable_watch"
+    ],
+    "revisions": "ordered",
+    "positions": true,
+    "redelivery": "from_position",
+    "acknowledgement": "position",
+    "detectsLoss": true
+  }
+}

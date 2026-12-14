@@ -1,0 +1,16 @@
+{
+  "refusal": "inconsistent source descriptor: redelivery from a position needs positions",
+  "descriptor": {
+    "contract": 1,
+    "kind": "issues.poll",
+    "records": "state",
+    "modes": [
+      "scheduled_read"
+    ],
+    "revisions": "ordered",
+    "positions": false,
+    "redelivery": "from_position",
+    "acknowledgement": "none",
+    "detectsLoss": false
+  }
+}

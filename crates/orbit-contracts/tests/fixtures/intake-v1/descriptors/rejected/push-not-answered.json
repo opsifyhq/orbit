@@ -1,0 +1,16 @@
+{
+  "refusal": "inconsistent source descriptor: a pushed record is acknowledged by the answer to its request",
+  "descriptor": {
+    "contract": 1,
+    "kind": "webhook",
+    "records": "event",
+    "modes": [
+      "push"
+    ],
+    "revisions": "none",
+    "positions": false,
+    "redelivery": "sender_retries",
+    "acknowledgement": "none",
+    "detectsLoss": false
+  }
+}
