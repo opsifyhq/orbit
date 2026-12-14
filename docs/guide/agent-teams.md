@@ -150,9 +150,11 @@ field for it yet):
   agent what is wrong, so it can correct the call.
 - The next step finds it as `previousData` in its input. After a join that is one
   object per step, by step name.
-- A step that finishes without the object fails, with a reason that says so. That
-  includes a harness that is not served the ORBIT tools: the `OUTCOME:` line cannot
-  carry an object.
+- A step that finishes without the object is not routed on, with a reason that says
+  so: it fails where a line handles its failure, and otherwise needs attention (see
+  "When a step reports no outcome"), where it can only be run again. That includes
+  a harness that is not served the ORBIT tools, where running it again cannot help:
+  the `OUTCOME:` line cannot carry an object.
 - The shape is a small part of JSON Schema: strings (with `enum`, `maxLength`),
   integers and numbers (`minimum`, `maximum`), booleans, lists of those, and one
   object inside the object. Anything else is refused when you save the team. The

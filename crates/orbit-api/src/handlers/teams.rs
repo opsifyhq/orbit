@@ -1184,9 +1184,14 @@ pub async fn retry_step(
         .count() as u32;
     if runs >= node.max_runs() {
         return Err(ApiError::conflict(format!(
-            "step '{}' reached its limit of {} runs in this run; choose its outcome or cancel the run",
+            "step '{}' reached its limit of {} runs in this run; {}cancel the run",
             node.name.trim(),
-            node.max_runs()
+            node.max_runs(),
+            if node.output_schema.is_some() {
+                ""
+            } else {
+                "choose its outcome or "
+            }
         )));
     }
     if steps.len() >= orbit_domain::workflow::WORKFLOW_MAX_STEPS_PER_RUN {

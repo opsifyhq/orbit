@@ -2014,6 +2014,59 @@ async fn a_step_without_an_outcome_waits_for_a_person() {
         .unwrap();
     assert_eq!(workflow_trace(&app, run_id).await, ["test#1"]);
 
+    // Who may decide: someone who may run the team. A caller who cannot see the team
+    // learns nothing about the run, one who can only view it is refused, and so is
+    // one whose role does not start executions.
+    let access = access_team(&app, "na-decide-team").await;
+    app.store
+        .set_resource_visibility(app.org_id, "agent_teams", team, "team", Some(access))
+        .await
+        .unwrap();
+    let outsider = operator(&app, "na-outsider@test.local").await;
+    let viewer = operator(&app, "na-viewer@test.local").await;
+    let reader = app
+        .store
+        .ensure_user(
+            app.org_id,
+            "na-reader@test.local",
+            "Reader",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    for (user, role) in [(viewer.id, "viewer"), (reader.id, "member")] {
+        app.store
+            .upsert_team_member(access, user, role)
+            .await
+            .unwrap();
+    }
+    for (user, name, expected) in [
+        (outsider.id, "na-outsider", StatusCode::NOT_FOUND),
+        (viewer.id, "na-viewer", StatusCode::FORBIDDEN),
+        (reader.id, "na-reader", StatusCode::FORBIDDEN),
+    ] {
+        let token = token_for(&app.store, app.org_id, user, name).await;
+        for (action, body) in [
+            ("outcome", json!({ "outcome": "pass" })),
+            ("retry", json!({})),
+        ] {
+            let (status, answer) = send(
+                &app.router,
+                auth_post(
+                    &format!("/api/v1/team-runs/{run_id}/steps/{}/{action}", parked.id),
+                    &token,
+                    body,
+                ),
+            )
+            .await;
+            assert_eq!(status, expected, "{name} {action}: {answer}");
+        }
+    }
+    assert_eq!(
+        step_of(&app, run_id, parked.id).await.status,
+        "needs_attention"
+    );
+
     // What is refused, with nothing changed: a label the step does not declare, a
     // body with fields of its own, a reason that is too long, a step that is not
     // this run's, a run that does not exist.

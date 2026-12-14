@@ -770,7 +770,9 @@ impl Store {
         let result = sqlx::query(
             r#"
             UPDATE team_steps
-            SET status = $2, error = $3, finished_at = now(), updated_at = now()
+            SET status = $2,
+                error = CASE WHEN status = 'needs_attention' THEN COALESCE(error, $3) ELSE $3 END,
+                finished_at = now(), updated_at = now()
             WHERE run_id = $1 AND status IN ('running', 'needs_attention')
             "#,
         )

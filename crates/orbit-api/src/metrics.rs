@@ -33,7 +33,7 @@ const MAX_SERIES_PER_FAMILY: usize = 200;
 /// template times every method label (8, including `other`) times every status class
 /// (5) must fit, so normal traffic (405s and CORS preflights included) never drops a
 /// series. `routes_fit_the_http_series_cap` keeps this in step with `routes.rs`.
-const MAX_HTTP_SERIES: usize = 8192;
+const MAX_HTTP_SERIES: usize = 12288;
 /// How long a database snapshot is reused, so scraping cannot load the database.
 const SNAPSHOT_TTL: Duration = Duration::from_secs(10);
 
