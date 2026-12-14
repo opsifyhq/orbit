@@ -785,6 +785,20 @@ async fn an_api_replica_from_before_the_narrowing_cannot_claim_a_run_from_a_work
             .await
             .unwrap();
     assert_eq!(required, [orbit_domain::guarantees::CONTROL_PLANE_NARROWS]);
+    // A report writes nothing. The run also carries a fixed autonomy that every
+    // release applies where it decides a write, so a replica from before the
+    // narrowing that answers a later call of this run still denies writes.
+    let input: Value = sqlx::query_scalar("SELECT input FROM executions WHERE id = $1")
+        .bind(runs[0].0)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    let mut autonomy = orbit_domain::AutonomySpec {
+        level: 5,
+        ..Default::default()
+    };
+    orbit_domain::apply_run_autonomy(&mut autonomy, &input);
+    assert!(autonomy.level <= 2, "{input}");
 
     // An earlier API replica credits a worker with everything a worker can declare
     // and nothing more. That is what it passes to the same claim statement, and the

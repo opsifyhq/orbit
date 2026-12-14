@@ -178,6 +178,14 @@ not, and its claim leaves the execution queued.
 - A worker started for one execution (Jobs mode) by an earlier replica is refused
   when it asks for the context, and the execution fails with the reason. The work
   then retries within its budget. It fails closed; it does not run un-narrowed.
+- A worker that took the run from this release can have a later call answered by
+  an earlier replica. Two things hold there. A contract with no write (every
+  contract this build runs) also puts a fixed read-only autonomy in the run's
+  input, which every release applies where it decides a write, so a Git proposal
+  is refused. And the worker asks for credentials only of the connections in the
+  context it was given, which this release narrowed. An earlier replica would
+  still answer a credential request for another connection of the agent if a
+  worker made one; workers of this release do not.
 - An execution queued by a build between the report slice and this gate has no
   such requirement. No release contains only the former.
 
