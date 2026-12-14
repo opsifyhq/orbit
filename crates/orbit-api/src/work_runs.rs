@@ -57,26 +57,56 @@ pub fn execution_key(work: &WorkItem) -> String {
 /// One pass: follow what is being attempted, take back what was lost, start what is
 /// queued. In that order, so that a replica that was away renews its own leases
 /// before anything treats them as lost. Safe on every replica.
+///
+/// Recovery is skipped in a pass that could not follow everything: an attempt that
+/// started a run and then loses its lease becomes `uncertain`, and that must come
+/// from a holder that is gone, not from a read that failed here.
 pub async fn tick(state: &AppState) -> anyhow::Result<()> {
     let mut enqueued = false;
-    for attempted in state.store.list_attempted_work(FOLLOW_LIMIT).await? {
+    let attempted = state.store.list_attempted_work(FOLLOW_LIMIT).await?;
+    let mut followed_all = (attempted.len() as i64) < FOLLOW_LIMIT;
+    for attempted in attempted {
         let work_id = attempted.item.id;
         if let Err(error) = follow(state, &attempted, &mut enqueued).await {
+            followed_all = false;
             tracing::warn!(%work_id, %error, "following work failed");
         }
     }
-    let (lost, due) = state.store.recover_work(None).await?;
-    if lost + due > 0 {
-        tracing::info!(lost, due, "work recovered from the ledger");
+    if followed_all {
+        let (lost, due) = state.store.recover_work(None).await?;
+        if lost + due > 0 {
+            tracing::info!(lost, due, "work recovered from the ledger");
+        }
+    } else {
+        tracing::warn!("work recovery skipped: not all attempted work could be followed");
     }
     for _ in 0..START_LIMIT {
         let Some(claimed) = state.store.claim_work(None, HOLDER, LEASE_SECONDS).await? else {
             break;
         };
         let work_id = claimed.item.id;
-        if let Err(error) = start(state, &claimed).await {
-            // The claim is left to its lease: recovery gives the attempt back.
-            tracing::warn!(%work_id, %error, "starting work failed");
+        match start(state, &claimed).await {
+            Ok(()) => {}
+            // Nothing is known: the claim is left to its lease, and recovery gives
+            // the attempt back.
+            Err(error) if error.is_transient() => {
+                tracing::warn!(%work_id, error = %error.message, "starting work failed; it is tried again");
+            }
+            // Known and not going to change by waiting: the work ends with the cause,
+            // instead of being claimed again every lease and standing in the queue's way.
+            Err(error) => {
+                tracing::warn!(%work_id, error = %error.message, "work could not be started");
+                let reason = format!("could not be started: {}", error.message);
+                if let Err(error) = refuse(
+                    state,
+                    claimed.fence(),
+                    &reason.chars().take(500).collect::<String>(),
+                )
+                .await
+                {
+                    tracing::warn!(%work_id, %error, "refusing work failed");
+                }
+            }
         }
     }
     Ok(())
@@ -350,7 +380,7 @@ async fn contract_of(
     }
 }
 
-async fn start(state: &AppState, claimed: &Claimed) -> anyhow::Result<()> {
+async fn start(state: &AppState, claimed: &Claimed) -> Result<(), ApiError> {
     let work = &claimed.item;
     let fence = claimed.fence();
     let org_id = work.org_id;
@@ -369,7 +399,8 @@ async fn start(state: &AppState, claimed: &Claimed) -> anyhow::Result<()> {
         return Ok(refuse(state, fence, "the agent is not active").await?);
     }
     let version = state.store.get_current_version(org_id, &agent).await?;
-    let spec: AgentSpec = serde_json::from_value(version.spec.clone())?;
+    let spec: AgentSpec = serde_json::from_value(version.spec.clone())
+        .map_err(|error| ApiError::internal(format!("stored agent spec is invalid: {error}")))?;
     // Evidence that cannot come to exist is refused before anything runs.
     if !state.store.agent_output_exists(org_id, agent.id).await? {
         return Ok(refuse(
@@ -482,7 +513,7 @@ async fn start(state: &AppState, claimed: &Claimed) -> anyhow::Result<()> {
         Err(error) if error.code == "license_limit" || error.code == "rate_limited" => {
             return Ok(wait(error.message).await?);
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(error),
     };
     state
         .store

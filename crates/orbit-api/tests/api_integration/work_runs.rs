@@ -447,6 +447,26 @@ async fn a_dispatcher_that_died_after_creating_the_run_finds_the_same_run_again(
     assert_eq!(attempts[0]["result"], "lease_lost");
     assert_eq!(attempts[1]["executionId"], json!(runs[0].0));
 
+    // The API was away for longer than a lease while the run went on. The attempt
+    // has started something, so losing it would leave the work uncertain: the pass
+    // renews what it can still follow before it takes anything back.
+    sqlx::query("UPDATE work_items SET lease_until = now() - interval '1 hour' WHERE id = $1")
+        .bind(work_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["state"], "active", "{body}");
+    assert_eq!(body["attempts"].as_array().unwrap().len(), 2, "{body}");
+    let renewed: bool =
+        sqlx::query_scalar("SELECT lease_until > now() FROM work_items WHERE id = $1")
+            .bind(work_id)
+            .fetch_one(app.store.pool())
+            .await
+            .unwrap();
+    assert!(renewed);
+
     // Two replicas ticking at once still leave one run and one delivery.
     let (a, b) = tokio::join!(tick(&app.state), tick(&app.state));
     a.unwrap();
@@ -643,6 +663,22 @@ async fn the_run_of_a_report_is_given_only_what_its_contract_names() {
             ),
             orbit_domain::PolicyDecision::Deny
         );
+    }
+
+    // The worker is handed the credential of the connection the contract names, and
+    // not of the other one the agent holds.
+    for (connection, expected) in [(named, StatusCode::OK), (unnamed, StatusCode::FORBIDDEN)] {
+        let (status, body) = send(
+            &app.router,
+            worker_request(
+                "GET",
+                &format!("/api/v1/worker/connections/{connection}?executionId={execution}"),
+                &worker_token,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, expected, "{connection}: {}", body["error"]);
     }
 
     // An execution that carries a contract this build does not run is refused when

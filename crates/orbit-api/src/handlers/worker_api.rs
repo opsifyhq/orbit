@@ -1877,8 +1877,11 @@ pub async fn connection(
         .store
         .get_agent_version_by_id(auth.org_id, execution.agent_version_id)
         .await?;
-    let spec: AgentSpec = serde_json::from_value(version.spec)
+    let mut spec: AgentSpec = serde_json::from_value(version.spec)
         .map_err(|error| ApiError::internal(format!("stored agent spec is invalid: {error}")))?;
+    // A run from a work contract is handed credentials only for the connections its
+    // contract names (#739), like the bindings in its context.
+    crate::work_runs::narrow_to_contract(&state, &execution, &mut spec).await?;
     if !spec
         .connectors
         .iter()

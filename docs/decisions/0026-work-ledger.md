@@ -103,12 +103,20 @@ treats them as lost:
 3. **Start.** Claim queued work and create an ordinary execution for the agent,
    through the same preflight, quota and licence checks as a scheduled run.
 
+Recovery is skipped in a pass that could not follow everything, because a read
+failed or more work is under attempt than one pass follows (200). An attempt that
+started a run and then loses its lease becomes `uncertain`, and that must come
+from a holder that is gone, not from a read that failed. If the API is away for
+longer than a lease (120 seconds), the first pass after it returns renews what it
+can still follow before it takes anything back.
+
 What is checked when work starts, again, whatever was true when it was admitted:
 the responsibility is active and its frozen version readable, its owner may still
 do this, the agent is active, the contract is one this build runs, and an enabled
 output delivers the agent's successful runs. A check that fails ends the work as
-`failed` with the reason. A quota, a licence limit or an unavailable harness puts
-it down for a minute without using an attempt.
+`failed` with the reason, and so does any other cause that waiting will not
+change. A quota, a licence limit or an unavailable harness puts it down for a
+minute without using an attempt. A storage failure leaves the claim to its lease.
 
 The execution's input carries the contract (`workContract`) and a task derived
 from the goal's own fields (`GoalSpec::task`); a contract holds no free-form
@@ -150,8 +158,21 @@ every worker version:
 - a contract with no write is run at autonomy level 2 at most, where
   `evaluate_capability` denies every write without an approval path.
 
-An execution that carries a contract this build does not run is refused when its
-context is built. It is never given the agent's own grants instead.
+The same narrowing decides which connection's credential a worker is handed for
+the run. An execution that carries a contract this build does not run is refused
+when its context is built. It is never given the agent's own grants instead.
+
+**Every API replica must be this release before a report runs.** The narrowing
+is in the API that serves the worker. A replica of an earlier release does not
+know it and would hand the run the agent's own grants. During a rolling upgrade
+an earlier replica can serve the claim of an execution a new replica created, and
+after a rollback so can every replica. Nothing in the code prevents this.
+
+- Upgrade: pause responsibilities whose `runsWork` would be true (a report with
+  only `output_delivered.v1`), or replace all API replicas at once, and resume
+  when none of the earlier release is left.
+- Rollback: pause those responsibilities and let their work settle first, or
+  cancel the queued executions whose idempotency key starts with `work:`.
 
 **What this does not contain.** The narrowing is about what the tool broker
 allows. It does not limit the harness's own tools on the worker: a shell, the
@@ -171,6 +192,9 @@ Occurrences for each day is not.
 ## What it does not do
 
 - **Only a delivered report runs.** Everything else is admitted and refused.
+- **Uncertain work has no way out over HTTP.** The dispatcher is built not to
+  make a report uncertain, but the ledger still does when a started attempt's
+  lease is taken back. Reconciling it is a store call today.
 - **There is no API to cancel, reconcile or reopen work.** The store does all
   three and the dispatcher honours a cancel, but nothing sets one over HTTP.
   Pausing or retiring a responsibility stops work that has not started, when it
