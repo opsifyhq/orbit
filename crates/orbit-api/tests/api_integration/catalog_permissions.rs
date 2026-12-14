@@ -2511,7 +2511,10 @@ async fn settings_updates_are_validated_enveloped_and_audited() {
     assert_eq!(status, StatusCode::OK);
     let (status, _) = send(
         &app.router,
-        put("/api/v1/settings/access", json!({"teamIsolation": false})),
+        // The default. The setting is one for the whole platform and the tests of
+        // this suite share a database: another value here is read by tests that
+        // rely on the default, in this run and in the next one on the same database.
+        put("/api/v1/settings/access", json!({"teamIsolation": true})),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -2531,7 +2534,7 @@ async fn settings_updates_are_validated_enveloped_and_audited() {
             "after",
             json!("https://idp.example.com"),
         ),
-        ("settings.access.update", "after", json!(false)),
+        ("settings.access.update", "after", json!(true)),
         ("settings.harness.update", "after", json!("mock")),
     ] {
         let (rows, _) = app

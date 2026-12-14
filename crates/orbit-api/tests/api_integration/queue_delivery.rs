@@ -12470,6 +12470,83 @@ async fn claims_and_releases_keep_other_labels(provider: &'static str) {
     assert_eq!(started_runs(first).await + started_runs(second).await, 0);
 }
 
+/// The work ledger's pass over the queue (#739), run in the middle of a scenario
+/// with a real claim on a source: it sends the source nothing, changes no row of the
+/// team's queue, and leaves every item with a record that says what the queue says.
+async fn ledger_follows(app: &TestApp, fixture: &ClaimFixture, team: Uuid) {
+    let pool = app.store.pool();
+    let queue = || async {
+        sqlx::query_scalar::<_, Value>(
+            "SELECT COALESCE(jsonb_agg(to_jsonb(q) ORDER BY q.id), '[]'::jsonb) \
+             FROM team_queue_items q WHERE q.team_id = $1",
+        )
+        .bind(team)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    let (before, sent) = (queue().await, fixture.state.lock().unwrap().requests.len());
+    // A pass takes a bounded number of items, oldest first, and other tests of this
+    // suite leave ended items in the same database: as many passes as it takes.
+    for _ in 0..50 {
+        orbit_api::work_runs::follow_queues_with(&app.state, true)
+            .await
+            .unwrap();
+        let unrecorded: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM team_queue_items q WHERE q.team_id = $1 AND NOT EXISTS \
+             (SELECT 1 FROM work_items w WHERE w.queue_item_id = q.id)",
+        )
+        .bind(team)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if unrecorded == 0 {
+            break;
+        }
+    }
+    assert_eq!(
+        before,
+        queue().await,
+        "the pass writes nothing of the queue"
+    );
+    assert_eq!(
+        sent,
+        fixture.state.lock().unwrap().requests.len(),
+        "and sends the source nothing"
+    );
+    type Row = (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT q.external_key, q.status, q.recovery_hold, w.state, w.outcome \
+             FROM team_queue_items q LEFT JOIN work_items w ON w.queue_item_id = q.id \
+             WHERE q.team_id = $1",
+    )
+    .bind(team)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert!(!rows.is_empty());
+    for (key, status, hold, state, outcome) in rows {
+        let expected = match (status.as_str(), hold.is_some()) {
+            ("running", _) => ("active", None),
+            ("succeeded", _) => ("settled", Some("completed")),
+            (_, true) => ("uncertain", None),
+            ("pending", _) => ("blocked", None),
+            (ended, _) => ("settled", Some(ended)),
+        };
+        assert_eq!(
+            (state.as_deref(), outcome.as_deref()),
+            (Some(expected.0), expected.1),
+            "{key}: {status}, hold {hold:?}"
+        );
+    }
+}
+
 async fn cancelled_claims(provider: &'static str) {
     let Some(app) = test_app_allowing_loopback().await else {
         return;
@@ -12525,6 +12602,7 @@ async fn cancelled_claims(provider: &'static str) {
     assert_eq!(fixture.labels(40), ["keep"]);
     assert_eq!(claim_removals(), [40]);
 
+    ledger_follows(&app, &fixture, team).await;
     // 41: the claim was written but its answer was lost, so it is not confirmed. The
     // label may be somebody else's: it stays, and the operator is told why.
     fixture.issue(41, &["ready"]);
@@ -12544,6 +12622,7 @@ async fn cancelled_claims(provider: &'static str) {
     assert_eq!(fixture.labels(41), ["agent-in-progress"]);
     assert_eq!(claim_removals(), [40]);
 
+    ledger_follows(&app, &fixture, team).await;
     // 42 to 45 are claimed and confirmed.
     for number in 42..=45 {
         fixture.issue(number, &["ready", "keep"]);
@@ -12553,6 +12632,7 @@ async fn cancelled_claims(provider: &'static str) {
         assert_eq!(item(number).await.claim_state.as_deref(), Some("claimed"));
     }
 
+    ledger_follows(&app, &fixture, team).await;
     // 42: the source is down when the item is cancelled. The cancellation stands, the
     // release waits, and a later poll (a restart changes nothing: the state is in the
     // database) finishes it.
@@ -12577,6 +12657,7 @@ async fn cancelled_claims(provider: &'static str) {
     );
     assert_eq!(fixture.labels(42), ["keep"]);
     assert_eq!(claim_removals(), [40, 42]);
+    ledger_follows(&app, &fixture, team).await;
     // The item is requeued, and somebody else puts a claim label on the issue. That
     // label was never this item's: cancelling again reads and removes nothing.
     let (status, body) = send(
@@ -12599,6 +12680,7 @@ async fn cancelled_claims(provider: &'static str) {
     assert_eq!(fixture.state.lock().unwrap().requests.len(), requests);
     assert_eq!(fixture.labels(42), ["agent-in-progress", "keep"]);
 
+    ledger_follows(&app, &fixture, team).await;
     // 43: the source refuses the removal. Asking again would not change that.
     if provider == "github" {
         fixture.state.lock().unwrap().refuse_removals = Some(403);
@@ -12618,6 +12700,7 @@ async fn cancelled_claims(provider: &'static str) {
     fixture.state.lock().unwrap().refuse_removals = None;
     fixture.refuse_writes(None);
 
+    ledger_follows(&app, &fixture, team).await;
     // 44: the source stays down. The release is tried a bounded number of times, then
     // the label is kept for the operator.
     fixture.fail_reads(Some(503));
@@ -12643,10 +12726,12 @@ async fn cancelled_claims(provider: &'static str) {
     assert_eq!(fixture.reads(), reads + 1);
     assert_eq!(fixture.labels(44), ["agent-in-progress", "keep"]);
 
+    ledger_follows(&app, &fixture, team).await;
     // 45: somebody already took the claim label off. Nothing to write.
     fixture.issue(45, &["keep"]);
     let cancelled = cancel_source_item(&app, team, item(45).await.id).await;
     assert_eq!(cancelled["releaseState"], "released", "{cancelled}");
+    ledger_follows(&app, &fixture, team).await;
     // Over the whole scenario the claim label was asked off three issues: 40 and 42
     // (released) and 43 (refused).
     assert_eq!(claim_removals(), [40, 42, 43]);
@@ -12665,6 +12750,7 @@ async fn cancelled_claims(provider: &'static str) {
     let cancelled = cancel_source_item(&app, team, manual.id).await;
     assert!(cancelled.get("releaseState").is_none(), "{cancelled}");
     assert_eq!(started_runs(team).await, 0);
+    ledger_follows(&app, &fixture, team).await;
 }
 
 /// Team runs started for a team: the attempts that actually began.

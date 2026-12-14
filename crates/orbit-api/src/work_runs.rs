@@ -84,6 +84,9 @@ pub async fn tick(state: &AppState) -> anyhow::Result<()> {
     } else {
         tracing::warn!("work recovery skipped: not all attempted work could be followed");
     }
+    if let Err(error) = follow_queues(state).await {
+        tracing::warn!(%error, "following the team queues failed");
+    }
     for _ in 0..START_LIMIT {
         let Some(claimed) = state.store.claim_work(None, HOLDER, LEASE_SECONDS).await? else {
             break;
@@ -112,6 +115,56 @@ pub async fn tick(state: &AppState) -> anyhow::Result<()> {
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// The most queue items one pass brings in step.
+const QUEUE_LIMIT: i64 = 200;
+
+/// Keep the ledger's record of work the team queues run in step with the queues
+/// (ADR 0026, "Work a team's queue runs"). The queue decides; this copies, from
+/// PostgreSQL alone, so the record is at most one pass behind. Safe on every
+/// replica: each item is one transaction that locks its record.
+pub async fn follow_queues(state: &AppState) -> Result<(), StoreError> {
+    // The search that grows with history is made on one pass in twelve: once a
+    // minute for each replica, and on its first pass.
+    static PASSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let ended_too = PASSES
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .is_multiple_of(12);
+    follow_queues_with(state, ended_too).await
+}
+
+/// [`follow_queues`], saying whether to look at ended records too.
+pub async fn follow_queues_with(state: &AppState, ended_too: bool) -> Result<(), StoreError> {
+    state.store.renew_queue_work().await?;
+    let (mut admitted, mut moved) = (0u32, 0u32);
+    for item in state
+        .store
+        .queue_work_out_of_step(QUEUE_LIMIT, ended_too)
+        .await?
+    {
+        match state.store.project_queue_work(item).await {
+            Ok(done) => {
+                admitted += u32::from(done.admitted);
+                moved += u32::from(done.moves > 0);
+                if done.diverged {
+                    tracing::warn!(queue_item = %item, "the record of a queue item is final and differs from the item; it is left as it is");
+                }
+            }
+            // Another replica's pass, or a transition that is not possible where the
+            // record stands now: the next pass reads it again.
+            Err(StoreError::Conflict(reason)) => {
+                tracing::debug!(queue_item = %item, %reason, "queue record not moved in this pass");
+            }
+            Err(error) => {
+                tracing::warn!(queue_item = %item, %error, "following a queue item failed");
+            }
+        }
+    }
+    if admitted + moved > 0 {
+        tracing::debug!(admitted, moved, "queue records brought in step");
     }
     Ok(())
 }

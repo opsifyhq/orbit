@@ -55,6 +55,7 @@ pub mod observe;
 pub mod outputs;
 pub mod platform_settings;
 pub mod portable;
+pub mod queue_work;
 pub mod recovery;
 pub mod responsibilities;
 pub mod review;

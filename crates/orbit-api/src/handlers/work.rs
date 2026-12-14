@@ -91,12 +91,97 @@ async fn answers_for(state: &AppState, work: &WorkItem) -> Result<Option<Uuid>, 
                 .await?
                 .owner_user_id,
         )),
-        None => Ok(work.owner_user_id),
+        None => match work.queue_item_id {
+            // The record of a queue item: the owner of the item's team, now.
+            Some(item) => match state.store.get_team_queue_item(work.org_id, item).await {
+                Ok(item) => Ok(state
+                    .store
+                    .get_agent_team(work.org_id, item.team_id)
+                    .await?
+                    .owner_user_id),
+                Err(orbit_store::StoreError::NotFound(_)) => Ok(work.owner_user_id),
+                Err(error) => Err(error.into()),
+            },
+            None => Ok(work.owner_user_id),
+        },
     }
+}
+
+/// Work a team's queue runs is steered where the queue is: the queue decides and
+/// the ledger copies, so a change made here would be undone or, worse, would say
+/// something the queue did not decide.
+fn steered_here(work: WorkItem) -> Result<WorkItem, ApiError> {
+    if work.queue_item_id.is_some() {
+        return Err(ApiError::conflict(
+            "this work is run by its team's queue: cancel, retry or resolve the queue item instead",
+        ));
+    }
+    Ok(work)
 }
 
 fn sees_all(access: &AccessScope) -> bool {
     access.is_privileged() || !access.team_isolation
+}
+
+/// Whether the caller may see the work. The record of a queue item says what the
+/// item is about, so on top of the rule for all work the caller must be allowed to
+/// see the item's team, also where the organization does not isolate teams. Once the item or its
+/// team is gone, to who answered for it and to owners and admins.
+async fn sees(
+    state: &AppState,
+    access: &AccessScope,
+    work: &WorkItem,
+    owner: Option<Uuid>,
+) -> Result<bool, ApiError> {
+    let Some(item) = work.queue_item_id else {
+        return Ok(sees_all(access) || owner == Some(access.user_id));
+    };
+    if access.is_privileged() {
+        return Ok(true);
+    }
+    let team = match state.store.get_team_queue_item(work.org_id, item).await {
+        Ok(item) => state.store.get_agent_team(work.org_id, item.team_id).await,
+        Err(error) => Err(error),
+    };
+    let answers = owner == Some(access.user_id);
+    match team {
+        Ok(team) => Ok(queue_record_shown(
+            sees_all(access),
+            answers,
+            Some(access.can_view(team.owner_user_id, team.owner_team_id, &team.visibility)),
+        )),
+        Err(orbit_store::StoreError::NotFound(_)) => {
+            Ok(queue_record_shown(sees_all(access), answers, None))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The rule for a caller who is not an owner or admin. `sees_team` is `None` once
+/// the item or its team is gone.
+fn queue_record_shown(sees_all: bool, answers: bool, sees_team: Option<bool>) -> bool {
+    match sees_team {
+        Some(sees_team) => (sees_all || answers) && sees_team,
+        None => answers,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::queue_record_shown;
+
+    /// Seeing all of the organization's work is not seeing a private team's queue,
+    /// and nothing is shown of a team that is gone except to who answered for it.
+    #[test]
+    fn a_queue_record_is_shown_only_with_its_team() {
+        assert!(!queue_record_shown(true, false, Some(false)));
+        assert!(!queue_record_shown(true, true, Some(false)));
+        assert!(queue_record_shown(true, false, Some(true)));
+        assert!(!queue_record_shown(false, false, Some(true)));
+        assert!(queue_record_shown(false, true, Some(true)));
+        assert!(!queue_record_shown(true, false, None));
+        assert!(queue_record_shown(false, true, None));
+    }
 }
 
 /// The work, for a caller who may see it. Work that is hidden does not exist.
@@ -108,7 +193,7 @@ async fn visible_work(
     let access = AccessScope::load(state, auth).await?;
     let work = state.store.get_work(auth.org_id, id).await?;
     let owner = answers_for(state, &work).await?;
-    if !sees_all(&access) && owner != Some(access.user_id) {
+    if !sees(state, &access, &work, owner).await? {
         return Err(ApiError::not_found("work"));
     }
     Ok((work, access, owner))
@@ -257,12 +342,20 @@ pub async fn list_work(
     }
     let access = AccessScope::load(&state, &auth).await?;
     let only_owner = (!sees_all(&access)).then_some(access.user_id);
-    Ok(Json(
-        state
-            .store
-            .list_work(auth.org_id, only_owner, query.state.as_deref(), None, limit)
-            .await?,
-    ))
+    let listed = state
+        .store
+        .list_work(auth.org_id, only_owner, query.state.as_deref(), None, limit)
+        .await?;
+    // Records of queue items are checked one by one: who may see them depends on
+    // the item's team. A page can therefore be shorter than its limit.
+    let mut shown = Vec::with_capacity(listed.len());
+    for work in listed {
+        // Listed for one owner means the caller answers for it.
+        if work.queue_item_id.is_none() || sees(&state, &access, &work, only_owner).await? {
+            shown.push(work);
+        }
+    }
+    Ok(Json(shown))
 }
 
 #[utoipa::path(get, path = "/api/v1/work/{work_id}", tag = "work", responses((status = 200, body = WorkDetail), (status = 404, description = "No such work, or not the caller's to see")))]
@@ -284,7 +377,7 @@ pub async fn cancel(
     Path(id): Path<Uuid>,
     crate::extract::ApiJson(body): crate::extract::ApiJson<CancelWorkRequest>,
 ) -> Result<Json<WorkDetail>, ApiError> {
-    let before = steered_work(&state, &auth, id).await?;
+    let before = steered_here(steered_work(&state, &auth, id).await?)?;
     cancel_work(&state, &auth, before, body).await
 }
 
@@ -296,7 +389,7 @@ pub async fn reconcile(
     Path(id): Path<Uuid>,
     crate::extract::ApiJson(body): crate::extract::ApiJson<ReconcileWorkRequest>,
 ) -> Result<Json<WorkDetail>, ApiError> {
-    let before = steered_work(&state, &auth, id).await?;
+    let before = steered_here(steered_work(&state, &auth, id).await?)?;
     reconcile_work(&state, &auth, before, body).await
 }
 
@@ -307,6 +400,6 @@ pub async fn reopen(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<WorkDetail>, ApiError> {
-    let before = steered_work(&state, &auth, id).await?;
+    let before = steered_here(steered_work(&state, &auth, id).await?)?;
     reopen_work(&state, &auth, before).await
 }

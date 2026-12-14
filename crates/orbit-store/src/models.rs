@@ -378,6 +378,11 @@ pub struct WorkItem {
     #[schema(value_type = Option<Object>)]
     pub request: Option<serde_json::Value>,
     pub request_digest: Option<String>,
+    /// The item of a team's queue this is the record of. The queue runs such work;
+    /// the ledger's dispatcher never takes it (ADR 0026).
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_item_id: Option<Uuid>,
     /// `queued`, `blocked`, `active`, `waiting`, `settled` or `uncertain`.
     pub state: String,
     /// `completed`, `failed`, `cancelled` or `refused`; present when settled.
