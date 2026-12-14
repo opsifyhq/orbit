@@ -555,22 +555,118 @@ pub(crate) async fn auto_launch_step(
     Ok(())
 }
 
+/// The work contract a run carries, when it carries one and this build may start a
+/// step of it. Refused: a contract this build does not accept, one for another team
+/// or organization, a run that is not shut to replicas from before contracts were
+/// applied to steps (`Store::create_team_run_as` shuts it, in the INSERT), and a
+/// native team, whose subagents run inside one execution and are not narrowed apart.
+fn work_contract_of(
+    run: &TeamRun,
+    definition: &TeamDefinition,
+) -> Result<Option<orbit_contracts::work_contract::WorkContract>, ApiError> {
+    use orbit_contracts::work_contract::{admit, Actor, Support, NOT_RUN, RUN_INPUT_KEY};
+    let Some(value) = run.input.get(RUN_INPUT_KEY) else {
+        return Ok(None);
+    };
+    let not_run = |why: &str| ApiError::conflict(format!("{NOT_RUN}: {why}"));
+    let contract =
+        admit(value, &Support::of_this_build()).map_err(|refusal| not_run(&refusal.to_string()))?;
+    if contract.tenant != run.org_id
+        || contract.authority.actor != (Actor::Team { id: run.team_id })
+    {
+        return Err(not_run("the contract names another organization or actor"));
+    }
+    let shut = run.advance_claimed_at.is_some_and(|until| {
+        until
+            > chrono::Utc::now()
+                + chrono::Duration::days(365 * orbit_store::agent_teams::WORK_RUN_GATE_YEARS)
+    });
+    if !shut {
+        return Err(not_run(
+            "the run is not shut to API replicas that do not apply a work contract",
+        ));
+    }
+    if definition.mode == "native" {
+        return Err(not_run("a native team is not run from a work contract"));
+    }
+    Ok(Some(contract))
+}
+
+/// Start a team run for work (ADR 0026, "Work a team does"). The run carries the
+/// contract; `Store::create_team_run_as` shuts it to replicas that would start its
+/// steps without the contract, and every step is written with it. `key` makes the
+/// start idempotent: asked again, the run that exists is returned and nothing is
+/// started twice. A run whose first step cannot start is cancelled and failed.
+pub async fn start_work_run(
+    state: &AppState,
+    team: &AgentTeam,
+    contract: &orbit_contracts::work_contract::WorkContract,
+    task: &str,
+    payload: serde_json::Value,
+    requested_by: Option<Uuid>,
+    key: &str,
+) -> Result<TeamRun, ApiError> {
+    let definition = parse_definition(team)?;
+    let input = serde_json::json!({
+        "task": task,
+        "instructions": definition.instructions,
+        "payload": payload,
+        "definition": definition,
+        "autoApprove": false,
+        orbit_contracts::work_contract::RUN_INPUT_KEY: contract,
+    });
+    let run = match state
+        .store
+        .create_team_run_with_key(team.org_id, team.id, &input, requested_by, Some(key))
+        .await
+    {
+        Ok(run) => run,
+        Err(error) => {
+            return match state
+                .store
+                .get_team_run_by_idempotency_key(team.org_id, key)
+                .await?
+            {
+                Some(existing) => Ok(existing),
+                None => Err(error.into()),
+            };
+        }
+    };
+    let started = async {
+        let first = start_first_steps(state, &run, &definition).await?;
+        for step in &first.started {
+            auto_launch_step(state, &run, &definition, step, None).await?;
+        }
+        Ok::<_, ApiError>(())
+    }
+    .await;
+    if let Err(error) = started {
+        if let Ok(cancelled) = state
+            .store
+            .request_team_run_cancel(run.org_id, run.id)
+            .await
+        {
+            announce_cancel(state, run.org_id, &cancelled).await;
+        }
+        let _ = state
+            .store
+            .update_team_run(run.id, "failed", None, Some(&error.message))
+            .await;
+        return Err(error);
+    }
+    Ok(run)
+}
+
 pub(crate) async fn start_step_with(
     state: &AppState,
     run: &TeamRun,
     definition: &TeamDefinition,
     start: StepStart<'_>,
 ) -> Result<TeamStep, ApiError> {
-    // ADR 0023: this build runs no work contract. A run that carries one (written by a
-    // later release, before a rollback) starts no step here: its steps would run as
-    // work without a policy.
-    if run
-        .input
-        .get(orbit_contracts::work_contract::RUN_INPUT_KEY)
-        .is_some()
-    {
-        return Err(ApiError::conflict(orbit_contracts::work_contract::NOT_RUN));
-    }
+    // A run that carries a work contract (ADR 0026) starts a step only as work: with
+    // the contract on the step, where every API that serves the worker narrows the
+    // step to it. Anything else about such a run is refused here.
+    let contract = work_contract_of(run, definition)?;
     // Every team step creates an execution through `create_execution_with_limit`, so
     // manual runs, scheduled/queue starts and dispatcher auto-run share the same guard.
     let StepStart {
@@ -752,6 +848,30 @@ pub(crate) async fn start_step_with(
                 serde_json::Value::Array(clamps.iter().map(AutonomyClamp::to_json).collect());
         }
         autonomy_clamps = clamps;
+    }
+    if let Some(contract) = &contract {
+        // The contract travels on the step itself: the execution is written with the
+        // requirement that only an API that narrows to the contract serves it
+        // (`Store::create_execution`), and that API reads the contract from here.
+        input[orbit_contracts::work_contract::RUN_INPUT_KEY] =
+            run.input[orbit_contracts::work_contract::RUN_INPUT_KEY].clone();
+        // A contract with no write also fixes the step's autonomy, never above what
+        // the team's own policy gave it. Every release applies a fixed run autonomy
+        // where it decides a write (`orbit_domain::apply_run_autonomy`).
+        if !contract
+            .actions
+            .iter()
+            .any(|action| action.effect != orbit_domain::CapabilityEffect::Read)
+        {
+            let level = input[orbit_domain::TEAM_AUTONOMY_KEY]
+                .get("level")
+                .and_then(|level| level.as_u64())
+                .and_then(|level| u8::try_from(level).ok())
+                .unwrap_or(spec.autonomy.level)
+                .min(crate::work_runs::READ_ONLY_LEVEL);
+            input[orbit_domain::TEAM_AUTONOMY_KEY] =
+                serde_json::json!({ "mode": "fixed", "level": level });
+        }
     }
     // #194: set only here, server-side, after the run was authorised with approvals:decide.
     // The worker applies this before the fixed team policy, so a fixed team policy wins.

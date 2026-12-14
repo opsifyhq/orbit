@@ -32,6 +32,11 @@ pub struct NewWorkflowStep<'a> {
     pub activated_by: &'a Value,
 }
 
+/// How far ahead `team_runs.advance_claimed_at` must lie for a run to count as shut
+/// to replicas that do not apply a work contract to steps. The row is written 100
+/// years ahead; anything a replica writes when it takes a turn is in the past.
+pub const WORK_RUN_GATE_YEARS: i64 = 50;
+
 impl Store {
     #[allow(clippy::too_many_arguments)]
     pub async fn create_agent_team(
@@ -308,8 +313,15 @@ impl Store {
     ) -> StoreResult<TeamRun> {
         sqlx::query_as::<_, TeamRun>(
             r#"
-            INSERT INTO team_runs (id, org_id, team_id, status, input, requested_by, idempotency_key)
-            VALUES ($1, $2, $3, 'running', $4, $5, $6)
+            INSERT INTO team_runs (id, org_id, team_id, status, input, requested_by,
+                                   idempotency_key, advance_claimed_at)
+            VALUES ($1, $2, $3, 'running', $4, $5, $6,
+                    -- A run from a work contract is advanced only by an API that applies
+                    -- the contract to every step (#739). Written with the row, so there
+                    -- is no moment at which an earlier replica could take its turn: that
+                    -- replica waits for this time to lie in the past.
+                    CASE WHEN jsonb_exists($4::jsonb, 'workContract')
+                         THEN now() + interval '100 years' END)
             RETURNING *
             "#,
         )
@@ -477,6 +489,11 @@ impl Store {
 
     /// Take the advance lease for a running run. Only one caller (replica) holds it at a
     /// time; an expired lease (crashed holder) can be taken over.
+    ///
+    /// A run from a work contract keeps `advance_claimed_at` far in the future, which
+    /// shuts out replicas from before the contract was applied to steps
+    /// ([`WORK_RUN_GATE_YEARS`]). Its turns are taken on `work_advance_claimed_at`,
+    /// and every turn puts the far time back should it be missing.
     pub async fn claim_team_run_advance(
         &self,
         run_id: Uuid,
@@ -485,11 +502,20 @@ impl Store {
         let row = sqlx::query(
             r#"
             UPDATE team_runs
-            SET advance_claimed_at = clock_timestamp()
+            SET advance_claimed_at = CASE WHEN jsonb_exists(input, 'workContract')
+                    THEN GREATEST(advance_claimed_at, now() + interval '99 years')
+                    ELSE clock_timestamp() END,
+                work_advance_claimed_at = CASE WHEN jsonb_exists(input, 'workContract')
+                    THEN clock_timestamp() ELSE work_advance_claimed_at END
             WHERE id = $1 AND status = 'running'
-              AND (advance_claimed_at IS NULL
-                   OR advance_claimed_at < now() - make_interval(secs => $2::double precision))
-            RETURNING *
+              AND CASE WHEN jsonb_exists(input, 'workContract')
+                  THEN work_advance_claimed_at IS NULL
+                       OR work_advance_claimed_at < now() - make_interval(secs => $2::double precision)
+                  ELSE advance_claimed_at IS NULL
+                       OR advance_claimed_at < now() - make_interval(secs => $2::double precision)
+                  END
+            RETURNING *, COALESCE(work_advance_claimed_at, advance_claimed_at) AS turn_taken_at,
+                      jsonb_exists(input, 'workContract') AS from_work
             "#,
         )
         .bind(run_id)
@@ -497,8 +523,16 @@ impl Store {
         .fetch_optional(&self.pool)
         .await?;
         let Some(row) = row else { return Ok(None) };
-        let claimed_at: chrono::DateTime<chrono::Utc> =
-            sqlx::Row::try_get(&row, "advance_claimed_at")?;
+        // The token of the turn: the column the turn was taken on.
+        let from_work: bool = sqlx::Row::try_get(&row, "from_work")?;
+        let claimed_at: chrono::DateTime<chrono::Utc> = sqlx::Row::try_get(
+            &row,
+            if from_work {
+                "turn_taken_at"
+            } else {
+                "advance_claimed_at"
+            },
+        )?;
         let run = <TeamRun as sqlx::FromRow<sqlx::postgres::PgRow>>::from_row(&row)?;
         Ok(Some((run, claimed_at)))
     }
@@ -512,7 +546,13 @@ impl Store {
         claimed_at: chrono::DateTime<chrono::Utc>,
     ) -> StoreResult<bool> {
         let result = sqlx::query(
-            "UPDATE team_runs SET advance_claimed_at = NULL WHERE id = $1 AND advance_claimed_at = $2",
+            "UPDATE team_runs SET \
+                 advance_claimed_at = CASE WHEN jsonb_exists(input, 'workContract') \
+                     THEN advance_claimed_at ELSE NULL END, \
+                 work_advance_claimed_at = CASE WHEN jsonb_exists(input, 'workContract') \
+                     THEN NULL ELSE work_advance_claimed_at END \
+             WHERE id = $1 AND CASE WHEN jsonb_exists(input, 'workContract') \
+                 THEN work_advance_claimed_at = $2 ELSE advance_claimed_at = $2 END",
         )
         .bind(run_id)
         .bind(claimed_at)

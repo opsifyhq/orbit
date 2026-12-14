@@ -1850,3 +1850,252 @@ async fn a_queue_record_whose_team_is_deleted_is_closed_by_saying_what_was_found
         (&json!("settled"), &json!("failed"))
     );
 }
+
+/// #739: a team run that carries a work contract. It is shut, from its INSERT, to an
+/// API replica that would start its steps without the contract; every step this
+/// build starts, the first and the ones `advance` starts, is written with the
+/// contract and with the requirement that only a narrowing API serves it; and each
+/// step's agent is given only what the contract names, whatever its own bindings
+/// and the team's are.
+#[tokio::test]
+async fn every_step_of_a_teams_work_run_carries_the_contract_and_is_narrowed_to_it() {
+    use orbit_contracts::responsibility::ResponsibilitySpec;
+    use orbit_contracts::work_contract::{ResponsibilityRef, SourceRef, SubjectRef};
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let owner = owner_user(&app).await;
+    let named = private_github_connection(&app, owner.id, "Team named").await;
+    let unnamed = private_github_connection(&app, owner.id, "Team unnamed").await;
+    let first = agent(
+        &app,
+        owner.id,
+        json!([
+            { "connector": "github", "connectionId": named,
+              "capabilities": ["issues.list", "issues.comment"] },
+            { "connector": "github", "connectionId": unnamed, "capabilities": ["issues.list"] },
+        ]),
+        4,
+    )
+    .await;
+    let second = agent(
+        &app,
+        owner.id,
+        json!([{ "connector": "github", "connectionId": named,
+                 "capabilities": ["issues.list", "issues.create"] }]),
+        4,
+    )
+    .await;
+    // The team shares the connection the contract does not name with every step.
+    let team = make_team(
+        &app,
+        vec![first, second],
+        json!({ "connectionIds": [unnamed] }),
+    )
+    .await;
+    let team = app.store.get_agent_team(app.org_id, team).await.unwrap();
+
+    // A responsibility whose actor is the team. This build still refuses its
+    // occurrences (nothing starts such a run yet); the run is started here directly.
+    let token = token_for(&app.store, app.org_id, owner.id, "team-narrow").await;
+    let spec = with(
+        with(
+            delivered("Team report", first, &[named], owner.id),
+            "/actor",
+            json!({ "kind": "team", "id": team.id }),
+        ),
+        "/actions",
+        json!([{ "capability": "github.issues.list", "effect": "read", "approvalRequired": false }]),
+    );
+    let (status, body) = create(&app, &token, spec).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let duty = id_of(&body);
+    let stored = body["current"]["spec"].clone();
+    let spec: ResponsibilitySpec =
+        serde_json::from_value(stored.clone()).unwrap_or_else(|error| panic!("{error}: {body}"));
+    let contract = spec
+        .occurrence(
+            ResponsibilityRef {
+                id: duty,
+                version: 1,
+            },
+            SourceRef::Cadence {
+                responsibility: duty,
+                occurrence: "2026-12-14T06:00:00.000000Z".into(),
+            },
+            SubjectRef::None {},
+            Uuid::now_v7(),
+        )
+        .unwrap();
+
+    let key = format!("work:{}:1", Uuid::now_v7());
+    let start = || async {
+        orbit_api::team_runs::start_work_run(
+            &app.state,
+            &team,
+            &contract,
+            "Report on the open issues",
+            json!({ "workId": Uuid::now_v7() }),
+            Some(owner.id),
+            &key,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{}", error.message))
+    };
+    let run = start().await;
+    // Asked again with the same key: the same run, and no second first step.
+    assert_eq!(start().await.id, run.id);
+    let steps = app.store.list_team_steps(run.id).await.unwrap();
+    assert_eq!(steps.len(), 1, "{steps:?}");
+
+    // Shut to a replica from before this change: its turn-taking statement, written
+    // out as it was, gets nothing, now and after this build took and gave back turns.
+    let earlier_replica = || async {
+        sqlx::query_scalar::<_, Uuid>(
+            "UPDATE team_runs SET advance_claimed_at = clock_timestamp() \
+             WHERE id = $1 AND status = 'running' \
+               AND (advance_claimed_at IS NULL \
+                    OR advance_claimed_at < now() - make_interval(secs => 30::double precision)) \
+             RETURNING id",
+        )
+        .bind(run.id)
+        .fetch_optional(app.store.pool())
+        .await
+        .unwrap()
+    };
+    assert_eq!(earlier_replica().await, None);
+    // A run without a contract is taken by that statement as before.
+    let plain = start_run(&app, make_team(&app, vec![app.agent_id], json!({})).await).await;
+    let taken: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE team_runs SET advance_claimed_at = clock_timestamp() \
+         WHERE id = $1 AND status = 'running' AND advance_claimed_at IS NULL RETURNING id",
+    )
+    .bind(plain)
+    .fetch_optional(app.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(taken, Some(plain));
+
+    let (worker_token, worker_id) = worker(&app, "team-narrow").await;
+    let check_step = |index: usize, agent: Uuid| {
+        let (app, worker_token, worker_id) = (&app, worker_token.clone(), worker_id.clone());
+        async move {
+            let steps = app.store.list_team_steps(run.id).await.unwrap();
+            let step = &steps[index];
+            assert_eq!(step.agent_id, agent, "step {index}");
+            let execution = step.execution_id.expect("an execution");
+            let (input, tools): (Value, Vec<String>) =
+                sqlx::query_as("SELECT input, required_guarantees FROM executions WHERE id = $1")
+                    .bind(execution)
+                    .fetch_one(app.store.pool())
+                    .await
+                    .unwrap();
+            assert!(
+                tools
+                    .iter()
+                    .any(|tool| tool == "control-plane:narrows-work-contract"),
+                "step {index}: {tools:?}"
+            );
+            assert_eq!(
+                input["workContract"]["authority"]["actor"]["id"],
+                json!(run.team_id)
+            );
+            assert_eq!(
+                input[orbit_domain::TEAM_AUTONOMY_KEY],
+                json!({ "mode": "fixed", "level": 2 }),
+                "step {index}"
+            );
+            // The worker that takes it is given one binding with one capability.
+            let (status, claimed) = send(
+                &app.router,
+                worker_request(
+                    "POST",
+                    "/api/v1/worker/claim",
+                    &worker_token,
+                    Some(json!({
+                        "workerId": worker_id, "harnesses": ["mock"], "target": "local",
+                        "connectors": ["github"], "guarantees": current_guarantees(),
+                    })),
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{claimed}");
+            assert_eq!(
+                claimed["execution"]["execution"]["id"],
+                json!(execution),
+                "step {index}: {claimed}"
+            );
+            let (status, context) = send(
+                &app.router,
+                worker_request(
+                    "GET",
+                    &format!("/api/v1/worker/executions/{execution}/context"),
+                    &worker_token,
+                    None,
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{context}");
+            assert_eq!(
+                context["spec"]["connectors"],
+                json!([{ "connector": "github", "connectionId": named,
+                         "capabilities": ["issues.list"] }]),
+                "step {index}: {context}"
+            );
+            for (connection, expected) in
+                [(named, StatusCode::OK), (unnamed, StatusCode::FORBIDDEN)]
+            {
+                let (status, body) = send(
+                    &app.router,
+                    worker_request(
+                        "GET",
+                        &format!("/api/v1/worker/connections/{connection}?executionId={execution}"),
+                        &worker_token,
+                        None,
+                    ),
+                )
+                .await;
+                assert_eq!(
+                    status, expected,
+                    "step {index}, {connection}: {}",
+                    body["error"]
+                );
+            }
+            execution
+        }
+    };
+    let execution = check_step(0, first).await;
+
+    // The first step ends; this build takes its turn and starts the second step.
+    app.store
+        .mark_execution_running(execution, None)
+        .await
+        .unwrap();
+    app.store
+        .finish_execution(
+            execution,
+            orbit_domain::ExecutionStatus::Succeeded,
+            Some(&json!({ "summary": "listed" })),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let current = app.store.get_team_run(app.org_id, run.id).await.unwrap();
+    orbit_api::team_runs::advance(&app.state, current)
+        .await
+        .unwrap();
+    assert_eq!(app.store.list_team_steps(run.id).await.unwrap().len(), 2);
+    assert_eq!(earlier_replica().await, None, "still shut after a turn");
+    let turn: Option<chrono::DateTime<Utc>> =
+        sqlx::query_scalar("SELECT work_advance_claimed_at FROM team_runs WHERE id = $1")
+            .bind(run.id)
+            .fetch_one(app.store.pool())
+            .await
+            .unwrap();
+    assert!(turn.is_none(), "the turn was given back");
+    check_step(1, second).await;
+    drain(&app).await;
+}
