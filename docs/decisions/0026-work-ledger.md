@@ -366,18 +366,34 @@ earlier replica. It did not cover a released one; the trigger does (#739).
   the API claims the execution before it starts the worker) fails with "execution
   was no longer queued for this launch", and the execution stays queued. Read in
   the 0.41.1 source, not run against it.
-- **What is not covered: a later call answered by an earlier replica.** A worker
-  that took the run from this release can, while a 0.41.1 replica is still
-  answering, have a later call served by it. That replica narrows nothing: a
-  context read again there carries the agent's own bindings, and a credential
-  request for another connection of the agent is answered. What holds there is
-  the fixed read-only autonomy in the run's input, which the worker applies
-  (the 0.41.1 worker does), so the tool broker still denies writes. A worker
-  that polls for work is given its context with the claim, by this release, and
-  asks for credentials only of the connections in it. A worker launched for one
-  execution reads its context in a second call. Until the earlier replicas are
-  gone, do not create responsibilities; with the chart's defaults that is the
-  time between the new API pod becoming ready and the old one stopping.
+- **A later call answered by an earlier replica is refused.** A worker that took
+  the run from this release can, while a 0.41.1 replica is still answering, have
+  a later call land there. That replica narrows nothing, so it must serve none of
+  them. Every worker route of 0.41.1 that takes an execution (context, running,
+  events, complete, cancel, approvals, a connection's credential) first compares
+  `executions.worker_token_id` with the caller's token and answers 404 when they
+  differ. For a run from a work contract that column therefore holds a value no
+  token has, and the token that claimed it is kept in
+  `contract_worker_token_id`, which only this release reads (migration `0112`,
+  `serving_token(...)`). A trigger does this for every statement that binds a
+  worker to such a row, whichever release wrote it; a row that is not held by a
+  worker holds no token at all.
+  - What a 404 from the earlier replica does to the run, read in the worker:
+    a `running` or `complete` report is sent again for about 90 seconds by a
+    worker of this release, so it can reach a replica of this release; a 0.41.1
+    worker takes the 404 as the answer, and the run then fails before its
+    harness starts, or its result is not recorded and the run ends when its
+    lease does. The cancel poll logs the failure and goes on. Events are tried
+    a few times and dropped. A context, credential or approval request fails
+    inside the run. The earlier replica does not renew the run's lease.
+  - What that does to the work: a failed, timed-out or lost report run is tried
+    again within `attemptsPerOccurrence`. An occurrence can use up its attempts
+    during the upgrade and settle failed. It is not served un-narrowed.
+  - The worker routes of 0.41.1 that take an execution all pass that check
+    (memory included). The one that takes none hands out a worker profile's
+    environment, which no contract narrows in this release either (#703).
+  - Read in the 0.41.1 source and tested against the statements it reads the
+    token with. Not run against a 0.41.1 binary.
 
 **What this does not contain.** The narrowing is about what the tool broker
 allows. It does not limit the harness's own tools on the worker: a shell, the

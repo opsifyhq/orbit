@@ -1133,6 +1133,158 @@ async fn a_release_that_knows_no_work_contract_cannot_take_its_run_out_of_the_qu
     drain(&app).await;
 }
 
+/// A run this release claimed is not served by release 0.41.1 or earlier, which
+/// narrow nothing. Every worker route of those releases that takes an execution
+/// first compares `executions.worker_token_id` with the caller's token and answers
+/// 404 when they differ. For a run from a work contract that column holds a value no
+/// token has (migration 0112), and the token that claimed it is kept where only this
+/// release reads it. The statements below are the ones 0.41.1 reads the token with.
+#[tokio::test]
+async fn a_release_that_knows_no_work_contract_is_refused_the_calls_of_a_claimed_run() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let duty = admitted(&app, "Calls before", 2).await;
+    tick(&app.state).await.unwrap();
+    let runs = runs_of(&app, duty.agent).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let run = runs[0].0;
+    let pool = app.store.pool().clone();
+    let (token, worker_id) = worker(&app, "calls").await;
+    let claim = || async {
+        let (status, body) = send(
+            &app.router,
+            worker_request(
+                "POST",
+                "/api/v1/worker/claim",
+                &token,
+                Some(json!({ "workerId": worker_id, "harnesses": ["mock"], "target": "local" })),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["execution"]["execution"]["id"].clone()
+    };
+    let columns = |execution: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (Option<Uuid>, Option<Uuid>)>(
+                "SELECT worker_token_id, contract_worker_token_id FROM executions WHERE id = $1",
+            )
+            .bind(execution)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(claim().await, json!(run));
+
+    // What an earlier release finds where it looks for the token: not the caller's,
+    // and not empty (an empty one is its path for rows from before tokens were bound).
+    let (seen, kept) = columns(run).await;
+    let real = kept.expect("the token that claimed it");
+    let tokens: i64 = sqlx::query_scalar("SELECT count(*) FROM worker_tokens WHERE id = $1")
+        .bind(real)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(tokens, 1);
+    assert_eq!(seen, Some(Uuid::nil()));
+    let no_such: i64 = sqlx::query_scalar("SELECT count(*) FROM worker_tokens WHERE id = $1")
+        .bind(Uuid::nil())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(no_such, 0);
+    // `ensure_execution` of 0.41.1: `Some(bound) if bound != auth.token_id => 404`.
+    let bound: Option<Uuid> =
+        sqlx::query_scalar("SELECT worker_token_id FROM executions WHERE id = $1")
+            .bind(run)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(bound.is_some_and(|bound| bound != real));
+    // Its read of a cancel request, by token.
+    let cancel: Option<bool> = sqlx::query_scalar(
+        "SELECT cancel_requested FROM executions WHERE id = $1 AND org_id = $2 AND worker_token_id = $3",
+    )
+    .bind(run)
+    .bind(app.org_id)
+    .bind(real)
+    .fetch_optional(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cancel, None);
+    // Its renewal of the worker's leases, by token.
+    let renewed: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE executions SET last_execution_heartbeat_at = now() \
+         WHERE org_id = $1 AND worker_id = $2 AND worker_token_id = $3 AND id = ANY($4) \
+           AND status IN ('dispatched', 'running', 'awaiting_approval') RETURNING id",
+    )
+    .bind(app.org_id)
+    .bind(&worker_id)
+    .bind(real)
+    .bind(vec![run])
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(renewed.is_empty());
+    // Its statement that binds a token to an execution does not open the row either.
+    sqlx::query("UPDATE executions SET worker_token_id = $2 WHERE id = $1")
+        .bind(run)
+        .bind(real)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(columns(run).await, (Some(Uuid::nil()), Some(real)));
+
+    // This release serves the same worker: the token it compares is the real one.
+    assert_eq!(
+        app.store.execution_worker_token(run).await.unwrap(),
+        Some(real)
+    );
+    let base = format!("/api/v1/worker/executions/{run}");
+    let (status, context) = send(
+        &app.router,
+        worker_request("GET", &format!("{base}/context"), &token, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{context}");
+    let (status, body) = send(
+        &app.router,
+        worker_request("GET", &format!("{base}/cancel"), &token, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Another worker's token is refused here as before.
+    let (other, _) = worker(&app, "calls-other").await;
+    let (status, _) = send(
+        &app.router,
+        worker_request("GET", &format!("{base}/context"), &other, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Given back to the queue, the row holds no token at all.
+    assert!(app
+        .store
+        .release_claimed_execution(run, &worker_id)
+        .await
+        .unwrap());
+    assert_eq!(columns(run).await, (None, None));
+    end_execution(&pool, run, "cancelled").await;
+
+    // An ordinary run is bound as it always was, for every release.
+    let ordinary = new_execution(&app, app.agent_id).await;
+    assert_eq!(claim().await, json!(ordinary));
+    assert_eq!(columns(ordinary).await, (Some(real), None));
+    end_execution(&pool, ordinary, "failed").await;
+    drain(&app).await;
+}
+
 #[tokio::test]
 async fn an_api_replica_from_before_the_narrowing_cannot_claim_a_run_from_a_work_contract() {
     let Some(app) = delivery_app().await else {

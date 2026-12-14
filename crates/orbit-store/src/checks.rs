@@ -24,7 +24,7 @@ impl Store {
             .filter(|p| report.valid_for(p))
             .ok_or_else(|| StoreError::Invalid("unexpected check receipt".into()))?;
         let mut tx = self.pool.begin().await?;
-        let valid:Option<Uuid>=sqlx::query_scalar("SELECT id FROM executions WHERE id=$1 AND org_id=$2 AND worker_token_id=$3 AND started_at=$4 AND team_run_id=$5 FOR UPDATE")
+        let valid:Option<Uuid>=sqlx::query_scalar("SELECT id FROM executions WHERE id=$1 AND org_id=$2 AND serving_token(worker_token_id, contract_worker_token_id)=$3 AND started_at=$4 AND team_run_id=$5 FOR UPDATE")
             .bind(execution.id).bind(execution.org_id).bind(token).bind(report.dispatched_at).bind(execution.team_run_id)
             .fetch_optional(&mut *tx).await?;
         if valid.is_none() {
@@ -90,7 +90,7 @@ impl Store {
         let report = &receipt.report;
         let mut tx = self.pool.begin().await?;
         let valid: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM executions WHERE id=$1 AND org_id=$2 AND worker_token_id=$3 AND started_at=$4 AND team_run_id=$5 FOR UPDATE",
+            "SELECT id FROM executions WHERE id=$1 AND org_id=$2 AND serving_token(worker_token_id, contract_worker_token_id)=$3 AND started_at=$4 AND team_run_id=$5 FOR UPDATE",
         )
         .bind(execution.id)
         .bind(execution.org_id)
