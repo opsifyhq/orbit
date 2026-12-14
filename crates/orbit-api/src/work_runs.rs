@@ -17,6 +17,9 @@ use orbit_contracts::work::AttemptEnd;
 use orbit_contracts::work_contract::{
     admit, Actor, ResponsibilityRef, SourceRef, SubjectRef, Support, WorkContract, RUN_INPUT_KEY,
 };
+use orbit_contracts::work_decision::{
+    decide, Bound, DeliveryStatus, Fact, Finding, Outcome, RunRef, Verdict,
+};
 use orbit_contracts::{subjects, OrbitEvent};
 use orbit_domain::{AgentSpec, AgentStatus, CapabilityEffect, ExecutionStatus, TriggerSource};
 use orbit_store::models::{ExecutionRecord, WorkItem};
@@ -302,8 +305,12 @@ async fn follow(
             settle_delivered(
                 state,
                 attempted,
-                Ran::Execution(execution.id),
-                finished,
+                Ran {
+                    run: RunRef::Execution { id: execution.id },
+                    input: &execution.input,
+                    written: execution.created_at,
+                    finished,
+                },
                 enqueued,
             )
             .await?
@@ -440,7 +447,18 @@ async fn follow_team(
     match run.status.as_str() {
         "succeeded" => {
             let finished = run.finished_at.unwrap_or(run.updated_at);
-            settle_delivered(state, attempted, Ran::Team(run.id), finished, enqueued).await?
+            settle_delivered(
+                state,
+                attempted,
+                Ran {
+                    run: RunRef::TeamRun { id: run.id },
+                    input: &run.input,
+                    written: run.created_at,
+                    finished,
+                },
+                enqueued,
+            )
+            .await?
         }
         // The dispatcher that cancelled the run for its time stopped before it
         // ended the attempt: it is ended here as it would have been.
@@ -607,29 +625,48 @@ async fn start_team(
     Ok(())
 }
 
-/// What an attempt ran: one agent's execution, or a team's run.
+/// What an attempt ran: one agent's execution or a team's run, the input it was
+/// written with, and when it was written and ended.
 #[derive(Clone, Copy)]
-enum Ran {
-    Execution(Uuid),
-    Team(Uuid),
+struct Ran<'a> {
+    run: RunRef,
+    input: &'a serde_json::Value,
+    written: chrono::DateTime<Utc>,
+    finished: chrono::DateTime<Utc>,
 }
 
-/// The evaluator `output_delivered.v1` (ADR 0023): the control plane delivered the
-/// run's output and holds the receiver's answer. It reads the control plane's own
-/// delivery records and nothing the agent said. It does not judge the report.
+/// Decide whether the attempt's run met its contract, keep the decision and end
+/// the attempt on it (ADR 0028). The contract is the one the run carried, not the
+/// responsibility as it is now. The facts are the control plane's own delivery
+/// records of this run; nothing the agent said is read, and the report is not
+/// judged. While evidence may still come nothing is decided and nothing is stored.
 async fn settle_delivered(
     state: &AppState,
     attempted: &AttemptedWork,
-    ran: Ran,
-    finished: chrono::DateTime<Utc>,
+    ran: Ran<'_>,
     enqueued: &mut bool,
 ) -> anyhow::Result<()> {
     let work = &attempted.item;
     let fence = attempted.fence();
+    let carried = ran.input.get(RUN_INPUT_KEY);
+    let Some(contract) = carried
+        .and_then(|value| admit(value, &Support::of_this_build()).ok())
+        .filter(|contract| contract.tenant == work.org_id)
+    else {
+        end(
+            state,
+            fence,
+            AttemptEnd::Failed { retryable: false },
+            "the run carries no work contract this build decides",
+            None,
+        )
+        .await?;
+        return Ok(());
+    };
     let read = || async {
-        match ran {
-            Ran::Execution(id) => state.store.output_delivery_states(work.org_id, id).await,
-            Ran::Team(id) => {
+        match ran.run {
+            RunRef::Execution { id } => state.store.output_delivery_states(work.org_id, id).await,
+            RunRef::TeamRun { id } => {
                 state
                     .store
                     .team_output_delivery_states(work.org_id, id)
@@ -646,58 +683,94 @@ async fn settle_delivered(
         state.store.enqueue_team_output_deliveries().await?;
         deliveries = read().await?;
     }
-    if deliveries.is_empty() {
-        // Give the delivery loop one lease to enqueue before deciding there is none.
-        if Utc::now() - finished < Duration::seconds(LEASE_SECONDS) {
+    let bound = Bound {
+        tenant: work.org_id,
+        work: work.id,
+        attempt: contract.attempt,
+        run: ran.run,
+        from: ran.written,
+        // The delivery loop gets one lease to enqueue before none counts as none.
+        quiet_until: ran.finished + Duration::seconds(LEASE_SECONDS),
+    };
+    // Tenant and run are taken from each record, not from what was asked for, so
+    // a record of another run would be set aside by the decision and named in it.
+    // A delivery record names no work and no attempt: those follow from its run.
+    let mut facts = Vec::with_capacity(deliveries.len());
+    for delivery in &deliveries {
+        let run = match (delivery.execution_id, delivery.team_run_id) {
+            (Some(id), None) => RunRef::Execution { id },
+            (None, Some(id)) => RunRef::TeamRun { id },
+            _ => ran.run,
+        };
+        let Some(status) = DeliveryStatus::parse(&delivery.status) else {
+            // A status a later release writes. It is not guessed at: the attempt
+            // waits, and its budget ends it if nothing else does.
+            tracing::warn!(delivery = %delivery.id, status = %delivery.status, "a delivery has a status this build does not know; its work waits");
+            moved_on(state.store.renew_work(fence, LEASE_SECONDS).await)?;
+            return Ok(());
+        };
+        facts.push(Fact {
+            tenant: delivery.org_id,
+            work: work.id,
+            attempt: contract.attempt,
+            run,
+            subject: contract.subject.clone(),
+            observed_at: delivery.updated_at,
+            finding: Finding::Delivery {
+                delivery: delivery.id,
+                output: delivery.output_id,
+                status,
+                response_status: delivery.response_status,
+            },
+        });
+    }
+    // The decision's clock is this replica's, and never earlier than a record it
+    // reads: the records carry the database's time, which may be ahead of ours.
+    let now = facts
+        .iter()
+        .map(|fact| fact.observed_at)
+        .fold(Utc::now(), std::cmp::max);
+    let decision = match decide(&contract, &bound, &facts, now) {
+        Verdict::Pending(_) => {
             moved_on(state.store.renew_work(fence, LEASE_SECONDS).await)?;
             return Ok(());
         }
-        end(
-            state,
-            fence,
-            AttemptEnd::Failed { retryable: false },
-            "the report was written and no enabled output delivered it",
-            None,
-        )
-        .await?;
-        return Ok(());
-    }
-    if deliveries
+        Verdict::Final(decision) => decision,
+    };
+    // Not retried when it is not completed: a second run would write a second
+    // report, and a receiver that did answer late would get both.
+    let how = match decision.outcome {
+        Outcome::Completed => AttemptEnd::Succeeded,
+        _ => AttemptEnd::Failed { retryable: false },
+    };
+    let evaluators: Vec<String> = decision
+        .requirements
         .iter()
-        .any(|delivery| matches!(delivery.status.as_str(), "pending" | "sending"))
-    {
-        moved_on(state.store.renew_work(fence, LEASE_SECONDS).await)?;
-        return Ok(());
-    }
-    if deliveries
-        .iter()
-        .any(|delivery| delivery.status == "succeeded")
-    {
-        end(
-            state,
-            fence,
-            AttemptEnd::Succeeded,
-            "output_delivered.v1: an output was delivered and its receiver answered",
-            None,
-        )
-        .await?;
-        return Ok(());
-    }
-    // Not retried: a second run would write a second report, and a receiver that
-    // did answer late would get both.
-    let statuses = deliveries
-        .iter()
-        .map(|delivery| delivery.status.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    end(
-        state,
-        fence,
-        AttemptEnd::Failed { retryable: false },
-        &format!("the report was written and its delivery did not succeed ({statuses})"),
-        None,
-    )
-    .await?;
+        .map(|requirement| requirement.evaluator.as_str().to_owned())
+        .collect();
+    let stored = serde_json::to_value(&*decision)?;
+    // The contract as the run carried it, not as this build writes it.
+    let carried = carried.cloned().unwrap_or_default();
+    moved_on(
+        state
+            .store
+            .end_work_attempt_decided(
+                fence,
+                how,
+                Some(&decision.reason),
+                None,
+                Some(&orbit_store::work::NewDecision {
+                    version: i16::from(decision.version),
+                    outcome: decision.outcome.as_str(),
+                    reason: &decision.reason,
+                    evaluators: &evaluators,
+                    decision: &stored,
+                    contract: &carried,
+                    decided_at: decision.decided_at,
+                }),
+            )
+            .await,
+    )?;
     Ok(())
 }
 

@@ -24986,13 +24986,65 @@
           }
         }
       },
+      "WorkDecision": {
+        "type": "object",
+        "description": "Whether one attempt met its work contract (ADR 0028). Written once, with the\nattempt's end, and never changed.",
+        "required": [
+          "workId",
+          "attemptSeq",
+          "version",
+          "outcome",
+          "reason",
+          "evaluators",
+          "decision",
+          "decidedAt"
+        ],
+        "properties": {
+          "attemptSeq": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The attempt it decided (`WorkAttempt::seq`)."
+          },
+          "decidedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "decision": {
+            "type": "object",
+            "description": "The whole decision: what it is bound to, each requirement's state and reason,\nthe facts it accepted and those it set aside. No credentials, no agent output."
+          },
+          "evaluators": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The evaluators it used, each with its version in the name."
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`completed`, `not_completed`, `uncertain` or `unsupported`."
+          },
+          "reason": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "workId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "WorkDetail": {
         "type": "object",
         "description": "One piece of work with its attempts and every transition it went through.",
         "required": [
           "work",
           "attempts",
-          "transitions"
+          "transitions",
+          "decisions"
         ],
         "properties": {
           "attempts": {
@@ -25001,6 +25053,13 @@
               "$ref": "#/components/schemas/WorkAttempt"
             },
             "description": "Oldest first. Empty while nothing runs a work contract."
+          },
+          "decisions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkDecision"
+            },
+            "description": "Whether each attempt met the work contract, decided from the control plane's\nrecords and kept as decided (ADR 0028). Oldest first. An attempt that ended\nbefore its run could be judged (cancelled, failed, refused) has none."
           },
           "transitions": {
             "type": "array",

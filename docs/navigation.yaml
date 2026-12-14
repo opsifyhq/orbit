@@ -232,3 +232,5 @@ sections:
         title: 0026 One ledger for work
       - path: decisions/0027-step-data-handoff.md
         title: 0027 Typed data between workflow steps
+      - path: decisions/0028-completion-decisions.md
+        title: 0028 Completion decisions

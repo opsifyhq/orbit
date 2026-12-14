@@ -30,3 +30,4 @@ new decision; do not edit an accepted one, supersede it.
 - [0025 — Owned responsibilities](0025-owned-responsibilities.md) (proposed)
 - [0026 — One ledger for work](0026-work-ledger.md) (proposed)
 - [0027 — Typed data between workflow steps](0027-step-data-handoff.md) (proposed)
+- [0028 — Completion is decided from records and kept](0028-completion-decisions.md) (proposed)
