@@ -87,8 +87,10 @@ The worker also serves such a step the tool `report_outcome`, through the same O
 tool server that carries connector tools. The tool offers exactly the step's outcomes,
 so a label cannot be misspelled, and the first report stands. A report through the
 tool wins over a line in the answer. This path is tested against the worker's broker
-and the API; a run of a real OpenCode, Pi or Claude Code agent that reports through
-the tool has not been recorded yet (#610), so keep relying on the line until it has. The run page's API shows how each
+and the API, and a real OpenCode 2.4.2 agent has reported through the tool with three
+models (#610, see `docs/architecture/runtime-contract.md`). That run used a stand-in
+control plane, not a whole team run. A real Pi or Claude Code agent has not been
+recorded yet, so keep the line for those. The run page's API shows how each
 outcome was obtained (`reportedVia`: `tool` or `text`). A report only chooses the next
 step. It is the agent's statement and never proof that a change was delivered; that is
 decided by the delivery result of the run.

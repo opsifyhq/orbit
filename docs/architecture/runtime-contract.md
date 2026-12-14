@@ -298,6 +298,32 @@ An instance lives in the worker process that started it. A single-execution work
 Kubernetes Job, or a container of the `docker` execution driver) exits after one
 execution and cannot host one.
 
+### The step outcome tool with a real OpenCode
+
+`opencode_reports_a_step_outcome_through_this_broker_with_a_real_model`
+(`services/worker/src/broker.rs`, ignored by default because it spends model
+credits) runs the OpenCode CLI with a real model against the worker's broker: the
+harness lists `report_outcome` over the MCP bridge, the model calls it, and the broker
+sends one report with a label the step declares, and an audit row.
+
+| | |
+|---|---|
+| OpenCode | 2.4.2, `opencode run --standalone`, macOS arm64 |
+| Models | `opencode-go/deepseek-v4.1-flash`, `opencode-go/glm-5.3-flash`, `opencode-go/claude-haiku-5-5`: one run each, each reported `fail` for a change that fails review |
+| Real | harness, model, MCP bridge (`orbit-worker mcp-broker`), broker |
+| Stand-in | the control plane (it records what the broker sends) |
+
+It does not show a whole team run settling from the report with a real harness; that
+path is tested with the mock harness and the API. Pi and Claude Code have not been run
+against the tool. The other OpenCode tests in this document were run with 2.3.0.
+
+```bash
+cargo build -p orbit-worker
+ORBIT_OPENCODE_E2E=1 ORBIT_OPENCODE_TEST_MODEL=<provider/model> \
+ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker \
+cargo test -p orbit-worker opencode_reports_a_step_outcome -- --ignored --nocapture
+```
+
 ### OpenCode instances
 
 `crates/orbit-harness/src/opencode_instance.rs` keeps one `opencode serve` process and one
