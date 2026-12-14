@@ -265,7 +265,7 @@ impl Store {
                 worker_boot_started_at = COALESCE(worker_boot_started_at, $6)
             WHERE org_id = $1
               AND worker_id = $2
-              AND worker_token_id = $3
+              AND serving_token(worker_token_id, contract_worker_token_id)=$3
               AND id = ANY($4)
               AND status IN ('dispatched', 'running', 'awaiting_approval')
             RETURNING id

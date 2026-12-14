@@ -70,7 +70,7 @@ impl Store {
         }
         let mut tx = self.pool.begin().await?;
         let active: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM executions WHERE id=$1 AND org_id=$2 AND worker_token_id=$3
+            "SELECT id FROM executions WHERE id=$1 AND org_id=$2 AND serving_token(worker_token_id, contract_worker_token_id)=$3
               AND started_at=$4 AND NOT cancel_requested
               AND status IN ('running','awaiting_approval') FOR UPDATE",
         )
@@ -145,7 +145,7 @@ impl Store {
                 "SELECT r.intent, r.confirmation FROM github_write_receipts r
                  JOIN executions e ON e.id=r.execution_id
                  WHERE r.execution_id=$1 AND r.write_id=$2 AND e.org_id=$3
-                   AND e.worker_token_id=$4 AND e.started_at=(r.intent->>'dispatchedAt')::timestamptz
+                   AND serving_token(e.worker_token_id, e.contract_worker_token_id)=$4 AND e.started_at=(r.intent->>'dispatchedAt')::timestamptz
                  FOR UPDATE OF r",
             )
             .bind(execution.id)

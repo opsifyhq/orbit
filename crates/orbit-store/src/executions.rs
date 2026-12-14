@@ -534,7 +534,7 @@ impl Store {
         token_id: Uuid,
     ) -> StoreResult<Option<bool>> {
         Ok(sqlx::query_scalar(
-            "SELECT cancel_requested FROM executions WHERE id = $1 AND org_id = $2 AND worker_token_id = $3",
+            "SELECT cancel_requested FROM executions WHERE id = $1 AND org_id = $2 AND serving_token(worker_token_id, contract_worker_token_id)=$3",
         )
         .bind(execution_id)
         .bind(org_id)
@@ -1108,13 +1108,14 @@ impl Store {
 
     /// Token that claimed the execution (`None` for unclaimed or pre-binding legacy rows).
     pub async fn execution_worker_token(&self, execution_id: Uuid) -> StoreResult<Option<Uuid>> {
-        Ok(
-            sqlx::query_scalar("SELECT worker_token_id FROM executions WHERE id = $1")
-                .bind(execution_id)
-                .fetch_optional(&self.pool)
-                .await?
-                .flatten(),
+        Ok(sqlx::query_scalar(
+            "SELECT serving_token(worker_token_id, contract_worker_token_id) \
+                 FROM executions WHERE id = $1",
         )
+        .bind(execution_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .flatten())
     }
 
     /// Bind an already-dispatched execution to a specific worker. No runtime path uses
