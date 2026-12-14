@@ -1725,6 +1725,68 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/responsibilities/{responsibility_id}/work/{work_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel work. Work nobody holds ends as cancelled at once. For work under attempt
+         *     the request is recorded and passed to its run; the run's end settles the work.
+         *     Work whose last attempt may have changed something stays uncertain until it is
+         *     reconciled: cancelling it does not release it.
+         */
+        post: operations["cancel_responsibility_work"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/responsibilities/{responsibility_id}/work/{work_id}/reconcile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Say what the last attempt of uncertain work changed. Only uncertain work is
+         *     reconciled, and only by someone who may change the responsibility.
+         */
+        post: operations["reconcile_responsibility_work"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/responsibilities/{responsibility_id}/work/{work_id}/reopen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Try failed or cancelled work again, with its attempts again. What the owner may
+         *     do is checked when it starts, as for any work.
+         */
+        post: operations["reopen_responsibility_work"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/roles": {
         parameters: {
             query?: never;
@@ -3447,6 +3509,10 @@ export interface components {
         BulkShareResponse: {
             failed: components["schemas"]["BulkShareFailure"][];
             updated: string[];
+        };
+        /** @description Why work is cancelled. Kept with the transition. */
+        CancelWorkRequest: {
+            reason?: string | null;
         };
         /** @enum {string} */
         CapabilityEffect: "read" | "write" | "external_side_effect";
@@ -6053,6 +6119,18 @@ export interface components {
             externalKey: string;
             payload?: unknown;
             repository?: string | null;
+        };
+        /** @description What a person found after an attempt left work uncertain. */
+        ReconcileWorkRequest: {
+            /**
+             * @description `done`: the effect is there and the work is complete. `failed`: the effect is
+             *     there and the work failed. `nothing`: nothing was changed, verified and not
+             *     assumed; the work is tried again if attempts are left.
+             * @example nothing
+             */
+            found: string;
+            /** @description How it was established. Required: it is the only record of the check. */
+            reason: string;
         };
         RecordedDispatch: {
             /** Format: date-time */
@@ -11440,6 +11518,101 @@ export interface operations {
         };
     };
     get_responsibility_work: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                responsibility_id: string;
+                work_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    cancel_responsibility_work: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                responsibility_id: string;
+                work_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CancelWorkRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    reconcile_responsibility_work: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                responsibility_id: string;
+                work_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReconcileWorkRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    reopen_responsibility_work: {
         parameters: {
             query?: never;
             header?: never;
