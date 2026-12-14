@@ -16,9 +16,10 @@ use orbit_domain::CapabilityEffect;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-const EXAMPLES: [&str; 7] = [
+const EXAMPLES: [&str; 8] = [
     "scheduled-report",
     "delivered-report",
+    "asked-report",
     "trigger-report",
     "health-investigation",
     "approved-recovery",
@@ -275,13 +276,13 @@ fn unknown_versions_and_kinds_are_unsupported_and_broken_contracts_are_malformed
 
 #[test]
 fn a_build_accepts_only_what_it_declares_and_this_one_runs_a_delivered_report() {
-    // This build runs one thing: a report on a responsibility's cadence whose evidence
-    // is a delivered output (#739). Every other example is refused by the name of the
-    // first thing the build does not know.
+    // This build runs one thing: a report whose evidence is a delivered output, on a
+    // responsibility's cadence or asked for once (#739). Every other example is
+    // refused by the name of the first thing the build does not know.
     let this_build = Support::of_this_build();
     for name in EXAMPLES {
         let admitted = admit(&example(name), &this_build);
-        if name == "delivered-report" {
+        if name == "delivered-report" || name == "asked-report" {
             assert!(admitted.is_ok(), "{name}: {admitted:?}");
         } else {
             assert!(
