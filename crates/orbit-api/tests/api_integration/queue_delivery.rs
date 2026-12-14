@@ -12514,13 +12514,14 @@ async fn ledger_follows(app: &TestApp, fixture: &ClaimFixture, team: Uuid) {
         fixture.state.lock().unwrap().requests.len(),
         "and sends the source nothing"
     );
-    let rows: Vec<(
+    type Row = (
         String,
         String,
         Option<String>,
         Option<String>,
         Option<String>,
-    )> = sqlx::query_as(
+    );
+    let rows: Vec<Row> = sqlx::query_as(
         "SELECT q.external_key, q.status, q.recovery_hold, w.state, w.outcome \
              FROM team_queue_items q LEFT JOIN work_items w ON w.queue_item_id = q.id \
              WHERE q.team_id = $1",
