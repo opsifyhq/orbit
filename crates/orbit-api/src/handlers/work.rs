@@ -251,7 +251,7 @@ pub async fn ask_work(
         return Err(invalid(
             "request",
             format!(
-                "{}: this build runs a report by one agent whose evidence is a delivered output",
+                "{}: this build runs a report by one agent or one team whose evidence is a delivered output",
                 crate::responsibilities::NOT_RUN
             ),
         ));

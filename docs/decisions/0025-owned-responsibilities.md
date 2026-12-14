@@ -47,8 +47,8 @@ does without a record of what the last one was asked.
    owner may use every connection.
 8. **One kind of occurrence is run; the rest are recorded.** A responsibility's
    work is a work contract. An occurrence that passes every check is admitted to
-   the work ledger (ADR 0026). A report by one agent whose only evidence is a
-   delivered output is queued and run, held to the contract's actions by the
+   the work ledger (ADR 0026). A report by one agent or by a team whose only
+   evidence is a delivered output is queued and run, held to the contract's actions by the
    control plane; the occurrence ends as `started` with `work_admitted`, and
    `runsWork: true` says so in the API. Every other responsibility ends its
    occurrences as `skipped` with `work_contracts_not_run` and shows

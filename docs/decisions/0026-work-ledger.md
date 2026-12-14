@@ -412,9 +412,9 @@ Occurrences for each day is not.
 
 ### A team's run from a contract
 
-Groundwork only: **nothing starts such a run yet.** Work whose actor is a team is
-still admitted and refused, and the dispatcher does not call
-`team_runs::start_work_run`. What exists is what must hold before it may.
+Work whose actor is a team is run by the team: the dispatcher starts one run of
+the team for an attempt, the team's own loop moves it from step to step, and the
+dispatcher follows the run to its end and settles the work from it.
 
 A team's run is many executions, one for each step, started over time by whichever
 API replica takes the run's turn. So the contract has to hold for each of them and
@@ -464,29 +464,60 @@ Mixed versions, in addition to the list under "What the run is given":
   run is (migration `0112`), with the same cost: a step whose calls land there
   can fail, and the team run fails with it.
 - `POST /api/v1/team-runs/{id}/rerun` answered by a 0.41.1 replica copies an
-  ended run's input, contract included, into a new run and starts it as an
-  ordinary run of the team, under the caller's own right to use the team and its
-  connections. That run is not work: it is not shut, this release starts no
-  further step of it and ends it with the reason, and nothing settles from it.
-  This release refuses the rerun (409).
+  ended run's input, contract included, into a new run and would start it as an
+  ordinary run of the team. The database refuses both statements (migration
+  `0114`): a team run that carries a contract is not written unless it is shut,
+  and no step of a run that carries a contract is written without the contract.
+  That replica's rerun fails with a database error and leaves nothing. This
+  release refuses the rerun before it writes (409).
 - No completion policy applies to a run from a work contract. Its steps are given
   no check plan and no delivery attempt, and the readers of a run's policy keep
   refusing such a run, so a check receipt sent for one of its steps is refused
   (tested) and a write intent or Git proposal meets the same readers.
 
-Not done here, and needed before a team's work may start: where such work rests
-so that a replica of the report slice does not claim it and settle it `refused`;
-what evidence settles it; what happens to a step parked for a person against
-`minutesPerAttempt`; and cancel in both directions.
+How the dispatcher runs it:
+
+- **Start.** One run of the team for an attempt, under the key
+  `work:{work}:{n}` that an agent's run would have. Refused before anything runs
+  when no enabled output of the team delivers its successful runs. While the team
+  runs anything else the work waits, as the team's scheduled runs do. Each step is
+  checked for the contract's owner, not for whoever started the run.
+- **A dispatcher that stopped between the run and its first step.** The run is
+  shut to everything but its turn, so nothing else would start it. The next
+  dispatcher finds it by its key (same team, same contract but for the attempt it
+  names) and starts the step under the run's turn. A run found already ended is
+  the attempt's run all the same, and its end settles the work.
+- **Evidence.** `output_delivered.v1`, read from the team run's own deliveries:
+  the run succeeded and an output of the team was delivered and answered. An
+  output of every agent's runs is not the team's.
+- **A failed run** is tried again within the occurrence's attempts when the
+  contract names no write. Under any other contract what it changed is not known
+  (no such contract is run by this build).
+- **Time.** A team's run has no time limit of its own, so the dispatcher keeps
+  `minutesPerAttempt` from the moment the run was written. A step that waits for
+  a person counts. A run over its time is cancelled and the attempt failed.
+- **Cancel, both ways.** Cancelled work cancels the run and its steps; a run
+  cancelled directly cancels the work. Work whose responsibility was retired or
+  whose owner lost the right is cancelled with its run.
+- **Where it rests before this release runs it.** Nowhere special. Release 0.41.1
+  has no ledger, so no released replica claims work. A build of main from before
+  this change (no release) claims a team's work and settles it `refused`, which
+  is what that build did with it anyway; reopen it after the upgrade.
+
+Limits: tested with a pipeline of two steps and the mock path (a worker's HTTP
+calls made by hand, a local receiver). Not run with a workflow team, a real
+harness, or a 0.41.1 binary. Steps do not hand typed evidence to each other
+(#740).
 
 ## What it does not do
 
-- **Only a delivered report runs.** Everything else is admitted and refused.
+- **Only a delivered report runs**, by one agent or by a team. Everything else is
+  admitted and refused.
 - **Existing paths are not routed through it.** Manual runs, schedule triggers and
   GitHub and GitLab queue items keep their own records and rules. Queue items
   have a record in the ledger that follows them ("Work a team's queue runs");
   the ledger owns nothing of them: no claim of a queue item is fenced by the
-  ledger, and a team's work from a responsibility is still refused. Their history
+  ledger. Their history
   is untouched: the tests compare the queue's rows and answers before and after
   the ledger's pass. No comparison was made on a site's own history across an
   upgrade (#679).
