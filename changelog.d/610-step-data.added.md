@@ -4,4 +4,7 @@
   `report_outcome`, ORBIT checks it and stores it with the label or not at all, and
   the next step receives it as `previousData`. A step that finishes without its
   object fails. Set through the API: the web editor keeps the schema and has no
-  field for it yet. Migration `0108` adds `team_steps.reported_data`. See ADR 0027.
+  field for it yet. Migration `0108` adds `team_steps.reported_data`. Upgrade every
+  API replica before saving a team with `outputSchema`: an older replica that
+  advances the run does not know the field and would start the next step without
+  the data. See ADR 0027.

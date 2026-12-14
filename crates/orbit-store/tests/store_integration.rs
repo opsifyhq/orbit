@@ -4128,11 +4128,11 @@ async fn the_data_of_a_step_report_is_stored_with_its_label_or_not_at_all() {
         .create_team_run(org, team.id, &serde_json::json!({}), Some(user))
         .await
         .unwrap();
-    let running = |key: &'static str| {
+    let running = |run: uuid::Uuid, key: &'static str| {
         let (store, agent) = (store.clone(), agent.clone());
         async move {
             let (step, execution) =
-                insert_step(&store, org, user, &agent, version.id, run.id, key).await;
+                insert_step(&store, org, user, &agent, version.id, run, key).await;
             store
                 .claim_execution(execution.id, "worker-a")
                 .await
@@ -4149,7 +4149,7 @@ async fn the_data_of_a_step_report_is_stored_with_its_label_or_not_at_all() {
     let data = serde_json::json!({ "issue": 7, "files": ["a.rs"] });
     let other = serde_json::json!({ "issue": 8 });
 
-    let (step, execution) = running("data-1").await;
+    let (step, execution) = running(run.id, "data-1").await;
     assert_eq!(
         store
             .report_team_step_outcome(execution.id, "pass", "c1", Some(&data))
@@ -4191,7 +4191,11 @@ async fn the_data_of_a_step_report_is_stored_with_its_label_or_not_at_all() {
     assert_eq!(settled.reported_data, Some(data.clone()));
 
     // A report that is not stored stores no data either.
-    let (step, execution) = running("data-2").await;
+    let stopped = store
+        .create_team_run(org, team.id, &serde_json::json!({}), Some(user))
+        .await
+        .unwrap();
+    let (step, execution) = running(stopped.id, "data-2").await;
     sqlx::query("UPDATE executions SET cancel_requested = true WHERE id = $1")
         .bind(execution.id)
         .execute(store.pool())

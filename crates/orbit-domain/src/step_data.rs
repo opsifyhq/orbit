@@ -33,6 +33,19 @@ fn size(value: &Value) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
 }
 
+/// Whether any string or key in `value` holds a NUL character. PostgreSQL's `jsonb`
+/// refuses one, so it is refused here with a reason instead of failing at the store.
+fn has_nul(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.contains('\0'),
+        Value::Array(items) => items.iter().any(has_nul),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(key, field)| key.contains('\0') || has_nul(field)),
+        _ => false,
+    }
+}
+
 fn keys_allowed(
     schema: &serde_json::Map<String, Value>,
     allowed: &[&str],
@@ -215,6 +228,9 @@ pub fn check_schema(schema: &Value) -> Result<(), String> {
     if size(schema) > MAX_SCHEMA_BYTES {
         return Err(format!("the schema is at most {MAX_SCHEMA_BYTES} bytes"));
     }
+    if has_nul(schema) {
+        return Err("the schema holds a NUL character".into());
+    }
     if root.get("type").and_then(Value::as_str) != Some("object") {
         return Err("the schema's `type` is object: a step hands on one object".into());
     }
@@ -351,6 +367,9 @@ pub fn check_data(schema: &Value, data: &Value) -> Result<(), String> {
         return Err(format!(
             "data is at most {MAX_DATA_BYTES} bytes; hand on a summary, not the material itself"
         ));
+    }
+    if has_nul(data) {
+        return Err("data holds a NUL character (\\u0000), which cannot be stored".into());
     }
     check_schema(schema).map_err(|reason| format!("the step's schema is not usable: {reason}"))?;
     data_value(schema, data, "data")
@@ -548,6 +567,23 @@ mod tests {
         assert!(check_schema(&wide)
             .unwrap_err()
             .contains("at most 4096 bytes"));
+    }
+
+    #[test]
+    fn a_nul_character_is_refused_with_a_reason() {
+        let schema = json!({ "type": "object", "properties": { "note": { "type": "string" } } });
+        let refused = check_data(&schema, &json!({ "note": "a\u{0}b" })).unwrap_err();
+        assert!(
+            refused.starts_with("data holds a NUL character"),
+            "{refused}"
+        );
+        check_data(&schema, &json!({ "note": "a\\u0000b" })).unwrap();
+        let named = json!({ "type": "object", "properties": {
+            "note": { "type": "string", "enum": ["ok", "bad\u{0}"] } } });
+        assert_eq!(
+            check_schema(&named).unwrap_err(),
+            "the schema holds a NUL character"
+        );
     }
 
     #[test]

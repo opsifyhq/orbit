@@ -61,7 +61,8 @@ previous agent's own statement.
 **A step that finishes without its data fails.** The `OUTCOME:` line cannot carry an
 object. A step with `outputSchema` that names its outcome only in its answer, or
 whose worker cannot serve the tool, counts as failed with a reason that says so. The
-next step is never handed nothing as if that were what the step reported.
+next step is not handed nothing as if that were what the step reported. This holds
+once every API replica runs this version: see "Mixed versions".
 
 ## What the data is not
 
@@ -71,7 +72,8 @@ next step is never handed nothing as if that were what the step reported.
   is not that.
 - **Not in events or audit rows.** They carry its size and SHA-256 digest. The
   object itself is in the step's record and in the next step's input, visible to
-  whoever may see the run.
+  whoever may see the run (the run's API, and the control-plane MCP server, which
+  reads the same endpoint with the caller's permissions).
 - **Not a place for secrets.** Nothing redacts it. It is shown on the run and given
   to the next agent.
 
@@ -83,9 +85,19 @@ next step is never handed nothing as if that were what the step reported.
 | Report with `data` reaches an older API replica | That replica refuses the unknown field. Nothing is stored. |
 | Worker cannot check a schema (a later subset) | It serves the tool without `data`; as the first row. |
 | Team saved by an older API | It drops `outputSchema` on save; the step hands on no data and nothing fails. |
+| **An older API replica advances the run** | It does not know the field. It settles a step that named its outcome only in its answer as succeeded and starts the next step without `previousData`. **Not prevented.** |
 
 No combination stores data that was not checked, and none hands the next step data
-the step did not report.
+the step did not report. The last row is the gap: any API replica may advance a run,
+and nothing holds a run with a data step back from an older one. The guarantee gate
+of ADR 0026 decides which replica may serve a worker, not which one advances a run.
+So the upgrade order is part of the feature: **bring every API replica to this
+version before a team is saved with `outputSchema`**, and do not roll the API back
+while such a team has runs.
+
+A number that is whole and very large (1e16 and up) may come back from PostgreSQL in
+another form than it was sent in. A repeated call that carries one can then read as
+a different report and be refused; the first report still stands and still routes.
 
 ## Consequences
 
