@@ -178,7 +178,7 @@ scrape_configs:
 | Metric | Type | Meaning |
 |---|---|---|
 | `orbit_metrics_collect_errors_total` | counter | Scrapes for which the database gauges could not be read. |
-| `orbit_metrics_dropped_series_total` | counter | Samples dropped because a family reached its series cap (8192 for the two HTTP families, sized for every route template × method × status class; 200 for the others). Should stay 0. |
+| `orbit_metrics_dropped_series_total` | counter | Samples dropped because a family reached its series cap (12288 for the two HTTP families, sized for every route template × method × status class; 200 for the others). Should stay 0. |
 
 ## Cardinality and privacy
 

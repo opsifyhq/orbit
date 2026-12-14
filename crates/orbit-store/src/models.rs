@@ -736,9 +736,10 @@ pub struct TeamStep {
     /// Workflow runs: the outcome label that routed the workflow, if the step has
     /// outcomes. Written when the step is settled.
     pub outcome: Option<String>,
-    /// How `outcome` was obtained: `tool` (the step called `report_outcome`) or `text`
-    /// (the `OUTCOME:` line of its answer). `null` without an outcome and for steps
-    /// settled before this was recorded.
+    /// How `outcome` was obtained: `tool` (the step called `report_outcome`), `text`
+    /// (the `OUTCOME:` line of its answer) or `operator` (a person chose it for a step
+    /// that needed attention). `null` without an outcome and for steps settled before
+    /// this was recorded.
     pub reported_via: Option<String>,
     /// The label the step reported through the broker while it ran, if it did. It
     /// stays when the step's execution failed afterwards; `outcome` is then `null`.

@@ -140,6 +140,21 @@ export function cancelTeamRun(runId: string): Promise<TeamRunDetail> {
   return request<TeamRunDetail>(`/api/v1/team-runs/${runId}/cancel`, { method: "POST", body: "{}" });
 }
 
+/**
+ * Decide a workflow step that needs attention: choose the outcome it did not report,
+ * or run it again. Both are recorded in the audit log with the caller.
+ */
+export function chooseStepOutcome(runId: string, stepId: string, outcome: string): Promise<TeamRunDetail> {
+  return request<TeamRunDetail>(`/api/v1/team-runs/${runId}/steps/${stepId}/outcome`, {
+    method: "POST",
+    body: JSON.stringify({ outcome }),
+  });
+}
+
+export function retryTeamStep(runId: string, stepId: string): Promise<TeamRunDetail> {
+  return request<TeamRunDetail>(`/api/v1/team-runs/${runId}/steps/${stepId}/retry`, { method: "POST", body: "{}" });
+}
+
 export type IssueSync = components["schemas"]["IssueSync"];
 
 /**

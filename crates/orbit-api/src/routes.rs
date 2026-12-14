@@ -276,6 +276,14 @@ pub fn build_router(state: AppState) -> Router {
             post(handlers::teams::cancel_run),
         )
         .route(
+            "/api/v1/team-runs/{run_id}/steps/{step_id}/outcome",
+            post(handlers::teams::choose_step_outcome),
+        )
+        .route(
+            "/api/v1/team-runs/{run_id}/steps/{step_id}/retry",
+            post(handlers::teams::retry_step),
+        )
+        .route(
             "/api/v1/team-runs/{run_id}/rerun",
             post(handlers::teams::rerun_run),
         )

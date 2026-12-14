@@ -906,7 +906,12 @@ export function nodeRunStates(steps: WorkflowStepRun[]): Map<string, NodeRunStat
     const status =
       item.status === "succeeded"
         ? "succeeded"
-        : item.status === "running" || item.status === "pending"
+        : // A step that waits for a person, and the parked step it replaces when it is
+          // run again, hold the run like a working step (#610).
+          item.status === "running" ||
+            item.status === "pending" ||
+            item.status === "needs_attention" ||
+            item.status === "retried"
           ? "running"
           : item.status === "cancelled"
             ? "stopped"
@@ -954,7 +959,13 @@ export function limitReached(workflow: Workflow, steps: WorkflowStepRun[]): Set<
 
 /** The lines that started the steps that are working right now. */
 export function liveEdges(steps: WorkflowStepRun[]): Set<string> {
-  return new Set(takenEdges(steps.filter((item) => item.status === "running" || item.status === "pending")).keys());
+  return new Set(
+    takenEdges(
+      steps.filter(
+        (item) => item.status === "running" || item.status === "pending" || item.status === "needs_attention",
+      ),
+    ).keys(),
+  );
 }
 
 /** The lines a run followed, with how often. */

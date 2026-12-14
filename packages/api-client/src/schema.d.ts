@@ -2284,6 +2284,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/team-runs/{run_id}/steps/{step_id}/outcome": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * #610: choose the outcome of a workflow step that finished without reporting one.
+         *     The label must be one the step declares in the run as it was frozen. The choice
+         *     routes the workflow like a report does and is recorded as the caller's
+         *     (`reportedVia: operator`, audit action `team_run.step.outcome_chosen`). It is not
+         *     evidence of anything outside the workflow. A step that hands on data cannot be
+         *     settled this way: a chosen outcome has no data, so such a step is retried.
+         */
+        post: operations["choose_step_outcome"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/team-runs/{run_id}/steps/{step_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * #610: run a workflow step that needs attention again. The parked step becomes
+         *     history (`retried`) and the run starts the same workflow step once more through
+         *     its ordinary rules: permissions, autonomy and limits are checked as for any step,
+         *     and the new run counts against the step's limit. The agent does its work again,
+         *     so anything it already changed outside ORBIT may be changed twice: that is the
+         *     caller's decision, recorded as `team_run.step.retried`.
+         */
+        post: operations["retry_step"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/teams": {
         parameters: {
             query?: never;
@@ -3726,6 +3774,13 @@ export interface components {
              *     this ORBIT version does not know.
              */
             runtime?: string | null;
+        };
+        /** @description A person's decision on a workflow step that needs attention. */
+        ChooseStepOutcomeRequest: {
+            /** @description One of the outcomes the step declares. */
+            outcome: string;
+            /** @description Why, for the audit log. At most 500 characters. */
+            reason?: string | null;
         };
         /** @enum {string} */
         ClaimAction: "recheck" | "confirm";
@@ -6484,6 +6539,10 @@ export interface components {
              */
             expectedVersion?: number | null;
         };
+        RetryStepRequest: {
+            /** @description Why, for the audit log. At most 500 characters. */
+            reason?: string | null;
+        };
         /** @description One required check and what is known about it for the reviewed revision. */
         ReviewCheck: {
             /** @description The versioned check ID of the completion policy. */
@@ -7154,9 +7213,10 @@ export interface components {
              */
             reportedOutcome?: string | null;
             /**
-             * @description How `outcome` was obtained: `tool` (the step called `report_outcome`) or `text`
-             *     (the `OUTCOME:` line of its answer). `null` without an outcome and for steps
-             *     settled before this was recorded.
+             * @description How `outcome` was obtained: `tool` (the step called `report_outcome`), `text`
+             *     (the `OUTCOME:` line of its answer) or `operator` (a person chose it for a step
+             *     that needed attention). `null` without an outcome and for steps settled before
+             *     this was recorded.
              */
             reportedVia?: string | null;
             /** Format: uuid */
@@ -12901,6 +12961,72 @@ export interface operations {
         requestBody?: never;
         responses: {
             201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamRunDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    choose_step_outcome: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                step_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChooseStepOutcomeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamRunDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    retry_step: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                step_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetryStepRequest"];
+            };
+        };
+        responses: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };

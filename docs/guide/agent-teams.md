@@ -81,7 +81,21 @@ told to end its answer with a line `OUTCOME: <label>`, and ORBIT reads that line
 choose the next step. ORBIT takes the last such line that names a listed outcome (by the
 whole label or its first word, so `OUTCOME: pass (2 warnings)` counts as `pass`); a later
 line such as `Outcome: see the notes above` does not hide it. If no line names one of the
-listed outcomes, the step counts as failed.
+listed outcomes, the step cannot be routed.
+
+**When a step reports no outcome.** If a line "when it fails" or "always" leaves the
+step, that line handles it as a failed step. Otherwise the run does not fail: the
+step shows **Needs attention** and the run waits for you, because the agent already
+did its work and a rerun might do it twice. On the run page you can:
+
+- **Choose outcome**: pick one of the step's outcomes. The run continues as if the
+  step had reported it. Not offered for a step that hands on data.
+- **Run again**: the agent does the step's work once more. It counts against the
+  step's limit of runs.
+
+Both are recorded in the audit log with your name. You need to be allowed to run the
+team. If nobody decides within 24 hours the step fails and the run fails with it.
+While a run waits, a schedule of the same team does not start another run.
 
 The worker also serves such a step the tool `report_outcome`, through the same ORBIT
 tool server that carries connector tools. The tool offers exactly the step's outcomes,
@@ -136,9 +150,11 @@ field for it yet):
   agent what is wrong, so it can correct the call.
 - The next step finds it as `previousData` in its input. After a join that is one
   object per step, by step name.
-- A step that finishes without the object fails, with a reason that says so. That
-  includes a harness that is not served the ORBIT tools: the `OUTCOME:` line cannot
-  carry an object.
+- A step that finishes without the object is not routed on, with a reason that says
+  so: it fails where a line handles its failure, and otherwise needs attention (see
+  "When a step reports no outcome"), where it can only be run again. That includes
+  a harness that is not served the ORBIT tools, where running it again cannot help:
+  the `OUTCOME:` line cannot carry an object.
 - The shape is a small part of JSON Schema: strings (with `enum`, `maxLength`),
   integers and numbers (`minimum`, `maximum`), booleans, lists of those, and one
   object inside the object. Anything else is refused when you save the team. The

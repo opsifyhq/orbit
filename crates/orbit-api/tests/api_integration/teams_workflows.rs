@@ -1508,7 +1508,7 @@ async fn a_workflow_step_hands_typed_data_to_the_next_step() {
     )
     .await;
     let failed = step_of(&app, run_id, again.id).await;
-    assert_eq!(failed.status, "failed");
+    assert_eq!(failed.status, "needs_attention");
     assert_eq!(failed.outcome, None);
     assert!(
         failed
@@ -1524,8 +1524,34 @@ async fn a_workflow_step_hands_typed_data_to_the_next_step() {
         ["review#1", "fix#1", "review#2"],
         "nothing ships on an outcome without its data"
     );
+    // It waits for a person. A chosen outcome has no data, so the only way on is to
+    // run the step again; ending the run closes the step.
     let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
-    assert_eq!(run.status, "failed");
+    assert_eq!(run.status, "running");
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/team-runs/{run_id}/steps/{}/outcome", again.id),
+            json!({ "outcome": "accept" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.to_string().contains("retry the step instead"),
+        "{body}"
+    );
+    assert_eq!(
+        step_of(&app, run_id, again.id).await.status,
+        "needs_attention"
+    );
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{run_id}/cancel"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(step_of(&app, run_id, again.id).await.status, "cancelled");
 
     // Two steps hand over to one: it receives each one's object by step name, and
     // `null` for the step that handed on none.
@@ -1817,12 +1843,14 @@ async fn a_reported_outcome_does_not_rescue_cancel_or_cross_a_boundary() {
     assert_eq!(body["error"]["code"], "step_not_running");
     assert_eq!(step_of(&app, run_id, step.id).await.reported_outcome, None);
 
-    // A missing outcome is still a failed step with the reason, as before.
+    // A missing outcome is not routed, with the reason as before. No line handles
+    // this step's failure, so it waits for a person instead of failing the run.
     let run_id = start_run(&app, team).await;
     let step = running_workflow_step(&app, run_id, "test").await;
     end_workflow_step(&app, run_id, &step, Succeeded, "looks fine to me").await;
     let settled = step_of(&app, run_id, step.id).await;
-    assert_eq!(settled.status, "failed");
+    assert_eq!(settled.status, "needs_attention");
+    assert_eq!(settled.outcome, None);
     assert!(settled
         .error
         .unwrap()
@@ -1923,6 +1951,406 @@ async fn a_reported_outcome_does_not_rescue_cancel_or_cross_a_boundary() {
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(body["error"]["code"], "not_a_workflow_step", "{body}");
     }
+}
+
+async fn decide(
+    app: &TestApp,
+    run: Uuid,
+    step: Uuid,
+    action: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    send(
+        &app.router,
+        post(
+            &format!("/api/v1/team-runs/{run}/steps/{step}/{action}"),
+            body,
+        ),
+    )
+    .await
+}
+
+/// A run of `team` whose `test` step ended cleanly without an outcome.
+async fn parked_test_step(app: &TestApp, team: Uuid) -> (Uuid, orbit_store::TeamStep) {
+    let run_id = start_run(app, team).await;
+    let step = running_workflow_step(app, run_id, "test").await;
+    end_workflow_step(
+        app,
+        run_id,
+        &step,
+        orbit_domain::ExecutionStatus::Succeeded,
+        "All good, I think.",
+    )
+    .await;
+    (run_id, step_of(app, run_id, step.id).await)
+}
+
+/// #610: a step that finishes without an outcome waits for a person where that used
+/// to fail the run. Choosing the outcome and running the step again are audited
+/// decisions, one of two wins, none lands on a run that ended, the wait is bounded,
+/// and a step whose failure a line handles is routed by that line as before.
+#[tokio::test]
+async fn a_step_without_an_outcome_waits_for_a_person() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    use orbit_domain::ExecutionStatus::Succeeded;
+    let team = outcome_workflow(&app).await;
+
+    // Parked: the run is live, nothing follows, the reason is on the step.
+    let (run_id, parked) = parked_test_step(&app, team).await;
+    assert_eq!(parked.status, "needs_attention");
+    assert!(parked
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("without reporting an outcome"));
+    assert_eq!(workflow_trace(&app, run_id).await, ["test#1"]);
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    assert_eq!(run.status, "running");
+    // Advancing again changes nothing.
+    orbit_api::team_runs::advance(&app.state, run)
+        .await
+        .unwrap();
+    assert_eq!(workflow_trace(&app, run_id).await, ["test#1"]);
+
+    // Who may decide: someone who may run the team. A caller who cannot see the team
+    // learns nothing about the run, one who can only view it is refused, and so is
+    // one whose role does not start executions.
+    let access = access_team(&app, "na-decide-team").await;
+    app.store
+        .set_resource_visibility(app.org_id, "agent_teams", team, "team", Some(access))
+        .await
+        .unwrap();
+    let outsider = operator(&app, "na-outsider@test.local").await;
+    let viewer = operator(&app, "na-viewer@test.local").await;
+    let reader = app
+        .store
+        .ensure_user(
+            app.org_id,
+            "na-reader@test.local",
+            "Reader",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    for (user, role) in [(viewer.id, "viewer"), (reader.id, "member")] {
+        app.store
+            .upsert_team_member(access, user, role)
+            .await
+            .unwrap();
+    }
+    for (user, name, expected) in [
+        (outsider.id, "na-outsider", StatusCode::NOT_FOUND),
+        (viewer.id, "na-viewer", StatusCode::FORBIDDEN),
+        (reader.id, "na-reader", StatusCode::FORBIDDEN),
+    ] {
+        let token = token_for(&app.store, app.org_id, user, name).await;
+        for (action, body) in [
+            ("outcome", json!({ "outcome": "pass" })),
+            ("retry", json!({})),
+        ] {
+            let (status, answer) = send(
+                &app.router,
+                auth_post(
+                    &format!("/api/v1/team-runs/{run_id}/steps/{}/{action}", parked.id),
+                    &token,
+                    body,
+                ),
+            )
+            .await;
+            assert_eq!(status, expected, "{name} {action}: {answer}");
+        }
+    }
+    assert_eq!(
+        step_of(&app, run_id, parked.id).await.status,
+        "needs_attention"
+    );
+
+    // What is refused, with nothing changed: a label the step does not declare, a
+    // body with fields of its own, a reason that is too long, a step that is not
+    // this run's, a run that does not exist.
+    let (status, body) = decide(
+        &app,
+        run_id,
+        parked.id,
+        "outcome",
+        json!({ "outcome": "deploy" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["code"], "unknown_outcome", "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("pass, fail"),
+        "{body}"
+    );
+    for bad in [
+        json!({ "outcome": "pass", "data": {} }),
+        json!({ "reason": "no label" }),
+        json!({ "outcome": "pass", "reason": "r".repeat(501) }),
+    ] {
+        let (status, body) = decide(&app, run_id, parked.id, "outcome", bad.clone()).await;
+        assert!(status.is_client_error(), "{bad}: {status} {body}");
+        assert!(body["error"]["code"].is_string(), "{body}");
+    }
+    let (status, _) = decide(
+        &app,
+        run_id,
+        Uuid::now_v7(),
+        "outcome",
+        json!({ "outcome": "pass" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = decide(&app, Uuid::now_v7(), parked.id, "retry", json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        step_of(&app, run_id, parked.id).await.status,
+        "needs_attention"
+    );
+
+    // A person chooses: the step is routed by that choice and says so.
+    let (status, body) = decide(
+        &app,
+        run_id,
+        parked.id,
+        "outcome",
+        json!({ "outcome": "pass", "reason": "the suite is green in CI" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let chosen = step_of(&app, run_id, parked.id).await;
+    assert_eq!(chosen.status, "succeeded");
+    assert_eq!(chosen.outcome.as_deref(), Some("pass"));
+    assert_eq!(chosen.reported_via.as_deref(), Some("operator"));
+    assert_eq!(chosen.reported_outcome, None, "not the agent's report");
+    assert_eq!(chosen.error, None);
+    assert_eq!(workflow_trace(&app, run_id).await, ["test#1", "deploy#1"]);
+    assert_eq!(
+        body["steps"].as_array().unwrap().len(),
+        2,
+        "the answer shows the run after the decision: {body}"
+    );
+    let audited = app
+        .store
+        .list_audit_logs(app.org_id, 10, None, Some("team_run.step.outcome_chosen"))
+        .await
+        .unwrap()
+        .0;
+    let row = audited
+        .iter()
+        .find(|row| row.metadata["stepId"] == json!(parked.id))
+        .expect("an audit row for the choice");
+    assert_eq!(row.metadata["outcome"], "pass");
+    assert_eq!(row.metadata["reason"], "the suite is green in CI");
+    assert!(row.metadata["waitedFor"]
+        .as_str()
+        .unwrap()
+        .contains("without reporting"));
+    assert!(row.actor_id.is_some(), "the decision has an actor");
+    // Decided once.
+    for action in ["outcome", "retry"] {
+        let (status, body) = decide(
+            &app,
+            run_id,
+            parked.id,
+            action,
+            json!({ "outcome": "fail" }),
+        )
+        .await;
+        assert!(
+            status == StatusCode::CONFLICT || status.is_client_error(),
+            "{action}: {status} {body}"
+        );
+    }
+    assert_eq!(
+        step_of(&app, run_id, parked.id).await.outcome.as_deref(),
+        Some("pass")
+    );
+    finish_workflow_step(&app, run_id, "deploy", Succeeded, "deployed").await;
+    assert_eq!(
+        app.store
+            .get_team_run(app.org_id, run_id)
+            .await
+            .unwrap()
+            .status,
+        "succeeded"
+    );
+
+    // Run it again: the parked step is history and the same workflow step runs once
+    // more, as its next run. The limit of the step (3 by default) still holds.
+    let (run_id, first) = parked_test_step(&app, team).await;
+    let (status, body) = decide(
+        &app,
+        run_id,
+        first.id,
+        "retry",
+        json!({ "reason": "flaky model" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(step_of(&app, run_id, first.id).await.status, "retried");
+    assert_eq!(workflow_trace(&app, run_id).await, ["test#1", "test#2"]);
+    let audited = app
+        .store
+        .list_audit_logs(app.org_id, 10, None, Some("team_run.step.retried"))
+        .await
+        .unwrap()
+        .0;
+    assert!(
+        audited
+            .iter()
+            .any(|row| row.metadata["stepId"] == json!(first.id)
+                && row.metadata["reason"] == "flaky model"),
+        "{audited:?}"
+    );
+    let second = running_workflow_step(&app, run_id, "test").await;
+    assert_eq!(second.attempt, 2);
+    assert_eq!(second.activated_by, first.activated_by);
+    end_workflow_step(&app, run_id, &second, Succeeded, "Still nothing to say.").await;
+    let (status, body) = decide(&app, run_id, second.id, "retry", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let third = running_workflow_step(&app, run_id, "test").await;
+    assert_eq!(third.attempt, 3);
+    end_workflow_step(&app, run_id, &third, Succeeded, "No.").await;
+    let (status, body) = decide(&app, run_id, third.id, "retry", json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("limit of 3 runs"), "{body}");
+    assert_eq!(
+        step_of(&app, run_id, third.id).await.status,
+        "needs_attention"
+    );
+    // The other decision is still open, and what it starts gets the answer.
+    let (status, body) = decide(
+        &app,
+        run_id,
+        third.id,
+        "outcome",
+        json!({ "outcome": "fail" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        workflow_trace(&app, run_id).await,
+        ["test#1", "test#2", "test#3", "fix#1"]
+    );
+
+    // Two decisions at once: one wins.
+    let (run_id, parked) = parked_test_step(&app, team).await;
+    let (a, b) = tokio::join!(
+        decide(
+            &app,
+            run_id,
+            parked.id,
+            "outcome",
+            json!({ "outcome": "pass" })
+        ),
+        decide(&app, run_id, parked.id, "retry", json!({})),
+    );
+    let statuses = [a.0, b.0];
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|status| **status == StatusCode::OK)
+            .count(),
+        1,
+        "{a:?} {b:?}"
+    );
+    assert!(statuses.contains(&StatusCode::CONFLICT), "{a:?} {b:?}");
+    let after = step_of(&app, run_id, parked.id).await;
+    assert!(
+        ["succeeded", "retried"].contains(&after.status.as_str()),
+        "{}",
+        after.status
+    );
+    assert_eq!(app.store.list_team_steps(run_id).await.unwrap().len(), 2);
+
+    // A run that ended takes no decision. This is also what a control plane from
+    // before this state leaves behind: it reads the parked step as failed and fails
+    // the run.
+    let (run_id, parked) = parked_test_step(&app, team).await;
+    app.store
+        .finish_team_run(run_id, "failed", None, Some("step 'Step test' failed"))
+        .await
+        .unwrap()
+        .unwrap();
+    for (action, body) in [
+        ("outcome", json!({ "outcome": "pass" })),
+        ("retry", json!({})),
+    ] {
+        let (status, answer) = decide(&app, run_id, parked.id, action, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{action}: {answer}");
+    }
+    assert_eq!(app.store.list_team_steps(run_id).await.unwrap().len(), 1);
+
+    // Cancelling a run closes its parked step.
+    let (run_id, parked) = parked_test_step(&app, team).await;
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{run_id}/cancel"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(step_of(&app, run_id, parked.id).await.status, "cancelled");
+
+    // Nobody decides: after the wait the step fails with its reason and the run
+    // fails, as it did before this state existed.
+    let (run_id, parked) = parked_test_step(&app, team).await;
+    sqlx::query("UPDATE team_steps SET finished_at = now() - interval '25 hours' WHERE id = $1")
+        .bind(parked.id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    orbit_api::team_runs::advance(&app.state, run)
+        .await
+        .unwrap();
+    let expired = step_of(&app, run_id, parked.id).await;
+    assert_eq!(expired.status, "failed");
+    let reason = expired.error.unwrap();
+    assert!(
+        reason.contains("without reporting an outcome") && reason.contains("nobody decided"),
+        "{reason}"
+    );
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    assert_eq!(run.status, "failed");
+    assert!(run.error.unwrap().contains("without reporting an outcome"));
+
+    // A step whose failure a line handles is not parked: the line routes it.
+    let agent = app.agent_id;
+    let (status, handled) = make_workflow_team(
+        &app,
+        json!({
+            "nodes": [
+                workflow_node("test", agent, &["pass", "fail"]),
+                workflow_node("deploy", agent, &[]),
+                workflow_node("report", agent, &[]),
+            ],
+            "edges": [
+                workflow_edge("start", "test", "always", None),
+                workflow_edge("test", "deploy", "outcome", Some("pass")),
+                workflow_edge("test", "report", "failure", None),
+            ],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{handled}");
+    let (run_id, step) =
+        parked_test_step(&app, handled["id"].as_str().unwrap().parse().unwrap()).await;
+    assert_eq!(step.status, "failed");
+    assert_eq!(workflow_trace(&app, run_id).await, ["test#1", "report#1"]);
+    let (status, body) = decide(
+        &app,
+        run_id,
+        step.id,
+        "outcome",
+        json!({ "outcome": "pass" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
 }
 
 #[tokio::test]

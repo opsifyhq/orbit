@@ -58,10 +58,14 @@ keyed by step name after a join (`null` for a step that handed on none). The ste
 instructions say that the platform checked the shape and that the content is the
 previous agent's own statement.
 
-**A step that finishes without its data fails.** The `OUTCOME:` line cannot carry an
-object. A step with `outputSchema` that names its outcome only in its answer, or
-whose worker cannot serve the tool, counts as failed with a reason that says so. The
-next step is not handed nothing as if that were what the step reported. This holds
+**A step that finishes without its data is never routed on.** The `OUTCOME:` line
+cannot carry an object. A step with `outputSchema` that names its outcome only in
+its answer, or whose worker cannot serve the tool, is unrouted with a reason that
+says so. Where a line handles the step's failure it counts as failed; otherwise it
+waits for a person as `needs_attention` (ADR 0015, since #610), who can run it
+again or cancel the run. Its outcome cannot be chosen: a chosen outcome has no
+data. After 24 hours it fails. The next step is not handed nothing as if that were
+what the step reported. This holds
 once every API replica runs this version: see "Mixed versions".
 
 ## What the data is not
@@ -81,7 +85,7 @@ once every API replica runs this version: see "Mixed versions".
 
 | Combination | What happens |
 |---|---|
-| New API starts the step, older worker runs it | The worker's tool has no `data`. The API refuses the report (`step_data_required`); the step fails with the reason. |
+| New API starts the step, older worker runs it | The worker's tool has no `data`. The API refuses the report (`step_data_required`); the step is unrouted with the reason (failed, or waiting for a person: see above). Running it again cannot help until the worker is replaced. |
 | Report with `data` reaches an older API replica | That replica refuses the unknown field. Nothing is stored. |
 | Worker cannot check a schema (a later subset) | It serves the tool without `data`; as the first row. |
 | Team saved by an older API | It drops `outputSchema` on save; the step hands on no data and nothing fails. |
@@ -103,7 +107,9 @@ a different report and be refused; the first report still stands and still route
 
 - A step that hands on data needs a harness that is served the ORBIT tools. With
   the mock harness and with a harness that hides the tool from the model, such a
-  step fails.
+  step never reports its data. Unless a line handles its failure it then waits up
+  to 24 hours for a person, and running it again cannot succeed: cancel the run.
+  Before #610's parked state it failed at once.
 - The web editor has no field for `outputSchema` yet. It is set through the API,
   and the editor keeps it when a team is edited there.
 - A schema that needs a keyword outside the subset cannot be declared. The subset

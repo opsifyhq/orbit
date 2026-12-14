@@ -146,8 +146,11 @@ fn handed_on(workflow: &WorkflowDefinition, step: &TeamStep) -> Option<Value> {
     let Some(outcome) = step.outcome.as_deref() else {
         return Some(output);
     };
-    let by_tool = step.reported_via.as_deref()
-        == Some(orbit_contracts::step_result::ReportedVia::Tool.as_str());
+    // Routed by a report through the broker, or by a person's choice: not by a line.
+    let by_tool = step
+        .reported_via
+        .as_deref()
+        .is_some_and(|via| via != orbit_contracts::step_result::ReportedVia::Text.as_str());
     let declared = step
         .node_id
         .as_deref()
@@ -196,8 +199,32 @@ pub(crate) async fn has_work(
             }
         }
     }
+    // A step parked for a person waits a bounded time, then fails as it used to.
+    let overdue = chrono::Utc::now() - chrono::Duration::hours(i64::from(PARKED_STEP_HOURS));
+    if steps.iter().any(|step| {
+        step.status == orbit_domain::workflow::STEP_NEEDS_ATTENTION
+            && step.finished_at.is_some_and(|parked| parked < overdue)
+    }) {
+        return Ok(true);
+    }
     let plan = plan(workflow, &states(&steps));
     Ok(!plan.start.is_empty() || plan.verdict != WorkflowVerdict::Running)
+}
+
+/// How long a step waits for a person before it fails with the reason it was parked
+/// for (#610). The run is live all that time: a schedule of the same team skips its
+/// ticks and a queue item stays claimed, so the wait has an end.
+pub(crate) const PARKED_STEP_HOURS: i32 = 24;
+
+/// What a step that cannot be routed becomes: parked for a person where its failure
+/// would end the run, failed where a line handles the failure (as before #610).
+fn unrouted(workflow: &WorkflowDefinition, step: &TeamStep) -> &'static str {
+    match step.node_id.as_deref() {
+        Some(node) if orbit_domain::workflow::parks_without_outcome(workflow, node) => {
+            orbit_domain::workflow::STEP_NEEDS_ATTENTION
+        }
+        _ => "failed",
+    }
 }
 
 /// The outcome that routes a step that succeeded, and how it was obtained. The
@@ -270,7 +297,7 @@ async fn settle(
                     }) =>
                 {
                     (
-                        "failed",
+                        unrouted(workflow, step),
                         None,
                         Some(
                             "the step finished without the data it hands on; it is reported with the outcome by calling the report_outcome tool"
@@ -279,10 +306,11 @@ async fn settle(
                     )
                 }
                 Some(outcome) => ("succeeded", Some(outcome), None),
-                // The step cannot be routed, so it counts as failed. A "failed" line
-                // from this step still handles it.
+                // The step cannot be routed. A "failed" line from this step still
+                // handles it; without one it waits for a person instead of failing
+                // the run, because its work may already have had effects.
                 None => (
-                    "failed",
+                    unrouted(workflow, step),
                     None,
                     Some(format!(
                         "the step finished without reporting an outcome (expected one of: {})",
@@ -442,7 +470,11 @@ pub(crate) async fn advance(
     workflow: &WorkflowDefinition,
 ) -> anyhow::Result<()> {
     let mut steps = state.store.list_team_steps(run.id).await?;
-    if settle(state, workflow, &steps).await? {
+    let expired = state
+        .store
+        .expire_parked_team_steps(run.id, PARKED_STEP_HOURS)
+        .await?;
+    if settle(state, workflow, &steps).await? || expired > 0 {
         steps = state.store.list_team_steps(run.id).await?;
     }
     let step_states = states(&steps);

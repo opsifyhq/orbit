@@ -4100,6 +4100,142 @@ async fn insert_step(
     (step, execution)
 }
 
+/// #610: a parked step is decided once, only on a live run, and fails by itself when
+/// nobody decides. Migration 0109 lets a step say that a person chose its outcome.
+#[tokio::test]
+async fn a_parked_step_is_decided_once_and_expires_only_after_its_wait() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Parked Step Agent"))
+        .await
+        .unwrap();
+    let team = store
+        .create_agent_team(
+            org,
+            "Parked Step Team",
+            "",
+            &serde_json::json!({}),
+            Some(user),
+        )
+        .await
+        .unwrap();
+    let parked = |key: &'static str| {
+        let (store, agent) = (store.clone(), agent.clone());
+        async move {
+            let run = store
+                .create_team_run(org, team.id, &serde_json::json!({}), Some(user))
+                .await
+                .unwrap();
+            let (step, _) = insert_step(&store, org, user, &agent, version.id, run.id, key).await;
+            let step = store
+                .park_team_step(step.id, None, "no outcome")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(step.status, "needs_attention");
+            assert_eq!(step.error.as_deref(), Some("no outcome"));
+            assert!(step.finished_at.is_some());
+            (run.id, step)
+        }
+    };
+
+    // Chosen: succeeded with the label, said to be a person's, the reason cleared.
+    let (run, step) = parked("parked-1").await;
+    let other_org = seed_org(&store).await.0;
+    assert!(store
+        .decide_parked_team_step(other_org, run, step.id, Some("pass"))
+        .await
+        .unwrap()
+        .is_none());
+    let (other_run, _) = parked("parked-1b").await;
+    assert!(store
+        .decide_parked_team_step(org, other_run, step.id, Some("pass"))
+        .await
+        .unwrap()
+        .is_none());
+    let chosen = store
+        .decide_parked_team_step(org, run, step.id, Some("pass"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(chosen.status, "succeeded");
+    assert_eq!(chosen.outcome.as_deref(), Some("pass"));
+    assert_eq!(chosen.reported_via.as_deref(), Some("operator"));
+    assert_eq!(chosen.error, None);
+    // Decided once: neither decision lands again.
+    for again in [Some("fail"), None] {
+        assert!(store
+            .decide_parked_team_step(org, run, step.id, again)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    // Run again: the parked step is replaced and keeps why it was parked.
+    let (run, step) = parked("parked-2").await;
+    let retried = store
+        .decide_parked_team_step(org, run, step.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retried.status, "retried");
+    assert_eq!(retried.outcome, None);
+    assert_eq!(retried.reported_via, None);
+
+    // The wait: nothing expires before it is over, and then only the parked step.
+    let (run, step) = parked("parked-3").await;
+    assert_eq!(store.expire_parked_team_steps(run, 24).await.unwrap(), 0);
+    sqlx::query("UPDATE team_steps SET finished_at = now() - interval '25 hours' WHERE id = $1")
+        .bind(step.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        store.expire_parked_team_steps(other_run, 24).await.unwrap(),
+        0
+    );
+    assert_eq!(store.expire_parked_team_steps(run, 24).await.unwrap(), 1);
+    assert_eq!(store.expire_parked_team_steps(run, 24).await.unwrap(), 0);
+    let expired = store.list_team_steps(run).await.unwrap().remove(0);
+    assert_eq!(expired.status, "failed");
+    assert!(expired
+        .error
+        .as_deref()
+        .unwrap()
+        .starts_with("no outcome (nobody decided"));
+    assert!(store
+        .decide_parked_team_step(org, run, step.id, Some("pass"))
+        .await
+        .unwrap()
+        .is_none());
+
+    // A run that ended takes no decision, and its parked step keeps its reason.
+    let (run, step) = parked("parked-4").await;
+    sqlx::query("UPDATE team_runs SET status = 'cancelled', finished_at = now() WHERE id = $1")
+        .bind(run)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(store
+        .decide_parked_team_step(org, run, step.id, Some("pass"))
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        store
+            .close_running_team_steps(run, "cancelled", Some("cancelled by operator"))
+            .await
+            .unwrap(),
+        1
+    );
+    let closed = store.list_team_steps(run).await.unwrap().remove(0);
+    assert_eq!(closed.status, "cancelled");
+    assert_eq!(closed.error.as_deref(), Some("no outcome"));
+}
+
 /// #610: the object a step hands on is stored with its label by the same statement, a
 /// repeated call must repeat it, and the store keeps only a small object beside a
 /// report.
@@ -4435,11 +4571,12 @@ async fn a_step_outcome_report_is_stored_once_and_only_while_running() {
     );
     assert_eq!(stored(step.id).await, (None, None, false));
 
-    // The constraints: a report is whole or absent, and `reported_via` is one of two.
+    // The constraints: a report is whole or absent, and `reported_via` is one of the
+    // three known ways (`operator` since migration 0109, see the parked-step test).
     for statement in [
         "UPDATE team_steps SET reported_outcome = 'pass' WHERE id = $1",
         "UPDATE team_steps SET reported_call_id = 'c1', reported_at = now() WHERE id = $1",
-        "UPDATE team_steps SET reported_via = 'operator' WHERE id = $1",
+        "UPDATE team_steps SET reported_via = 'guess' WHERE id = $1",
     ] {
         let refused = sqlx::query(statement)
             .bind(step.id)

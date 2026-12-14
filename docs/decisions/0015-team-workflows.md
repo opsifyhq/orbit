@@ -34,7 +34,8 @@ Facts that shaped the answer:
   outcome labels such as `pass` and `fail`. The API adds an instruction to that step's
   system context: end the answer with `OUTCOME: <label>`. When the execution ends the
   API reads the last such line of the answer. A missing or unknown label makes the step
-  *failed*, so a `failure` line (or the run failing) covers it. The control plane parses
+  *failed*, so a `failure` line (or the run failing) covers it (since #610 the step
+  waits for a person where the run would have failed; see below). The control plane parses
   one line of text; it never judges the work.
 
   *Since #610* a step can report the label through the broker instead, with the tool
@@ -48,6 +49,34 @@ Facts that shaped the answer:
 
   A step can also hand one small typed object to the next step with that report:
   see [ADR 0027](0027-step-data-handoff.md).
+
+  *Since #610* a step that succeeds without an outcome is no longer always failed.
+  Its agent did its work and may have changed things, and failing the run invites a
+  rerun that changes them twice. Where no line "when it fails" or "always" leaves
+  the step, so that its failure would end the run, it is parked as
+  `needs_attention` and the run waits:
+
+  | Decision | What it does | Recorded as |
+  |---|---|---|
+  | Choose the outcome | The step succeeds with a label it declares; the run goes on as if it had reported it. Refused for a step that hands on data (ADR 0027): a chosen outcome has none. | `reportedVia: operator`; audit `team_run.step.outcome_chosen` with who and why |
+  | Run it again | The parked step becomes `retried` and the planner starts the same workflow step once more from the same deliveries, with every check a step start has. It counts against the step's limit; at the limit the retry is refused. | audit `team_run.step.retried` |
+  | Nothing, for 24 hours | The step fails with the reason it was parked for, and the run fails as it did before. | the step's error |
+
+  Both decisions need `executions:create` and use of the team, and each is one
+  conditional update: of two at once, one wins. Neither lands on a run that ended.
+  A step whose failure a line handles is routed by that line, exactly as before.
+
+  The run is live while it waits: a schedule of the same team skips its ticks and a
+  queue item stays claimed. That is why the wait ends by itself.
+
+  A chosen outcome is a person's statement, as a report is an agent's. It routes
+  the workflow and is evidence of nothing outside it.
+
+  *Mixed versions.* A control plane from before this state reads `needs_attention`
+  and `retried` as failed. If such a replica advances the run it fails the run,
+  which is what it did before; a decision on that run is then refused. If it
+  advances a run just after a retry, it fails the run and stops the new step. Bring
+  every API replica to this version before relying on the parked state.
 - **One start rule instead of join types.** A finished step delivers on every matching
   line. A step with deliveries waiting starts when no step that is still running can
   reach it through the graph; it then takes everything that is waiting. This gives
