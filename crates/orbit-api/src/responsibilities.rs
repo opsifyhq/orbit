@@ -9,7 +9,8 @@
 
 use orbit_contracts::responsibility::{Party, ResponsibilitySpec};
 use orbit_contracts::work_contract::Actor;
-use orbit_domain::AgentStatus;
+use orbit_domain::{AgentStatus, UserRole};
+use orbit_security::Permission;
 use orbit_store::StoreError;
 use uuid::Uuid;
 
@@ -67,6 +68,27 @@ pub async fn authorize(
     };
     if owner.status != "active" {
         return Ok(Err(denied("owner_lost", "owner", "the owner is disabled")));
+    }
+    // The owner still holds the permission that creating a responsibility takes: a
+    // role that was lowered, or a custom role that lost it or was removed, ends what
+    // the owner's responsibilities may do.
+    let may_schedule = match owner.role.parse::<UserRole>() {
+        Ok(role) => Permission::allows(role, Permission::TriggersWrite),
+        Err(_) => state
+            .store
+            .custom_role_permissions(org_id, &owner.role)
+            .await?
+            .is_some_and(|held| {
+                held.iter()
+                    .any(|scope| scope == Permission::TriggersWrite.as_str() || scope == "*")
+            }),
+    };
+    if !may_schedule {
+        return Ok(Err(denied(
+            "permission_revoked",
+            "owner",
+            "the owner's role no longer allows scheduling work",
+        )));
     }
     let access = AccessScope::load_for_user(state, org_id, spec.owner).await?;
     match &spec.actor {

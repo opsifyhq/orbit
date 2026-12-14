@@ -53,6 +53,9 @@ mod catalog_permissions;
 #[path = "api_integration/http_surface.rs"]
 mod http_surface;
 
+#[path = "api_integration/responsibilities.rs"]
+mod responsibilities;
+
 #[path = "api_integration/licence_limits.rs"]
 mod licence_limits;
 

@@ -491,10 +491,24 @@ async fn resume_fire(state: &AppState, p: &PendingFire) -> anyhow::Result<FireOu
     // run: that run would have everything its agent may do, not what the frozen
     // version permits. It is ended with the reason the checks give.
     if let Some((responsibility, version)) = p.responsibility {
-        let reason =
-            crate::responsibilities::occurrence_gate(state, p.org_id, responsibility, version)
-                .await?;
-        return Ok(FireOutcome::Skipped(reason));
+        return match crate::responsibilities::occurrence_gate(
+            state,
+            p.org_id,
+            responsibility,
+            version,
+        )
+        .await
+        {
+            Ok(reason) => Ok(FireOutcome::Skipped(reason)),
+            // Storage is away: the occurrence waits and is checked again.
+            Err(error) if error.is_transient() => Err(error.into()),
+            // Not a failure of the schedule, so it does not count towards switching
+            // the schedule off; the occurrence ends with what is known.
+            Err(error) => {
+                tracing::warn!(%responsibility, version, %error, "responsibility check failed");
+                Ok(FireOutcome::Skipped("responsibility_check_failed"))
+            }
+        };
     }
     let key = fire_key(p.trigger_id, p.scheduled_at);
     // Reconcile before quota and contention checks. The already-created run
