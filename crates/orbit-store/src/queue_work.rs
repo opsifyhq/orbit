@@ -4,7 +4,7 @@
 //! statements, as before. This module writes none of that. It keeps one piece of
 //! work per queue item in the ledger and moves it, by the ledger's own legal
 //! transitions, to where the queue says the item stands
-//! (`orbit_contracts::work::queue_move`). It reads `team_queue_items` and writes
+//! (`orbit_contracts::work::queue_move`). It reads `team_queue_items`, without locking a row of it, and writes
 //! only `work_items`, `work_attempts` and `work_transitions`.
 //!
 //! The record is marked with the item's id (`work_items.queue_item_id`). The
@@ -86,29 +86,54 @@ fn short(text: &str, limit: usize) -> String {
 }
 
 impl Store {
-    /// Queue items whose record is missing or says something else than the queue,
-    /// oldest change first. Records that are final and differ are not listed: they
-    /// are left as they are.
+    /// Queue items whose record is missing or says something else than the queue.
+    /// Records that are final and differ are not listed: they are left as they are.
     ///
-    /// The first part reads the queue's open items without an index of its own: no
-    /// index is added to `team_queue_items`, because the planner then picks it for
-    /// the queue's own statements. The other two parts start from the ledger.
-    pub async fn queue_work_out_of_step(&self, limit: i64) -> StoreResult<Vec<Uuid>> {
+    /// One arm per standing, so that each reads a partial index and none reads the
+    /// queue's history: pending items (migration 0110), running items (0065) and
+    /// held items (0110) and items that ended within the hour (0110). The next arm
+    /// starts from the records still open. The
+    /// last one walks every record that ended as failed or cancelled, to find an
+    /// item that was started again and ended between two passes; it grows with
+    /// history and is asked for only now and then (`ended_too`).
+    pub async fn queue_work_out_of_step(
+        &self,
+        limit: i64,
+        ended_too: bool,
+    ) -> StoreResult<Vec<Uuid>> {
         Ok(sqlx::query_scalar(
             r#"
             (SELECT q.id FROM team_queue_items q
              LEFT JOIN work_items w ON w.queue_item_id = q.id
-             WHERE (q.status IN ('pending', 'running')
-                    OR (q.recovery_hold IS NOT NULL AND q.status <> 'succeeded'))
+             WHERE q.status = 'pending' AND q.recovery_hold IS NULL
                AND NOT COALESCE(w.outcome IN ('completed', 'refused'), false)
-               AND (w.id IS NULL
-                 OR (q.recovery_hold IS NOT NULL AND q.status <> 'running'
-                     AND w.state <> 'uncertain')
-                 OR (q.recovery_hold IS NULL AND q.status = 'pending' AND w.state <> 'blocked')
-                 OR (q.status = 'running'
-                     AND (w.state <> 'active' OR q.team_run_id IS DISTINCT FROM (
-                         SELECT a.team_run_id FROM work_attempts a
-                         WHERE a.work_id = w.id AND a.result IS NULL))))
+               AND (w.id IS NULL OR w.state <> 'blocked')
+             LIMIT $1)
+            UNION
+            (SELECT q.id FROM team_queue_items q
+             LEFT JOIN work_items w ON w.queue_item_id = q.id
+             WHERE q.status = 'running'
+               AND NOT COALESCE(w.outcome IN ('completed', 'refused'), false)
+               AND (w.id IS NULL OR w.state <> 'active'
+                    OR q.team_run_id IS DISTINCT FROM (
+                        SELECT a.team_run_id FROM work_attempts a
+                        WHERE a.work_id = w.id AND a.result IS NULL))
+             LIMIT $1)
+            UNION
+            (SELECT q.id FROM team_queue_items q
+             LEFT JOIN work_items w ON w.queue_item_id = q.id
+             WHERE q.recovery_hold IS NOT NULL AND q.status NOT IN ('running', 'succeeded')
+               AND NOT COALESCE(w.outcome IN ('completed', 'refused'), false)
+               AND (w.id IS NULL OR w.state <> 'uncertain')
+             LIMIT $1)
+            UNION
+            -- Items that ended within the hour and have no record: they came and
+            -- ended between two passes. Older ones (from before this version) get
+            -- none.
+            (SELECT q.id FROM team_queue_items q
+             WHERE q.status IN ('succeeded', 'failed', 'cancelled')
+               AND q.updated_at > now() - interval '1 hour'
+               AND NOT EXISTS (SELECT 1 FROM work_items w WHERE w.queue_item_id = q.id)
              ORDER BY q.updated_at LIMIT $1)
             UNION
             -- Records still open whose item ended or is gone.
@@ -120,11 +145,9 @@ impl Store {
                  OR (q.recovery_hold IS NULL AND q.status IN ('failed', 'cancelled')))
              LIMIT $1)
             UNION
-            -- Records that ended as failed or cancelled whose item ended otherwise
-            -- since: it was started again and ended between two passes.
             (SELECT q.id FROM work_items w
              JOIN team_queue_items q ON q.id = w.queue_item_id
-             WHERE w.queue_item_id IS NOT NULL AND w.outcome IN ('failed', 'cancelled')
+             WHERE $2 AND w.queue_item_id IS NOT NULL AND w.outcome IN ('failed', 'cancelled')
                AND (q.status = 'succeeded'
                     OR (q.recovery_hold IS NULL AND q.status IN ('failed', 'cancelled')))
                AND w.outcome <> CASE q.status WHEN 'succeeded' THEN 'completed' ELSE q.status END
@@ -132,6 +155,7 @@ impl Store {
             "#,
         )
         .bind(limit.clamp(1, 1000))
+        .bind(ended_too)
         .fetch_all(&self.pool)
         .await?)
     }
@@ -146,7 +170,7 @@ impl Store {
             "SELECT q.org_id, q.external_key, q.payload, q.status, q.team_run_id, \
                     q.recovery_hold, q.resolution, q.error, t.owner_user_id \
              FROM team_queue_items q JOIN agent_teams t ON t.id = q.team_id \
-             WHERE q.id = $1 FOR SHARE OF q",
+             WHERE q.id = $1",
         )
         .bind(item_id)
         .fetch_optional(&mut *tx)
@@ -168,12 +192,6 @@ impl Store {
             (Some(work), _) => work,
             (None, None) => return Ok(done),
             (None, Some(queue)) => {
-                if !matches!(
-                    view.standing,
-                    QueueStanding::Pending | QueueStanding::Running | QueueStanding::Held
-                ) {
-                    return Ok(done);
-                }
                 let source = SourceRef::Queue {
                     item: item_id,
                     external_key: queue.external_key.clone(),

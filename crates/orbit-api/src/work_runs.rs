@@ -127,9 +127,22 @@ const QUEUE_LIMIT: i64 = 200;
 /// PostgreSQL alone, so the record is at most one pass behind. Safe on every
 /// replica: each item is one transaction that locks its record.
 pub async fn follow_queues(state: &AppState) -> Result<(), StoreError> {
+    // The search that grows with history is made on one pass in twelve: once a
+    // minute for each replica, and on its first pass.
+    static PASSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let ended_too = PASSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 12 == 0;
+    follow_queues_with(state, ended_too).await
+}
+
+/// [`follow_queues`], saying whether to look at ended records too.
+pub async fn follow_queues_with(state: &AppState, ended_too: bool) -> Result<(), StoreError> {
     state.store.renew_queue_work().await?;
     let (mut admitted, mut moved) = (0u32, 0u32);
-    for item in state.store.queue_work_out_of_step(QUEUE_LIMIT).await? {
+    for item in state
+        .store
+        .queue_work_out_of_step(QUEUE_LIMIT, ended_too)
+        .await?
+    {
         match state.store.project_queue_work(item).await {
             Ok(done) => {
                 admitted += u32::from(done.admitted);

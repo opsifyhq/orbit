@@ -12031,7 +12031,7 @@ async fn the_ledger_follows_a_team_queue_without_writing_it() {
             .await
             .unwrap();
             let mut moved = 0;
-            for item in store.queue_work_out_of_step(1000).await.unwrap() {
+            for item in store.queue_work_out_of_step(1000, true).await.unwrap() {
                 if ours.contains(&item) {
                     let done = store.project_queue_work(item).await.unwrap();
                     assert!(!done.diverged);
@@ -12039,7 +12039,7 @@ async fn the_ledger_follows_a_team_queue_without_writing_it() {
                 }
             }
             let left: Vec<_> = store
-                .queue_work_out_of_step(1000)
+                .queue_work_out_of_step(1000, true)
                 .await
                 .unwrap()
                 .into_iter()
