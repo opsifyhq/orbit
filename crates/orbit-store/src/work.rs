@@ -386,7 +386,8 @@ impl Store {
     }
 
     /// Newest first. `only_owner` limits the list to work one user answers for, and
-    /// is applied before the limit.
+    /// is applied before the limit. Who answers for a responsibility's work is the
+    /// responsibility's owner now, not who owned it when the work was admitted.
     pub async fn list_work(
         &self,
         org_id: Uuid,
@@ -397,7 +398,11 @@ impl Store {
     ) -> StoreResult<Vec<WorkItem>> {
         Ok(sqlx::query_as::<_, WorkItem>(
             "SELECT * FROM work_items \
-             WHERE org_id = $1 AND ($2::uuid IS NULL OR owner_user_id = $2) \
+             WHERE org_id = $1 \
+               AND ($2::uuid IS NULL OR $2 = COALESCE( \
+                    (SELECT r.owner_user_id FROM responsibilities r \
+                      WHERE r.org_id = work_items.org_id AND r.id = work_items.responsibility_id), \
+                    owner_user_id)) \
                AND ($3::text IS NULL OR state = $3) \
                AND ($4::uuid IS NULL OR responsibility_id = $4) \
              ORDER BY created_at DESC, id DESC LIMIT $5",

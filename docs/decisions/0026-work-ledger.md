@@ -178,6 +178,9 @@ how many minutes. It has no cadence, no escalation and no history setting.
   must be allowed to use the agent and every connection named, when asking and
   again when an attempt starts. A requester who lost that, or an agent that was
   paused in between, ends the work as failed with the reason, and nothing runs.
+- **Asking again is checked again.** A repeated request passes the same checks
+  before the existing work is returned, so a retry after the requester lost a
+  permission is refused and does not show the work.
 - **Only what this build runs is taken.** A request for anything but a report by
   one agent whose evidence is a delivered output is refused with 422, so nothing
   is stored that would never run.

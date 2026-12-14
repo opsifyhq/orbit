@@ -1318,3 +1318,80 @@ fn with_field(mut value: Value, field: &str, to: Value) -> Value {
     value[field] = to;
     value
 }
+
+#[tokio::test]
+async fn a_responsibilitys_work_is_listed_shown_and_steered_for_its_owner_of_today() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let duty = admitted(&app, "Handed over", 2).await;
+    let id = only_work(&app, &duty).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bob = operator(&app, &format!("bob-{}@example.test", Uuid::now_v7())).await;
+    let carol = operator(&app, &format!("carol-{}@example.test", Uuid::now_v7())).await;
+    let bob_token = token_for(&app.store, app.org_id, bob.id, "bob").await;
+    let carol_token = token_for(&app.store, app.org_id, carol.id, "carol").await;
+    let lists = |token: String| {
+        let app = &app;
+        let id = id.clone();
+        async move {
+            let (status, listed) = send(&app.router, auth_get("/api/v1/work", &token)).await;
+            assert_eq!(status, StatusCode::OK, "{listed}");
+            listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == json!(id))
+        }
+    };
+    // Neither of them answers for it.
+    assert!(!lists(bob_token.clone()).await);
+    assert_eq!(
+        work_at(&app, &bob_token, &id).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // The responsibility is handed to Bob. The work was admitted under its former
+    // owner; Bob answers for it now, in the list and by id alike.
+    sqlx::query("UPDATE responsibilities SET owner_user_id = $2 WHERE id = $1")
+        .bind(duty.id)
+        .bind(bob.id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    assert!(lists(bob_token.clone()).await);
+    assert_eq!(work_at(&app, &bob_token, &id).await.0, StatusCode::OK);
+    assert!(!lists(carol_token.clone()).await);
+    assert_eq!(
+        work_at(&app, &carol_token, &id).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (status, _) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/work/{id}/cancel"),
+            &carol_token,
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // Bob steers it through the route that needs no responsibility in its path.
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/work/{id}/cancel"),
+            &bob_token,
+            json!({ "reason": "taken over" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["work"]["outcome"], "cancelled", "{body}");
+    drain(&app).await;
+}
