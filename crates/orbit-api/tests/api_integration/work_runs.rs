@@ -3354,10 +3354,85 @@ async fn a_teams_work_that_cannot_start_leaves_no_run_and_a_run_without_work_is_
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
+    // Work whose dispatcher lost its lease after the team's run started is
+    // uncertain. Nothing can be said about it while that run goes on: saying it
+    // changed nothing would start a second run beside the first.
+    let team = team_admitted(&app, "Team uncertain", 2).await;
+    let duty = team.duty();
+    super::output_delivery::make_output_of(&app, &hook, "webhook", Some(team.team)).await;
+    tick(&app.state).await.unwrap();
+    let work_id = id_of_work(&only_work(&app, &duty).await);
+    let run = team_runs_of(&app, team.team).await[0].0;
+    sqlx::query("UPDATE work_items SET lease_until = now() - interval '1 second' WHERE id = $1")
+        .bind(work_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    app.store.recover_work(Some(app.org_id)).await.unwrap();
+    assert_eq!(only_work(&app, &duty).await["state"], "uncertain");
+    let found = json!({ "found": "nothing", "reason": "looked at the receiver" });
+    let (status, body) = control(
+        &app,
+        &duty.token,
+        &duty,
+        &work_id.to_string(),
+        "reconcile",
+        found.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("team run {run} is running")),
+        "{body}"
+    );
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{run}/cancel"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = control(
+        &app,
+        &duty.token,
+        &duty,
+        &work_id.to_string(),
+        "reconcile",
+        found,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = control(
+        &app,
+        &duty.token,
+        &duty,
+        &work_id.to_string(),
+        "cancel",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    tick(&app.state).await.unwrap();
+
     // Asked for once, with a team as the actor: taken, and run by the team.
     let team = team_admitted(&app, "Team asked", 2).await;
     super::output_delivery::make_output_of(&app, &hook, "webhook", Some(team.team)).await;
+    let duty = team.duty();
+    let first = id_of_work(&only_work(&app, &duty).await);
+    let (status, body) = control(
+        &app,
+        &duty.token,
+        &duty,
+        &first.to_string(),
+        "cancel",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     let before = team_runs_of(&app, team.team).await.len();
+    assert_eq!(before, 0);
     let (status, body) = ask(
         &app,
         &team.token,
@@ -3376,13 +3451,13 @@ async fn a_teams_work_that_cannot_start_leaves_no_run_and_a_run_without_work_is_
     tick(&app.state).await.unwrap();
     let (status, body) = work_at(&app, &team.token, &asked_id).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    // The team runs one run at a time: one of its two pieces of work runs and the
-    // other waits; both are the team's.
     let runs = team_runs_of(&app, team.team).await;
-    assert_eq!(runs.len(), before + 1, "{runs:?}");
-    assert!(
-        ["active", "waiting"].contains(&body["work"]["state"].as_str().unwrap()),
-        "{body}"
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(body["work"]["state"], "active", "{body}");
+    assert_eq!(body["attempts"][0]["teamRunId"], json!(runs[0].0), "{body}");
+    assert_eq!(
+        runs[0].2.as_deref(),
+        Some(format!("work:{asked_id}:1").as_str())
     );
     for run in runs {
         let _ = send(
