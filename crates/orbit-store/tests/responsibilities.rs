@@ -240,11 +240,22 @@ impl World {
     }
 }
 
-/// An instant shortly before now with no full hour between it and now. The hourly
-/// cadences here would otherwise have a real occurrence in that gap, recorded as
-/// missed beside the one a test made due (seen on main at a460899f, in the API's
-/// test of the same shape, at 07:00:00).
+/// An instant shortly before now with no full hour between it and now, and none
+/// coming in the next seconds. The hourly cadences here would otherwise have a real
+/// occurrence beside the one a test made due, recorded as missed (seen on main at
+/// a460899f, in the API's test of the same shape, at 07:00:00).
+///
+/// A test claims within a moment of calling this. When the hour is about to turn,
+/// this waits it out first, so that the claim cannot fall on the other side of it.
 fn a_moment_ago() -> DateTime<Utc> {
+    const MARGIN: i64 = 5;
+    let turns_in = |now: DateTime<Utc>| {
+        now.duration_trunc(Duration::hours(1)).unwrap() + Duration::hours(1) - now
+    };
+    let left = turns_in(Utc::now());
+    if left < Duration::seconds(MARGIN) {
+        std::thread::sleep((left + Duration::milliseconds(50)).to_std().unwrap());
+    }
     let now = Utc::now();
     let hour = now.duration_trunc(Duration::hours(1)).unwrap();
     let ago = now - Duration::seconds(30);
@@ -424,7 +435,8 @@ async fn edits_at_once_write_one_version_and_a_claim_never_sees_half_an_edit() {
     for round in 0..12 {
         // Version 2 is current before the first round.
         let current = 2 + round as i32;
-        let at = a_moment_ago() - Duration::seconds(round);
+        // A new instant each round, and never one before the hour last turned.
+        let at = a_moment_ago() + Duration::microseconds(round);
         world.due_at(&duty, at).await;
         let note = format!("round-{round}");
         // Whichever is polled first sends its statement first; both orders are tried.
