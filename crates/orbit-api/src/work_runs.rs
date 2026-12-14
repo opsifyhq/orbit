@@ -86,6 +86,21 @@ pub async fn tick(state: &AppState) -> anyhow::Result<()> {
     if let Err(error) = follow_queues(state).await {
         tracing::warn!(%error, "following the team queues failed");
     }
+    // A team's run whose work is settled or gone is followed by nothing: the work
+    // was cancelled or reconciled while no attempt named the run. It is ended, so
+    // that it does not go on, and does not count as the team's running run.
+    match state.store.team_work_runs_without_work(FOLLOW_LIMIT).await {
+        Ok(runs) => {
+            for run in runs {
+                if let Err(error) =
+                    crate::team_runs::cancel_work_run(state, &run, "its work is settled").await
+                {
+                    tracing::warn!(%error, team_run_id = %run.id, "ending a team run without work failed");
+                }
+            }
+        }
+        Err(error) => tracing::warn!(%error, "looking for team runs without work failed"),
+    }
     for _ in 0..START_LIMIT {
         let Some(claimed) = state.store.claim_work(None, HOLDER, LEASE_SECONDS).await? else {
             break;
@@ -382,6 +397,8 @@ async fn end_cancelled(state: &AppState, work: &WorkItem, fence: Fence) -> anyho
 /// The key in a team run's payload that holds how many minutes its work gives one
 /// attempt. A team's run has no time limit of its own, so the dispatcher keeps it.
 const MINUTES_KEY: &str = "minutesPerAttempt";
+/// Why a team's run was cancelled when its attempt's time was up.
+const OUT_OF_TIME: &str = "its work ran out of time";
 
 /// [`follow`] for work a team does: the attempt's run is the team's run. The team's
 /// own loop moves the run from step to step; this reads where it stands.
@@ -424,6 +441,18 @@ async fn follow_team(
         "succeeded" => {
             let finished = run.finished_at.unwrap_or(run.updated_at);
             settle_delivered(state, attempted, Ran::Team(run.id), finished, enqueued).await?
+        }
+        // The dispatcher that cancelled the run for its time stopped before it
+        // ended the attempt: it is ended here as it would have been.
+        "cancelled" if run.error.as_deref() == Some(OUT_OF_TIME) && !work.cancel_requested => {
+            end(
+                state,
+                fence,
+                AttemptEnd::Failed { retryable: true },
+                "the team's run took longer than its work gives an attempt",
+                Some(retry_at(work)),
+            )
+            .await?;
         }
         "cancelled" => end_cancelled(state, work, fence).await?,
         "failed" => {
@@ -476,9 +505,7 @@ async fn follow_team(
                 .filter(|minutes| Utc::now() - run.created_at > Duration::minutes(*minutes))
             {
                 // A step that waits on a person counts: the attempt has one budget.
-                if crate::team_runs::cancel_work_run(state, &run, "its work ran out of time")
-                    .await?
-                {
+                if crate::team_runs::cancel_work_run(state, &run, OUT_OF_TIME).await? {
                     end(
                         state,
                         fence,

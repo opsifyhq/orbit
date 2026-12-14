@@ -7,3 +7,7 @@
   including a step that waits for a person. Migration `0114` makes the database
   refuse a team run that carries a work contract unless it is shut to earlier
   releases, and any step of such a run without the contract.
+  Only a pipeline team is run; a native team and a team with a workflow are
+  refused at start. On upgrade, existing responsibilities whose actor is a team
+  stop being skipped and start running on their next occurrence: give the team
+  an output first, or each occurrence fails with that reason.

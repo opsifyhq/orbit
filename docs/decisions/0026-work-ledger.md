@@ -468,7 +468,9 @@ Mixed versions, in addition to the list under "What the run is given":
   ordinary run of the team. The database refuses both statements (migration
   `0114`): a team run that carries a contract is not written unless it is shut,
   and no step of a run that carries a contract is written without the contract.
-  That replica's rerun fails with a database error and leaves nothing. This
+  That replica's rerun then fails with a database error and leaves nothing (its
+  statements were read in the tag and the refusal tested with them; no 0.41.1
+  binary was run). This
   release refuses the rerun before it writes (409).
 - No completion policy applies to a run from a work contract. Its steps are given
   no check plan and no delivery attempt, and the readers of a run's policy keep
@@ -482,6 +484,19 @@ How the dispatcher runs it:
   when no enabled output of the team delivers its successful runs. While the team
   runs anything else the work waits, as the team's scheduled runs do. Each step is
   checked for the contract's owner, not for whoever started the run.
+- **A first step that cannot start.** A run whose first step did not start is
+  taken away again, so it does not hold the key of the work's run and does not
+  count as the team's running run. When the cause is a delay (a harness with no
+  worker, an agent at its hourly limit) the work waits and no attempt is spent;
+  any other cause refuses the work.
+- **Which teams.** A pipeline. A native team and a team with a workflow are
+  refused at start, before a run is written. `runsWork` is still `true` for
+  their responsibilities: it says what the contract's kinds are, not what the
+  team is.
+- **A run nothing follows.** A running run of a team that was written for a
+  piece of work which is settled or gone is cancelled on the dispatcher's pass.
+  That is the run of a dispatcher that stopped before recording it, whose work
+  was then cancelled or reconciled.
 - **A dispatcher that stopped between the run and its first step.** The run is
   shut to everything but its turn, so nothing else would start it. The next
   dispatcher finds it by its key (same team, same contract but for the attempt it
@@ -495,7 +510,9 @@ How the dispatcher runs it:
   (no such contract is run by this build).
 - **Time.** A team's run has no time limit of its own, so the dispatcher keeps
   `minutesPerAttempt` from the moment the run was written. A step that waits for
-  a person counts. A run over its time is cancelled and the attempt failed.
+  a person counts. A run over its time is cancelled and the attempt failed; a
+  dispatcher that stopped between the two is finished by the next one, which
+  reads the reason on the run.
 - **Cancel, both ways.** Cancelled work cancels the run and its steps; a run
   cancelled directly cancels the work. Work whose responsibility was retired or
   whose owner lost the right is cancelled with its run.
@@ -504,7 +521,9 @@ How the dispatcher runs it:
   this change (no release) claims a team's work and settles it `refused`, which
   is what that build did with it anyway; reopen it after the upgrade.
 
-Limits: tested with a pipeline of two steps and the mock path (a worker's HTTP
+Limits: a lease lost after the run started leaves the run going and the work
+`uncertain`, as for one agent's run; the run still delivers. Tested with a
+pipeline of two steps and the mock path (a worker's HTTP
 calls made by hand, a local receiver). Not run with a workflow team, a real
 harness, or a 0.41.1 binary. Steps do not hand typed evidence to each other
 (#740).
