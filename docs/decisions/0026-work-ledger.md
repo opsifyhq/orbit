@@ -459,10 +459,10 @@ against each replica:
 Mixed versions, in addition to the list under "What the run is given":
 
 - Rolling upgrade: a team's work run does not advance and its steps are not
-  claimed until a replica of this release takes them. What an earlier replica
-  can still do to a step this release claimed is the same as for a report run
-  ("a later call answered by an earlier replica"), with one difference: of what
-  the team shares, the step was written with only what the contract names.
+  claimed until a replica of this release takes them. A step this release
+  claimed is refused on every execution route of an earlier replica, as a report
+  run is (migration `0112`), with the same cost: a step whose calls land there
+  can fail, and the team run fails with it.
 - `POST /api/v1/team-runs/{id}/rerun` answered by a 0.41.1 replica copies an
   ended run's input, contract included, into a new run and starts it as an
   ordinary run of the team, under the caller's own right to use the team and its
