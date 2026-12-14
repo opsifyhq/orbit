@@ -125,7 +125,7 @@ pub struct Started {
     pub team_run_id: Option<Uuid>,
 }
 
-fn position(item: &WorkItem) -> StoreResult<Position> {
+pub(crate) fn position(item: &WorkItem) -> StoreResult<Position> {
     let state = WorkState::parse(&item.state)
         .ok_or_else(|| StoreError::Internal(format!("unknown work state {}", item.state)))?;
     Ok(Position {
@@ -197,19 +197,19 @@ async fn record(
 
 /// What a transition sets besides what `step` decides.
 #[derive(Debug, Clone, Copy, Default)]
-struct Extra<'a> {
+pub(crate) struct Extra<'a> {
     /// The holder and lease of work that becomes or stays active.
-    holder: Option<(&'a str, i64)>,
+    pub(crate) holder: Option<(&'a str, i64)>,
     /// When waiting work goes on.
-    next_at: Option<DateTime<Utc>>,
-    reason: Option<&'a str>,
+    pub(crate) next_at: Option<DateTime<Utc>>,
+    pub(crate) reason: Option<&'a str>,
     /// Said in the transition only, not kept on the work.
-    note: Option<&'a str>,
-    actor: Option<&'a str>,
+    pub(crate) note: Option<&'a str>,
+    pub(crate) actor: Option<&'a str>,
 }
 
 /// Apply one event to locked work: ask `step`, write the row and its transition.
-async fn apply(
+pub(crate) async fn apply(
     tx: &mut Transaction<'_, Postgres>,
     item: &WorkItem,
     event: Event,
@@ -273,7 +273,7 @@ async fn apply(
 }
 
 /// End the attempt that is in flight, if there is one.
-async fn close_attempt(
+pub(crate) async fn close_attempt(
     tx: &mut Transaction<'_, Postgres>,
     work_id: Uuid,
     result: &str,
@@ -402,6 +402,9 @@ impl Store {
                AND ($2::uuid IS NULL OR $2 = COALESCE( \
                     (SELECT r.owner_user_id FROM responsibilities r \
                       WHERE r.org_id = work_items.org_id AND r.id = work_items.responsibility_id), \
+                    (SELECT t.owner_user_id FROM team_queue_items q \
+                       JOIN agent_teams t ON t.id = q.team_id \
+                      WHERE q.id = work_items.queue_item_id), \
                     owner_user_id)) \
                AND ($3::text IS NULL OR state = $3) \
                AND ($4::uuid IS NULL OR responsibility_id = $4) \
@@ -461,6 +464,7 @@ impl Store {
         let queued = sqlx::query_as::<_, WorkItem>(
             "SELECT * FROM work_items \
              WHERE state = 'queued' AND attempts < max_attempts AND NOT cancel_requested \
+               AND queue_item_id IS NULL \
                AND ($1::uuid IS NULL OR org_id = $1) \
              ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED",
         )
@@ -730,7 +734,7 @@ impl Store {
             "SELECT w.id, w.generation, a.execution_id \
              FROM work_items w \
              JOIN work_attempts a ON a.work_id = w.id AND a.result IS NULL \
-             WHERE w.state = 'active' \
+             WHERE w.state = 'active' AND w.queue_item_id IS NULL \
              ORDER BY w.lease_until LIMIT $1",
         )
         .bind(limit.clamp(1, 500))
@@ -808,6 +812,7 @@ impl Store {
         let expired = sqlx::query_as::<_, WorkItem>(
             "SELECT * FROM work_items \
              WHERE state = 'active' AND lease_until < now() AND ($1::uuid IS NULL OR org_id = $1) \
+               AND queue_item_id IS NULL \
              ORDER BY lease_until LIMIT 200 FOR UPDATE SKIP LOCKED",
         )
         .bind(org)
@@ -839,6 +844,7 @@ impl Store {
         let waiting = sqlx::query_as::<_, WorkItem>(
             "SELECT * FROM work_items \
              WHERE state = 'waiting' AND next_at <= now() AND ($1::uuid IS NULL OR org_id = $1) \
+               AND queue_item_id IS NULL \
              ORDER BY next_at LIMIT 200 FOR UPDATE SKIP LOCKED",
         )
         .bind(org)

@@ -91,8 +91,32 @@ async fn answers_for(state: &AppState, work: &WorkItem) -> Result<Option<Uuid>, 
                 .await?
                 .owner_user_id,
         )),
-        None => Ok(work.owner_user_id),
+        None => match work.queue_item_id {
+            // The record of a queue item: the owner of the item's team, now.
+            Some(item) => match state.store.get_team_queue_item(work.org_id, item).await {
+                Ok(item) => Ok(state
+                    .store
+                    .get_agent_team(work.org_id, item.team_id)
+                    .await?
+                    .owner_user_id),
+                Err(orbit_store::StoreError::NotFound(_)) => Ok(work.owner_user_id),
+                Err(error) => Err(error.into()),
+            },
+            None => Ok(work.owner_user_id),
+        },
     }
+}
+
+/// Work a team's queue runs is steered where the queue is: the queue decides and
+/// the ledger copies, so a change made here would be undone or, worse, would say
+/// something the queue did not decide.
+fn steered_here(work: WorkItem) -> Result<WorkItem, ApiError> {
+    if work.queue_item_id.is_some() {
+        return Err(ApiError::conflict(
+            "this work is run by its team's queue: cancel, retry or resolve the queue item instead",
+        ));
+    }
+    Ok(work)
 }
 
 fn sees_all(access: &AccessScope) -> bool {
@@ -284,7 +308,7 @@ pub async fn cancel(
     Path(id): Path<Uuid>,
     crate::extract::ApiJson(body): crate::extract::ApiJson<CancelWorkRequest>,
 ) -> Result<Json<WorkDetail>, ApiError> {
-    let before = steered_work(&state, &auth, id).await?;
+    let before = steered_here(steered_work(&state, &auth, id).await?)?;
     cancel_work(&state, &auth, before, body).await
 }
 
@@ -296,7 +320,7 @@ pub async fn reconcile(
     Path(id): Path<Uuid>,
     crate::extract::ApiJson(body): crate::extract::ApiJson<ReconcileWorkRequest>,
 ) -> Result<Json<WorkDetail>, ApiError> {
-    let before = steered_work(&state, &auth, id).await?;
+    let before = steered_here(steered_work(&state, &auth, id).await?)?;
     reconcile_work(&state, &auth, before, body).await
 }
 
@@ -307,6 +331,6 @@ pub async fn reopen(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<WorkDetail>, ApiError> {
-    let before = steered_work(&state, &auth, id).await?;
+    let before = steered_here(steered_work(&state, &auth, id).await?)?;
     reopen_work(&state, &auth, before).await
 }

@@ -11942,3 +11942,420 @@ async fn a_run_without_a_policy_gives_its_issue_up_when_cancelled() {
         SourceEnqueue::OwnedElsewhere
     ));
 }
+
+/// #739: the ledger keeps a record of each item a team's queue runs and follows the
+/// queue to wherever it puts the item, by legal transitions only. The queue's own
+/// rows are never written, the ledger's dispatcher never takes such a record, and
+/// neither would the dispatcher of a release from before the mark.
+#[tokio::test]
+async fn the_ledger_follows_a_team_queue_without_writing_it() {
+    use orbit_store::team_queue::NewQueueItem;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(
+            org,
+            "Queue Work Team",
+            "",
+            &serde_json::json!({}),
+            Some(user),
+        )
+        .await
+        .unwrap();
+    // The API names the creator as the team's owner; the store's insert does not.
+    sqlx::query("UPDATE agent_teams SET owner_user_id = $2 WHERE id = $1")
+        .bind(team.id)
+        .bind(user)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let payload = serde_json::json!({ "title": "Fix the login" });
+    let enqueue = |key: &'static str, repository: &'static str| {
+        let (store, payload) = (store.clone(), payload.clone());
+        async move {
+            let stored = store
+                .enqueue_team_items(
+                    org,
+                    team.id,
+                    &[NewQueueItem {
+                        external_key: key,
+                        repository: Some(repository),
+                        payload: &payload,
+                    }],
+                )
+                .await
+                .unwrap();
+            let id = stored[0].0.id;
+            sqlx::query("UPDATE team_queue_items SET max_attempts = 5 WHERE id = $1")
+                .bind(id)
+                .execute(store.pool())
+                .await
+                .unwrap();
+            id
+        }
+    };
+    // Everything the queue keeps about the team, as the database has it.
+    let queue = || {
+        let store = store.clone();
+        async move {
+            let rows: serde_json::Value = sqlx::query_scalar(
+                "SELECT jsonb_build_object( \
+                   'items', (SELECT COALESCE(jsonb_agg(to_jsonb(q) ORDER BY q.id), '[]') \
+                             FROM team_queue_items q WHERE q.team_id = $1), \
+                   'runs', (SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.id), '[]') \
+                            FROM team_runs r WHERE r.team_id = $1))",
+            )
+            .bind(team.id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+            rows
+        }
+    };
+    // One pass, as the API's tick makes it. The queue is the same after it, and a
+    // second pass finds nothing left to do for this team.
+    let follow = || {
+        let (store, queue) = (store.clone(), queue.clone());
+        async move {
+            let before = queue().await;
+            let ours: Vec<uuid::Uuid> = sqlx::query_scalar(
+                "SELECT id FROM team_queue_items WHERE team_id = $1 \
+                 UNION SELECT queue_item_id FROM work_items \
+                 WHERE org_id = $2 AND queue_item_id IS NOT NULL",
+            )
+            .bind(team.id)
+            .bind(org)
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+            let mut moved = 0;
+            for item in store.queue_work_out_of_step(1000).await.unwrap() {
+                if ours.contains(&item) {
+                    let done = store.project_queue_work(item).await.unwrap();
+                    assert!(!done.diverged);
+                    moved += done.moves;
+                }
+            }
+            let left: Vec<_> = store
+                .queue_work_out_of_step(1000)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|item| ours.contains(item))
+                .collect();
+            assert!(left.is_empty(), "still out of step: {left:?}");
+            assert_eq!(queue().await, before, "the pass wrote the queue");
+            moved
+        }
+    };
+    // The record: state, outcome, and each attempt's run and result.
+    type Attempts = Vec<(Option<uuid::Uuid>, Option<String>)>;
+    let record = |item: uuid::Uuid| {
+        let store = store.clone();
+        async move {
+            let work: Option<(uuid::Uuid, String, Option<String>)> = sqlx::query_as(
+                "SELECT id, state, outcome FROM work_items WHERE queue_item_id = $1",
+            )
+            .bind(item)
+            .fetch_optional(store.pool())
+            .await
+            .unwrap();
+            let (id, state, outcome) = work?;
+            let attempts: Attempts = sqlx::query_as(
+                "SELECT team_run_id, result FROM work_attempts WHERE work_id = $1 ORDER BY seq",
+            )
+            .bind(id)
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+            Some((state, outcome, attempts))
+        }
+    };
+    let stands = |item: uuid::Uuid, state: &'static str, outcome: Option<&'static str>| {
+        let record = record.clone();
+        async move {
+            let (now, ended, attempts) = record(item).await.expect("a record");
+            assert_eq!(
+                (now.as_str(), ended.as_deref()),
+                (state, outcome),
+                "{attempts:?}"
+            );
+            attempts
+        }
+    };
+    let started = |item: uuid::Uuid| {
+        let store = store.clone();
+        async move {
+            store
+                .claim_team_queue_item(org, item)
+                .await
+                .unwrap()
+                .unwrap();
+            let run = store
+                .create_team_run(org, team.id, &serde_json::json!({}), Some(user))
+                .await
+                .unwrap();
+            assert!(store
+                .attach_team_run_to_queue_item(org, item, run.id)
+                .await
+                .unwrap());
+            run.id
+        }
+    };
+    let some = |text: &str| Some(text.to_owned());
+
+    // Admitted when first seen, and at rest where only the queue can start it.
+    let github = enqueue("acme/app#1", "acme/app").await;
+    let gitlab = enqueue("group/sub/app#2", "group/sub/app").await;
+    assert!(follow().await > 0);
+    for item in [github, gitlab] {
+        assert!(stands(item, "blocked", None).await.is_empty());
+    }
+    assert_eq!(follow().await, 0);
+    let work = store
+        .list_work(org, Some(user), None, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(work.len(), 2, "the team's owner answers for both");
+    assert!(work.iter().all(|work| work.title == "Fix the login"
+        && work.source.starts_with("queue:")
+        && work.queue_item_id.is_some()));
+
+    // Claimed, then a run: the record's attempt points at the run once there is one.
+    store
+        .claim_team_queue_item(org, github)
+        .await
+        .unwrap()
+        .unwrap();
+    follow().await;
+    assert_eq!(stands(github, "active", None).await, vec![(None, None)]);
+    let run = store
+        .create_team_run(org, team.id, &serde_json::json!({}), Some(user))
+        .await
+        .unwrap()
+        .id;
+    assert!(store
+        .attach_team_run_to_queue_item(org, github, run)
+        .await
+        .unwrap());
+    follow().await;
+    assert_eq!(
+        stands(github, "active", None).await,
+        vec![(Some(run), None)]
+    );
+
+    // The ledger's dispatcher takes none of it, and neither would the statements of
+    // a release from before the mark: nothing rests queued, waiting or with a lease
+    // that has run out.
+    assert!(store
+        .claim_work(Some(org), "ledger", 60)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(store.recover_work(Some(org)).await.unwrap(), (0, 0));
+    assert!(store
+        .list_attempted_work(500)
+        .await
+        .unwrap()
+        .iter()
+        .all(|a| a.item.org_id != org));
+    for unmarked in [
+        "SELECT count(*) FROM work_items WHERE org_id = $1 \
+         AND state = 'queued' AND attempts < max_attempts AND NOT cancel_requested",
+        "SELECT count(*) FROM work_items WHERE org_id = $1 \
+         AND state = 'active' AND lease_until < now()",
+        "SELECT count(*) FROM work_items WHERE org_id = $1 \
+         AND state = 'waiting' AND next_at <= now()",
+    ] {
+        let found: i64 = sqlx::query_scalar(unmarked)
+            .bind(org)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(found, 0, "{unmarked}");
+    }
+    // A lease that came close is put far ahead again.
+    sqlx::query(
+        "UPDATE work_items SET lease_until = now() + interval '1 minute' WHERE queue_item_id = $1",
+    )
+    .bind(github)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    assert!(store.renew_queue_work().await.unwrap() >= 1);
+    let ahead: bool = sqlx::query_scalar(
+        "SELECT lease_until > now() + interval '12 hours' FROM work_items WHERE queue_item_id = $1",
+    )
+    .bind(github)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert!(ahead);
+
+    // Succeeded: completed, and final.
+    assert!(store
+        .close_team_queue_item_by_run(run, "succeeded", None)
+        .await
+        .unwrap());
+    follow().await;
+    assert_eq!(
+        stands(github, "settled", Some("completed")).await,
+        vec![(Some(run), some("succeeded"))]
+    );
+
+    // A failed run that the queue tries again, and a second run that started and
+    // failed between two passes: both attempts are on the record.
+    let first = started(gitlab).await;
+    follow().await;
+    assert!(store
+        .release_team_queue_item_for_retry(first, Some("step failed"))
+        .await
+        .unwrap());
+    follow().await;
+    assert_eq!(
+        stands(gitlab, "blocked", None).await,
+        vec![(Some(first), some("failed"))]
+    );
+    let second = started(gitlab).await;
+    assert!(store
+        .close_team_queue_item_by_run(second, "failed", Some("step failed again"))
+        .await
+        .unwrap());
+    follow().await;
+    assert_eq!(
+        stands(gitlab, "settled", Some("failed")).await,
+        vec![
+            (Some(first), some("failed")),
+            (Some(second), some("failed"))
+        ]
+    );
+
+    // An operator's retry, cancel and requeue.
+    store
+        .retry_team_queue_item(org, gitlab, None)
+        .await
+        .unwrap()
+        .unwrap();
+    follow().await;
+    stands(gitlab, "blocked", None).await;
+    store
+        .cancel_team_queue_item(org, gitlab, Some("not now"))
+        .await
+        .unwrap()
+        .unwrap();
+    follow().await;
+    stands(gitlab, "settled", Some("cancelled")).await;
+    store
+        .requeue_team_queue_item(org, gitlab)
+        .await
+        .unwrap()
+        .unwrap();
+    follow().await;
+    stands(gitlab, "blocked", None).await;
+
+    // A hold while the run is still going is not a held item. Once the run failed
+    // it is: uncertain, until the queue lets go.
+    let third = started(gitlab).await;
+    follow().await;
+    assert!(store
+        .hold_team_queue_item(third, "write_attempted")
+        .await
+        .unwrap());
+    follow().await;
+    stands(gitlab, "active", None).await;
+    assert!(store
+        .close_team_queue_item_by_run(third, "failed", Some("push failed"))
+        .await
+        .unwrap());
+    follow().await;
+    let attempts = stands(gitlab, "uncertain", None).await;
+    assert_eq!(
+        attempts.last(),
+        Some(&(Some(third), some("effect_unknown")))
+    );
+    assert_eq!(follow().await, 0, "held is where it rests");
+    store.release_team_queue_hold(third).await.unwrap();
+    follow().await;
+    stands(gitlab, "settled", Some("failed")).await;
+
+    // Cancelled while held: uncertain, not cancelled. The queue kept the claim (#700)
+    // and the record copies that; resolving it as done completes the work.
+    let held = enqueue("acme/app#3", "acme/app").await;
+    let fourth = started(held).await;
+    follow().await;
+    assert!(store
+        .hold_team_queue_item(fourth, "write_unconfirmed")
+        .await
+        .unwrap());
+    store
+        .cancel_team_queue_item(org, held, Some("stop"))
+        .await
+        .unwrap()
+        .unwrap();
+    follow().await;
+    stands(held, "uncertain", None).await;
+    sqlx::query(
+        "UPDATE team_queue_items SET status = 'succeeded', recovery_hold = NULL, \
+             held_run_id = NULL, resolution = 'reconciled' WHERE id = $1",
+    )
+    .bind(held)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    follow().await;
+    stands(held, "settled", Some("completed")).await;
+
+    // An item that is removed takes its open record with it.
+    let removed = enqueue("acme/app#4", "acme/app").await;
+    follow().await;
+    assert!(store
+        .delete_pending_team_queue_item(org, removed)
+        .await
+        .unwrap());
+    follow().await;
+    stands(removed, "settled", Some("cancelled")).await;
+
+    // An item that ended before it was ever seen gets no record.
+    let unseen = enqueue("acme/app#5", "acme/app").await;
+    let fifth = started(unseen).await;
+    assert!(store
+        .close_team_queue_item_by_run(fifth, "succeeded", None)
+        .await
+        .unwrap());
+    follow().await;
+    assert!(record(unseen).await.is_none());
+
+    // Two replicas that see a new item at once make one record.
+    let raced = enqueue("acme/app#6", "acme/app").await;
+    let (a, b) = tokio::join!(
+        store.project_queue_work(raced),
+        store.project_queue_work(raced)
+    );
+    let admitted = [a, b]
+        .into_iter()
+        .filter(|done| matches!(done, Ok(done) if done.admitted && done.moves > 0))
+        .count();
+    assert_eq!(admitted, 1);
+    follow().await;
+    stands(raced, "blocked", None).await;
+    let records: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM work_items WHERE queue_item_id = $1")
+            .bind(raced)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(records, 1);
+
+    // Every step of every record is one the ledger allows, and says who made it.
+    let actors: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT DISTINCT t.actor FROM work_transitions t JOIN work_items w ON w.id = t.work_id \
+         WHERE w.org_id = $1 AND t.event <> 'admit'",
+    )
+    .bind(org)
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(actors, vec![some("team-queue")]);
+}

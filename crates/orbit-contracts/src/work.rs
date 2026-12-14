@@ -500,6 +500,137 @@ impl Admit {
     }
 }
 
+/// Where an item of a team's queue stands, as the queue decided it. The queue runs
+/// its items itself (ADR 0026, "Work a team's queue runs"); the ledger keeps a
+/// record of each beside it and copies these decisions. It derives none of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueStanding {
+    /// Waiting for the queue to start it.
+    Pending,
+    /// Claimed by the queue; `QueueView::run` is its run once one exists.
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+    /// The queue holds the item because its last attempt wrote outside and that is
+    /// not resolved. Whatever its status, nothing starts until it is.
+    Held,
+    /// The item no longer exists.
+    Gone,
+}
+
+/// A queue item as the ledger's record follows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueView {
+    pub standing: QueueStanding,
+    /// The team run of the item's current or last attempt.
+    pub run: Option<Uuid>,
+}
+
+/// The attempt in flight on the ledger's record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenAttempt {
+    /// The team run it points at; `None` until the queue attached one.
+    pub run: Option<Uuid>,
+}
+
+/// The next thing to write so that the record says what the queue says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueMove {
+    Event(Event),
+    /// Point the attempt in flight at the run the queue started.
+    Start(Uuid),
+    /// The record is final and says something else than the queue. Nothing is
+    /// written: completed and refused work is never opened again.
+    Diverged,
+}
+
+/// One move toward the queue's standing, or `None` when the record is in step.
+/// Every move is an event [`step`] allows where the record stands, so the record
+/// of queue-run work has the same explicit transitions as any other.
+///
+/// The record of queue-run work never rests `queued` or `waiting`: nothing but the
+/// queue may start it. A pending item rests `blocked`, a running one `active`, a
+/// held one `uncertain`, an ended one `settled`.
+pub fn queue_move(
+    at: &Position,
+    attempt: Option<OpenAttempt>,
+    queue: QueueView,
+) -> Option<QueueMove> {
+    use QueueStanding as Q;
+    use WorkState::*;
+    let event = |event: Event| Some(QueueMove::Event(event));
+    let failed = Event::AttemptEnded(AttemptEnd::Failed { retryable: false });
+    match at.state {
+        Settled => {
+            let same = match (queue.standing, at.outcome) {
+                (Q::Gone, _) => true,
+                (Q::Succeeded, Some(Outcome::Completed)) => true,
+                (Q::Failed, Some(Outcome::Failed)) => true,
+                (Q::Cancelled, Some(Outcome::Cancelled)) => true,
+                _ => false,
+            };
+            match at.outcome {
+                _ if same => None,
+                Some(Outcome::Failed | Outcome::Cancelled) => event(Event::Reopen),
+                _ => Some(QueueMove::Diverged),
+            }
+        }
+        Uncertain => match queue.standing {
+            // A record whose item is gone keeps what it last knew: nobody verified
+            // what the attempt changed.
+            Q::Held | Q::Gone => None,
+            Q::Succeeded => event(Event::Reconciled(Found::Done)),
+            Q::Failed => event(Event::Reconciled(Found::Failed)),
+            Q::Cancelled if !at.cancel_requested => event(Event::Cancel { parked: false }),
+            Q::Cancelled | Q::Pending | Q::Running => event(Event::Reconciled(Found::Nothing)),
+        },
+        Blocked => match queue.standing {
+            Q::Pending => None,
+            Q::Cancelled | Q::Gone => event(Event::Cancel { parked: false }),
+            _ => event(Event::Unblock),
+        },
+        Waiting => match queue.standing {
+            Q::Cancelled | Q::Gone => event(Event::Cancel { parked: false }),
+            _ => event(Event::Due),
+        },
+        Queued => match queue.standing {
+            Q::Pending => event(Event::Block),
+            Q::Cancelled | Q::Gone => event(Event::Cancel { parked: false }),
+            _ => event(Event::Claim),
+        },
+        Active => {
+            let on = attempt.and_then(|attempt| attempt.run);
+            // The attempt in flight is of a run the queue has left behind.
+            if on.is_some() && queue.run.is_some() && on != queue.run {
+                return event(failed);
+            }
+            let start = match (on, queue.run) {
+                (None, Some(run)) => Some(QueueMove::Start(run)),
+                _ => None,
+            };
+            match queue.standing {
+                Q::Running => start,
+                Q::Succeeded => start.or(event(Event::AttemptEnded(AttemptEnd::Succeeded))),
+                Q::Held => start.or(event(Event::AttemptEnded(AttemptEnd::EffectUnknown))),
+                Q::Failed => start.or(event(failed)),
+                // The queue put it back without a hold: nothing is in doubt.
+                Q::Pending if on.is_some() => event(failed),
+                Q::Pending => event(Event::AttemptEnded(AttemptEnd::Stopped)),
+                Q::Cancelled | Q::Gone if !at.cancel_requested => {
+                    event(Event::Cancel { parked: false })
+                }
+                Q::Cancelled | Q::Gone => event(Event::AttemptEnded(AttemptEnd::Stopped)),
+            }
+        }
+    }
+}
+
+/// The most attempts the record of queue-run work counts before it is opened
+/// again. The queue has its own count and decides; this only has to leave room.
+pub const QUEUE_WORK_ATTEMPTS: u32 = 10;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -921,5 +1052,129 @@ mod tests {
                 .unwrap()
                 .one_open_per_resource
         );
+    }
+
+    /// The record of queue-run work reaches what the queue says from wherever it
+    /// stands, in a bounded number of legal moves, and rests only where nothing but
+    /// the queue can start it.
+    #[test]
+    fn the_record_of_queue_work_reaches_the_queues_standing_from_anywhere() {
+        use QueueStanding as Q;
+        let run_a = Uuid::from_u128(1);
+        let run_b = Uuid::from_u128(2);
+        let standings = [
+            Q::Pending,
+            Q::Running,
+            Q::Succeeded,
+            Q::Failed,
+            Q::Cancelled,
+            Q::Held,
+            Q::Gone,
+        ];
+        let outcomes = [
+            Outcome::Completed,
+            Outcome::Failed,
+            Outcome::Cancelled,
+            Outcome::Refused,
+        ];
+        let mut starts: Vec<(Position, Option<OpenAttempt>)> = Vec::new();
+        for attempts in [0, 1, QUEUE_WORK_ATTEMPTS - 1] {
+            for cancel_requested in [false, true] {
+                let at = |state| Position {
+                    state,
+                    outcome: None,
+                    attempts,
+                    max_attempts: QUEUE_WORK_ATTEMPTS,
+                    cancel_requested,
+                };
+                if !cancel_requested {
+                    starts.push((at(Queued), None));
+                    starts.push((at(Blocked), None));
+                    starts.push((at(Waiting), None));
+                }
+                starts.push((at(Uncertain), None));
+                if attempts > 0 {
+                    for run in [None, Some(run_a)] {
+                        starts.push((at(Active), Some(OpenAttempt { run })));
+                    }
+                }
+                for outcome in outcomes {
+                    starts.push((
+                        Position {
+                            outcome: Some(outcome),
+                            ..at(Settled)
+                        },
+                        None,
+                    ));
+                }
+            }
+        }
+        let mut checked = 0;
+        for (start, attempt) in &starts {
+            for standing in standings {
+                for run in [None, Some(run_a), Some(run_b)] {
+                    let queue = QueueView { standing, run };
+                    let (mut at, mut attempt) = (*start, *attempt);
+                    let mut moves = 0;
+                    let mut diverged = false;
+                    while let Some(next) = queue_move(&at, attempt, queue) {
+                        moves += 1;
+                        assert!(moves <= 8, "{start:?} toward {queue:?} does not settle");
+                        match next {
+                            QueueMove::Diverged => {
+                                diverged = true;
+                                break;
+                            }
+                            QueueMove::Start(run) => {
+                                assert_eq!(at.state, Active);
+                                attempt = Some(OpenAttempt { run: Some(run) });
+                            }
+                            QueueMove::Event(event) => {
+                                let next = step(&at, event).unwrap_or_else(|refused| {
+                                    panic!("{start:?} toward {queue:?}: {refused}")
+                                });
+                                attempt = match (event, next.state) {
+                                    (Event::Claim, _) => Some(OpenAttempt { run: None }),
+                                    (_, Active) => attempt,
+                                    _ => None,
+                                };
+                                at = Position {
+                                    state: next.state,
+                                    outcome: next.outcome,
+                                    attempts: next.attempts,
+                                    cancel_requested: next.cancel_requested,
+                                    ..at
+                                };
+                            }
+                        }
+                    }
+                    checked += 1;
+                    // Final work that says something else is left alone, and only it.
+                    if diverged {
+                        assert_eq!(at, *start);
+                        assert!(matches!(
+                            at.outcome,
+                            Some(Outcome::Completed | Outcome::Refused)
+                        ));
+                        continue;
+                    }
+                    let rests = match standing {
+                        Q::Pending => at.state == Blocked,
+                        Q::Running => {
+                            at.state == Active
+                                && (run.is_none() || attempt.and_then(|a| a.run) == run)
+                        }
+                        Q::Succeeded => at.outcome == Some(Outcome::Completed),
+                        Q::Failed => at.outcome == Some(Outcome::Failed),
+                        Q::Cancelled => at.outcome == Some(Outcome::Cancelled),
+                        Q::Held => at.state == Uncertain,
+                        Q::Gone => matches!(at.state, Settled | Uncertain),
+                    };
+                    assert!(rests, "{start:?} toward {queue:?} rests at {at:?}");
+                    assert!(!matches!(at.state, Queued | Waiting));
+                }
+            }
+        }
+        assert!(checked > 500, "{checked}");
     }
 }
