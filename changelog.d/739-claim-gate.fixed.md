@@ -8,6 +8,7 @@
   on every execution route of an earlier replica (migration `0112`): for such a
   run `executions.worker_token_id` holds a value no token has, and the claiming
   token is kept in `contract_worker_token_id`. During a rolling upgrade from
-  0.41.1 a report run may pause or fail and retry; it is not served without the
-  narrowing. See ADR 0026, "What the
+  0.41.1 a report run whose calls reach the earlier replica can fail and use up
+  the occurrence's attempts; it is not served without the narrowing. The worker
+  now sends a `running` or `complete` report again after a 404. See ADR 0026, "What the
   run is given".

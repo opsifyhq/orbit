@@ -378,13 +378,20 @@ earlier replica. It did not cover a released one; the trigger does (#739).
   `serving_token(...)`). A trigger does this for every statement that binds a
   worker to such a row, whichever release wrote it; a row that is not held by a
   worker holds no token at all.
-  - The worker's call that lands on the earlier replica fails with 404, and that
-    replica does not renew the run's lease. A run that loses its worker this way
-    ends through the lease as any lost run does, and the work retries within its
-    budget. It pauses or fails; it is not served un-narrowed.
-  - Routes of 0.41.1 that take no execution are not affected and are not
-    narrowed by a contract in this release either: a worker profile's
-    environment and the agent's memory.
+  - What a 404 from the earlier replica does to the run, read in the worker:
+    a `running` or `complete` report is sent again for about 90 seconds by a
+    worker of this release, so it can reach a replica of this release; a 0.41.1
+    worker takes the 404 as the answer, and the run then fails before its
+    harness starts, or its result is not recorded and the run ends when its
+    lease does. The cancel poll logs the failure and goes on. Events are tried
+    a few times and dropped. A context, credential or approval request fails
+    inside the run. The earlier replica does not renew the run's lease.
+  - What that does to the work: a failed, timed-out or lost report run is tried
+    again within `attemptsPerOccurrence`. An occurrence can use up its attempts
+    during the upgrade and settle failed. It is not served un-narrowed.
+  - The worker routes of 0.41.1 that take an execution all pass that check
+    (memory included). The one that takes none hands out a worker profile's
+    environment, which no contract narrows in this release either (#703).
   - Read in the 0.41.1 source and tested against the statements it reads the
     token with. Not run against a 0.41.1 binary.
 

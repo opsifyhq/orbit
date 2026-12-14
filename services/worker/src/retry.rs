@@ -76,7 +76,38 @@ impl RetryPolicy {
         exp.mul_f64(0.75 + jitter)
     }
 
-    pub async fn run<T, F, Fut>(&self, what: &str, mut op: F) -> anyhow::Result<T>
+    pub async fn run<T, F, Fut>(&self, what: &str, op: F) -> anyhow::Result<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = anyhow::Result<T>>,
+    {
+        self.run_if(what, is_transient, op).await
+    }
+
+    /// A lifecycle report (`running`, `complete`) of an execution this worker holds.
+    /// A 404 is retried too: during a rolling upgrade an API replica of an earlier
+    /// release answers 404 for a run from a work contract that a newer replica
+    /// handed out (ADR 0026), and the next try can reach the newer one. An execution
+    /// that is really gone costs the wait and then fails as before.
+    pub async fn run_held<T, F, Fut>(&self, what: &str, op: F) -> anyhow::Result<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = anyhow::Result<T>>,
+    {
+        self.run_if(
+            what,
+            |error| is_transient(error) || status_of(error) == Some(404),
+            op,
+        )
+        .await
+    }
+
+    async fn run_if<T, F, Fut>(
+        &self,
+        what: &str,
+        retry: impl Fn(&anyhow::Error) -> bool,
+        mut op: F,
+    ) -> anyhow::Result<T>
     where
         F: FnMut() -> Fut,
         Fut: Future<Output = anyhow::Result<T>>,
@@ -85,7 +116,7 @@ impl RetryPolicy {
         loop {
             match op().await {
                 Ok(value) => return Ok(value),
-                Err(error) if attempt < self.attempts && is_transient(&error) => {
+                Err(error) if attempt < self.attempts && retry(&error) => {
                     let delay = self.delay(attempt);
                     tracing::warn!(%error, attempt, ?delay, "{what} failed; retrying");
                     tokio::time::sleep(delay).await;
@@ -94,5 +125,59 @@ impl RetryPolicy {
                 Err(error) => return Err(error),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    fn policy() -> RetryPolicy {
+        RetryPolicy {
+            attempts: 3,
+            base: Duration::from_millis(1),
+            max_delay: Duration::from_millis(2),
+        }
+    }
+
+    async fn answers(statuses: &[u16], held: bool) -> (anyhow::Result<()>, u32) {
+        let calls = AtomicU32::new(0);
+        let op = || async {
+            let call = calls.fetch_add(1, Ordering::SeqCst) as usize;
+            match statuses.get(call) {
+                Some(&status) => Err(anyhow::Error::new(ApiStatusError {
+                    status,
+                    message: String::new(),
+                })),
+                None => Ok(()),
+            }
+        };
+        let result = if held {
+            policy().run_held("test", op).await
+        } else {
+            policy().run("test", op).await
+        };
+        (result, calls.load(Ordering::SeqCst))
+    }
+
+    /// A lifecycle report answered 404 by one replica is sent again and can reach
+    /// another; any other call still takes a 404 as the answer.
+    #[tokio::test]
+    async fn a_held_report_is_sent_again_after_a_404_and_other_calls_are_not() {
+        let (result, calls) = answers(&[404], true).await;
+        assert!(result.is_ok());
+        assert_eq!(calls, 2);
+        let (result, calls) = answers(&[404], false).await;
+        assert_eq!(status_of(&result.unwrap_err()), Some(404));
+        assert_eq!(calls, 1);
+        // An execution that is really gone still fails, after the policy's tries.
+        let (result, calls) = answers(&[404, 404, 404], true).await;
+        assert_eq!(status_of(&result.unwrap_err()), Some(404));
+        assert_eq!(calls, 3);
+        // 409 (the run already ended) is still final for a held report.
+        let (result, calls) = answers(&[409], true).await;
+        assert_eq!(status_of(&result.unwrap_err()), Some(409));
+        assert_eq!(calls, 1);
     }
 }
