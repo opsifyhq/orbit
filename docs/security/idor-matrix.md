@@ -26,7 +26,7 @@ Enforced by `crates/orbit-api/src/access.rs` (`AccessScope`). Invisible resource
 | Outputs (`/outputs`) | visibility of the target agent or team | same (404 when the target is invisible) | manage the target agent or team; an output with no target (organization-wide) is owner/admin only | — |
 | Triggers | yes | yes | yes | create needs **use** on the target agent and its spec references; fire re-checks the owner |
 | Tool policies | yes | yes | yes | — |
-| Executions | via agent | via agent | cancel via agent | events/SSE via agent; an idempotent replay only returns an execution of the target agent (409 otherwise), and keys starting with `team:`, `trigger:`, `runtime:` or `rerun:` are reserved |
+| Executions | via agent | via agent | cancel via agent | events/SSE via agent; an idempotent replay only returns an execution of the target agent (409 otherwise), and keys starting with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved |
 | Approvals | via execution → agent | — | decision inherits execution | — |
 | Dashboard summary | agent/execution/approval/connection/trigger counts, recent executions and usage filtered in SQL (`ResourceAccess`, joined via agent) | — | — | pending approvals via execution → agent; pending changes via agent or skill visibility |
 | Access teams | member list | member | lead/owner/admin | — |

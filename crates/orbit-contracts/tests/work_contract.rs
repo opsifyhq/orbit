@@ -16,8 +16,9 @@ use orbit_domain::CapabilityEffect;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-const EXAMPLES: [&str; 6] = [
+const EXAMPLES: [&str; 7] = [
     "scheduled-report",
+    "delivered-report",
     "trigger-report",
     "health-investigation",
     "approved-recovery",
@@ -273,18 +274,38 @@ fn unknown_versions_and_kinds_are_unsupported_and_broken_contracts_are_malformed
 }
 
 #[test]
-fn a_build_accepts_only_what_it_declares_and_this_one_declares_no_goal() {
-    // Nothing dispatches a work contract yet, so this build runs none of the examples.
+fn a_build_accepts_only_what_it_declares_and_this_one_runs_a_delivered_report() {
+    // This build runs one thing: a report on a responsibility's cadence whose evidence
+    // is a delivered output (#739). Every other example is refused by the name of the
+    // first thing the build does not know.
     let this_build = Support::of_this_build();
     for name in EXAMPLES {
-        assert!(
-            matches!(
-                admit(&example(name), &this_build),
-                Err(Refusal::Unsupported { what: "goal", .. })
-            ),
-            "{name}"
-        );
+        let admitted = admit(&example(name), &this_build);
+        if name == "delivered-report" {
+            assert!(admitted.is_ok(), "{name}: {admitted:?}");
+        } else {
+            assert!(
+                matches!(admitted, Err(Refusal::Unsupported { .. })),
+                "{name}: {admitted:?}"
+            );
+        }
     }
+    // Nothing stores an artifact yet (#740), so a report that needs one is not run.
+    assert_eq!(
+        admit(&example("scheduled-report"), &this_build),
+        Err(Refusal::Unsupported {
+            what: "evaluator",
+            value: "artifact_stored.v1".into()
+        })
+    );
+    // The same report asked for by a schedule trigger is not run either.
+    assert_eq!(
+        admit(&example("trigger-report"), &this_build),
+        Err(Refusal::Unsupported {
+            what: "source",
+            value: "schedule".into()
+        })
+    );
     // A build that runs reports and nothing else refuses the rest by name.
     let mut reports = Support::of_contract_v1();
     reports.goals.retain(|goal| *goal == "report");
@@ -593,4 +614,30 @@ fn todays_readers_refuse_a_run_that_carries_a_work_contract() {
         RunContract::of_run(id(1), &json!({"task": "do it"})),
         Ok(RunContract::Legacy)
     );
+}
+
+#[test]
+fn the_task_of_a_report_is_derived_from_its_goal_and_nothing_else() {
+    let contract = admit(&example("delivered-report"), &Support::of_contract_v1()).unwrap();
+    let task = contract.goal.task().expect("a report says what to do");
+    assert_eq!(
+        task,
+        "Write the report \"Daily failed runs\" about the last 24 hours.\n\n\
+         Use exactly these sections, in this order, each under its own heading:\n\
+         1. Failed runs\n\
+         2. Runs waiting for a person\n\n\
+         Report only what you read during this run and say where a section has nothing \
+         to report. Change nothing: this run may only read. Your final answer is the \
+         report; it is delivered as written."
+    );
+    // The same goal gives the same task; no other goal kind gives one.
+    assert_eq!(contract.goal.task(), Some(task));
+    for name in [
+        "health-investigation",
+        "approved-recovery",
+        "code-tested-change",
+    ] {
+        let other = admit(&example(name), &Support::of_contract_v1()).unwrap();
+        assert_eq!(other.goal.task(), None, "{name}");
+    }
 }

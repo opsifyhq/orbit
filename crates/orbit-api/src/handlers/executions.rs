@@ -229,7 +229,7 @@ pub async fn list_agent_executions(
 
 /// Manually start an execution. Returns 202 with the queued execution.
 #[utoipa::path(post, path = "/api/v1/agents/{agent_id}/executions", tag = "executions",
-    params(("Idempotency-Key" = Option<String>, Header, description = "Client-generated key for this execution. Takes precedence over the `idempotencyKey` body field. A repeated key replays the execution created by the first request; reusing it for a different agent is a 409. Keys starting with `team:`, `trigger:`, `runtime:` or `rerun:` are reserved and return 422.")),
+    params(("Idempotency-Key" = Option<String>, Header, description = "Client-generated key for this execution. Takes precedence over the `idempotencyKey` body field. A repeated key replays the execution created by the first request; reusing it for a different agent is a 409. Keys starting with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved and return 422.")),
     request_body = CreateExecutionRequest,
     responses((status = 202, body = ExecutionRecord, description = "The execution was queued, or an execution with this idempotency key already exists and is replayed"), (status = 429, description = "Concurrency or rate limit reached"))
 )]
@@ -346,7 +346,7 @@ pub async fn execute_agent(
             return Err(ApiError::validation(vec![
                 orbit_domain::ValidationIssue::new(
                     "idempotencyKey",
-                    "keys starting with team:, trigger:, runtime: or rerun: are reserved for ORBIT",
+                    "keys starting with team:, trigger:, runtime:, rerun: or work: are reserved for ORBIT",
                 ),
             ]));
         }
@@ -471,7 +471,8 @@ pub async fn execute_agent(
 
 /// Prefixes of idempotency keys the platform generates (team steps, scheduled triggers,
 /// continuous runtimes and reruns).
-const RESERVED_IDEMPOTENCY_PREFIXES: [&str; 4] = ["team:", "trigger:", "runtime:", "rerun:"];
+const RESERVED_IDEMPOTENCY_PREFIXES: [&str; 5] =
+    ["team:", "trigger:", "runtime:", "rerun:", "work:"];
 
 fn is_reserved_idempotency_key(key: &str) -> bool {
     let key = key.trim_start().to_ascii_lowercase();

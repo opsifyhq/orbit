@@ -1,0 +1,732 @@
+//! A report run from the work ledger (#739, ADR 0026): admitted work is started as an
+//! ordinary execution, held to its work contract, followed to its end from
+//! PostgreSQL, and completed only when the control plane delivered its output.
+
+use super::output_delivery::{delivery_app, guard, make_output, start_hook};
+use super::responsibilities::{create, history, id_of, occurrence, report, with, work};
+use super::*;
+use orbit_api::output_delivery::deliver_pending;
+use orbit_api::work_runs::{self, tick};
+
+/// A report whose only evidence is a delivered output: the one this build runs.
+fn delivered(name: &str, agent: Uuid, connections: &[Uuid], tell: Uuid) -> Value {
+    with(
+        report(name, agent, connections, tell),
+        "/evidence",
+        json!([{ "id": "delivery", "evaluator": "output_delivered.v1" }]),
+    )
+}
+
+/// An active agent of its own, so that one test's runs do not meet another's limits.
+async fn agent(app: &TestApp, owner: Uuid, connectors: Value, level: u8) -> Uuid {
+    let mut value = definition();
+    value["metadata"]["name"] = json!(format!("Reporter {}", Uuid::now_v7()));
+    value["spec"]["connectors"] = connectors;
+    value["spec"]["autonomy"]["level"] = json!(level);
+    let definition: orbit_domain::AgentDefinition = serde_json::from_value(value).unwrap();
+    let (agent, _) = app
+        .store
+        .create_agent(app.org_id, Some(owner), &definition)
+        .await
+        .unwrap();
+    app.store
+        .set_agent_status(app.org_id, agent.id, orbit_domain::AgentStatus::Active)
+        .await
+        .unwrap();
+    app.store
+        .assign_resource_owner(app.org_id, "agents", agent.id, owner)
+        .await
+        .unwrap();
+    agent.id
+}
+
+/// Deliver until this test's receiver was reached. The delivery queue is shared by
+/// every test in the database and one pass takes a bounded number from it, so one
+/// pass is not guaranteed to come to this delivery.
+async fn deliver_to(app: &TestApp, hook: &super::output_delivery::Hook) {
+    for _ in 0..100 {
+        deliver_pending(&app.state).await;
+        if hook.count() > 0 {
+            return;
+        }
+    }
+    panic!("the report's output was never delivered");
+}
+
+/// Leave nothing of this test in the shared delivery queue: a delivery this test
+/// caused and did not wait for would be in the way of another test's single pass.
+async fn drain(app: &TestApp) {
+    for _ in 0..100 {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM output_deliveries \
+             WHERE org_id = $1 AND status IN ('pending', 'sending')",
+        )
+        .bind(app.org_id)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+        if waiting == 0 {
+            return;
+        }
+        sqlx::query(
+            "UPDATE output_deliveries SET next_attempt_at = now() \
+             WHERE org_id = $1 AND status = 'pending'",
+        )
+        .bind(app.org_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+        deliver_pending(&app.state).await;
+    }
+    panic!("this test's deliveries never left the queue");
+}
+
+struct Duty {
+    token: String,
+    id: Uuid,
+    agent: Uuid,
+}
+
+/// A responsibility for a delivered report, with one occurrence admitted as work.
+async fn admitted(app: &TestApp, name: &str, attempts: u8) -> Duty {
+    let owner = owner_user(app).await;
+    let token = token_for(&app.store, app.org_id, owner.id, name).await;
+    let agent = agent(app, owner.id, json!([]), 2).await;
+    let spec = with(
+        delivered(name, agent, &[], owner.id),
+        "/budgets/attemptsPerOccurrence",
+        json!(attempts),
+    );
+    let (status, body) = create(app, &token, spec).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["runsWork"], true, "{body}");
+    let id = id_of(&body);
+    assert_eq!(occurrence(app, id).await, "work_admitted");
+    Duty { token, id, agent }
+}
+
+async fn only_work(app: &TestApp, duty: &Duty) -> Value {
+    let items = work(app, &duty.token, duty.id).await;
+    assert_eq!(items.len(), 1, "{items:?}");
+    items[0].clone()
+}
+
+async fn detail(app: &TestApp, duty: &Duty) -> Value {
+    let item = only_work(app, duty).await;
+    let (status, body) = send(
+        &app.router,
+        auth_get(
+            &format!(
+                "/api/v1/responsibilities/{}/work/{}",
+                duty.id,
+                item["id"].as_str().unwrap()
+            ),
+            &duty.token,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+/// The executions started for one agent, oldest first.
+async fn runs_of(app: &TestApp, agent: Uuid) -> Vec<(Uuid, String, Option<String>)> {
+    sqlx::query_as(
+        "SELECT id, status, idempotency_key FROM executions WHERE agent_id = $1 ORDER BY created_at, id",
+    )
+    .bind(agent)
+    .fetch_all(app.store.pool())
+    .await
+    .unwrap()
+}
+
+async fn worker(app: &TestApp, name: &str) -> (String, String) {
+    let token = worker_token(&app.store, app.org_id, name).await;
+    (token, format!("{name}-{}", Uuid::now_v7()))
+}
+
+/// Claim the agent's queued run as a worker and report its end.
+async fn run_to(app: &TestApp, agent: Uuid, status: &str) -> Uuid {
+    let (token, worker_id) = worker(app, "reports").await;
+    let execution = loop {
+        let claimed = claim_as(app, &token, &worker_id)
+            .await
+            .expect("a queued run");
+        let owner: Uuid = sqlx::query_scalar("SELECT agent_id FROM executions WHERE id = $1")
+            .bind(claimed)
+            .fetch_one(app.store.pool())
+            .await
+            .unwrap();
+        if owner == agent {
+            break claimed;
+        }
+        // Another agent's run in this organization: end it and look again.
+        end_execution(app.store.pool(), claimed, "failed").await;
+    };
+    let base = format!("/api/v1/worker/executions/{execution}");
+    let (status_code, body) = send(
+        &app.router,
+        worker_request("POST", &format!("{base}/running"), &token, Some(json!({}))),
+    )
+    .await;
+    assert!(status_code.is_success(), "{status_code}: {body}");
+    let (status_code, body) = send(
+        &app.router,
+        worker_request(
+            "POST",
+            &format!("{base}/complete"),
+            &token,
+            Some(json!({
+                "status": status,
+                "output": { "text": "# Failed runs\nNone in the last 24 hours." },
+                "error": (status != "succeeded").then(|| json!({ "message": "the model gave up" })),
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status_code, StatusCode::OK, "{body}");
+    execution
+}
+
+fn states(detail: &Value) -> Vec<String> {
+    detail["transitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|transition| transition["toState"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_report_runs_once_and_completes_only_when_its_output_was_delivered() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let duty = admitted(&app, "Daily failures", 2).await;
+
+    // The occurrence started work instead of being skipped, and the work waits.
+    let occurrences = history(&app, &duty.token, duty.id).await;
+    let started = occurrences
+        .iter()
+        .find(|occurrence| occurrence["outcome"] == "started")
+        .unwrap_or_else(|| panic!("{occurrences:?}"));
+    assert_eq!(started["reason"], "work_admitted");
+    let item = only_work(&app, &duty).await;
+    assert_eq!(item["state"], "queued", "{item}");
+    assert_eq!(item["maxAttempts"], 2);
+    assert!(runs_of(&app, duty.agent).await.is_empty());
+
+    // The dispatcher claims it and creates one ordinary execution. It runs nothing.
+    tick(&app.state).await.unwrap();
+    let item = only_work(&app, &duty).await;
+    assert_eq!(item["state"], "active", "{item}");
+    let runs = runs_of(&app, duty.agent).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].1, "queued");
+    assert_eq!(
+        runs[0].2.as_deref(),
+        Some(format!("work:{}:1", item["id"].as_str().unwrap()).as_str())
+    );
+    let input: Value = sqlx::query_scalar("SELECT input FROM executions WHERE id = $1")
+        .bind(runs[0].0)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    assert!(
+        input["task"]
+            .as_str()
+            .unwrap()
+            .starts_with("Write the report \"Daily failures\" about the last 24 hours."),
+        "{input}"
+    );
+    assert_eq!(input["workContract"]["goal"]["kind"], "report");
+    assert_eq!(input["provenance"]["source"], "responsibility");
+    assert_eq!(input["provenance"]["trusted"], false);
+    let attempts = detail(&app, &duty).await["attempts"].clone();
+    assert_eq!(attempts[0]["executionId"], json!(runs[0].0), "{attempts}");
+
+    // More ticks while it is queued or running start nothing else.
+    tick(&app.state).await.unwrap();
+    tick(&app.state).await.unwrap();
+    assert_eq!(runs_of(&app, duty.agent).await.len(), 1);
+
+    // A worker runs it. The run's success alone completes nothing: the evidence is
+    // the delivery, and it has not been made.
+    let execution = run_to(&app, duty.agent, "succeeded").await;
+    assert_eq!(execution, runs[0].0);
+    tick(&app.state).await.unwrap();
+    let item = only_work(&app, &duty).await;
+    assert_eq!(item["state"], "active", "{item}");
+    assert_eq!(hook.count(), 0);
+
+    // The control plane delivers the output and the receiver answers.
+    deliver_to(&app, &hook).await;
+    assert_eq!(hook.count(), 1);
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["state"], "settled", "{body}");
+    assert_eq!(body["work"]["outcome"], "completed");
+    assert_eq!(body["work"]["attempts"], 1);
+    assert_eq!(states(&body), ["queued", "active", "settled"]);
+    assert_eq!(body["attempts"][0]["result"], "succeeded", "{body}");
+
+    // Settled work is not run again, and the delivery is not repeated.
+    tick(&app.state).await.unwrap();
+    deliver_pending(&app.state).await;
+    assert_eq!(runs_of(&app, duty.agent).await.len(), 1);
+    assert_eq!(hook.count(), 1);
+    drain(&app).await;
+}
+
+#[tokio::test]
+async fn a_report_that_was_written_and_not_delivered_is_not_completed() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    let output = make_output(&app, &hook, "webhook").await;
+    let duty = admitted(&app, "Undelivered", 2).await;
+    tick(&app.state).await.unwrap();
+    let execution = run_to(&app, duty.agent, "succeeded").await;
+    tick(&app.state).await.unwrap();
+    assert_eq!(only_work(&app, &duty).await["state"], "active");
+
+    // The delivery gave up. Nothing was received as far as the control plane knows.
+    let dead = sqlx::query(
+        "UPDATE output_deliveries SET status = 'dead', last_error = 'receiver unreachable' \
+         WHERE output_id = $1 AND execution_id = $2",
+    )
+    .bind(output.id)
+    .bind(execution)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(dead.rows_affected(), 1);
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["state"], "settled", "{body}");
+    assert_eq!(body["work"]["outcome"], "failed");
+    assert!(
+        body["work"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("its delivery did not succeed (dead)"),
+        "{body}"
+    );
+    // Not tried again although an attempt was left: a second run is a second report.
+    tick(&app.state).await.unwrap();
+    assert_eq!(runs_of(&app, duty.agent).await.len(), 1);
+    assert_eq!(hook.count(), 0);
+    drain(&app).await;
+}
+
+#[tokio::test]
+async fn a_report_with_no_output_to_deliver_it_is_refused_before_anything_runs() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    // An output for another agent only: none covers this report's agent.
+    let hook = start_hook().await;
+    let other = make_output(&app, &hook, "webhook").await;
+    app.store
+        .set_output_agent_ids(app.org_id, other.id, &[app.agent_id])
+        .await
+        .unwrap();
+    let duty = admitted(&app, "Nowhere to go", 2).await;
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["state"], "settled", "{body}");
+    assert_eq!(body["work"]["outcome"], "failed");
+    assert!(
+        body["work"]["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("no enabled output delivers this agent's successful runs"),
+        "{body}"
+    );
+    assert!(runs_of(&app, duty.agent).await.is_empty());
+    drain(&app).await;
+}
+
+#[tokio::test]
+async fn a_failed_run_is_tried_again_within_the_budget_and_then_fails() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let duty = admitted(&app, "Twice", 2).await;
+    tick(&app.state).await.unwrap();
+    run_to(&app, duty.agent, "failed").await;
+    tick(&app.state).await.unwrap();
+    let item = only_work(&app, &duty).await;
+    assert_eq!(item["state"], "waiting", "{item}");
+    assert!(
+        item["reason"]
+            .as_str()
+            .unwrap()
+            .contains("the run ended as failed: the model gave up"),
+        "{item}"
+    );
+    // Nothing runs before its time.
+    tick(&app.state).await.unwrap();
+    assert_eq!(runs_of(&app, duty.agent).await.len(), 1);
+
+    // Its time comes: a second attempt, a second execution with its own key.
+    sqlx::query("UPDATE work_items SET next_at = now() - interval '1 second' WHERE id = $1")
+        .bind(item["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    let runs = runs_of(&app, duty.agent).await;
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert!(runs[1].2.as_deref().unwrap().ends_with(":2"), "{runs:?}");
+    run_to(&app, duty.agent, "failed").await;
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["state"], "settled", "{body}");
+    assert_eq!(body["work"]["outcome"], "failed");
+    assert_eq!(body["work"]["attempts"], 2);
+    tick(&app.state).await.unwrap();
+    assert_eq!(runs_of(&app, duty.agent).await.len(), 2);
+    assert_eq!(hook.count(), 0);
+    drain(&app).await;
+}
+
+#[tokio::test]
+async fn a_dispatcher_that_died_after_creating_the_run_finds_the_same_run_again() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let duty = admitted(&app, "Crash", 2).await;
+    tick(&app.state).await.unwrap();
+    let item = only_work(&app, &duty).await;
+    let work_id: Uuid = item["id"].as_str().unwrap().parse().unwrap();
+    let first = runs_of(&app, duty.agent).await;
+    assert_eq!(first.len(), 1);
+
+    // As if the replica died after the execution was created and before the attempt
+    // recorded it, and its lease then ran out.
+    sqlx::query(
+        "UPDATE work_attempts SET execution_id = NULL, started_at = NULL \
+         WHERE work_id = $1 AND result IS NULL",
+    )
+    .bind(work_id)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    // A claim that is still within its lease is left alone.
+    tick(&app.state).await.unwrap();
+    assert_eq!(only_work(&app, &duty).await["state"], "active");
+    assert_eq!(runs_of(&app, duty.agent).await.len(), 1);
+
+    sqlx::query("UPDATE work_items SET lease_until = now() - interval '1 second' WHERE id = $1")
+        .bind(work_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    // Taken back, claimed again, and bound to the run that already exists.
+    let runs = runs_of(&app, duty.agent).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["state"], "active", "{body}");
+    assert_eq!(body["work"]["attempts"], 1, "the lost claim is not counted");
+    let attempts = body["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 2, "{body}");
+    assert_eq!(attempts[0]["result"], "lease_lost");
+    assert_eq!(attempts[1]["executionId"], json!(runs[0].0));
+
+    // The API was away for longer than a lease while the run went on. The attempt
+    // has started something, so losing it would leave the work uncertain: the pass
+    // renews what it can still follow before it takes anything back.
+    sqlx::query("UPDATE work_items SET lease_until = now() - interval '1 hour' WHERE id = $1")
+        .bind(work_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["state"], "active", "{body}");
+    assert_eq!(body["attempts"].as_array().unwrap().len(), 2, "{body}");
+    let renewed: bool =
+        sqlx::query_scalar("SELECT lease_until > now() FROM work_items WHERE id = $1")
+            .bind(work_id)
+            .fetch_one(app.store.pool())
+            .await
+            .unwrap();
+    assert!(renewed);
+
+    // Two replicas ticking at once still leave one run and one delivery.
+    let (a, b) = tokio::join!(tick(&app.state), tick(&app.state));
+    a.unwrap();
+    b.unwrap();
+    run_to(&app, duty.agent, "succeeded").await;
+    let (a, b) = tokio::join!(tick(&app.state), tick(&app.state));
+    a.unwrap();
+    b.unwrap();
+    deliver_to(&app, &hook).await;
+    let (a, b) = tokio::join!(tick(&app.state), tick(&app.state));
+    a.unwrap();
+    b.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["outcome"], "completed", "{body}");
+    assert_eq!(runs_of(&app, duty.agent).await.len(), 1);
+    assert_eq!(hook.count(), 1);
+    drain(&app).await;
+}
+
+#[tokio::test]
+async fn cancelled_work_stops_its_run_and_a_cancelled_run_cancels_its_work() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+
+    // Cancelling the work asks the run to stop; the run's end settles the work.
+    let duty = admitted(&app, "Stop the work", 2).await;
+    tick(&app.state).await.unwrap();
+    let work_id: Uuid = only_work(&app, &duty).await["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let execution = runs_of(&app, duty.agent).await[0].0;
+    app.store
+        .cancel_work(app.org_id, work_id, Some("not needed"), Some("test"))
+        .await
+        .unwrap();
+    assert_eq!(only_work(&app, &duty).await["state"], "active");
+    tick(&app.state).await.unwrap();
+    // It was still queued, so the request ends it at once.
+    assert_eq!(runs_of(&app, duty.agent).await[0].1, "cancelled");
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["state"], "settled", "{body}");
+    assert_eq!(body["work"]["outcome"], "cancelled");
+    assert_eq!(body["attempts"][0]["executionId"], json!(execution));
+
+    // Cancelling the run itself cancels the work instead of queueing it again.
+    let duty = admitted(&app, "Stop the run", 2).await;
+    tick(&app.state).await.unwrap();
+    let execution = runs_of(&app, duty.agent).await[0].0;
+    app.store
+        .request_execution_cancel(app.org_id, execution)
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["state"], "settled", "{body}");
+    assert_eq!(body["work"]["outcome"], "cancelled");
+    tick(&app.state).await.unwrap();
+    assert_eq!(runs_of(&app, duty.agent).await.len(), 1);
+    assert_eq!(hook.count(), 0);
+    drain(&app).await;
+}
+
+#[tokio::test]
+async fn work_is_checked_again_when_it_starts() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let duty = admitted(&app, "Paused meanwhile", 2).await;
+    // Admitted while active; paused before the dispatcher came to it.
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/responsibilities/{}/pause", duty.id),
+            &duty.token,
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["state"], "settled", "{body}");
+    assert_eq!(body["work"]["outcome"], "failed");
+    assert_eq!(body["work"]["reason"], "responsibility_paused");
+    assert!(runs_of(&app, duty.agent).await.is_empty());
+    drain(&app).await;
+}
+
+#[tokio::test]
+async fn the_run_of_a_report_is_given_only_what_its_contract_names() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let owner = owner_user(&app).await;
+    let token = token_for(&app.store, app.org_id, owner.id, "narrow").await;
+    let named = private_github_connection(&app, owner.id, "Named").await;
+    let unnamed = private_github_connection(&app, owner.id, "Unnamed").await;
+    // The agent may write and holds two connections, at a level that allows writes.
+    let agent = agent(
+        &app,
+        owner.id,
+        json!([
+            { "connector": "github", "connectionId": named,
+              "capabilities": ["issues.list", "issues.get", "issues.comment"] },
+            { "connector": "github", "connectionId": unnamed,
+              "capabilities": ["issues.list", "issues.create"] },
+        ]),
+        4,
+    )
+    .await;
+    let spec = with(
+        delivered("Narrow", agent, &[named], owner.id),
+        "/actions",
+        json!([{ "capability": "github.issues.list", "effect": "read", "approvalRequired": false }]),
+    );
+    let (status, body) = create(&app, &token, spec).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(occurrence(&app, id_of(&body)).await, "work_admitted");
+    tick(&app.state).await.unwrap();
+    let items = work(&app, &token, id_of(&body)).await;
+    assert_eq!(items[0]["state"], "active", "{items:?}");
+
+    let (worker_token, worker_id) = worker(&app, "narrow").await;
+    // A run that uses a brokered connector goes to a worker that serves it.
+    let (status, claimed) = send(
+        &app.router,
+        worker_request(
+            "POST",
+            "/api/v1/worker/claim",
+            &worker_token,
+            Some(json!({
+                "workerId": worker_id, "harnesses": ["mock"], "target": "local",
+                "connectors": ["github"], "guarantees": current_guarantees(),
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{claimed}");
+    let execution: Uuid = claimed["execution"]["execution"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{claimed}"))
+        .parse()
+        .unwrap();
+    // The claim already carries the narrowed context.
+    assert_eq!(
+        claimed["execution"]["spec"]["connectors"][0]["capabilities"],
+        json!(["issues.list"]),
+        "{claimed}"
+    );
+    let (status, context) = send(
+        &app.router,
+        worker_request(
+            "GET",
+            &format!("/api/v1/worker/executions/{execution}/context"),
+            &worker_token,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{context}");
+    // One binding, one capability, and a level at which every write is denied.
+    assert_eq!(
+        context["spec"]["connectors"],
+        json!([{ "connector": "github", "connectionId": named, "capabilities": ["issues.list"] }]),
+        "{context}"
+    );
+    assert_eq!(context["spec"]["autonomy"]["level"], 2, "{context}");
+    let grants = context["grants"].as_array().unwrap();
+    assert_eq!(grants.len(), 1, "{context}");
+    assert_eq!(grants[0]["capability"], "issues.list");
+    assert_eq!(grants[0]["effect"], "read");
+    assert_eq!(grants[0]["connectionId"], json!(named));
+    for grant in grants {
+        assert_eq!(
+            orbit_domain::evaluate_capability(
+                orbit_domain::AutonomyLevel::from_level(2).unwrap(),
+                orbit_domain::ApprovalMode::Auto,
+                "issues.comment",
+                orbit_domain::CapabilityEffect::Write,
+                &[serde_json::from_value(grant.clone()).unwrap()],
+            ),
+            orbit_domain::PolicyDecision::Deny
+        );
+    }
+
+    // The worker is handed the credential of the connection the contract names, and
+    // not of the other one the agent holds.
+    for (connection, expected) in [(named, StatusCode::OK), (unnamed, StatusCode::FORBIDDEN)] {
+        let (status, body) = send(
+            &app.router,
+            worker_request(
+                "GET",
+                &format!("/api/v1/worker/connections/{connection}?executionId={execution}"),
+                &worker_token,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, expected, "{connection}: {}", body["error"]);
+    }
+
+    // An execution that carries a contract this build does not run is refused when
+    // its context is built: it is never handed the agent's own grants instead.
+    let mut contract: Value =
+        sqlx::query_scalar("SELECT input->'workContract' FROM executions WHERE id = $1")
+            .bind(execution)
+            .fetch_one(app.store.pool())
+            .await
+            .unwrap();
+    contract["evidence"] = json!([{ "id": "report", "evaluator": "artifact_stored.v1" }]);
+    sqlx::query(
+        "UPDATE executions SET input = jsonb_set(input, '{workContract}', $2) WHERE id = $1",
+    )
+    .bind(execution)
+    .bind(&contract)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    let (status, refused) = send(
+        &app.router,
+        worker_request(
+            "GET",
+            &format!("/api/v1/worker/executions/{execution}/context"),
+            &worker_token,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("this build does not run work contracts"),
+        "{refused}"
+    );
+    // Callers cannot use the dispatcher's key prefix for a run of their own.
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/agents/{agent}/executions"),
+            &token,
+            json!({ "task": "mine", "idempotencyKey": format!("work:{}:1", Uuid::now_v7()) }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let _ = work_runs::HOLDER;
+    drain(&app).await;
+}

@@ -165,6 +165,22 @@ pub fn spawn(state: AppState) -> Vec<JoinHandle<()>> {
         },
     ));
 
+    // Work from the ledger (#739): followed, recovered and started from PostgreSQL
+    // alone, so a missed bus event delays nothing.
+    handles.push(supervise("work", &state, |work_state| async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(5));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            let tick = Tick::start(&work_state, "work");
+            let result = crate::work_runs::tick(&work_state).await;
+            tick.done(result.is_ok());
+            if let Err(error) = result {
+                tracing::error!(%error, "work tick failed");
+            }
+        }
+    }));
+
     handles.push(supervise("worker_tags", &state, |tag_state| async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(60));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -447,8 +463,8 @@ pub async fn dispatch_occurrence(
     )
     .await
     {
-        // Every check passed: the occurrence is work. It is admitted and, in this
-        // build, closed as refused in the same step (#739).
+        // Every check passed: the occurrence is work. It is admitted; what this build
+        // runs is queued, and the rest is closed as refused in the same step (#739).
         Ok((reason, Some(spec))) => match crate::responsibilities::occurrence_work(
             &spec,
             responsibility,
@@ -465,11 +481,12 @@ pub async fn dispatch_occurrence(
             ("responsibility_check_failed", Vec::new())
         }
     };
+    let started = work.iter().any(|piece| piece.attempts.is_some());
     state
         .store
         .finish_occurrence(pending, reason, &work)
         .await?;
-    Ok(reason)
+    Ok(if started { "work_admitted" } else { reason })
 }
 
 async fn scheduler_tick(state: &AppState) -> anyhow::Result<()> {

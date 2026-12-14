@@ -2429,7 +2429,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "description": "Client-generated key for this execution. Takes precedence over the `idempotencyKey` body field. A repeated key replays the execution created by the first request; reusing it for a different agent is a 409. Keys starting with `team:`, `trigger:`, `runtime:` or `rerun:` are reserved and return 422.",
+            "description": "Client-generated key for this execution. Takes precedence over the `idempotencyKey` body field. A repeated key replays the execution created by the first request; reusing it for a different agent is a 409. Keys starting with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved and return 422.",
             "required": false,
             "schema": {
               "type": [
@@ -21553,7 +21553,7 @@
           },
           "runsWork": {
             "type": "boolean",
-            "description": "Whether occurrences of this responsibility start work in this release. Always\nfalse: they are recorded with the version they froze and skipped."
+            "description": "Whether occurrences of the current version start work that this release runs\n(ADR 0026): today a report by one agent whose only evidence is a delivered\noutput. When false, occurrences are recorded with the version they froze and\ntheir work is refused."
           }
         }
       },

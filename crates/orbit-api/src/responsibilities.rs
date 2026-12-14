@@ -258,7 +258,7 @@ pub fn occurrence_work(
     spec.scopes()
         .into_iter()
         .map(|subject| {
-            // The attempt of a contract that is never run: none.
+            // The attempt is named when one starts (`work_runs`): none here.
             let contract = spec
                 .occurrence(named.clone(), source.clone(), subject, Uuid::nil())
                 .ok()?;
@@ -269,6 +269,10 @@ pub fn occurrence_work(
                 subject: serde_json::to_value(&contract.subject).ok()?,
                 title: spec.name.clone(),
                 owner_user_id: spec.owner,
+                // Work this build runs is queued with the occurrence's budget of
+                // attempts; the rest is admitted and refused in the same step.
+                attempts: crate::work_runs::runs(&contract)
+                    .then(|| i32::from(spec.budgets.attempts_per_occurrence).max(1)),
             })
         })
         .collect()

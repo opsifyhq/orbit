@@ -6253,8 +6253,10 @@ export interface components {
             current: components["schemas"]["ResponsibilityVersion"];
             responsibility: components["schemas"]["Responsibility"];
             /**
-             * @description Whether occurrences of this responsibility start work in this release. Always
-             *     false: they are recorded with the version they froze and skipped.
+             * @description Whether occurrences of the current version start work that this release runs
+             *     (ADR 0026): today a report by one agent whose only evidence is a delivered
+             *     output. When false, occurrences are recorded with the version they froze and
+             *     their work is refused.
              */
             runsWork: boolean;
         };
@@ -8887,7 +8889,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Client-generated key for this execution. Takes precedence over the `idempotencyKey` body field. A repeated key replays the execution created by the first request; reusing it for a different agent is a 409. Keys starting with `team:`, `trigger:`, `runtime:` or `rerun:` are reserved and return 422. */
+                /** @description Client-generated key for this execution. Takes precedence over the `idempotencyKey` body field. A repeated key replays the execution created by the first request; reusing it for a different agent is a 409. Keys starting with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved and return 422. */
                 "Idempotency-Key"?: string | null;
             };
             path: {
