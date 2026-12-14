@@ -268,6 +268,29 @@ async fn follow(
             // effect but the delivery, which the control plane makes only after a
             // successful run. A failed, timed-out or lost run therefore left nothing
             // of the work in doubt, and may be tried again. A rejected run is not.
+            // Work that may not go on is not tried again: its run was refused at the
+            // worker's claim, or failed while its authority was being taken away.
+            let authority = execution
+                .input
+                .get(RUN_INPUT_KEY)
+                .and_then(|value| admit(value, &Support::of_this_build()).ok())
+                .map(|contract| contract.authority);
+            if let Some(authority) = authority {
+                if let Some(stopped) = stop_reason(state, work.org_id, &authority)
+                    .await
+                    .map_err(|error| anyhow::anyhow!(error.message))?
+                {
+                    end(
+                        state,
+                        fence,
+                        AttemptEnd::Failed { retryable: false },
+                        stopped,
+                        None,
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            }
             let retryable = other != Some(ExecutionStatus::Rejected);
             let reason = execution
                 .error

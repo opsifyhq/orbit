@@ -175,7 +175,16 @@ For work this build runs:
   settles the work as cancelled.
 - **At every use:** the worker's context, a credential request and a Git proposal
   of such a run are refused with the same reason, without waiting for the pass.
+- **A run refused before a pass saw the change** (a worker claimed it first) ends
+  as failed, and its work ends failed with the reason and is not tried again. So the
+  outcome is `cancelled` when the dispatcher stopped the run and `failed` when the
+  worker's claim was refused; the reason is the same.
 - The same holds for a task asked for once, with the requester as owner.
+- Tested: pause, retire (before and after a worker's claim), an agent made
+  inactive for a responsibility and for an asked task, and a credential request
+  for a connection that is gone. Owner loss and a lowered role go through the same
+  check and are tested where work starts, not mid-run. A Git proposal is refused by
+  the same call and has no test of its own, because no contract that writes runs.
 
 What a run already did is not undone. A report's delivery happens after the run
 succeeds, so a run stopped this way delivered nothing. Contracts with external

@@ -681,6 +681,43 @@ async fn the_run_of_a_report_is_given_only_what_its_contract_names() {
         assert_eq!(status, expected, "{connection}: {}", body["error"]);
     }
 
+    // Callers cannot use the dispatcher's key prefix for a run of their own.
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/agents/{agent}/executions"),
+            &token,
+            json!({ "task": "mine", "idempotencyKey": format!("work:{}:1", Uuid::now_v7()) }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // The connection is taken away while the run goes on: its credential is refused
+    // at the next request, with the reason.
+    sqlx::query("DELETE FROM connections WHERE id = $1")
+        .bind(named)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        worker_request(
+            "GET",
+            &format!("/api/v1/worker/connections/{named}?executionId={execution}"),
+            &worker_token,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("connection_missing"),
+        "{body}"
+    );
+
     // An execution that carries a contract this build does not run is refused when
     // its context is built: it is never handed the agent's own grants instead.
     let mut contract: Value =
@@ -716,17 +753,6 @@ async fn the_run_of_a_report_is_given_only_what_its_contract_names() {
             .starts_with("this build does not run work contracts"),
         "{refused}"
     );
-    // Callers cannot use the dispatcher's key prefix for a run of their own.
-    let (status, body) = send(
-        &app.router,
-        auth_post(
-            &format!("/api/v1/agents/{agent}/executions"),
-            &token,
-            json!({ "task": "mine", "idempotencyKey": format!("work:{}:1", Uuid::now_v7()) }),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     let _ = work_runs::HOLDER;
     drain(&app).await;
 }
@@ -1466,11 +1492,46 @@ async fn retiring_or_revoking_stops_work_that_runs_and_pausing_lets_it_finish() 
     assert!(reasons.contains(&"responsibility_retired"), "{reasons:?}");
     assert_eq!(runs_of(&app, duty.agent).await.len(), 1);
 
-    // The agent is paused while the work runs: the owner may no longer have it
-    // work, so the run is stopped the same way.
-    let duty = admitted(&app, "Agent paused midway", 2).await;
+    // Retired after the run was created and before a tick saw it: the worker that
+    // claims it is refused, the run fails, and the work ends failed with the reason.
+    let duty = admitted(&app, "Retired before the claim", 2).await;
     tick(&app.state).await.unwrap();
-    let execution = runs_of(&app, duty.agent).await[0].0;
+    let (status, body) = act(&app, &duty.token, duty.id, "retire").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (token, worker_id) = worker(&app, "late").await;
+    let (status, body) = send(
+        &app.router,
+        worker_request(
+            "POST",
+            "/api/v1/worker/claim",
+            &token,
+            Some(json!({ "workerId": worker_id, "harnesses": ["mock"], "target": "local" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(runs_of(&app, duty.agent).await[0].1, "failed");
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["outcome"], "failed", "{body}");
+    assert_eq!(body["work"]["reason"], "responsibility_retired", "{body}");
+    assert_eq!(runs_of(&app, duty.agent).await.len(), 1);
+
+    // A task asked for once whose agent is paused while it runs: the requester may
+    // no longer have it work, so the run is stopped the same way.
+    let owner = owner_user(&app).await;
+    let (status, body) = ask(
+        &app,
+        &duty.token,
+        &format!("midway-{}", Uuid::now_v7()),
+        asked("Asked and stopped", duty.agent),
+    )
+    .await;
+    let _ = owner;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["work"]["id"].as_str().unwrap().to_owned();
+    tick(&app.state).await.unwrap();
+    assert_eq!(runs_of(&app, duty.agent).await.len(), 2);
     sqlx::query("UPDATE agents SET status = 'paused' WHERE id = $1")
         .bind(duty.agent)
         .execute(app.store.pool())
@@ -1478,11 +1539,17 @@ async fn retiring_or_revoking_stops_work_that_runs_and_pausing_lets_it_finish() 
         .unwrap();
     tick(&app.state).await.unwrap();
     tick(&app.state).await.unwrap();
-    assert_eq!(runs_of(&app, duty.agent).await[0].1, "cancelled");
-    let _ = execution;
+    assert_eq!(runs_of(&app, duty.agent).await[1].1, "cancelled");
     tick(&app.state).await.unwrap();
-    let body = detail(&app, &duty).await;
+    let (_, body) = work_at(&app, &duty.token, &id).await;
     assert_eq!(body["work"]["outcome"], "cancelled", "{body}");
+    let reasons: Vec<&str> = body["transitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|transition| transition["reason"].as_str())
+        .collect();
+    assert!(reasons.contains(&"actor_inactive"), "{reasons:?}");
     assert_eq!(hook.count(), 1);
     drain(&app).await;
 }
