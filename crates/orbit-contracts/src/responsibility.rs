@@ -169,7 +169,7 @@ impl ResponsibilitySpec {
     }
 
     /// The subjects an occurrence can be about: each one named, or nothing.
-    fn scopes(&self) -> Vec<SubjectRef> {
+    pub fn scopes(&self) -> Vec<SubjectRef> {
         if self.subjects.is_empty() {
             vec![SubjectRef::None {}]
         } else {

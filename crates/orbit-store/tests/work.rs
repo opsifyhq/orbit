@@ -188,6 +188,28 @@ async fn two_replicas_that_admit_at_once_open_one_piece_of_work() {
         world.store.admit_work(&new(&again, 3)).await.unwrap(),
         Admitted::Duplicate(_)
     ));
+    // A one-off task has no standing duty: the person who asks gives its key, and
+    // asking twice is asking once.
+    let asked = SourceRef::Manual {
+        requested_by: Uuid::now_v7(),
+    };
+    let none = SubjectRef::None {};
+    let manual = (
+        WorkKey::of(world.org, &asked, &none, Some("report-2026-50")).unwrap(),
+        serde_json::to_value(&asked).unwrap(),
+        serde_json::to_value(&none).unwrap(),
+    );
+    let one_off = world.store.admit_work(&new(&manual, 3)).await.unwrap();
+    assert!(one_off.stored() && one_off.item().responsibility_id.is_none());
+    assert!(matches!(
+        world.store.admit_work(&new(&manual, 3)).await.unwrap(),
+        Admitted::Duplicate(_)
+    ));
+    world
+        .store
+        .cancel_work(world.org, one_off.item().id, None, None)
+        .await
+        .unwrap();
     // Another time is other work.
     let later = tick(&world, responsibility, "2026-12-14T07:00:00Z");
     assert!(world
@@ -737,4 +759,37 @@ async fn cancelling_retrying_and_reopening_follow_the_attempt() {
         .await
         .unwrap();
     assert_eq!(listed.len(), 3);
+}
+
+/// The migration adds tables and touches nothing that was there: queue items,
+/// schedule occurrences, executions and team runs keep every row and column.
+#[test]
+fn the_migration_changes_no_existing_table() {
+    let sql = include_str!("../migrations/0106_work_items.sql");
+    let statements: Vec<&str> = sql
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .collect();
+    let body = statements.join("\n").to_uppercase();
+    for forbidden in [
+        "ALTER TABLE",
+        "DROP ",
+        "DELETE FROM",
+        "TRUNCATE",
+        "INSERT INTO",
+    ] {
+        assert!(!body.contains(forbidden), "{forbidden}");
+    }
+    // Its indexes and triggers are on its own tables.
+    for line in body
+        .lines()
+        .filter(|line| line.contains(" ON ") && !line.contains("ON DELETE CASCADE"))
+    {
+        assert!(
+            line.contains("ON WORK_ITEMS")
+                || line.contains("ON WORK_ATTEMPTS")
+                || line.contains("ON WORK_TRANSITIONS"),
+            "{line}"
+        );
+    }
 }

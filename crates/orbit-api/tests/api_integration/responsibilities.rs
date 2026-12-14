@@ -96,6 +96,16 @@ async fn history(app: &TestApp, token: &str, id: Uuid) -> Vec<Value> {
     body.as_array().unwrap().clone()
 }
 
+async fn work(app: &TestApp, token: &str, id: Uuid) -> Vec<Value> {
+    let (status, body) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/responsibilities/{id}/work"), token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body.as_array().unwrap().clone()
+}
+
 async fn act(app: &TestApp, token: &str, id: Uuid, action: &str) -> (StatusCode, Value) {
     send(
         &app.router,
@@ -432,6 +442,61 @@ async fn what_the_owner_may_do_is_checked_when_written_and_for_every_occurrence(
     // runs, because this release runs no work contract.
     let runs = execution_count(app.store.pool(), app.agent_id).await;
     assert_eq!(occurrence(&app, id).await, "work_contracts_not_run");
+    // It is work (#739): admitted once with the occurrence as its key, held to the
+    // version and the owner, and closed as refused in the same step. No attempt.
+    let admitted = work(&app, &token, id).await;
+    assert_eq!(admitted.len(), 1, "{admitted:?}");
+    let piece = &admitted[0];
+    assert_eq!(piece["state"], "settled");
+    assert_eq!(piece["outcome"], "refused");
+    assert_eq!(piece["reason"], "work_contracts_not_run");
+    assert_eq!(piece["source"], json!(format!("cadence:{id}")));
+    assert_eq!(piece["sourceRef"]["kind"], "cadence");
+    assert_eq!(piece["responsibilityVersion"], 2);
+    assert_eq!(piece["ownerUserId"], json!(bob.id));
+    assert_eq!(
+        (&piece["attempts"], &piece["generation"]),
+        (&json!(0), &json!(0))
+    );
+    let work_id = piece["id"].as_str().unwrap();
+    let (status, detail) = send(
+        &app.router,
+        auth_get(
+            &format!("/api/v1/responsibilities/{id}/work/{work_id}"),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["attempts"], json!([]));
+    let transitions = detail["transitions"].as_array().unwrap();
+    assert_eq!(transitions.len(), 1);
+    assert_eq!(transitions[0]["event"], "admit");
+    assert_eq!(transitions[0]["toState"], "settled");
+    assert_eq!(transitions[0]["reason"], "work_contracts_not_run");
+    // The occurrence in its history is the same instant as the work's key.
+    let recorded = history(&app, &token, id).await;
+    let at = |text: &Value| chrono::DateTime::parse_from_rfc3339(text.as_str().unwrap()).unwrap();
+    assert_eq!(at(&recorded[0]["scheduledAt"]), at(&piece["occurrence"]));
+    // Work of another responsibility is not found under this one.
+    let (status, body) = send(
+        &app.router,
+        auth_get(
+            &format!("/api/v1/responsibilities/{}/work/{work_id}", Uuid::now_v7()),
+            &token,
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    let (status, body) = send(
+        &app.router,
+        auth_get(
+            &format!("/api/v1/responsibilities/{id}/work/{}", Uuid::now_v7()),
+            &token,
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
 
     // Each thing the owner can lose, lost and given back in turn. The same version,
     // the same schedule: only what is true now differs.
@@ -487,6 +552,8 @@ async fn what_the_owner_may_do_is_checked_when_written_and_for_every_occurrence(
         history(&app, &token, id).await[0]["reason"],
         "work_contracts_not_run"
     );
+    // An occurrence that a check stopped is not work: only the two that passed are.
+    assert_eq!(work(&app, &token, id).await.len(), 2);
 
     // The connection it names cannot be deleted from under it. (Deleting an agent
     // over HTTP archives it, which the check above answers; the permanent delete

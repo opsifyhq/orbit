@@ -13,7 +13,10 @@ use orbit_contracts::work_contract::Actor;
 use orbit_domain::ValidationIssue;
 use orbit_security::{AuthContext, Permission};
 use orbit_store::responsibilities::{NewResponsibilityVersion, ResponsibilityChange};
-use orbit_store::{Responsibility, ResponsibilityOccurrence, ResponsibilityVersion};
+use orbit_store::{
+    Responsibility, ResponsibilityOccurrence, ResponsibilityVersion, WorkAttempt, WorkItem,
+    WorkTransition,
+};
 
 use crate::access::AccessScope;
 use crate::audit;
@@ -60,6 +63,17 @@ pub struct ResponsibilityDetail {
 pub struct OccurrenceQuery {
     /// 1 to 500, default 100.
     pub limit: Option<i64>,
+}
+
+/// One piece of work with its attempts and every transition it went through.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkDetail {
+    pub work: WorkItem,
+    /// Oldest first. Empty while nothing runs a work contract.
+    pub attempts: Vec<WorkAttempt>,
+    /// Oldest first; the first is the admission.
+    pub transitions: Vec<WorkTransition>,
 }
 
 fn refused(denied: Denied) -> ApiError {
@@ -425,4 +439,52 @@ pub async fn list_responsibility_occurrences(
             .list_responsibility_occurrences(auth.org_id, id, limit)
             .await?,
     ))
+}
+
+/// The work a responsibility's occurrences were admitted as (#739), newest first.
+#[utoipa::path(get, path = "/api/v1/responsibilities/{responsibility_id}/work", tag = "responsibilities", params(OccurrenceQuery), responses((status = 200, body = Vec<WorkItem>)))]
+pub async fn list_responsibility_work(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<OccurrenceQuery>,
+) -> Result<Json<Vec<WorkItem>>, ApiError> {
+    auth.require(Permission::AgentsRead)?;
+    let limit = query.limit.unwrap_or(100);
+    if !(1..=500).contains(&limit) {
+        return Err(ApiError::bad_request("limit must be between 1 and 500"));
+    }
+    let access = AccessScope::load(&state, &auth).await?;
+    let responsibility = state.store.get_responsibility(auth.org_id, id).await?;
+    require_view(&access, &responsibility)?;
+    Ok(Json(
+        state
+            .store
+            .list_work(auth.org_id, None, None, Some(id), limit)
+            .await?,
+    ))
+}
+
+#[utoipa::path(get, path = "/api/v1/responsibilities/{responsibility_id}/work/{work_id}", tag = "responsibilities", responses((status = 200, body = WorkDetail), (status = 404, description = "No such work of this responsibility")))]
+pub async fn get_responsibility_work(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path((id, work_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<WorkDetail>, ApiError> {
+    auth.require(Permission::AgentsRead)?;
+    let access = AccessScope::load(&state, &auth).await?;
+    let responsibility = state.store.get_responsibility(auth.org_id, id).await?;
+    require_view(&access, &responsibility)?;
+    let work = state.store.get_work(auth.org_id, work_id).await?;
+    if work.responsibility_id != Some(id) {
+        return Err(ApiError::not_found("work"));
+    }
+    Ok(Json(WorkDetail {
+        attempts: state.store.list_work_attempts(auth.org_id, work_id).await?,
+        transitions: state
+            .store
+            .list_work_transitions(auth.org_id, work_id)
+            .await?,
+        work,
+    }))
 }

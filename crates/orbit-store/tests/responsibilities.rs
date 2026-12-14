@@ -320,7 +320,7 @@ async fn an_occurrence_keeps_the_version_it_froze_through_edits_and_a_restart() 
     assert_eq!((again.responsibility_id, again.version), (duty.id, 1));
     world
         .store
-        .finish_occurrence(again, "work_contracts_not_run")
+        .finish_occurrence(again, "work_contracts_not_run", &[])
         .await
         .unwrap();
     let ended = &world.occurrences(&duty).await[0];
