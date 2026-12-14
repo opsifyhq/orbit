@@ -270,6 +270,18 @@ impl WorkerGuarantees {
 /// instead of serving it with everything its agent may do.
 pub const CONTROL_PLANE_NARROWS: &str = "control-plane:narrows-work-contract";
 
+/// What a step of a team's run from a work contract also asks of the control plane:
+/// that it narrows a run whose contract names a team. The API that first credited
+/// [`CONTROL_PLANE_NARROWS`] narrows only a run whose contract names its agent and
+/// refuses the context of any other, so it must not claim such a step. It does not
+/// credit this entry and leaves the step queued.
+pub const CONTROL_PLANE_NARROWS_TEAM: &str = "control-plane:narrows-team-work";
+
+/// Whether an entry is owed by the control plane and not by a worker.
+pub fn owed_by_control_plane(entry: &str) -> bool {
+    entry == CONTROL_PLANE_NARROWS || entry == CONTROL_PLANE_NARROWS_TEAM
+}
+
 fn entry(host: CodeHostKind, guarantee: Guarantee) -> String {
     format!("{}:{}", host.as_str(), guarantee.as_str())
 }

@@ -583,6 +583,8 @@ pub async fn claim(
     // (`work_runs::narrow_to_contract`), so it may hand such runs out. An earlier
     // replica does not add this and leaves them queued (#739).
     guarantees.push(orbit_domain::guarantees::CONTROL_PLANE_NARROWS.to_owned());
+    // And it narrows a team's step to a contract that names the team.
+    guarantees.push(orbit_domain::guarantees::CONTROL_PLANE_NARROWS_TEAM.to_owned());
     let declaration = credited
         .as_ref()
         .map(|credited| serde_json::json!(credited));
@@ -670,7 +672,7 @@ pub async fn context(
     let owed_by_worker: Vec<String> = execution
         .required_guarantees
         .iter()
-        .filter(|entry| *entry != orbit_domain::guarantees::CONTROL_PLANE_NARROWS)
+        .filter(|entry| !orbit_domain::guarantees::owed_by_control_plane(entry))
         .cloned()
         .collect();
     let missing = crate::broker_only::missing(&owed_by_worker, credited.as_ref());
@@ -717,7 +719,7 @@ async fn build_context(
     let policy = if execution
         .required_guarantees
         .iter()
-        .all(|entry| entry == orbit_domain::guarantees::CONTROL_PLANE_NARROWS)
+        .all(|entry| orbit_domain::guarantees::owed_by_control_plane(entry))
     {
         None
     } else {
@@ -1015,6 +1017,26 @@ async fn refuse_code_host_credentials(
 }
 
 fn team_ids(execution: &ExecutionRecord, key: &str) -> Vec<Uuid> {
+    // What a team shares with its steps is not shared past a work contract (#739):
+    // of its connections a step is given those the contract names, and none of its
+    // environment mappings, which no contract names.
+    let contract = execution
+        .input
+        .get(orbit_contracts::work_contract::RUN_INPUT_KEY);
+    if contract.is_some() && key != "connectionIds" {
+        return Vec::new();
+    }
+    let named = |id: &Uuid| match contract {
+        None => true,
+        Some(contract) => contract
+            .pointer("/authority/connections")
+            .and_then(|value| value.as_array())
+            .is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item.as_str() == Some(id.to_string().as_str()))
+            }),
+    };
     execution
         .input
         .get("team")
@@ -1024,6 +1046,7 @@ fn team_ids(execution: &ExecutionRecord, key: &str) -> Vec<Uuid> {
             items
                 .iter()
                 .filter_map(|item| item.as_str().and_then(|id| id.parse().ok()))
+                .filter(named)
                 .collect()
         })
         .unwrap_or_default()

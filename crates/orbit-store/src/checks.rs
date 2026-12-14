@@ -8,6 +8,15 @@ impl Store {
             return Ok(None);
         };
         let run = self.get_team_run(execution.org_id, id).await?;
+        // A run from a work contract (ADR 0023) has no completion policy and so no
+        // check plan. A receipt sent for it is refused as unexpected.
+        if run
+            .input
+            .get(orbit_contracts::work_contract::RUN_INPUT_KEY)
+            .is_some()
+        {
+            return Ok(None);
+        }
         CheckPlan::from_run(&run.input).map_err(|e| StoreError::Invalid(e.into()))
     }
 
@@ -57,6 +66,14 @@ impl Store {
             return Ok(None);
         };
         let run = self.get_team_run(execution.org_id, id).await?;
+        // A run from a work contract carries no delivery binding (see `check_plan`).
+        if run
+            .input
+            .get(orbit_contracts::work_contract::RUN_INPUT_KEY)
+            .is_some()
+        {
+            return Ok(None);
+        }
         orbit_contracts::binding::DeliveryBinding::from_run_input(run.id, &run.input)
             .map_err(|e| StoreError::Invalid(e.into()))
     }
@@ -70,6 +87,13 @@ impl Store {
             return Ok(None);
         };
         let run = self.get_team_run(execution.org_id, id).await?;
+        if run
+            .input
+            .get(orbit_contracts::work_contract::RUN_INPUT_KEY)
+            .is_some()
+        {
+            return Ok(None);
+        }
         BoundCheckPlan::from_run(run.id, &run.input).map_err(|e| StoreError::Invalid(e.into()))
     }
 

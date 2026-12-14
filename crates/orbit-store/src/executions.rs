@@ -139,6 +139,11 @@ impl Store {
                     -- moment at which an earlier API replica could claim it.
                     || CASE WHEN jsonb_exists($10::jsonb, 'workContract')
                             THEN ARRAY['control-plane:narrows-work-contract']::text[]
+                            ELSE '{}'::text[] END
+                    -- A step of a team's run from a work contract: only an API that
+                    -- narrows a run whose contract names a team may serve it.
+                    || CASE WHEN jsonb_exists($10::jsonb, 'workContract') AND $15::uuid IS NOT NULL
+                            THEN ARRAY['control-plane:narrows-team-work']::text[]
                             ELSE '{}'::text[] END,
                     -- The agent version's own requirement plus those of every skill the run
                     -- uses (the version's skills and the run's extra ones), sorted once.

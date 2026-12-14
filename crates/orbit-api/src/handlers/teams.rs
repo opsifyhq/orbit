@@ -1621,6 +1621,17 @@ pub async fn create_run(
         .map(str::to_string)
         .or(body.idempotency_key.clone())
         .filter(|key| !key.trim().is_empty() && key.len() <= 200);
+    // Keys of that form name the run of a piece of work (ADR 0026) and are the
+    // platform's to give.
+    if idempotency_key
+        .as_deref()
+        .is_some_and(|key| key.trim_start().to_ascii_lowercase().starts_with("work:"))
+    {
+        return Err(ApiError::validation(vec![ValidationIssue::new(
+            "idempotencyKey",
+            "keys that start with 'work:' are reserved",
+        )]));
+    }
     // A retried start returns the first run before quota checks, so a client retry never
     // starts a second run or sees a spurious limit error. Only a run of this team is
     // returned, after the same use checks as a new start: access was checked for this team,

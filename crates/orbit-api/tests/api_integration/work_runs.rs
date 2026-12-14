@@ -2015,6 +2015,7 @@ async fn every_step_of_a_teams_work_run_carries_the_contract_and_is_narrowed_to_
                     &worker_token,
                     Some(json!({
                         "workerId": worker_id, "harnesses": ["mock"], "target": "local",
+                        "agentIds": [agent],
                         "connectors": ["github"], "guarantees": current_guarantees(),
                     })),
                 ),

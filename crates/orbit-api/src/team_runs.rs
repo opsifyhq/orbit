@@ -627,7 +627,20 @@ pub async fn start_work_run(
                 .get_team_run_by_idempotency_key(team.org_id, key)
                 .await?
             {
-                Some(existing) => Ok(existing),
+                // The run this key already started. Any other run under the key is
+                // not this work's: it is never handed back as if it were.
+                Some(existing)
+                    if existing.team_id == team.id
+                        && existing
+                            .input
+                            .get(orbit_contracts::work_contract::RUN_INPUT_KEY)
+                            == input.get(orbit_contracts::work_contract::RUN_INPUT_KEY) =>
+                {
+                    Ok(existing)
+                }
+                Some(_) => Err(ApiError::conflict(
+                    "another run already holds the key of this work's run",
+                )),
                 None => Err(error.into()),
             };
         }
@@ -768,6 +781,17 @@ pub(crate) async fn start_step_with(
         "modelOverride": model_override,
         "envMappingIds": definition.env_mapping_ids,
     });
+    if let Some(contract) = &contract {
+        // What the team shares with its steps stops at the contract: of its
+        // connections, those the contract names; of its environment mappings, none.
+        // Written into the step, so every reader of it, of any release, sees only that.
+        team_payload["connectionIds"] = serde_json::json!(definition
+            .connection_ids
+            .iter()
+            .filter(|id| contract.authority.connections.contains(id))
+            .collect::<Vec<_>>());
+        team_payload["envMappingIds"] = serde_json::json!([]);
+    }
     if definition.repositories.len() > 1 {
         let manifest = definition
             .repositories
