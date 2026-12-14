@@ -85,6 +85,21 @@ current one.
   artifacts until #740. `Support::of_this_build()` is the list.
 - `GET /api/v1/responsibilities/{id}/work` and `…/work/{workId}` show the work,
   its attempts and its transitions, to whoever may see the responsibility.
+- `POST …/work/{workId}/cancel`, `…/reconcile` and `…/reopen` are for whoever may
+  change the responsibility (its owner, or an owner or admin of the organization,
+  with `triggers:write`). Each is a transition with its actor and reason, and an
+  audit entry.
+  - **Cancel** ends work nobody holds at once. For work under attempt it records
+    the request, the dispatcher passes it to the run, and the run's end settles
+    the work. Uncertain work stays uncertain: cancelling does not release it.
+  - **Reconcile** is the only way out of `uncertain`. A person says what they
+    found (`done`, `failed`, or `nothing`, meaning verified and not assumed) and
+    how they established it; the reason is required. It is refused while the run
+    of the last attempt has not ended, because the work could otherwise be tried
+    again beside it. It is a person's statement: ORBIT records it and does not
+    check it.
+  - **Reopen** queues failed or cancelled work again with its attempts again. Its
+    next run has a new idempotency key, never the run of the round before.
 - Migration 0106 adds three tables and changes no existing one. Running reports
   needed no migration.
 
@@ -120,8 +135,9 @@ minute without using an attempt. A storage failure leaves the claim to its lease
 
 The execution's input carries the contract (`workContract`) and a task derived
 from the goal's own fields (`GoalSpec::task`); a contract holds no free-form
-instruction. Its idempotency key is `work:{work}:{attempt}`, where the attempt
-number counts only attempts that were not given back. A dispatcher that dies
+instruction. Its idempotency key is `work:{work}:{run}`, where the run
+number counts the runs the work's attempts have started, across reopening; a claim
+that was given back before it recorded a run does not count. A dispatcher that dies
 between creating the execution and recording it therefore finds the same
 execution on the next claim. Callers may not use the `work:` prefix.
 
@@ -207,13 +223,9 @@ Occurrences for each day is not.
 ## What it does not do
 
 - **Only a delivered report runs.** Everything else is admitted and refused.
-- **Uncertain work has no way out over HTTP.** The dispatcher is built not to
-  make a report uncertain, but the ledger still does when a started attempt's
-  lease is taken back. Reconciling it is a store call today.
-- **There is no API to cancel, reconcile or reopen work.** The store does all
-  three and the dispatcher honours a cancel, but nothing sets one over HTTP.
-  Pausing or retiring a responsibility stops work that has not started, when it
-  comes to start; it does not stop an attempt that is running.
+- **Pausing or retiring a responsibility does not stop its work.** Work that has
+  not started is refused when it comes to start; an attempt that is running goes
+  on until it ends or its work is cancelled.
 - **Existing paths are not routed through it.** Manual runs, schedule triggers and
   GitHub and GitLab queue items keep their own records and rules. Their history
   is untouched, and has not been compared before and after an upgrade because

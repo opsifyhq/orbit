@@ -731,6 +731,220 @@ async fn the_run_of_a_report_is_given_only_what_its_contract_names() {
     drain(&app).await;
 }
 
+/// One of the work controls, as `token`.
+async fn control(
+    app: &TestApp,
+    token: &str,
+    duty: &Duty,
+    work_id: &str,
+    action: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    send(
+        &app.router,
+        auth_post(
+            &format!(
+                "/api/v1/responsibilities/{}/work/{work_id}/{action}",
+                duty.id
+            ),
+            token,
+            body,
+        ),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn work_is_cancelled_reconciled_and_reopened_over_http_by_who_may_change_it() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+
+    // Who may: not a caller who can only read, and not another user.
+    let duty = admitted(&app, "Controls", 2).await;
+    let id = only_work(&app, &duty).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let owner = owner_user(&app).await;
+    let reader =
+        token_with_scopes(&app.store, app.org_id, owner.id, "reader", &["agents:read"]).await;
+    let other = operator(&app, &format!("other-{}@example.test", Uuid::now_v7())).await;
+    let other_token = token_for(&app.store, app.org_id, other.id, "other").await;
+    for action in ["cancel", "reopen"] {
+        let (status, body) = control(&app, &reader, &duty, &id, action, json!({})).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{action}: {body}");
+        // Somebody who may not see the responsibility is not told that it exists.
+        let (status, body) = control(&app, &other_token, &duty, &id, action, json!({})).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{action}: {body}");
+    }
+    let (status, body) = control(
+        &app,
+        &other_token,
+        &duty,
+        &id,
+        "reconcile",
+        json!({ "found": "nothing", "reason": "I say so" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(only_work(&app, &duty).await["state"], "queued");
+    // Work of another responsibility is not reached through this one.
+    let elsewhere = admitted(&app, "Elsewhere", 2).await;
+    let (status, body) = control(&app, &duty.token, &elsewhere, &id, "cancel", json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    // Queued work is cancelled at once, and only failed or cancelled work reopens.
+    let (status, body) = control(
+        &app,
+        &duty.token,
+        &duty,
+        &id,
+        "cancel",
+        json!({ "reason": "not this week" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["work"]["state"], "settled", "{body}");
+    assert_eq!(body["work"]["outcome"], "cancelled");
+    let last = body["transitions"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["reason"], "not this week");
+    assert_eq!(last["actor"], json!(format!("user:{}", owner.id)));
+    let (status, body) = control(&app, &duty.token, &duty, &id, "cancel", json!({})).await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+    let (status, body) = control(&app, &duty.token, &duty, &id, "reopen", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["work"]["state"], "queued", "{body}");
+    assert_eq!(body["work"]["attempts"], 0);
+    let (status, body) = control(&app, &duty.token, &duty, &id, "reopen", json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    // It runs. The API's lease is taken back while the run goes on, which is what
+    // makes work uncertain: nobody knows what the attempt did.
+    tick(&app.state).await.unwrap();
+    let first = runs_of(&app, duty.agent).await;
+    assert_eq!(first.len(), 1, "{first:?}");
+    let work_id: Uuid = id.parse().unwrap();
+    // Not uncertain yet: there is nothing to reconcile.
+    let (status, body) = control(
+        &app,
+        &duty.token,
+        &duty,
+        &id,
+        "reconcile",
+        json!({ "found": "nothing", "reason": "checked the receiver" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    sqlx::query("UPDATE work_items SET lease_until = now() - interval '1 second' WHERE id = $1")
+        .bind(work_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    app.store.recover_work(Some(app.org_id)).await.unwrap();
+    assert_eq!(only_work(&app, &duty).await["state"], "uncertain");
+    // Uncertain work is not run again, whatever ticks.
+    tick(&app.state).await.unwrap();
+    assert_eq!(runs_of(&app, duty.agent).await.len(), 1);
+
+    // A reason is required, and nothing is said about a run that is still going.
+    let (status, body) = control(
+        &app,
+        &duty.token,
+        &duty,
+        &id,
+        "reconcile",
+        json!({ "found": "nothing", "reason": "  " }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = control(
+        &app,
+        &duty.token,
+        &duty,
+        &id,
+        "reconcile",
+        json!({ "found": "nothing", "reason": "checked the receiver" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("has not ended"),
+        "{body}"
+    );
+    // Cancelling uncertain work does not release it.
+    let (status, body) = control(&app, &duty.token, &duty, &id, "cancel", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["work"]["state"], "uncertain", "{body}");
+    assert_eq!(body["work"]["cancelRequested"], true);
+
+    // The run ends. Nothing was changed, and a cancel was asked for: cancelled.
+    app.store
+        .request_execution_cancel(app.org_id, first[0].0)
+        .await
+        .unwrap();
+    let (status, body) = control(
+        &app,
+        &duty.token,
+        &duty,
+        &id,
+        "reconcile",
+        json!({ "found": "nothing", "reason": "the receiver has no report from this run" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["work"]["state"], "settled", "{body}");
+    assert_eq!(body["work"]["outcome"], "cancelled");
+
+    // Opened again, it starts a new run: not the run of the round before.
+    let (status, body) = control(&app, &duty.token, &duty, &id, "reopen", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    tick(&app.state).await.unwrap();
+    let runs = runs_of(&app, duty.agent).await;
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert_eq!(runs[1].1, "queued");
+    assert!(runs[1].2.as_deref().unwrap().ends_with(":2"), "{runs:?}");
+
+    // Cancelling work under attempt stops its run; the run's end settles it.
+    let (status, body) = control(&app, &duty.token, &duty, &id, "cancel", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["work"]["state"], "active", "{body}");
+    tick(&app.state).await.unwrap();
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["outcome"], "cancelled", "{body}");
+    assert_eq!(runs_of(&app, duty.agent).await[1].1, "cancelled");
+
+    // Every control is in the audit log.
+    let actions: Vec<String> = sqlx::query_scalar(
+        "SELECT action FROM audit_logs WHERE org_id = $1 AND target_id = $2 ORDER BY created_at, id",
+    )
+    .bind(app.org_id)
+    .bind(work_id)
+    .fetch_all(app.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        actions,
+        [
+            "work.cancel_requested",
+            "work.reopened",
+            "work.cancel_requested",
+            "work.reconciled",
+            "work.reopened",
+            "work.cancel_requested",
+        ],
+    );
+    assert_eq!(hook.count(), 0);
+    drain(&app).await;
+}
+
 /// A claim as the store receives it. `credits_narrowing` is whether the API serving
 /// it adds what only an API that narrows runs to their contract adds.
 async fn claim_like(

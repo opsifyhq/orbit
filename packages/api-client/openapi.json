@@ -7220,6 +7220,209 @@
         }
       }
     },
+    "/api/v1/responsibilities/{responsibility_id}/work/{work_id}/cancel": {
+      "post": {
+        "tags": [
+          "responsibilities"
+        ],
+        "summary": "Cancel work. Work nobody holds ends as cancelled at once. For work under attempt\nthe request is recorded and passed to its run; the run's end settles the work.\nWork whose last attempt may have changed something stays uncertain until it is\nreconciled: cancelling it does not release it.",
+        "operationId": "cancel_responsibility_work",
+        "parameters": [
+          {
+            "name": "responsibility_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "work_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelWorkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/responsibilities/{responsibility_id}/work/{work_id}/reconcile": {
+      "post": {
+        "tags": [
+          "responsibilities"
+        ],
+        "summary": "Say what the last attempt of uncertain work changed. Only uncertain work is\nreconciled, and only by someone who may change the responsibility.",
+        "operationId": "reconcile_responsibility_work",
+        "parameters": [
+          {
+            "name": "responsibility_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "work_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReconcileWorkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/responsibilities/{responsibility_id}/work/{work_id}/reopen": {
+      "post": {
+        "tags": [
+          "responsibilities"
+        ],
+        "summary": "Try failed or cancelled work again, with its attempts again. What the owner may\ndo is checked when it starts, as for any work.",
+        "operationId": "reopen_responsibility_work",
+        "parameters": [
+          {
+            "name": "responsibility_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "work_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/roles": {
       "get": {
         "tags": [
@@ -13708,6 +13911,19 @@
             }
           }
         }
+      },
+      "CancelWorkRequest": {
+        "type": "object",
+        "description": "Why work is cancelled. Kept with the transition.",
+        "properties": {
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "CapabilityEffect": {
         "type": "string",
@@ -20994,6 +21210,26 @@
             ]
           }
         }
+      },
+      "ReconcileWorkRequest": {
+        "type": "object",
+        "description": "What a person found after an attempt left work uncertain.",
+        "required": [
+          "found",
+          "reason"
+        ],
+        "properties": {
+          "found": {
+            "type": "string",
+            "description": "`done`: the effect is there and the work is complete. `failed`: the effect is\nthere and the work failed. `nothing`: nothing was changed, verified and not\nassumed; the work is tried again if attempts are left.",
+            "example": "nothing"
+          },
+          "reason": {
+            "type": "string",
+            "description": "How it was established. Required: it is the only record of the check."
+          }
+        },
+        "additionalProperties": false
       },
       "RecordedDispatch": {
         "type": "object",
