@@ -86,6 +86,7 @@ fn new<'a>(parts: &'a (WorkKey, Value, Value), max_attempts: i32) -> NewWork<'a>
         title: "Test work",
         owner_user_id: None,
         responsibility: None,
+        request: None,
         max_attempts,
         admit: Admit::Queued,
         reason: None,

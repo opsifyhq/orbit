@@ -160,6 +160,38 @@ delivery, is made by the control plane after a successful run and recorded by it
 That reasoning holds for a contract with no write among its actions and for
 nothing else; work that may write must end `uncertain` when its attempt is lost.
 
+### A task asked for once
+
+Work does not need a standing duty. `POST /api/v1/work` takes a key and a task
+request (`orbit_contracts::task_request::TaskRequest`): who acts, the goal, the
+evidence, the actions permitted at most, the connections, and how many attempts of
+how many minutes. It has no cadence, no escalation and no history setting.
+
+- **The request is frozen with the work** (migration 0107, `work_items.request`
+  with its digest). Every attempt gets its work contract from it, with a `manual`
+  source and no responsibility in its authority. A request that no longer matches
+  its digest is not run (`request_unreadable`).
+- **The key is the caller's.** The same key with the same request is the same
+  work, also at the same moment and after it settled (200 instead of 201). The
+  same key with another request is refused (409).
+- **It is asked for as yourself.** It takes `triggers:write`, and the requester
+  must be allowed to use the agent and every connection named, when asking and
+  again when an attempt starts. A requester who lost that, or an agent that was
+  paused in between, ends the work as failed with the reason, and nothing runs.
+- **Only what this build runs is taken.** A request for anything but a report by
+  one agent whose evidence is a delivered output is refused with 422, so nothing
+  is stored that would never run.
+- `GET /api/v1/work` and `/api/v1/work/{id}` show work whatever started it, to the
+  person who answers for it and to whoever may see all of the organization's.
+  `POST /api/v1/work/{id}/cancel`, `/reconcile` and `/reopen` are the controls
+  above, for who answers for the work or an owner or admin of the organization.
+- The run is an ordinary execution with source `manual`, requested by the asker,
+  narrowed and gated like a responsibility's report.
+
+No release contains the dispatcher without this: it was added after 0.41.1. A
+build from between that claims asked work fails it with a reason, and failed work
+can be reopened.
+
 ### What the run is given
 
 The contract's actions are a ceiling, and it is applied by the control plane where
@@ -230,8 +262,6 @@ Occurrences for each day is not.
   GitHub and GitLab queue items keep their own records and rules. Their history
   is untouched, and has not been compared before and after an upgrade because
   nothing about them changed.
-- **No API admits a one-off task.** The key and the store accept a manual request;
-  the endpoint comes with the change that can run it.
 - **No worker declares what contracts it runs.** None needs to for a report,
   because the limit is applied before the worker sees the run.
 - **Not run against a real harness.** The tests drive a worker's HTTP calls by

@@ -52,6 +52,34 @@ pub async fn authorize(
     org_id: Uuid,
     spec: &ResponsibilitySpec,
 ) -> Result<Result<(), Denied>, ApiError> {
+    authorize_owner(
+        state,
+        org_id,
+        &Asked {
+            tenant: spec.tenant,
+            owner: spec.owner,
+            actor: &spec.actor,
+            connections: &spec.connections,
+        },
+    )
+    .await
+}
+
+/// Who asks for work, and with what: the part of a responsibility's version or of a
+/// one-off request that the owner's permissions decide.
+pub struct Asked<'a> {
+    pub tenant: Uuid,
+    pub owner: Uuid,
+    pub actor: &'a Actor,
+    pub connections: &'a [Uuid],
+}
+
+/// Whether the owner may, now, have this actor work with these connections.
+pub async fn authorize_owner(
+    state: &AppState,
+    org_id: Uuid,
+    spec: &Asked<'_>,
+) -> Result<Result<(), Denied>, ApiError> {
     if spec.tenant != org_id {
         return Ok(Err(denied(
             "another_organization",
@@ -132,7 +160,7 @@ pub async fn authorize(
             }
         }
     }
-    for connection_id in &spec.connections {
+    for connection_id in spec.connections {
         let Some(connection) = found(state.store.get_connection(org_id, *connection_id).await)?
         else {
             return Ok(Err(denied(

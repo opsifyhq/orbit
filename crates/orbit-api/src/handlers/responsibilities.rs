@@ -541,7 +541,10 @@ async fn managed_work(
     Ok(work)
 }
 
-async fn work_detail(state: &AppState, work: WorkItem) -> Result<Json<WorkDetail>, ApiError> {
+pub(super) async fn work_detail(
+    state: &AppState,
+    work: WorkItem,
+) -> Result<Json<WorkDetail>, ApiError> {
     Ok(Json(WorkDetail {
         attempts: state.store.list_work_attempts(work.org_id, work.id).await?,
         transitions: state
@@ -552,7 +555,7 @@ async fn work_detail(state: &AppState, work: WorkItem) -> Result<Json<WorkDetail
     }))
 }
 
-fn bounded_reason(reason: Option<&str>) -> Result<Option<&str>, ApiError> {
+pub(super) fn bounded_reason(reason: Option<&str>) -> Result<Option<&str>, ApiError> {
     let reason = reason.map(str::trim).filter(|reason| !reason.is_empty());
     if reason.is_some_and(|reason| reason.chars().count() > 500) {
         return Err(ApiError::bad_request(
@@ -562,7 +565,7 @@ fn bounded_reason(reason: Option<&str>) -> Result<Option<&str>, ApiError> {
     Ok(reason)
 }
 
-fn actor(auth: &AuthContext) -> String {
+pub(super) fn actor(auth: &AuthContext) -> String {
     format!("user:{}", auth.user_id)
 }
 
@@ -578,21 +581,30 @@ pub async fn cancel_responsibility_work(
     crate::extract::ApiJson(body): crate::extract::ApiJson<CancelWorkRequest>,
 ) -> Result<Json<WorkDetail>, ApiError> {
     let before = managed_work(&state, &auth, id, work_id).await?;
+    cancel_work(&state, &auth, before, body).await
+}
+
+pub(super) async fn cancel_work(
+    state: &AppState,
+    auth: &AuthContext,
+    before: WorkItem,
+    body: CancelWorkRequest,
+) -> Result<Json<WorkDetail>, ApiError> {
     let reason = bounded_reason(body.reason.as_deref())?;
     let work = state
         .store
-        .cancel_work(auth.org_id, work_id, reason, Some(&actor(&auth)))
+        .cancel_work(auth.org_id, before.id, reason, Some(&actor(auth)))
         .await?;
     audit::record(
-        &state,
-        &auth,
+        state,
+        auth,
         "work.cancel_requested",
         Some("work"),
-        Some(work_id),
-        json!({ "responsibilityId": id, "from": before.state, "to": work.state, "reason": reason }),
+        Some(before.id),
+        json!({ "responsibilityId": before.responsibility_id, "from": before.state, "to": work.state, "reason": reason }),
     )
     .await;
-    work_detail(&state, work).await
+    work_detail(state, work).await
 }
 
 /// Say what the last attempt of uncertain work changed. Only uncertain work is
@@ -604,7 +616,16 @@ pub async fn reconcile_responsibility_work(
     Path((id, work_id)): Path<(Uuid, Uuid)>,
     crate::extract::ApiJson(body): crate::extract::ApiJson<ReconcileWorkRequest>,
 ) -> Result<Json<WorkDetail>, ApiError> {
-    managed_work(&state, &auth, id, work_id).await?;
+    let before = managed_work(&state, &auth, id, work_id).await?;
+    reconcile_work(&state, &auth, before, body).await
+}
+
+pub(super) async fn reconcile_work(
+    state: &AppState,
+    auth: &AuthContext,
+    before: WorkItem,
+    body: ReconcileWorkRequest,
+) -> Result<Json<WorkDetail>, ApiError> {
     let Some(reason) = bounded_reason(Some(&body.reason))? else {
         return Err(ApiError::bad_request(
             "reason is required: say how it was established",
@@ -612,7 +633,10 @@ pub async fn reconcile_responsibility_work(
     };
     // Nothing can be said about a run that is still going. Its work would be tried
     // again beside it.
-    let attempts = state.store.list_work_attempts(auth.org_id, work_id).await?;
+    let attempts = state
+        .store
+        .list_work_attempts(auth.org_id, before.id)
+        .await?;
     if let Some(execution_id) = attempts.last().and_then(|attempt| attempt.execution_id) {
         match state.store.get_execution(auth.org_id, execution_id).await {
             Ok(execution)
@@ -634,22 +658,22 @@ pub async fn reconcile_responsibility_work(
         .store
         .reconcile_work(
             auth.org_id,
-            work_id,
+            before.id,
             body.found,
             reason,
-            Some(&actor(&auth)),
+            Some(&actor(auth)),
         )
         .await?;
     audit::record(
-        &state,
-        &auth,
+        state,
+        auth,
         "work.reconciled",
         Some("work"),
-        Some(work_id),
-        json!({ "responsibilityId": id, "found": body.found, "to": work.state, "outcome": work.outcome, "reason": reason }),
+        Some(before.id),
+        json!({ "responsibilityId": before.responsibility_id, "found": body.found, "to": work.state, "outcome": work.outcome, "reason": reason }),
     )
     .await;
-    work_detail(&state, work).await
+    work_detail(state, work).await
 }
 
 /// Try failed or cancelled work again, with its attempts again. What the owner may
@@ -661,18 +685,26 @@ pub async fn reopen_responsibility_work(
     Path((id, work_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<WorkDetail>, ApiError> {
     let before = managed_work(&state, &auth, id, work_id).await?;
+    reopen_work(&state, &auth, before).await
+}
+
+pub(super) async fn reopen_work(
+    state: &AppState,
+    auth: &AuthContext,
+    before: WorkItem,
+) -> Result<Json<WorkDetail>, ApiError> {
     let work = state
         .store
-        .reopen_work(auth.org_id, work_id, Some(&actor(&auth)))
+        .reopen_work(auth.org_id, before.id, Some(&actor(auth)))
         .await?;
     audit::record(
-        &state,
-        &auth,
+        state,
+        auth,
         "work.reopened",
         Some("work"),
-        Some(work_id),
-        json!({ "responsibilityId": id, "outcomeBefore": before.outcome }),
+        Some(before.id),
+        json!({ "responsibilityId": before.responsibility_id, "outcomeBefore": before.outcome }),
     )
     .await;
-    work_detail(&state, work).await
+    work_detail(state, work).await
 }

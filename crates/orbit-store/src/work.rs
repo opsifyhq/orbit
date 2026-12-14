@@ -38,6 +38,8 @@ pub struct NewWork<'a> {
     pub title: &'a str,
     pub owner_user_id: Option<Uuid>,
     pub responsibility: Option<(Uuid, i32)>,
+    /// The frozen request and its digest, for work asked for once.
+    pub request: Option<(&'a Value, &'a str)>,
     pub max_attempts: i32,
     pub admit: Admit,
     /// Why it was refused, when it was.
@@ -304,9 +306,9 @@ pub async fn admit_work_in(
             "INSERT INTO work_items \
                  (id, org_id, source, resource, occurrence, one_open_per_resource, source_ref, \
                   subject, title, owner_user_id, responsibility_id, responsibility_version, \
-                  state, outcome, reason, max_attempts, settled_at) \
+                  state, outcome, reason, max_attempts, settled_at, request, request_digest) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, \
-                     CASE WHEN $13 = 'settled' THEN clock_timestamp() END) \
+                     CASE WHEN $13 = 'settled' THEN clock_timestamp() END, $17, $18) \
              ON CONFLICT DO NOTHING RETURNING *",
         )
         .bind(new_id())
@@ -325,6 +327,8 @@ pub async fn admit_work_in(
         .bind(start.outcome.map(Outcome::as_str))
         .bind(new.reason)
         .bind(new.max_attempts)
+        .bind(new.request.map(|(request, _)| request))
+        .bind(new.request.map(|(_, digest)| digest))
         .fetch_optional(&mut **tx)
         .await?;
         if let Some(item) = stored {

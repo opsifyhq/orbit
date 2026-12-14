@@ -440,6 +440,23 @@ pub fn build_router(state: AppState) -> Router {
             patch(handlers::triggers::update_trigger).delete(handlers::triggers::delete_trigger),
         )
         .route(
+            "/api/v1/work",
+            get(handlers::work::list_work).post(handlers::work::ask_work),
+        )
+        .route("/api/v1/work/{work_id}", get(handlers::work::get_work))
+        .route(
+            "/api/v1/work/{work_id}/cancel",
+            post(handlers::work::cancel),
+        )
+        .route(
+            "/api/v1/work/{work_id}/reconcile",
+            post(handlers::work::reconcile),
+        )
+        .route(
+            "/api/v1/work/{work_id}/reopen",
+            post(handlers::work::reopen),
+        )
+        .route(
             "/api/v1/responsibilities",
             get(handlers::responsibilities::list_responsibilities)
                 .post(handlers::responsibilities::create_responsibility),

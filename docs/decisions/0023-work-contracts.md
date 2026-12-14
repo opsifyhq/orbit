@@ -290,6 +290,7 @@ again.
 - #738 persists a responsibility and freezes its version into `authority`.
 - #739 admits work from manual, scheduled and source-driven starts, writes the
   contract into the run and adds the first goal kind to `of_this_build`. Done for
-  a responsibility's delivered report; the other starts are open.
+  a responsibility's delivered report and for the same report asked for once
+  (`TaskRequest`); schedule, queue and event starts are open.
 - #741 implements the evaluators other than `code_delivery.v1`.
 - #568 defines what an `event` occurrence is and how it is acknowledged.
