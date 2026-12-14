@@ -704,7 +704,8 @@ async fn settle_delivered(
         };
         let Some(status) = DeliveryStatus::parse(&delivery.status) else {
             // A status a later release writes. It is not guessed at: the attempt
-            // waits, and its budget ends it if nothing else does.
+            // waits until the record has a status this build knows. Nothing else
+            // ends that wait but cancelling the work.
             tracing::warn!(delivery = %delivery.id, status = %delivery.status, "a delivery has a status this build does not know; its work waits");
             moved_on(state.store.renew_work(fence, LEASE_SECONDS).await)?;
             return Ok(());
