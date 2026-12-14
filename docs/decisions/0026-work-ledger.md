@@ -390,7 +390,7 @@ against each replica:
   years ahead. That column is the lease every release takes before it starts a
   run's next step, and an earlier release takes it only when it is empty or
   expired, so it never gets a turn. This release takes the turns of such a run on
-  a column of its own, `work_advance_claimed_at` (migration `0112`), and leaves
+  a column of its own, `work_advance_claimed_at` (migration `0113`), and leaves
   the first one as written. This matters because the last release (0.41.1) starts
   a step of a run that carries a contract as an ordinary step, with everything the
   team and the agent may do; the refusal in step start exists only since the

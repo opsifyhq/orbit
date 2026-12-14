@@ -4,6 +4,6 @@
   carries a work contract is shut to API replicas from before this release, every
   step carries the contract and is narrowed to it, and the team's shared
   connections and environment mappings stop at the contract. Nothing starts such
-  a run yet: a team's work is still admitted and refused. Migration `0112` adds
+  a run yet: a team's work is still admitted and refused. Migration `0113` adds
   `team_runs.work_advance_claimed_at`. See ADR 0026, "A team's run from a
   contract".
