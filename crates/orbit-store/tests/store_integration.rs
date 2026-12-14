@@ -12017,7 +12017,7 @@ async fn the_ledger_follows_a_team_queue_without_writing_it() {
     // One pass, as the API's tick makes it. The queue is the same after it, and a
     // second pass finds nothing left to do for this team.
     let follow = || {
-        let (store, queue) = (store.clone(), queue.clone());
+        let store = store.clone();
         async move {
             let before = queue().await;
             let ours: Vec<uuid::Uuid> = sqlx::query_scalar(
@@ -12073,17 +12073,14 @@ async fn the_ledger_follows_a_team_queue_without_writing_it() {
             Some((state, outcome, attempts))
         }
     };
-    let stands = |item: uuid::Uuid, state: &'static str, outcome: Option<&'static str>| {
-        let record = record.clone();
-        async move {
-            let (now, ended, attempts) = record(item).await.expect("a record");
-            assert_eq!(
-                (now.as_str(), ended.as_deref()),
-                (state, outcome),
-                "{attempts:?}"
-            );
-            attempts
-        }
+    let stands = |item: uuid::Uuid, state: &'static str, outcome: Option<&'static str>| async move {
+        let (now, ended, attempts) = record(item).await.expect("a record");
+        assert_eq!(
+            (now.as_str(), ended.as_deref()),
+            (state, outcome),
+            "{attempts:?}"
+        );
+        attempts
     };
     let started = |item: uuid::Uuid| {
         let store = store.clone();

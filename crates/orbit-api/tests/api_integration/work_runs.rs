@@ -1678,11 +1678,10 @@ async fn work_a_team_queue_runs_is_shown_and_steered_only_in_its_queue() {
     assert_eq!(detail["work"]["outcome"], "cancelled", "{detail}");
     assert_eq!(detail["attempts"][0]["result"], "stopped", "{detail}");
 
-    // Who sees the record: who may see the item's team. With teams isolated that is
-    // who answers for the work; without, everybody sees the organization's work,
-    // and still not a private team's issue titles through the ledger. The setting is
-    // one for the whole platform and other tests set it either way, so this holds
-    // for both and then sets the case that would leak.
+    // Who sees the record: who may see the item's team. Team isolation is one
+    // setting for the whole platform and other tests rely on it, so it is not
+    // changed here: both values give the same answers below, and the rule itself
+    // is tested without the database (`queue_record_shown`).
     let bob = operator(&app, &format!("queue-bob-{}@example.test", Uuid::now_v7())).await;
     let alice = operator(
         &app,
@@ -1713,18 +1712,7 @@ async fn work_a_team_queue_runs_is_shown_and_steered_only_in_its_queue() {
         }
     };
     make_private(&app.store, app.org_id, "agent_teams", team, alice.id).await;
-    for isolated in [None, Some(false)] {
-        if let Some(enabled) = isolated {
-            app.store
-                .set_platform_setting("team_isolation", &json!({ "enabled": enabled }), None)
-                .await
-                .unwrap();
-        }
-        assert!(!sees(his.clone()).await, "{isolated:?}");
-        assert!(
-            sees(hers.clone()).await,
-            "the team's owner sees it: {isolated:?}"
-        );
-        assert!(record().await.is_some(), "and an owner of the organization");
-    }
+    assert!(!sees(his).await);
+    assert!(sees(hers).await, "the team's owner sees it");
+    assert!(record().await.is_some(), "and an owner of the organization");
 }

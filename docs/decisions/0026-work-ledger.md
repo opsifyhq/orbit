@@ -265,8 +265,10 @@ transitions are read the same way as any other work's.
 - **It writes nothing of the queue.** The pass reads `team_queue_items` and writes
   only the ledger's three tables. The tests compare every row of a team's queue
   items and runs, and the queue's HTTP answer, before and after each pass, for
-  GitHub-shaped and GitLab-shaped items alike. Migration 0110 adds two indexes to
-  `team_queue_items` and changes no column and no row.
+  GitHub-shaped and GitLab-shaped items alike. Migration 0110 changes nothing
+  of `team_queue_items`, not even an index: an index added there was picked by
+  the planner for the queue's own statements. The pass therefore reads the
+  queue's open items without an index of its own, once every five seconds.
 - **The record is at most one pass behind** (five seconds). An item that is
   started again and ends between two passes still gets both attempts on its
   record. An item that ended before it was ever seen gets no record: history from

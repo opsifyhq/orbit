@@ -564,13 +564,13 @@ pub fn queue_move(
     let failed = Event::AttemptEnded(AttemptEnd::Failed { retryable: false });
     match at.state {
         Settled => {
-            let same = match (queue.standing, at.outcome) {
-                (Q::Gone, _) => true,
-                (Q::Succeeded, Some(Outcome::Completed)) => true,
-                (Q::Failed, Some(Outcome::Failed)) => true,
-                (Q::Cancelled, Some(Outcome::Cancelled)) => true,
-                _ => false,
-            };
+            let same = matches!(
+                (queue.standing, at.outcome),
+                (Q::Gone, _)
+                    | (Q::Succeeded, Some(Outcome::Completed))
+                    | (Q::Failed, Some(Outcome::Failed))
+                    | (Q::Cancelled, Some(Outcome::Cancelled))
+            );
             match at.outcome {
                 _ if same => None,
                 Some(Outcome::Failed | Outcome::Cancelled) => event(Event::Reopen),

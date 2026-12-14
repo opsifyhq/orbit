@@ -89,6 +89,10 @@ impl Store {
     /// Queue items whose record is missing or says something else than the queue,
     /// oldest change first. Records that are final and differ are not listed: they
     /// are left as they are.
+    ///
+    /// The first part reads the queue's open items without an index of its own: no
+    /// index is added to `team_queue_items`, because the planner then picks it for
+    /// the queue's own statements. The other two parts start from the ledger.
     pub async fn queue_work_out_of_step(&self, limit: i64) -> StoreResult<Vec<Uuid>> {
         Ok(sqlx::query_scalar(
             r#"
@@ -116,12 +120,11 @@ impl Store {
                  OR (q.recovery_hold IS NULL AND q.status IN ('failed', 'cancelled')))
              LIMIT $1)
             UNION
-            -- Items that were started again and ended between two passes: the record
-            -- still has the outcome of the round before.
-            (SELECT q.id FROM team_queue_items q
-             JOIN work_items w ON w.queue_item_id = q.id
-             WHERE q.updated_at > now() - interval '1 hour'
-               AND w.state = 'settled' AND w.outcome IN ('failed', 'cancelled')
+            -- Records that ended as failed or cancelled whose item ended otherwise
+            -- since: it was started again and ended between two passes.
+            (SELECT q.id FROM work_items w
+             JOIN team_queue_items q ON q.id = w.queue_item_id
+             WHERE w.queue_item_id IS NOT NULL AND w.outcome IN ('failed', 'cancelled')
                AND (q.status = 'succeeded'
                     OR (q.recovery_hold IS NULL AND q.status IN ('failed', 'cancelled')))
                AND w.outcome <> CASE q.status WHEN 'succeeded' THEN 'completed' ELSE q.status END

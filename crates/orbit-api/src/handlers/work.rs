@@ -143,11 +143,44 @@ async fn sees(
         Ok(item) => state.store.get_agent_team(work.org_id, item.team_id).await,
         Err(error) => Err(error),
     };
+    let answers = owner == Some(access.user_id);
     match team {
-        Ok(team) => Ok((sees_all(access) || owner == Some(access.user_id))
-            && access.can_view(team.owner_user_id, team.owner_team_id, &team.visibility)),
-        Err(orbit_store::StoreError::NotFound(_)) => Ok(owner == Some(access.user_id)),
+        Ok(team) => Ok(queue_record_shown(
+            sees_all(access),
+            answers,
+            Some(access.can_view(team.owner_user_id, team.owner_team_id, &team.visibility)),
+        )),
+        Err(orbit_store::StoreError::NotFound(_)) => {
+            Ok(queue_record_shown(sees_all(access), answers, None))
+        }
         Err(error) => Err(error.into()),
+    }
+}
+
+/// The rule for a caller who is not an owner or admin. `sees_team` is `None` once
+/// the item or its team is gone.
+fn queue_record_shown(sees_all: bool, answers: bool, sees_team: Option<bool>) -> bool {
+    match sees_team {
+        Some(sees_team) => (sees_all || answers) && sees_team,
+        None => answers,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::queue_record_shown;
+
+    /// Seeing all of the organization's work is not seeing a private team's queue,
+    /// and nothing is shown of a team that is gone except to who answered for it.
+    #[test]
+    fn a_queue_record_is_shown_only_with_its_team() {
+        assert!(!queue_record_shown(true, false, Some(false)));
+        assert!(!queue_record_shown(true, true, Some(false)));
+        assert!(queue_record_shown(true, false, Some(true)));
+        assert!(!queue_record_shown(false, false, Some(true)));
+        assert!(queue_record_shown(false, true, Some(true)));
+        assert!(!queue_record_shown(true, false, None));
+        assert!(queue_record_shown(false, true, None));
     }
 }
 
