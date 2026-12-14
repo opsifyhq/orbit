@@ -7525,6 +7525,12 @@ export interface components {
             outcome?: string | null;
             /** Format: uuid */
             ownerUserId?: string | null;
+            /**
+             * Format: uuid
+             * @description The item of a team's queue this is the record of. The queue runs such work;
+             *     the ledger's dispatcher never takes it (ADR 0026).
+             */
+            queueItemId?: string | null;
             reason?: string | null;
             /**
              * @description What was asked, for work somebody asked for once: the frozen task request.

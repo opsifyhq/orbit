@@ -25105,6 +25105,14 @@
             ],
             "format": "uuid"
           },
+          "queueItemId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The item of a team's queue this is the record of. The queue runs such work;\nthe ledger's dispatcher never takes it (ADR 0026)."
+          },
           "reason": {
             "type": [
               "string",

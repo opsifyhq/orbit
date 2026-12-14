@@ -123,6 +123,34 @@ fn sees_all(access: &AccessScope) -> bool {
     access.is_privileged() || !access.team_isolation
 }
 
+/// Whether the caller may see the work. The record of a queue item says what the
+/// item is about, so on top of the rule for all work the caller must be allowed to
+/// see the item's team, also where the organization does not isolate teams. Once the item or its
+/// team is gone, to who answered for it and to owners and admins.
+async fn sees(
+    state: &AppState,
+    access: &AccessScope,
+    work: &WorkItem,
+    owner: Option<Uuid>,
+) -> Result<bool, ApiError> {
+    let Some(item) = work.queue_item_id else {
+        return Ok(sees_all(access) || owner == Some(access.user_id));
+    };
+    if access.is_privileged() {
+        return Ok(true);
+    }
+    let team = match state.store.get_team_queue_item(work.org_id, item).await {
+        Ok(item) => state.store.get_agent_team(work.org_id, item.team_id).await,
+        Err(error) => Err(error),
+    };
+    match team {
+        Ok(team) => Ok((sees_all(access) || owner == Some(access.user_id))
+            && access.can_view(team.owner_user_id, team.owner_team_id, &team.visibility)),
+        Err(orbit_store::StoreError::NotFound(_)) => Ok(owner == Some(access.user_id)),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// The work, for a caller who may see it. Work that is hidden does not exist.
 async fn visible_work(
     state: &AppState,
@@ -132,7 +160,7 @@ async fn visible_work(
     let access = AccessScope::load(state, auth).await?;
     let work = state.store.get_work(auth.org_id, id).await?;
     let owner = answers_for(state, &work).await?;
-    if !sees_all(&access) && owner != Some(access.user_id) {
+    if !sees(state, &access, &work, owner).await? {
         return Err(ApiError::not_found("work"));
     }
     Ok((work, access, owner))
@@ -281,12 +309,20 @@ pub async fn list_work(
     }
     let access = AccessScope::load(&state, &auth).await?;
     let only_owner = (!sees_all(&access)).then_some(access.user_id);
-    Ok(Json(
-        state
-            .store
-            .list_work(auth.org_id, only_owner, query.state.as_deref(), None, limit)
-            .await?,
-    ))
+    let listed = state
+        .store
+        .list_work(auth.org_id, only_owner, query.state.as_deref(), None, limit)
+        .await?;
+    // Records of queue items are checked one by one: who may see them depends on
+    // the item's team. A page can therefore be shorter than its limit.
+    let mut shown = Vec::with_capacity(listed.len());
+    for work in listed {
+        // Listed for one owner means the caller answers for it.
+        if work.queue_item_id.is_none() || sees(&state, &access, &work, only_owner).await? {
+            shown.push(work);
+        }
+    }
+    Ok(Json(shown))
 }
 
 #[utoipa::path(get, path = "/api/v1/work/{work_id}", tag = "work", responses((status = 200, body = WorkDetail), (status = 404, description = "No such work, or not the caller's to see")))]

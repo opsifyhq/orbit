@@ -226,6 +226,71 @@ No release contains the dispatcher without this: it was added after 0.41.1. A
 build from between that claims asked work fails it with a reason, and failed work
 can be reopened.
 
+### Work a team's queue runs
+
+A team's queue keeps running its items exactly as before: its own claim, its own
+retries, its holds (#663, #700), its outcome writer. The ledger does not replace
+any of that in this build. It keeps **a record of each item beside the queue**,
+so that work is one list whatever started it, and each item's attempts and
+transitions are read the same way as any other work's.
+
+- **The record is marked** with the item's id (`work_items.queue_item_id`,
+  migration 0110). Its key is the item (`queue:<item>`), its occurrence the
+  item's external key, its source reference `queue`. The ledger's dispatcher
+  never claims, follows or recovers marked work.
+- **The queue decides and the ledger copies.** A pass in the work tick
+  (`work_runs::follow_queues`) reads the items whose record is missing or says
+  something else, and moves each record to where the queue put the item. Which
+  move comes next is `orbit_contracts::work::queue_move`, and every move is an
+  event the ledger allows where the record stands, written as a transition by
+  `team-queue`. Nothing is derived a second time: a hold in the queue is
+  `uncertain` in the record, including a cancelled item whose claim the queue
+  keeps.
+
+  | The queue says | The record rests |
+  |---|---|
+  | pending | `blocked` ("waits in its team's queue") |
+  | running | `active`, its attempt naming the team run once there is one |
+  | succeeded | `settled` / `completed` |
+  | failed, cancelled | `settled` / `failed`, `cancelled` |
+  | failed, cancelled or pending, and held | `uncertain` |
+  | the item was removed | `settled` / `cancelled`; an uncertain record stays uncertain |
+
+  A hold set while the run is still going (from its first write on) is not a held
+  item, and an item that succeeded is never held.
+- **The record never rests `queued` or `waiting`,** and the lease of a running
+  item's record is kept a day ahead. So the dispatcher of a release from before
+  the mark, which has no filter, finds nothing to claim or to take back either
+  (tested with those statements written out).
+- **It writes nothing of the queue.** The pass reads `team_queue_items` and writes
+  only the ledger's three tables. The tests compare every row of a team's queue
+  items and runs, and the queue's HTTP answer, before and after each pass, for
+  GitHub-shaped and GitLab-shaped items alike. Migration 0110 adds two indexes to
+  `team_queue_items` and changes no column and no row.
+- **The record is at most one pass behind** (five seconds). An item that is
+  started again and ends between two passes still gets both attempts on its
+  record. An item that ended before it was ever seen gets no record: history from
+  before the upgrade is not copied in.
+- **The ledger's controls are refused for it** (409 on cancel, reconcile and
+  reopen under `/api/v1/work`): the item is cancelled, retried and resolved in its
+  queue, and the record follows. Who answers for the record is the owner of the
+  item's team now. It is shown by the rule for all work, and only to somebody
+  who may also see the item's team: a private team's issue titles are not shown
+  through the ledger, also where teams are not isolated. A list can therefore be
+  shorter than its limit.
+- **A record that is final and differs is left alone.** Completed work is never
+  opened again, so if a record says `completed` and its item is started again, the
+  pass writes nothing and logs it. That can only come from a write that was not
+  the pass's: see below.
+
+Mixed versions. An API replica from before this change does not make or move
+records, and its dispatcher cannot take one. Its handlers do not refuse the
+ledger's controls for marked work: a cancel or reopen made through it is put
+right by the next pass, but **a reconcile through it that says `done` completes
+the record for good while the queue still holds the item.** Do not steer queue
+work under `/api/v1/work` until every API replica runs this version. Rolling back
+leaves the records where they stood; the queue is unaffected.
+
 ### What the run is given
 
 The contract's actions are a ceiling, and it is applied by the control plane where
@@ -290,9 +355,13 @@ Occurrences for each day is not.
 
 - **Only a delivered report runs.** Everything else is admitted and refused.
 - **Existing paths are not routed through it.** Manual runs, schedule triggers and
-  GitHub and GitLab queue items keep their own records and rules. Their history
-  is untouched, and has not been compared before and after an upgrade because
-  nothing about them changed.
+  GitHub and GitLab queue items keep their own records and rules. Queue items
+  have a record in the ledger that follows them ("Work a team's queue runs");
+  the ledger owns nothing of them: no claim of a queue item is fenced by the
+  ledger, and a team's work from a responsibility is still refused. Their history
+  is untouched: the tests compare the queue's rows and answers before and after
+  the ledger's pass. No comparison was made on a site's own history across an
+  upgrade (#679).
 - **No worker declares what contracts it runs.** None needs to for a report,
   because the limit is applied before the worker sees the run.
 - **Not run against a real harness.** The tests drive a worker's HTTP calls by

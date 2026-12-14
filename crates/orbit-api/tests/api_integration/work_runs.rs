@@ -1678,9 +1678,53 @@ async fn work_a_team_queue_runs_is_shown_and_steered_only_in_its_queue() {
     assert_eq!(detail["work"]["outcome"], "cancelled", "{detail}");
     assert_eq!(detail["attempts"][0]["result"], "stopped", "{detail}");
 
-    // Somebody who does not answer for the team's work does not see the record.
+    // Who sees the record: who may see the item's team. With teams isolated that is
+    // who answers for the work; without, everybody sees the organization's work,
+    // and still not a private team's issue titles through the ledger. The setting is
+    // one for the whole platform and other tests set it either way, so this holds
+    // for both and then sets the case that would leak.
     let bob = operator(&app, &format!("queue-bob-{}@example.test", Uuid::now_v7())).await;
-    let token = token_for(&app.store, app.org_id, bob.id, "bob").await;
-    let (status, _) = send(&app.router, auth_get(&format!("/api/v1/work/{id}"), &token)).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    let alice = operator(
+        &app,
+        &format!("queue-alice-{}@example.test", Uuid::now_v7()),
+    )
+    .await;
+    let his = token_for(&app.store, app.org_id, bob.id, "bob").await;
+    let hers = token_for(&app.store, app.org_id, alice.id, "alice").await;
+    let sees = |token: String| {
+        let (app, id) = (&app, id.clone());
+        async move {
+            let (status, _) =
+                send(&app.router, auth_get(&format!("/api/v1/work/{id}"), &token)).await;
+            let (listed, list) =
+                send(&app.router, auth_get("/api/v1/work?limit=500", &token)).await;
+            assert_eq!(listed, StatusCode::OK, "{list}");
+            let in_list = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|work| work["id"] == json!(id));
+            assert_eq!(
+                status == StatusCode::OK,
+                in_list,
+                "the list and the record agree"
+            );
+            in_list
+        }
+    };
+    make_private(&app.store, app.org_id, "agent_teams", team, alice.id).await;
+    for isolated in [None, Some(false)] {
+        if let Some(enabled) = isolated {
+            app.store
+                .set_platform_setting("team_isolation", &json!({ "enabled": enabled }), None)
+                .await
+                .unwrap();
+        }
+        assert!(!sees(his.clone()).await, "{isolated:?}");
+        assert!(
+            sees(hers.clone()).await,
+            "the team's owner sees it: {isolated:?}"
+        );
+        assert!(record().await.is_some(), "and an owner of the organization");
+    }
 }
