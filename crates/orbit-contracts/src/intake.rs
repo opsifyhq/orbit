@@ -48,6 +48,8 @@ pub const MAX_KEY_CHARS: usize = 512;
 /// A position is the other side's own token (an EWS `SyncState` is kilobytes).
 pub const MAX_POSITION_BYTES: usize = 64 * 1024;
 pub const MAX_KIND_CHARS: usize = 64;
+/// Why a reader could not resume, in its own words.
+pub const MAX_REASON_CHARS: usize = 2000;
 
 /// How a source learns of a change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -379,6 +381,21 @@ impl Record {
                 return Some(RecordRefusal::WrongRevision);
             }
         }
+        let fits = |text: &str| !text.is_empty() && text.chars().count() <= MAX_KEY_CHARS;
+        let bounded = match self {
+            Self::State {
+                revision: Revision::Opaque { value },
+                ..
+            } => fits(value),
+            Self::Event {
+                subject: Some(subject),
+                ..
+            } => fits(subject),
+            _ => true,
+        };
+        if !bounded {
+            return Some(RecordRefusal::TooLong);
+        }
         let size = serde_json::to_vec(self.payload()).map_or(usize::MAX, |bytes| bytes.len());
         if size > MAX_RECORD_BYTES {
             return Some(RecordRefusal::PayloadTooLarge);
@@ -395,8 +412,10 @@ pub enum Scope {
     #[default]
     Changes,
     /// Part of a picture of everything that exists now. When the part marked `last`
-    /// is admitted, every key of the source that no part of this picture named is
-    /// gone.
+    /// is admitted, every key of the source that no part of this picture named, and
+    /// that nothing else reported while it was drawn, is gone. The id is new for
+    /// every attempt: a reader that starts over never reuses the id of a picture it
+    /// did not finish.
     Snapshot { id: String, last: bool },
 }
 
@@ -494,6 +513,8 @@ pub enum RecordRefusal {
     WrongKind,
     /// An ordered revision from a source of opaque ones, or the other way round.
     WrongRevision,
+    /// An opaque revision or a subject that is empty or longer than a key may be.
+    TooLong,
     PayloadTooLarge,
 }
 
@@ -567,9 +588,16 @@ impl Batch {
                 }
             }
         }
+        if let Some(gap) = &self.gap {
+            let position = gap.after.as_ref().map_or(0, |position| position.0.len());
+            if gap.reason.chars().count() > MAX_REASON_CHARS || position > MAX_POSITION_BYTES {
+                return Some(BatchRefusal::Malformed("the gap is too long".into()));
+            }
+        }
         if let Scope::Snapshot { id, .. } = &self.scope {
-            if descriptor.records != RecordKind::State {
-                return not_declared("only states have a picture of the present");
+            // Events cannot declare a scheduled read, so this covers them as well.
+            if !descriptor.has(IntakeMode::ScheduledRead) {
+                return not_declared("the source is not read as a picture of the present");
             }
             if id.is_empty() || id.chars().count() > MAX_KEY_CHARS {
                 return Some(BatchRefusal::Malformed(

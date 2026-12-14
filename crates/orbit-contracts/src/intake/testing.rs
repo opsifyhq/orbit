@@ -172,9 +172,11 @@ fn store(picture: &mut Picture, record: Record, stored: &mut Stored) {
         } => {
             let known = picture.states.get(&key).is_some_and(|row| {
                 match (&row.revision, &revision) {
-                    // An older or equal number never replaces a newer one.
+                    // An older number never replaces a newer one. An equal one says
+                    // nothing new, unless it brings back a thing that a finished
+                    // picture found gone: that removal changed no revision.
                     (Revision::Ordered { value: have }, Revision::Ordered { value: new }) => {
-                        new <= have
+                        new < have || (new == have && (row.present || !present))
                     }
                     // Tokens only say "the same".
                     _ => row.revision == revision && row.present == present,
@@ -256,16 +258,27 @@ impl Admission for ReferenceAdmission {
         let descriptor = entry.descriptor.clone();
         let mut named = Vec::new();
         for (index, record) in batch.records.into_iter().enumerate() {
-            if let Some(refusal) = record.refusal(&descriptor) {
+            let refusal = record.refusal(&descriptor);
+            // A thing that was named exists, also when its record cannot be stored.
+            if refusal != Some(RecordRefusal::InvalidKey) {
+                named.push(record.key().to_owned());
+            }
+            if let Some(refusal) = refusal {
                 entry.picture.rejected.push(refusal);
                 stored.rejected.push(Rejected { index, refusal });
                 continue;
             }
-            named.push(record.key().to_owned());
             store(&mut entry.picture, record, &mut stored);
         }
         match batch.scope {
-            Scope::Changes => {}
+            // What arrives while a picture is being drawn is not in any of its
+            // parts, and is not gone either: a delivery, or a change the reader
+            // hands over in between.
+            Scope::Changes => {
+                if let Some((_, seen)) = entry.snapshot.as_mut() {
+                    seen.extend(named);
+                }
+            }
             Scope::Snapshot { id, last } => {
                 // A part of another picture than the one in progress starts over: the
                 // reader that drew the old one is gone.
@@ -1440,6 +1453,185 @@ mod tests {
         let picture = admission.picture(source);
         assert!(!picture.states["issue-1"].present);
         assert!(picture.states["issue-2"].present);
+    }
+
+    /// What a finished picture removes, and what it must not remove.
+    #[tokio::test]
+    async fn a_picture_removes_only_what_nothing_reported() {
+        let admission = ReferenceAdmission::new();
+        let tenant = Uuid::now_v7();
+        // States that are read on a schedule and also pushed: the setup ADR 0022
+        // recommends for a push source.
+        let pushed = SourceDescriptor {
+            kind: "issues.push".into(),
+            modes: vec![IntakeMode::ScheduledRead, IntakeMode::Push],
+            ..shapes::issue_poll()
+        };
+        let source = admission.add_source(tenant, pushed).unwrap();
+        let lease = admission.take_lease(source);
+        let state = |key: &str, value: u64, payload: Value| Record::State {
+            key: key.into(),
+            revision: Revision::Ordered { value },
+            present: true,
+            attention: false,
+            payload,
+        };
+        let part = |after: u64, id: &str, last: bool, records: Vec<Record>| Batch {
+            contract: INTAKE_CONTRACT_VERSION,
+            tenant,
+            source,
+            order: Order::Reader {
+                generation: lease.generation,
+                after,
+            },
+            scope: Scope::Snapshot {
+                id: id.into(),
+                last,
+            },
+            checkpoint: None,
+            gap: None,
+            records,
+        };
+        let gone = |answer: Admitted| match answer {
+            Admitted::Stored(stored) => stored.gone,
+            other => panic!("{other:?}"),
+        };
+        let all = ["a", "b", "c"]
+            .map(|key| state(key, 1, Value::Null))
+            .to_vec();
+        assert_eq!(
+            gone(admission.admit(part(0, "p1", true, all)).await.unwrap()),
+            0
+        );
+
+        // A second picture in two parts. Between them a delivery reports a new key.
+        // The last part names `b` with a payload that cannot be stored, and `c` not
+        // at all.
+        let first = part(1, "p2", false, vec![state("a", 1, Value::Null)]);
+        assert_eq!(gone(admission.admit(first).await.unwrap()), 0);
+        let delivery = Batch {
+            order: Order::Delivery { id: "d-1".into() },
+            scope: Scope::Changes,
+            ..part(0, "", false, vec![state("d", 1, Value::Null)])
+        };
+        assert!(admission.admit(delivery).await.unwrap().durable());
+        let too_big = state("b", 2, json!("x".repeat(MAX_RECORD_BYTES)));
+        let answer = admission
+            .admit(part(2, "p2", true, vec![too_big]))
+            .await
+            .unwrap();
+        let Admitted::Stored(stored) = &answer else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(stored.rejected.len(), 1);
+        assert_eq!(stored.gone, 1, "only `c`");
+        let present = |key: &str| admission.picture(source).states[key].present;
+        assert!(present("a"));
+        assert!(
+            present("b"),
+            "it was named: its record was rejected, it exists"
+        );
+        assert!(present("d"), "reported while the picture was drawn");
+        assert!(!present("c"));
+
+        // `c` comes back at the revision it had: it is present again.
+        let back = ["a", "b", "c", "d"]
+            .map(|key| state(key, 1, Value::Null))
+            .to_vec();
+        let answer = admission.admit(part(3, "p3", true, back)).await.unwrap();
+        assert!(
+            matches!(&answer, Admitted::Stored(stored) if stored.changed == 1 && stored.gone == 0),
+            "{answer:?}"
+        );
+        assert!(present("c"));
+        // And through a reader: closed, read, opened again at the same time.
+        let side = FakeIssues::default();
+        side.set("issue-1", 20, true);
+        let source = admission.add_source(tenant, shapes::issue_poll()).unwrap();
+        let lease = admission.take_lease(source);
+        let mut reader = side.connect();
+        drain(&mut reader, &admission, &lease, 10).await;
+        side.close("issue-1");
+        drain(&mut reader, &admission, &lease, 10).await;
+        assert!(!admission.picture(source).states["issue-1"].present);
+        side.set("issue-1", 20, true);
+        drain(&mut reader, &admission, &lease, 10).await;
+        assert!(admission.picture(source).states["issue-1"].present);
+
+        // A source that is not read on a schedule hands over no picture.
+        let watch_only = SourceDescriptor {
+            kind: "watch.only".into(),
+            modes: vec![IntakeMode::ResumableWatch],
+            ..shapes::kubernetes()
+        };
+        let source = admission.add_source(tenant, watch_only).unwrap();
+        let lease = admission.take_lease(source);
+        let mut picture = part(0, "p1", true, Vec::new());
+        picture.source = source;
+        picture.order = Order::Reader {
+            generation: lease.generation,
+            after: 0,
+        };
+        assert!(matches!(
+            admission.admit(picture).await.unwrap(),
+            Admitted::Refused(BatchRefusal::NotDeclared { .. })
+        ));
+    }
+
+    /// What has no size of its own is bounded as well.
+    #[test]
+    fn revisions_subjects_and_gaps_are_bounded() {
+        let long = "x".repeat(MAX_KEY_CHARS + 1);
+        let revision = |value: &str| Record::State {
+            key: "k".into(),
+            revision: Revision::Opaque {
+                value: value.into(),
+            },
+            present: true,
+            attention: false,
+            payload: Value::Null,
+        };
+        assert_eq!(revision("rv1").refusal(&shapes::kubernetes()), None);
+        for value in ["", long.as_str()] {
+            assert_eq!(
+                revision(value).refusal(&shapes::kubernetes()),
+                Some(RecordRefusal::TooLong)
+            );
+        }
+        let subject = |subject: &str| Record::Event {
+            key: "k".into(),
+            subject: Some(subject.into()),
+            attention: false,
+            payload: Value::Null,
+        };
+        assert_eq!(subject("customer-1").refusal(&shapes::kafka()), None);
+        assert_eq!(
+            subject(&long).refusal(&shapes::kafka()),
+            Some(RecordRefusal::TooLong)
+        );
+        let tenant = Uuid::now_v7();
+        let mut batch = Batch {
+            contract: INTAKE_CONTRACT_VERSION,
+            tenant,
+            source: Uuid::now_v7(),
+            order: Order::Reader {
+                generation: 1,
+                after: 0,
+            },
+            scope: Scope::Changes,
+            checkpoint: None,
+            gap: Some(Gap {
+                after: None,
+                reason: "offset 10 is out of range".into(),
+            }),
+            records: Vec::new(),
+        };
+        assert_eq!(batch.refusal(tenant, &shapes::kafka()), None);
+        batch.gap.as_mut().unwrap().reason = "x".repeat(MAX_REASON_CHARS + 1);
+        assert!(matches!(
+            batch.refusal(tenant, &shapes::kafka()),
+            Some(BatchRefusal::Malformed(_))
+        ));
     }
 
     /// A picture in parts only removes what it did not name once its last part is

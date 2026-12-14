@@ -64,7 +64,11 @@ is refused as that version, before anything else is read.
    does not stop its source for ever.
 7. **A picture of the present comes in parts.** A read of everything is a snapshot
    with an id. Keys that no part named are gone, but only once the last part is
-   stored. A picture that stops half-way removes nothing and is drawn again.
+   stored. A picture that stops half-way removes nothing and is drawn again, under
+   a new id. A key that anything else reported while the picture was drawn (a
+   delivery, a change) is not removed, and neither is a key whose record was
+   rejected: the thing was named, so it exists. Only a source that declares a
+   scheduled read may hand over a picture.
 8. **A gap is part of the batch that follows it.** When the other side cannot resume
    from the stored position, the reader reads the present and the batch carries the
    gap. It is stored with the first part, so it is on record even if the read never
@@ -74,8 +78,8 @@ is refused as that version, before anything else is read.
    its descriptor, checked for contradictions. `loses_while_away` and `reconciles`
    are derived from them, not from the source's name.
 10. **Records are untrusted and carry no secret.** Every batch names its
-    organization and is refused for a source of another. Keys, positions, payloads
-    and batches have size limits. Records refuse unknown fields. A payload is data
+    organization and is refused for a source of another. Keys, opaque revisions,
+    subjects, positions, the reason of a gap, payloads and batches have size limits. Records refuse unknown fields. A payload is data
     for a later step, never an instruction.
 
 **What is promised: at-least-once intake and idempotent admission.** Nothing is
@@ -93,7 +97,7 @@ validated by a test. "Fake" names the fake other side that passes
 |---|---|---|---|---|---|---|---|---|
 | Kubernetes list and watch | state | group, kind, namespace, name (or UID) | `resourceVersion`, opaque | `resourceVersion` of the collection | nothing | yes: `410 Gone`, then list | `FakeResources` | #745 |
 | Inbound webhook | event | the sender's delivery id | none | none | the answer to the request | no | delivery tests | #746 |
-| Scheduled issue read (today's team queue poll) | state | provider, repository, number | time of last update, ordered | none | nothing | no; the next read is the present | `FakeIssues` | not migrated |
+| Scheduled issue read (today's team queue poll) | state | provider, repository, number | time of last update, ordered; two changes within one tick of that clock are one, and the second is not stored | none | nothing | no; the next read is the present | `FakeIssues` | not migrated |
 | Kafka | event | `topic:partition:offset` | none | offsets per partition | committing offsets after admission | yes: offset out of range | `FakeLog` | deferred |
 | RabbitMQ | event | `message_id` | none | none | acknowledging each message | no | `FakeQueue` | deferred |
 | Exchange `SyncFolderItems` | state | `ItemId` | `ChangeKey`, opaque | `SyncState` | nothing | yes: invalid `SyncState` | shape of `FakeResources` | deferred |
@@ -142,9 +146,12 @@ Controlled tests in memory. No database, no network, no real system.
 - 54 fixtures under `crates/orbit-contracts/tests/fixtures/intake-v1`: 7 and 10
   accepted, 20 and 17 refused, each for a stated reason.
 - Each of these rules was broken on purpose and a test failed: events
-  deduplicated, the lease checked, a partial picture removing nothing, an older
-  ordered state not replacing a newer one, and no acknowledgement after fenced,
-  behind or refused.
+  deduplicated, the lease checked, the organization checked, a partial picture
+  removing nothing, a finished picture sparing what was rejected or reported in
+  between, a removed key returning at its old revision, no picture from a source
+  that is not read on a schedule, an older ordered state not replacing a newer
+  one, and no acknowledgement after fenced, behind or refused. One rule-break was not caught and is not a rule: a queue
+  reader that goes on past messages it has not acknowledged stores the same.
 
 ## Not decided here
 
