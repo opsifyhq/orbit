@@ -1692,6 +1692,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/responsibilities/{responsibility_id}/work": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The work a responsibility's occurrences were admitted as (#739), newest first. */
+        get: operations["list_responsibility_work"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/responsibilities/{responsibility_id}/work/{work_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_responsibility_work"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/roles": {
         parameters: {
             query?: never;
@@ -7175,6 +7208,92 @@ export interface components {
          * @enum {string}
          */
         Withheld: "binary" | "too_large" | "budget";
+        /** @description One attempt at a piece of work. */
+        WorkAttempt: {
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            endedAt?: string | null;
+            error?: string | null;
+            /** Format: uuid */
+            executionId?: string | null;
+            /** Format: int64 */
+            generation: number;
+            holder: string;
+            /**
+             * @description `succeeded`, `failed`, `stopped`, `effect_unknown`, `lease_lost` or `put_down`;
+             *     absent while it is in flight.
+             */
+            result?: string | null;
+            /** Format: int32 */
+            seq: number;
+            /**
+             * Format: date-time
+             * @description Set once the attempt started something.
+             */
+            startedAt?: string | null;
+            /** Format: uuid */
+            teamRunId?: string | null;
+            /** Format: uuid */
+            workId: string;
+        };
+        /** @description One piece of work with its attempts and every transition it went through. */
+        WorkDetail: {
+            /** @description Oldest first. Empty while nothing runs a work contract. */
+            attempts: components["schemas"]["WorkAttempt"][];
+            /** @description Oldest first; the first is the admission. */
+            transitions: components["schemas"]["WorkTransition"][];
+            work: components["schemas"]["WorkItem"];
+        };
+        /** @description One unit of work, whatever started it (#739). */
+        WorkItem: {
+            /** Format: int32 */
+            attempts: number;
+            cancelRequested: boolean;
+            /** Format: date-time */
+            createdAt: string;
+            /**
+             * Format: int64
+             * @description The fence: grows with every change of holder.
+             */
+            generation: number;
+            holder?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            leaseUntil?: string | null;
+            /** Format: int32 */
+            maxAttempts: number;
+            /** Format: date-time */
+            nextAt?: string | null;
+            /** @description Which time, delivery or request within the source. */
+            occurrence: string;
+            oneOpenPerResource: boolean;
+            /** Format: uuid */
+            orgId: string;
+            /** @description `completed`, `failed`, `cancelled` or `refused`; present when settled. */
+            outcome?: string | null;
+            /** Format: uuid */
+            ownerUserId?: string | null;
+            reason?: string | null;
+            /** @description What it is about, as a digest: a rename is the same resource. */
+            resource: string;
+            /** Format: uuid */
+            responsibilityId?: string | null;
+            /** Format: int32 */
+            responsibilityVersion?: number | null;
+            /** Format: date-time */
+            settledAt?: string | null;
+            /** @description What started it, without the occurrence (`cadence:<responsibility>`, …). */
+            source: string;
+            sourceRef: Record<string, never>;
+            /** @description `queued`, `blocked`, `active`, `waiting`, `settled` or `uncertain`. */
+            state: string;
+            subject: Record<string, never>;
+            title: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
         WorkSourceDefinition: {
             autoRun?: boolean;
             /** Format: int64 */
@@ -7199,6 +7318,23 @@ export interface components {
             project?: string | null;
             provider: string;
             repository?: string | null;
+        };
+        /** @description One transition of a piece of work. Never changed. */
+        WorkTransition: {
+            actor?: string | null;
+            /** Format: date-time */
+            at: string;
+            event: string;
+            /** @description Absent for the admission. */
+            fromState?: string | null;
+            /** Format: int64 */
+            generation: number;
+            reason?: string | null;
+            /** Format: int32 */
+            seq: number;
+            toState: string;
+            /** Format: uuid */
+            workId: string;
         };
         /**
          * @description Which harness auth Secret names a profile may use, so an editor can offer them
@@ -11259,6 +11395,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResponsibilityVersion"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    list_responsibility_work: {
+        parameters: {
+            query?: {
+                /** @description 1 to 500, default 100. */
+                limit?: number | null;
+            };
+            header?: never;
+            path: {
+                responsibility_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkItem"][];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_responsibility_work: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                responsibility_id: string;
+                work_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkDetail"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

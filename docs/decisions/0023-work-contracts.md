@@ -51,7 +51,7 @@ adapter, and nothing dispatches a work contract: see
 | Part | Type | What it says | What it never is |
 | --- | --- | --- | --- |
 | `tenant` | organization id | Whose work it is. Every reference inside that names a tenant must name this one | A default: a contract without it does not parse |
-| `source` | `SourceRef` | What started it: `manual` (who asked), `schedule` (trigger and the time it was due), `queue` (a team's queue item and its key), `event` (a source and an occurrence key) | The subject. A schedule has no subject, and two sources can point at one |
+| `source` | `SourceRef` | What started it: `manual` (who asked), `schedule` (trigger and the time it was due), `cadence` (a responsibility and the time its own cadence came due; added with ADR 0026, before any contract was stored), `queue` (a team's queue item and its key), `event` (a source and an occurrence key) | The subject. A schedule has no subject, and two sources can point at one |
 | `subject` | `SubjectRef` | What it is about: `none`, `code_host_item` (the `WorkItemRef` of ADR 0020), `cluster_resource` | Optional repository fields. A report has `none`, not an empty repository |
 | `goal` | `GoalSpec` | What is expected: `report`, `health_investigation`, `approved_recovery`, `code` | Free text, or a kind the build does not know |
 | `evidence` | list of `{id, evaluator}` | What has to be shown, one to sixteen entries, each decided by a named evaluator | Agent output, or anything executable |
@@ -244,7 +244,8 @@ refusals are files under `crates/orbit-contracts/tests/fixtures/`:
 
 | Fixture | Shows |
 | --- | --- |
-| `work-v1/scheduled-report.json` | A report from a schedule, about nothing outside ORBIT, with no action |
+| `work-v1/scheduled-report.json` | A report from a responsibility's cadence, about nothing outside ORBIT, with no action |
+| `work-v1/trigger-report.json` | The same report from a schedule trigger |
 | `work-v1/health-investigation.json` | Reads on a deployment after an event, proven by the platform's own read |
 | `work-v1/approved-recovery.json` | One approved restart, proven by approval, receipt and a read afterwards |
 | `work-v1/code-read-only.json`, `work-v1/code-tested-change.json` | The two existing code goals |

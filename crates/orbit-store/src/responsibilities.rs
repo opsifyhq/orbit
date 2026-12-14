@@ -37,6 +37,17 @@ pub struct PendingOccurrence {
     pub scheduled_at: DateTime<Utc>,
 }
 
+/// Work that one occurrence stands for: one piece for each resource in scope.
+#[derive(Debug, Clone)]
+pub struct OccurrenceWork {
+    pub key: orbit_contracts::work::WorkKey,
+    /// `SourceRef` and `SubjectRef` as admitted.
+    pub source_ref: serde_json::Value,
+    pub subject: serde_json::Value,
+    pub title: String,
+    pub owner_user_id: Uuid,
+}
+
 /// One version as the API validated it.
 #[derive(Debug, Clone)]
 pub struct NewResponsibilityVersion<'a> {
@@ -484,12 +495,38 @@ impl Store {
     }
 
     /// End an occurrence as skipped, with the reason, and say so in the audit log.
+    ///
+    /// `work` is what the occurrence stands for when every check of the
+    /// responsibility passed. It is admitted to the work ledger (#739) in this
+    /// transaction and settled as refused with the same reason, because nothing
+    /// runs a work contract yet: the occurrence and its work are recorded together
+    /// or not at all, and a replay admits nothing twice. Returns the work's ids.
     pub async fn finish_occurrence(
         &self,
         pending: PendingOccurrence,
         reason: &str,
-    ) -> StoreResult<()> {
+        work: &[OccurrenceWork],
+    ) -> StoreResult<Vec<Uuid>> {
         let mut tx = pending.tx;
+        let mut work_ids = Vec::with_capacity(work.len());
+        for piece in work {
+            let admitted = crate::work::admit_work_in(
+                &mut tx,
+                &crate::work::NewWork {
+                    key: &piece.key,
+                    source_ref: &piece.source_ref,
+                    subject: &piece.subject,
+                    title: &piece.title,
+                    owner_user_id: Some(piece.owner_user_id),
+                    responsibility: Some((pending.responsibility_id, pending.version)),
+                    max_attempts: 1,
+                    admit: orbit_contracts::work::Admit::Refused,
+                    reason: Some(reason),
+                },
+            )
+            .await?;
+            work_ids.push(admitted.item().id);
+        }
         sqlx::query(
             "UPDATE responsibility_occurrences \
              SET outcome = 'skipped', reason = $3, finished_at = clock_timestamp() \
@@ -510,10 +547,11 @@ impl Store {
             "reason": reason,
             "scheduledAt": pending.scheduled_at,
             "version": pending.version,
+            "workIds": work_ids,
         }))
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(())
+        Ok(work_ids)
     }
 }

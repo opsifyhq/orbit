@@ -169,7 +169,7 @@ impl ResponsibilitySpec {
     }
 
     /// The subjects an occurrence can be about: each one named, or nothing.
-    fn scopes(&self) -> Vec<SubjectRef> {
+    pub fn scopes(&self) -> Vec<SubjectRef> {
         if self.subjects.is_empty() {
             vec![SubjectRef::None {}]
         } else {
@@ -299,8 +299,8 @@ impl ResponsibilitySpec {
     /// A source of the right kind for validation. Its ids mean nothing.
     fn probe_source(&self) -> SourceRef {
         match &self.occurs {
-            Occurs::Cadence { .. } => SourceRef::Schedule {
-                trigger: Uuid::nil(),
+            Occurs::Cadence { .. } => SourceRef::Cadence {
+                responsibility: Uuid::nil(),
                 occurrence: "2026-01-01T00:00:00Z".into(),
             },
             Occurs::Source { source } => SourceRef::Event {
@@ -348,6 +348,18 @@ impl ResponsibilitySpec {
     ) -> Result<WorkContract, SpecRefusal> {
         if responsibility.version == 0 {
             return Err(invalid("version", "a responsibility's version starts at 1"));
+        }
+        if let SourceRef::Cadence {
+            responsibility: named,
+            ..
+        } = &source
+        {
+            if *named != responsibility.id {
+                return Err(invalid(
+                    "occurs",
+                    "the occurrence comes from another responsibility's cadence",
+                ));
+            }
         }
         if source.kind() != self.probe_source().kind() {
             return Err(invalid(

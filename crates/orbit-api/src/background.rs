@@ -439,7 +439,7 @@ pub async fn dispatch_occurrence(
     pending: orbit_store::responsibilities::PendingOccurrence,
 ) -> anyhow::Result<&'static str> {
     let (responsibility, version) = (pending.responsibility_id, pending.version);
-    let reason = match crate::responsibilities::occurrence_gate(
+    let (reason, work) = match crate::responsibilities::occurrence_decision(
         state,
         pending.org_id,
         responsibility,
@@ -447,14 +447,28 @@ pub async fn dispatch_occurrence(
     )
     .await
     {
-        Ok(reason) => reason,
+        // Every check passed: the occurrence is work. It is admitted and, in this
+        // build, closed as refused in the same step (#739).
+        Ok((reason, Some(spec))) => match crate::responsibilities::occurrence_work(
+            &spec,
+            responsibility,
+            version,
+            pending.scheduled_at,
+        ) {
+            Some(work) => (reason, work),
+            None => ("responsibility_unreadable", Vec::new()),
+        },
+        Ok((reason, None)) => (reason, Vec::new()),
         Err(error) if error.is_transient() => return Err(error.into()),
         Err(error) => {
             tracing::warn!(%responsibility, version, %error, "responsibility check failed");
-            "responsibility_check_failed"
+            ("responsibility_check_failed", Vec::new())
         }
     };
-    state.store.finish_occurrence(pending, reason).await?;
+    state
+        .store
+        .finish_occurrence(pending, reason, &work)
+        .await?;
     Ok(reason)
 }
 

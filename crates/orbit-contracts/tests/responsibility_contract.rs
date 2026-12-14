@@ -189,6 +189,40 @@ fn an_occurrence_stays_inside_its_version() {
             ..
         })
     ));
+    // Nor by the cadence of a responsibility, its own or another's.
+    for named in [responsibility.id, Uuid::now_v7()] {
+        let cadence = SourceRef::Cadence {
+            responsibility: named,
+            occurrence: "2026-12-14T06:00:00Z".into(),
+        };
+        let wrong = spec.occurrence(responsibility.clone(), cadence, subject.clone(), attempt);
+        assert!(matches!(
+            wrong,
+            Err(SpecRefusal::Invalid {
+                field: "occurs",
+                ..
+            })
+        ));
+    }
+    // A duty with a cadence does not take the cadence of another responsibility.
+    let report = accepted("scheduled-report");
+    let own = ResponsibilityRef {
+        id: Uuid::now_v7(),
+        version: 1,
+    };
+    let at = |id| SourceRef::Cadence {
+        responsibility: id,
+        occurrence: "2026-12-14T06:00:00Z".into(),
+    };
+    let none = SubjectRef::None {};
+    assert!(report
+        .occurrence(own.clone(), at(own.id), none.clone(), attempt)
+        .is_ok());
+    let other = report.occurrence(own.clone(), at(Uuid::now_v7()), none, attempt);
+    assert!(
+        matches!(&other, Err(SpecRefusal::Invalid { field: "occurs", reason }) if reason.contains("another responsibility")),
+        "{other:?}"
+    );
     // Version 0 does not exist.
     let zero = ResponsibilityRef {
         version: 0,

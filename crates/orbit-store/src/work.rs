@@ -1,0 +1,742 @@
+//! Work: admission, ownership, attempts and history (#739, ADR 0026).
+//!
+//! Which state follows which is `orbit_contracts::work::step`; nothing here decides
+//! it. This module makes each step one transaction:
+//!
+//! - **Admission is idempotent.** The same tenant, source, resource and occurrence
+//!   is the same work for all time, and a source that reports on a resource has one
+//!   open piece of work for it. Both are unique indexes, so two replicas that admit
+//!   at once get one row.
+//! - **Ownership is fenced.** A claim, a handoff and a lost lease each move the
+//!   work's generation. Every write of a holder carries the generation it was given
+//!   and is refused when the work has moved on.
+//! - **Every transition is a row** in `work_transitions`, written in the transaction
+//!   that makes it.
+//!
+//! Nothing in this build claims work outside tests: no attempt is started yet.
+
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
+
+use orbit_contracts::work::{
+    step, Admit, AttemptEnd, Event, Found, Outcome, Position, WorkKey, WorkState,
+};
+use orbit_domain::new_id;
+
+use crate::models::{WorkAttempt, WorkItem, WorkTransition};
+use crate::{Store, StoreError, StoreResult};
+
+/// Work to admit.
+#[derive(Debug, Clone)]
+pub struct NewWork<'a> {
+    pub key: &'a WorkKey,
+    /// `SourceRef` and `SubjectRef` as admitted.
+    pub source_ref: &'a Value,
+    pub subject: &'a Value,
+    pub title: &'a str,
+    pub owner_user_id: Option<Uuid>,
+    pub responsibility: Option<(Uuid, i32)>,
+    pub max_attempts: i32,
+    pub admit: Admit,
+    /// Why it was refused, when it was.
+    pub reason: Option<&'a str>,
+}
+
+/// What admission answered.
+#[derive(Debug, Clone)]
+pub enum Admitted {
+    /// New work.
+    Stored(WorkItem),
+    /// This occurrence was admitted before; nothing changed.
+    Duplicate(WorkItem),
+    /// Another occurrence already has open work for the resource; nothing was
+    /// opened.
+    AlreadyOpen(WorkItem),
+}
+
+impl Admitted {
+    pub fn item(&self) -> &WorkItem {
+        match self {
+            Self::Stored(item) | Self::Duplicate(item) | Self::AlreadyOpen(item) => item,
+        }
+    }
+
+    pub fn stored(&self) -> bool {
+        matches!(self, Self::Stored(_))
+    }
+}
+
+/// What a holder shows with every write: the work and the generation it was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fence {
+    pub work_id: Uuid,
+    pub generation: i64,
+}
+
+/// A claim: the work as claimed and the attempt that began.
+#[derive(Debug, Clone)]
+pub struct Claimed {
+    pub item: WorkItem,
+    pub attempt: i32,
+}
+
+impl Claimed {
+    pub fn fence(&self) -> Fence {
+        Fence {
+            work_id: self.item.id,
+            generation: self.item.generation,
+        }
+    }
+}
+
+/// What an attempt points at once it started something.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Started {
+    pub execution_id: Option<Uuid>,
+    pub team_run_id: Option<Uuid>,
+}
+
+fn position(item: &WorkItem) -> StoreResult<Position> {
+    let state = WorkState::parse(&item.state)
+        .ok_or_else(|| StoreError::Internal(format!("unknown work state {}", item.state)))?;
+    Ok(Position {
+        state,
+        outcome: item.outcome.as_deref().and_then(Outcome::parse),
+        attempts: item.attempts as u32,
+        max_attempts: item.max_attempts as u32,
+        cancel_requested: item.cancel_requested,
+    })
+}
+
+fn fenced() -> StoreError {
+    StoreError::Conflict(
+        "the work has another holder now; this holder's writes are no longer accepted".into(),
+    )
+}
+
+async fn locked(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Option<Uuid>,
+    id: Uuid,
+) -> StoreResult<WorkItem> {
+    sqlx::query_as::<_, WorkItem>(
+        "SELECT * FROM work_items WHERE id = $1 AND ($2::uuid IS NULL OR org_id = $2) FOR UPDATE",
+    )
+    .bind(id)
+    .bind(org_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| StoreError::NotFound("work".into()))
+}
+
+/// Lock the work for its holder. Refused when the generation is not the current one
+/// or the work is no longer active.
+async fn held(tx: &mut Transaction<'_, Postgres>, fence: Fence) -> StoreResult<WorkItem> {
+    let item = locked(tx, None, fence.work_id).await?;
+    if item.generation != fence.generation || item.state != "active" {
+        return Err(fenced());
+    }
+    Ok(item)
+}
+
+async fn record(
+    tx: &mut Transaction<'_, Postgres>,
+    item: &WorkItem,
+    from: Option<&str>,
+    event: &str,
+    reason: Option<&str>,
+    actor: Option<&str>,
+) -> StoreResult<()> {
+    sqlx::query(
+        "INSERT INTO work_transitions \
+             (work_id, seq, org_id, from_state, to_state, event, reason, generation, actor) \
+         SELECT $1, COALESCE(MAX(seq), 0) + 1, $2, $3, $4, $5, $6, $7, $8 \
+         FROM work_transitions WHERE work_id = $1",
+    )
+    .bind(item.id)
+    .bind(item.org_id)
+    .bind(from)
+    .bind(&item.state)
+    .bind(event)
+    .bind(reason)
+    .bind(item.generation)
+    .bind(actor)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// What a transition sets besides what `step` decides.
+#[derive(Debug, Clone, Copy, Default)]
+struct Extra<'a> {
+    /// The holder and lease of work that becomes or stays active.
+    holder: Option<(&'a str, i64)>,
+    /// When waiting work goes on.
+    next_at: Option<DateTime<Utc>>,
+    reason: Option<&'a str>,
+    /// Said in the transition only, not kept on the work.
+    note: Option<&'a str>,
+    actor: Option<&'a str>,
+}
+
+/// Apply one event to locked work: ask `step`, write the row and its transition.
+async fn apply(
+    tx: &mut Transaction<'_, Postgres>,
+    item: &WorkItem,
+    event: Event,
+    extra: Extra<'_>,
+) -> StoreResult<WorkItem> {
+    let next = step(&position(item)?, event)
+        .map_err(|refused| StoreError::Conflict(refused.to_string()))?;
+    let active = next.state == WorkState::Active;
+    // A holder is kept only by work that stays active without a new one named.
+    let (holder, lease_secs) = match (active, extra.holder) {
+        (true, Some((holder, secs))) => (Some(holder.to_owned()), Some(secs)),
+        (true, None) => (item.holder.clone(), None),
+        (false, _) => (None, None),
+    };
+    let updated = sqlx::query_as::<_, WorkItem>(
+        "UPDATE work_items SET state = $2, outcome = $3, attempts = $4, cancel_requested = $5, \
+             generation = generation + $6, holder = $7, \
+             lease_until = CASE WHEN $2 <> 'active' THEN NULL \
+                                WHEN $8::bigint IS NULL THEN lease_until \
+                                ELSE now() + make_interval(secs => $8::bigint) END, \
+             next_at = CASE WHEN $2 = 'waiting' THEN $9 ELSE NULL END, \
+             reason = COALESCE($10, CASE WHEN $2 = state THEN reason END), \
+             settled_at = CASE WHEN $2 = 'settled' THEN clock_timestamp() END, \
+             updated_at = now() \
+         WHERE id = $1 RETURNING *",
+    )
+    .bind(item.id)
+    .bind(next.state.as_str())
+    .bind(next.outcome.map(Outcome::as_str))
+    .bind(next.attempts as i32)
+    .bind(next.cancel_requested)
+    .bind(i64::from(next.fence))
+    .bind(holder)
+    .bind(lease_secs)
+    .bind(extra.next_at)
+    .bind(extra.reason)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| {
+        // The only unique rule a change of state can break: work that goes back to
+        // the queue while other work for its resource is open.
+        let error = StoreError::from(error);
+        if error.is_unique_violation() {
+            StoreError::Conflict(
+                "other work for the same resource is open; settle that first".into(),
+            )
+        } else {
+            error
+        }
+    })?;
+    record(
+        tx,
+        &updated,
+        Some(&item.state),
+        event.name(),
+        extra.reason.or(extra.note),
+        extra.actor,
+    )
+    .await?;
+    Ok(updated)
+}
+
+/// End the attempt that is in flight, if there is one.
+async fn close_attempt(
+    tx: &mut Transaction<'_, Postgres>,
+    work_id: Uuid,
+    result: &str,
+    error: Option<&str>,
+) -> StoreResult<()> {
+    sqlx::query(
+        "UPDATE work_attempts SET result = $2, error = $3, ended_at = clock_timestamp() \
+         WHERE work_id = $1 AND result IS NULL",
+    )
+    .bind(work_id)
+    .bind(result)
+    .bind(error)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Admit inside a transaction the caller holds, so that what led to the work and
+/// the work commit together.
+pub async fn admit_work_in(
+    tx: &mut Transaction<'_, Postgres>,
+    new: &NewWork<'_>,
+) -> StoreResult<Admitted> {
+    let key = new.key;
+    let start = new.admit.position(new.max_attempts as u32);
+    // Tried again when the work that was in the way settled or was not visible yet
+    // between the two statements.
+    for _ in 0..5 {
+        let stored = sqlx::query_as::<_, WorkItem>(
+            "INSERT INTO work_items \
+                 (id, org_id, source, resource, occurrence, one_open_per_resource, source_ref, \
+                  subject, title, owner_user_id, responsibility_id, responsibility_version, \
+                  state, outcome, reason, max_attempts, settled_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, \
+                     CASE WHEN $13 = 'settled' THEN clock_timestamp() END) \
+             ON CONFLICT DO NOTHING RETURNING *",
+        )
+        .bind(new_id())
+        .bind(key.tenant)
+        .bind(&key.source)
+        .bind(&key.resource)
+        .bind(&key.occurrence)
+        .bind(key.one_open_per_resource)
+        .bind(new.source_ref)
+        .bind(new.subject)
+        .bind(new.title)
+        .bind(new.owner_user_id)
+        .bind(new.responsibility.map(|(id, _)| id))
+        .bind(new.responsibility.map(|(_, version)| version))
+        .bind(start.state.as_str())
+        .bind(start.outcome.map(Outcome::as_str))
+        .bind(new.reason)
+        .bind(new.max_attempts)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some(item) = stored {
+            record(tx, &item, None, "admit", new.reason, None).await?;
+            return Ok(Admitted::Stored(item));
+        }
+        let same = sqlx::query_as::<_, WorkItem>(
+            "SELECT * FROM work_items \
+             WHERE org_id = $1 AND source = $2 AND resource = $3 AND occurrence = $4",
+        )
+        .bind(key.tenant)
+        .bind(&key.source)
+        .bind(&key.resource)
+        .bind(&key.occurrence)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some(item) = same {
+            return Ok(Admitted::Duplicate(item));
+        }
+        let open = sqlx::query_as::<_, WorkItem>(
+            "SELECT * FROM work_items \
+             WHERE org_id = $1 AND source = $2 AND resource = $3 \
+               AND one_open_per_resource AND state <> 'settled'",
+        )
+        .bind(key.tenant)
+        .bind(&key.source)
+        .bind(&key.resource)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some(item) = open {
+            return Ok(Admitted::AlreadyOpen(item));
+        }
+    }
+    Err(StoreError::Conflict(
+        "the work could not be admitted while other work for its resource was closing; try again"
+            .into(),
+    ))
+}
+
+impl Store {
+    pub async fn admit_work(&self, new: &NewWork<'_>) -> StoreResult<Admitted> {
+        let mut tx = self.pool.begin().await?;
+        let admitted = admit_work_in(&mut tx, new).await?;
+        tx.commit().await?;
+        Ok(admitted)
+    }
+
+    pub async fn get_work(&self, org_id: Uuid, id: Uuid) -> StoreResult<WorkItem> {
+        sqlx::query_as::<_, WorkItem>("SELECT * FROM work_items WHERE org_id = $1 AND id = $2")
+            .bind(org_id)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| StoreError::NotFound("work".into()))
+    }
+
+    /// Newest first. `only_owner` limits the list to work one user answers for, and
+    /// is applied before the limit.
+    pub async fn list_work(
+        &self,
+        org_id: Uuid,
+        only_owner: Option<Uuid>,
+        state: Option<&str>,
+        responsibility: Option<Uuid>,
+        limit: i64,
+    ) -> StoreResult<Vec<WorkItem>> {
+        Ok(sqlx::query_as::<_, WorkItem>(
+            "SELECT * FROM work_items \
+             WHERE org_id = $1 AND ($2::uuid IS NULL OR owner_user_id = $2) \
+               AND ($3::text IS NULL OR state = $3) \
+               AND ($4::uuid IS NULL OR responsibility_id = $4) \
+             ORDER BY created_at DESC, id DESC LIMIT $5",
+        )
+        .bind(org_id)
+        .bind(only_owner)
+        .bind(state)
+        .bind(responsibility)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Oldest first.
+    pub async fn list_work_transitions(
+        &self,
+        org_id: Uuid,
+        id: Uuid,
+    ) -> StoreResult<Vec<WorkTransition>> {
+        Ok(sqlx::query_as::<_, WorkTransition>(
+            "SELECT work_id, seq, from_state, to_state, event, reason, generation, actor, at \
+             FROM work_transitions WHERE org_id = $1 AND work_id = $2 ORDER BY seq",
+        )
+        .bind(org_id)
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Oldest first.
+    pub async fn list_work_attempts(
+        &self,
+        org_id: Uuid,
+        id: Uuid,
+    ) -> StoreResult<Vec<WorkAttempt>> {
+        Ok(sqlx::query_as::<_, WorkAttempt>(
+            "SELECT work_id, seq, generation, holder, started_at, execution_id, team_run_id, \
+                    result, error, created_at, ended_at \
+             FROM work_attempts WHERE org_id = $1 AND work_id = $2 ORDER BY seq",
+        )
+        .bind(org_id)
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Take the oldest queued work nobody else is taking, and begin an attempt.
+    /// `org` limits it to one organization.
+    pub async fn claim_work(
+        &self,
+        org: Option<Uuid>,
+        holder: &str,
+        lease_secs: i64,
+    ) -> StoreResult<Option<Claimed>> {
+        let mut tx = self.pool.begin().await?;
+        let queued = sqlx::query_as::<_, WorkItem>(
+            "SELECT * FROM work_items \
+             WHERE state = 'queued' AND attempts < max_attempts AND NOT cancel_requested \
+               AND ($1::uuid IS NULL OR org_id = $1) \
+             ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED",
+        )
+        .bind(org)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(queued) = queued else {
+            return Ok(None);
+        };
+        let item = apply(
+            &mut tx,
+            &queued,
+            Event::Claim,
+            Extra {
+                holder: Some((holder, lease_secs)),
+                actor: Some(holder),
+                ..Extra::default()
+            },
+        )
+        .await?;
+        let attempt: i32 = sqlx::query_scalar(
+            "INSERT INTO work_attempts (work_id, seq, org_id, generation, holder) \
+             SELECT $1, COALESCE(MAX(seq), 0) + 1, $2, $3, $4 FROM work_attempts WHERE work_id = $1 \
+             RETURNING seq",
+        )
+        .bind(item.id)
+        .bind(item.org_id)
+        .bind(item.generation)
+        .bind(holder)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(Some(Claimed { item, attempt }))
+    }
+
+    /// Keep the lease. Refused for a holder the work has moved on from.
+    pub async fn renew_work(&self, fence: Fence, lease_secs: i64) -> StoreResult<WorkItem> {
+        let mut tx = self.pool.begin().await?;
+        held(&mut tx, fence).await?;
+        let item = sqlx::query_as::<_, WorkItem>(
+            "UPDATE work_items SET lease_until = now() + make_interval(secs => $2::bigint), \
+                 updated_at = now() WHERE id = $1 RETURNING *",
+        )
+        .bind(fence.work_id)
+        .bind(lease_secs)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(item)
+    }
+
+    /// Record that the attempt started something. From here on a lost lease means
+    /// that what was changed is not known.
+    pub async fn start_work_attempt(&self, fence: Fence, started: Started) -> StoreResult<()> {
+        let mut tx = self.pool.begin().await?;
+        held(&mut tx, fence).await?;
+        sqlx::query(
+            "UPDATE work_attempts SET started_at = COALESCE(started_at, clock_timestamp()), \
+                 execution_id = COALESCE($2, execution_id), team_run_id = COALESCE($3, team_run_id) \
+             WHERE work_id = $1 AND result IS NULL",
+        )
+        .bind(fence.work_id)
+        .bind(started.execution_id)
+        .bind(started.team_run_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The attempt ended. `retry_at` is when work that will be tried again goes on.
+    pub async fn end_work_attempt(
+        &self,
+        fence: Fence,
+        end: AttemptEnd,
+        error: Option<&str>,
+        retry_at: Option<DateTime<Utc>>,
+    ) -> StoreResult<WorkItem> {
+        let mut tx = self.pool.begin().await?;
+        let item = held(&mut tx, fence).await?;
+        let result = match end {
+            AttemptEnd::Succeeded => "succeeded",
+            AttemptEnd::Failed { .. } => "failed",
+            AttemptEnd::Stopped => "stopped",
+            AttemptEnd::EffectUnknown => "effect_unknown",
+        };
+        close_attempt(&mut tx, item.id, result, error).await?;
+        let updated = apply(
+            &mut tx,
+            &item,
+            Event::AttemptEnded(end),
+            Extra {
+                next_at: Some(retry_at.unwrap_or_else(Utc::now)),
+                reason: error,
+                actor: item.holder.as_deref(),
+                ..Extra::default()
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(updated)
+    }
+
+    /// The holder puts the work down until `until`. It costs no attempt. Work that
+    /// was cancelled is not put down: it settles as cancelled.
+    pub async fn wait_work(
+        &self,
+        fence: Fence,
+        until: DateTime<Utc>,
+        reason: &str,
+    ) -> StoreResult<WorkItem> {
+        let mut tx = self.pool.begin().await?;
+        let item = held(&mut tx, fence).await?;
+        close_attempt(&mut tx, item.id, "put_down", None).await?;
+        let updated = apply(
+            &mut tx,
+            &item,
+            Event::Wait,
+            Extra {
+                next_at: Some(until),
+                reason: Some(reason),
+                actor: item.holder.as_deref(),
+                ..Extra::default()
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(updated)
+    }
+
+    /// Give the work, with its attempt, to another holder. The old holder is fenced
+    /// from this moment.
+    pub async fn hand_off_work(
+        &self,
+        fence: Fence,
+        to: &str,
+        lease_secs: i64,
+    ) -> StoreResult<WorkItem> {
+        let mut tx = self.pool.begin().await?;
+        let item = held(&mut tx, fence).await?;
+        let updated = apply(
+            &mut tx,
+            &item,
+            Event::Handoff,
+            Extra {
+                holder: Some((to, lease_secs)),
+                actor: item.holder.as_deref(),
+                note: Some(to),
+                ..Extra::default()
+            },
+        )
+        .await?;
+        sqlx::query(
+            "UPDATE work_attempts SET generation = $2, holder = $3 \
+             WHERE work_id = $1 AND result IS NULL",
+        )
+        .bind(item.id)
+        .bind(updated.generation)
+        .bind(to)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(updated)
+    }
+
+    async fn by_operator(
+        &self,
+        org_id: Uuid,
+        id: Uuid,
+        event: Event,
+        reason: Option<&str>,
+        actor: Option<&str>,
+    ) -> StoreResult<WorkItem> {
+        let mut tx = self.pool.begin().await?;
+        let item = locked(&mut tx, Some(org_id), id).await?;
+        let updated = apply(
+            &mut tx,
+            &item,
+            event,
+            Extra {
+                reason,
+                actor,
+                ..Extra::default()
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(updated)
+    }
+
+    /// Cancel. Work nobody holds settles at once, unless it was put down by an
+    /// attempt that had started something: then it becomes uncertain. Active work
+    /// keeps its holder and settles when its attempt ends; uncertain work stays
+    /// uncertain.
+    pub async fn cancel_work(
+        &self,
+        org_id: Uuid,
+        id: Uuid,
+        reason: Option<&str>,
+        actor: Option<&str>,
+    ) -> StoreResult<WorkItem> {
+        let mut tx = self.pool.begin().await?;
+        let item = locked(&mut tx, Some(org_id), id).await?;
+        // Was it last put down by an attempt that had started something?
+        let parked: bool = sqlx::query_scalar(
+            "SELECT COALESCE((SELECT result = 'put_down' AND started_at IS NOT NULL \
+                              FROM work_attempts WHERE work_id = $1 \
+                              ORDER BY seq DESC LIMIT 1), false)",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let updated = apply(
+            &mut tx,
+            &item,
+            Event::Cancel { parked },
+            Extra {
+                reason,
+                actor,
+                ..Extra::default()
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(updated)
+    }
+
+    pub async fn block_work(&self, org_id: Uuid, id: Uuid, reason: &str) -> StoreResult<WorkItem> {
+        self.by_operator(org_id, id, Event::Block, Some(reason), None)
+            .await
+    }
+
+    pub async fn unblock_work(&self, org_id: Uuid, id: Uuid) -> StoreResult<WorkItem> {
+        self.by_operator(org_id, id, Event::Unblock, None, None)
+            .await
+    }
+
+    /// Say what the last attempt of uncertain work changed.
+    pub async fn reconcile_work(
+        &self,
+        org_id: Uuid,
+        id: Uuid,
+        found: Found,
+        reason: &str,
+        actor: Option<&str>,
+    ) -> StoreResult<WorkItem> {
+        self.by_operator(org_id, id, Event::Reconciled(found), Some(reason), actor)
+            .await
+    }
+
+    /// Try failed or cancelled work again, with its attempts again.
+    pub async fn reopen_work(
+        &self,
+        org_id: Uuid,
+        id: Uuid,
+        actor: Option<&str>,
+    ) -> StoreResult<WorkItem> {
+        self.by_operator(org_id, id, Event::Reopen, None, actor)
+            .await
+    }
+
+    /// The replay from PostgreSQL: take back work whose holder's lease ran out, and
+    /// put waiting work whose time came back in the queue. Returns how many of each.
+    /// Needs no event; safe on every replica.
+    pub async fn recover_work(&self, org: Option<Uuid>) -> StoreResult<(u64, u64)> {
+        let mut tx = self.pool.begin().await?;
+        let expired = sqlx::query_as::<_, WorkItem>(
+            "SELECT * FROM work_items \
+             WHERE state = 'active' AND lease_until < now() AND ($1::uuid IS NULL OR org_id = $1) \
+             ORDER BY lease_until LIMIT 200 FOR UPDATE SKIP LOCKED",
+        )
+        .bind(org)
+        .fetch_all(&mut *tx)
+        .await?;
+        let lost = expired.len() as u64;
+        for item in expired {
+            let started: Option<bool> = sqlx::query_scalar(
+                "SELECT started_at IS NOT NULL FROM work_attempts \
+                 WHERE work_id = $1 AND result IS NULL",
+            )
+            .bind(item.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            close_attempt(&mut tx, item.id, "lease_lost", None).await?;
+            apply(
+                &mut tx,
+                &item,
+                Event::LeaseLost {
+                    started: started.unwrap_or(false),
+                },
+                Extra {
+                    reason: Some("the holder's lease ran out"),
+                    ..Extra::default()
+                },
+            )
+            .await?;
+        }
+        let waiting = sqlx::query_as::<_, WorkItem>(
+            "SELECT * FROM work_items \
+             WHERE state = 'waiting' AND next_at <= now() AND ($1::uuid IS NULL OR org_id = $1) \
+             ORDER BY next_at LIMIT 200 FOR UPDATE SKIP LOCKED",
+        )
+        .bind(org)
+        .fetch_all(&mut *tx)
+        .await?;
+        let due = waiting.len() as u64;
+        for item in waiting {
+            apply(&mut tx, &item, Event::Due, Extra::default()).await?;
+        }
+        tx.commit().await?;
+        Ok((lost, due))
+    }
+}

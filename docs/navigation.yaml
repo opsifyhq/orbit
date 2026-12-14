@@ -228,3 +228,5 @@ sections:
         title: 0024 Intake contract
       - path: decisions/0025-owned-responsibilities.md
         title: 0025 Owned responsibilities
+      - path: decisions/0026-work-ledger.md
+        title: 0026 One ledger for work

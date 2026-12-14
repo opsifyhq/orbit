@@ -7092,6 +7092,134 @@
         }
       }
     },
+    "/api/v1/responsibilities/{responsibility_id}/work": {
+      "get": {
+        "tags": [
+          "responsibilities"
+        ],
+        "summary": "The work a responsibility's occurrences were admitted as (#739), newest first.",
+        "operationId": "list_responsibility_work",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 500, default 100.",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "responsibility_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WorkItem"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/responsibilities/{responsibility_id}/work/{work_id}": {
+      "get": {
+        "tags": [
+          "responsibilities"
+        ],
+        "operationId": "get_responsibility_work",
+        "parameters": [
+          {
+            "name": "responsibility_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "work_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/roles": {
       "get": {
         "tags": [
@@ -23991,6 +24119,253 @@
           "budget"
         ]
       },
+      "WorkAttempt": {
+        "type": "object",
+        "description": "One attempt at a piece of work.",
+        "required": [
+          "workId",
+          "seq",
+          "generation",
+          "holder",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "endedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "executionId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "holder": {
+            "type": "string"
+          },
+          "result": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`succeeded`, `failed`, `stopped`, `effect_unknown`, `lease_lost` or `put_down`;\nabsent while it is in flight."
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "startedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Set once the attempt started something."
+          },
+          "teamRunId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "workId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "WorkDetail": {
+        "type": "object",
+        "description": "One piece of work with its attempts and every transition it went through.",
+        "required": [
+          "work",
+          "attempts",
+          "transitions"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkAttempt"
+            },
+            "description": "Oldest first. Empty while nothing runs a work contract."
+          },
+          "transitions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkTransition"
+            },
+            "description": "Oldest first; the first is the admission."
+          },
+          "work": {
+            "$ref": "#/components/schemas/WorkItem"
+          }
+        }
+      },
+      "WorkItem": {
+        "type": "object",
+        "description": "One unit of work, whatever started it (#739).",
+        "required": [
+          "id",
+          "orgId",
+          "source",
+          "resource",
+          "occurrence",
+          "oneOpenPerResource",
+          "sourceRef",
+          "subject",
+          "title",
+          "state",
+          "attempts",
+          "maxAttempts",
+          "cancelRequested",
+          "generation",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "cancelRequested": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The fence: grows with every change of holder."
+          },
+          "holder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "leaseUntil": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "maxAttempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "nextAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "occurrence": {
+            "type": "string",
+            "description": "Which time, delivery or request within the source."
+          },
+          "oneOpenPerResource": {
+            "type": "boolean"
+          },
+          "orgId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "outcome": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`completed`, `failed`, `cancelled` or `refused`; present when settled."
+          },
+          "ownerUserId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resource": {
+            "type": "string",
+            "description": "What it is about, as a digest: a rename is the same resource."
+          },
+          "responsibilityId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "responsibilityVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "settledAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "source": {
+            "type": "string",
+            "description": "What started it, without the occurrence (`cadence:<responsibility>`, …)."
+          },
+          "sourceRef": {
+            "type": "object"
+          },
+          "state": {
+            "type": "string",
+            "description": "`queued`, `blocked`, `active`, `waiting`, `settled` or `uncertain`."
+          },
+          "subject": {
+            "type": "object"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "WorkSourceDefinition": {
         "type": "object",
         "required": [
@@ -24082,6 +24457,61 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "WorkTransition": {
+        "type": "object",
+        "description": "One transition of a piece of work. Never changed.",
+        "required": [
+          "workId",
+          "seq",
+          "toState",
+          "event",
+          "generation",
+          "at"
+        ],
+        "properties": {
+          "actor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "event": {
+            "type": "string"
+          },
+          "fromState": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent for the admission."
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "toState": {
+            "type": "string"
+          },
+          "workId": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },

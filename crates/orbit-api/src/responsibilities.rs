@@ -196,13 +196,24 @@ pub async fn occurrence_gate(
     id: Uuid,
     version: i32,
 ) -> Result<&'static str, ApiError> {
+    Ok(occurrence_decision(state, org_id, id, version).await?.0)
+}
+
+/// [`occurrence_gate`], and the specification when every check passed.
+pub async fn occurrence_decision(
+    state: &AppState,
+    org_id: Uuid,
+    id: Uuid,
+    version: i32,
+) -> Result<(&'static str, Option<ResponsibilitySpec>), ApiError> {
+    let reason = |reason: &'static str| Ok((reason, None));
     let Some(responsibility) = found(state.store.get_responsibility(org_id, id).await)? else {
-        return Ok("responsibility_missing");
+        return reason("responsibility_missing");
     };
     match responsibility.state.as_str() {
         "active" => {}
-        "paused" => return Ok("responsibility_paused"),
-        _ => return Ok("responsibility_retired"),
+        "paused" => return reason("responsibility_paused"),
+        _ => return reason("responsibility_retired"),
     }
     let Some(frozen) = found(
         state
@@ -211,16 +222,54 @@ pub async fn occurrence_gate(
             .await,
     )?
     else {
-        return Ok("responsibility_version_missing");
+        return reason("responsibility_version_missing");
     };
     let Ok(spec) = ResponsibilitySpec::parse(&frozen.spec) else {
-        return Ok("responsibility_unreadable");
+        return reason("responsibility_unreadable");
     };
     if spec.digest() != frozen.digest {
-        return Ok("responsibility_unreadable");
+        return reason("responsibility_unreadable");
     }
     if let Err(denied) = authorize(state, org_id, &spec).await? {
-        return Ok(denied.reason);
+        return reason(denied.reason);
     }
-    Ok(NOT_RUN)
+    Ok((NOT_RUN, Some(spec)))
+}
+
+/// The work one occurrence stands for: one piece for each resource in scope, each
+/// with the work contract of ADR 0023 checked. `None` when the specification does
+/// not give one, which a stored version never does.
+pub fn occurrence_work(
+    spec: &ResponsibilitySpec,
+    responsibility: Uuid,
+    version: i32,
+    scheduled_at: chrono::DateTime<chrono::Utc>,
+) -> Option<Vec<orbit_store::responsibilities::OccurrenceWork>> {
+    use orbit_contracts::work::WorkKey;
+    use orbit_contracts::work_contract::{ResponsibilityRef, SourceRef};
+    let source = SourceRef::Cadence {
+        responsibility,
+        occurrence: scheduled_at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+    };
+    let named = ResponsibilityRef {
+        id: responsibility,
+        version: u32::try_from(version).ok()?,
+    };
+    spec.scopes()
+        .into_iter()
+        .map(|subject| {
+            // The attempt of a contract that is never run: none.
+            let contract = spec
+                .occurrence(named.clone(), source.clone(), subject, Uuid::nil())
+                .ok()?;
+            Some(orbit_store::responsibilities::OccurrenceWork {
+                key: WorkKey::of(contract.tenant, &contract.source, &contract.subject, None)
+                    .ok()?,
+                source_ref: serde_json::to_value(&contract.source).ok()?,
+                subject: serde_json::to_value(&contract.subject).ok()?,
+                title: spec.name.clone(),
+                owner_user_id: spec.owner,
+            })
+        })
+        .collect()
 }
