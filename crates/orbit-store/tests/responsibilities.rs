@@ -240,10 +240,20 @@ impl World {
     }
 }
 
+/// An instant shortly before now with no full hour between it and now. The hourly
+/// cadences here would otherwise have a real occurrence in that gap, recorded as
+/// missed beside the one a test made due (seen on main at a460899f, in the API's
+/// test of the same shape, at 07:00:00).
 fn a_moment_ago() -> DateTime<Utc> {
-    (Utc::now() - Duration::seconds(30))
-        .duration_trunc(Duration::microseconds(1))
-        .unwrap()
+    let now = Utc::now();
+    let hour = now.duration_trunc(Duration::hours(1)).unwrap();
+    let ago = now - Duration::seconds(30);
+    let at = if ago < hour {
+        hour + (now - hour) / 2
+    } else {
+        ago
+    };
+    at.duration_trunc(Duration::microseconds(1)).unwrap()
 }
 
 fn conflict(result: Result<impl std::fmt::Debug, StoreError>) -> String {

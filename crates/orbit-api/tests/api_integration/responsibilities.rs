@@ -93,7 +93,16 @@ pub(super) async fn history(app: &TestApp, token: &str, id: Uuid) -> Vec<Value> 
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    body.as_array().unwrap().clone()
+    // `occur` makes an occurrence due half a minute ago. When a full hour lies in
+    // that half minute the schedule has a real occurrence too, which the claim
+    // records as missed. It is not what these tests dispatch, so it is left out
+    // (seen on main at a460899f, at 07:00:00).
+    body.as_array()
+        .unwrap()
+        .iter()
+        .filter(|occurrence| occurrence["reason"] != "missed_tick")
+        .cloned()
+        .collect()
 }
 
 pub(super) async fn work(app: &TestApp, token: &str, id: Uuid) -> Vec<Value> {
