@@ -32,7 +32,8 @@ pub struct CreateResponsibilityRequest {
     pub spec: Value,
 }
 
-/// The next version of a responsibility.
+/// The next version of a responsibility. `owner` left out of `spec` keeps the
+/// current owner.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NewResponsibilityVersionRequest {
@@ -73,9 +74,15 @@ fn refused(denied: Denied) -> ApiError {
     }
 }
 
-/// Read and validate a specification, with the caller's organization and the caller
-/// as defaults for `tenant` and `owner`.
-fn read_spec(auth: &AuthContext, mut value: Value) -> Result<ResponsibilitySpec, ApiError> {
+/// Read and validate a specification. `tenant` defaults to the caller's
+/// organization and `owner` to `owner`: the caller for a new responsibility, the
+/// current owner for an edit, so that an edit by an admin does not quietly make the
+/// admin the owner.
+fn read_spec(
+    auth: &AuthContext,
+    owner: Uuid,
+    mut value: Value,
+) -> Result<ResponsibilitySpec, ApiError> {
     let Some(fields) = value.as_object_mut() else {
         return Err(ApiError::validation(vec![ValidationIssue::new(
             "spec",
@@ -83,7 +90,7 @@ fn read_spec(auth: &AuthContext, mut value: Value) -> Result<ResponsibilitySpec,
         )]));
     };
     fields.entry("tenant").or_insert_with(|| json!(auth.org_id));
-    fields.entry("owner").or_insert_with(|| json!(auth.user_id));
+    fields.entry("owner").or_insert_with(|| json!(owner));
     ResponsibilitySpec::parse(&value).map_err(|refusal| {
         let path = match &refusal {
             SpecRefusal::Malformed(_) => "spec".to_owned(),
@@ -202,7 +209,7 @@ pub async fn create_responsibility(
     crate::extract::ApiJson(body): crate::extract::ApiJson<CreateResponsibilityRequest>,
 ) -> Result<(StatusCode, Json<ResponsibilityDetail>), ApiError> {
     auth.require(Permission::TriggersWrite)?;
-    let spec = read_spec(&auth, body.spec)?;
+    let spec = read_spec(&auth, auth.user_id, body.spec)?;
     let access = AccessScope::load(&state, &auth).await?;
     check_version(&state, &auth, &access, &spec).await?;
     let value = serde_json::to_value(&spec).map_err(|e| ApiError::internal(e.to_string()))?;
@@ -290,7 +297,7 @@ pub async fn add_responsibility_version(
     let access = AccessScope::load(&state, &auth).await?;
     let responsibility = state.store.get_responsibility(auth.org_id, id).await?;
     require_manage(&access, &responsibility)?;
-    let spec = read_spec(&auth, body.spec)?;
+    let spec = read_spec(&auth, responsibility.owner_user_id, body.spec)?;
     check_version(&state, &auth, &access, &spec).await?;
     let value = serde_json::to_value(&spec).map_err(|e| ApiError::internal(e.to_string()))?;
     let digest = spec.digest();

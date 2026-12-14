@@ -17267,7 +17267,7 @@
       },
       "NewResponsibilityVersionRequest": {
         "type": "object",
-        "description": "The next version of a responsibility.",
+        "description": "The next version of a responsibility. `owner` left out of `spec` keeps the\ncurrent owner.",
         "required": [
           "expectedVersion",
           "spec"

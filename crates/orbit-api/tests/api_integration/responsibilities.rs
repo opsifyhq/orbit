@@ -437,6 +437,35 @@ async fn what_the_owner_may_do_is_checked_when_written_and_for_every_occurrence(
         ("active", 1)
     );
 
+    // An admin edits it without naming an owner: Bob stays the owner. Its schedule
+    // is not exported as a trigger of its own.
+    let (status, edited) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/responsibilities/{id}/versions"),
+            &admin_token,
+            json!({ "expectedVersion": 1, "spec": spec }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(edited["responsibility"]["ownerUserId"], json!(bob.id));
+    assert_eq!(edited["current"]["spec"]["owner"], json!(bob.id));
+    let schedule = edited["responsibility"]["triggerId"].as_str().unwrap();
+    let (status, body) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/export/triggers/{schedule}"), &admin_token),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("responsibility"),
+        "{body}"
+    );
+
     // Every check passes: the occurrence is recorded with its version and nothing
     // runs, because this release runs no work contract.
     let runs = execution_count(app.store.pool(), app.agent_id).await;
@@ -521,7 +550,7 @@ async fn what_the_owner_may_do_is_checked_when_written_and_for_every_occurrence(
     assert_eq!(status, StatusCode::OK);
     assert!(store.next_pending_fire(Some(org)).await.unwrap().is_none());
 
-    // The history says what happened to each, newest first, all with version 1.
+    // The history says what happened to each, newest first, all with version 2.
     let occurrences = history(&app, &token, id).await;
     let reasons: Vec<&str> = occurrences
         .iter()
@@ -542,7 +571,7 @@ async fn what_the_owner_may_do_is_checked_when_written_and_for_every_occurrence(
         ]
     );
     for occurrence in &occurrences {
-        assert_eq!(occurrence["version"], 1);
+        assert_eq!(occurrence["version"], 2);
         assert_eq!(occurrence["outcome"], "skipped");
         assert!(occurrence["runId"].is_null());
     }

@@ -70,8 +70,15 @@ them. The third column is not implemented.
 | Daylight saving | A local time that does not exist occurs at the next time that does; a local time that happens twice occurs at the first. One occurrence a day either way. | — |
 | Storage fails during the check | The occurrence waits and is checked again. | — |
 
-Every skipped occurrence also writes a `trigger.skipped` audit row. Creating,
-versioning, pausing, resuming and retiring write `responsibility.*` rows.
+An occurrence the dispatcher ends writes a `trigger.skipped` audit row with the
+reason. Occurrences ended by a pause or a retirement are counted in that action's
+`responsibility.paused` or `responsibility.retired` row; missed times are in the
+occurrence history only. Creating, versioning, pausing, resuming and retiring
+write `responsibility.*` rows.
+
+The schedule is not exported on its own, and an import never takes it as the
+trigger to update: copied without its responsibility it would be an ordinary
+schedule.
 
 ## What is stored and what is enforced
 
@@ -91,7 +98,7 @@ version; `/{id}/versions` and `/{id}/versions/{n}`: history and one version;
 `/retire`; `/{id}/occurrences`. Writes need `triggers:write`, reads
 `agents:read`. Only the owner, or an owner or admin of the organization,
 changes a responsibility, and only an owner or admin names somebody else as
-owner. With team isolation on, others do not see it.
+owner. An edit that leaves `owner` out keeps the current owner. With team isolation on, others do not see it.
 
 ## Not decided here
 

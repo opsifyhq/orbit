@@ -4690,7 +4690,10 @@ export interface components {
             /** Format: int64 */
             outputMicrosPerMillion?: number;
         };
-        /** @description The next version of a responsibility. */
+        /**
+         * @description The next version of a responsibility. `owner` left out of `spec` keeps the
+         *     current owner.
+         */
         NewResponsibilityVersionRequest: {
             /**
              * Format: int32

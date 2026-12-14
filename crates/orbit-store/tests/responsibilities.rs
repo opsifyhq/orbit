@@ -611,6 +611,40 @@ async fn nothing_restarts_a_paused_or_retired_responsibility() {
         ),
         "a responsibility with this name already exists"
     );
+    // An edit cannot take the name of another one either.
+    let other = world.create("Another name", "0 * * * *", None).await;
+    let renamed = world
+        .store
+        .add_responsibility_version(
+            world.org,
+            other.id,
+            1,
+            None,
+            &NewResponsibilityVersion {
+                name: "Stops and stays stopped",
+                owner_user_id: world.user,
+                agent_id: Some(world.agent),
+                agent_team_id: None,
+                cadence: None,
+                spec: &json!({}),
+                digest: "d",
+            },
+        )
+        .await;
+    assert_eq!(
+        conflict(renamed),
+        "a responsibility with this name already exists"
+    );
+    let kept = world
+        .store
+        .get_responsibility(world.org, other.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        kept.current_version, 1,
+        "the refused edit left a version behind"
+    );
+    world.change(&other, ResponsibilityChange::Retire).await;
     world.due_at(&duty, a_moment_ago()).await;
     world.claim().await;
     assert_eq!(world.occurrences(&duty).await.len(), 1);
@@ -729,7 +763,7 @@ async fn nothing_restarts_a_paused_or_retired_responsibility() {
         all.iter()
             .map(|duty| duty.state.as_str())
             .collect::<Vec<_>>(),
-        ["active", "retired"]
+        ["active", "retired", "retired"]
     );
 }
 
