@@ -86,6 +86,7 @@ fn new<'a>(parts: &'a (WorkKey, Value, Value), max_attempts: i32) -> NewWork<'a>
         title: "Test work",
         owner_user_id: None,
         responsibility: None,
+        request: None,
         max_attempts,
         admit: Admit::Queued,
         reason: None,
@@ -874,5 +875,54 @@ fn the_migration_changes_no_existing_table() {
                 || line.contains("ON WORK_TRANSITIONS"),
             "{line}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_request_is_kept_with_its_digest_and_never_beside_a_responsibility() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let asker = Uuid::now_v7();
+    let source = SourceRef::Manual {
+        requested_by: asker,
+    };
+    let subject = SubjectRef::None {};
+    let parts = (
+        WorkKey::of(world.org, &source, &subject, Some("ask-1")).unwrap(),
+        serde_json::to_value(&source).unwrap(),
+        serde_json::to_value(&subject).unwrap(),
+    );
+    let request = serde_json::json!({ "name": "Asked", "attempts": 2 });
+    let mut asked = new(&parts, 2);
+    asked.request = Some((&request, "sha256:abc"));
+    let Admitted::Stored(item) = world.store.admit_work(&asked).await.unwrap() else {
+        panic!("not stored");
+    };
+    assert_eq!(item.request, Some(request.clone()));
+    assert_eq!(item.request_digest.as_deref(), Some("sha256:abc"));
+    // Read back as it was written, and asked again it is the same work.
+    let read = world.store.get_work(world.org, item.id).await.unwrap();
+    assert_eq!(read.request, Some(request.clone()));
+    assert!(matches!(
+        world.store.admit_work(&asked).await.unwrap(),
+        Admitted::Duplicate(same) if same.id == item.id
+    ));
+    // Work admitted without a request has neither column.
+    let plain = world.queued(1).await;
+    assert_eq!((plain.request, plain.request_digest), (None, None));
+
+    // The database refuses a request without its digest, a digest without a
+    // request, and a request beside a responsibility.
+    for statement in [
+        "UPDATE work_items SET request_digest = NULL WHERE id = $1",
+        "UPDATE work_items SET request = NULL WHERE id = $1",
+        "UPDATE work_items SET responsibility_id = gen_random_uuid(), responsibility_version = 1 WHERE id = $1",
+    ] {
+        let refused = sqlx::query(statement)
+            .bind(item.id)
+            .execute(world.store.pool())
+            .await;
+        assert!(refused.is_err(), "{statement}");
     }
 }

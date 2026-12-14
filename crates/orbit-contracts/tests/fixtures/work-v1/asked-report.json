@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "tenant": "0196f6a0-0000-7000-8000-00000000007e",
+  "source": {
+    "kind": "manual",
+    "requestedBy": "0196f6a0-0000-7000-8000-000000000001"
+  },
+  "subject": {
+    "kind": "none"
+  },
+  "goal": {
+    "kind": "report",
+    "title": "Failed runs since Friday",
+    "sections": [
+      "Failed runs",
+      "Runs waiting for a person"
+    ],
+    "windowHours": 24
+  },
+  "evidence": [
+    {
+      "id": "delivery",
+      "evaluator": "output_delivered.v1"
+    }
+  ],
+  "actions": [],
+  "authority": {
+    "tenant": "0196f6a0-0000-7000-8000-00000000007e",
+    "owner": "0196f6a0-0000-7000-8000-000000000001",
+    "actor": {
+      "kind": "agent",
+      "id": "0196f6a0-0000-7000-8000-0000000000a1"
+    },
+    "connections": []
+  },
+  "attempt": "0196f6a0-0000-7000-8000-0000000000e2"
+}

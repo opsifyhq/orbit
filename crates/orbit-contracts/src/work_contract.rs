@@ -564,7 +564,9 @@ impl Support {
     }
 
     /// What this build dispatches from a work contract: a report made on a
-    /// responsibility's cadence, whose evidence is a delivered output (#739). Its
+    /// responsibility's cadence or asked for once
+    /// (`crate::task_request::TaskRequest`), whose evidence is a delivered output
+    /// (#739). Its
     /// artifact cannot be evidence until something stores artifacts (#740), so a
     /// report that requires `artifact_stored.v1` is not run. Code-host work still runs
     /// from its delivery contract (ADR 0019, ADR 0020). Goal kinds are added here by
@@ -574,7 +576,7 @@ impl Support {
             versions: BTreeSet::from([WORK_CONTRACT_VERSION]),
             goals: BTreeSet::from(["report"]),
             subjects: BTreeSet::from(["none"]),
-            sources: BTreeSet::from(["cadence"]),
+            sources: BTreeSet::from(["cadence", "manual"]),
             evaluators: BTreeSet::from([Evaluator::OutputDelivered]),
         }
     }

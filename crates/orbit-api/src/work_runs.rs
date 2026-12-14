@@ -7,10 +7,12 @@
 //! context is built ([`narrow_to_contract`]), so the limit does not depend on what
 //! the worker understands.
 //!
-//! This build runs one kind of work: a report made on a responsibility's cadence
+//! This build runs one kind of work: a report made on a responsibility's cadence or
+//! asked for once (`TaskRequest`),
 //! whose evidence is a delivered output ([`Support::of_this_build`]).
 
 use chrono::{Duration, Utc};
+use orbit_contracts::task_request::TaskRequest;
 use orbit_contracts::work::AttemptEnd;
 use orbit_contracts::work_contract::{
     admit, Actor, ResponsibilityRef, SourceRef, SubjectRef, Support, WorkContract, RUN_INPUT_KEY,
@@ -338,25 +340,22 @@ async fn settle_delivered(
     Ok(())
 }
 
-/// The contract of one attempt of `work`, checked again against what is true now.
-/// `Err` carries the reason the work is refused at use.
+/// The contract of one attempt of `work`, checked again against what is true now,
+/// and how many minutes the attempt may take. `Err` carries the reason the work is
+/// refused at use.
 async fn contract_of(
     state: &AppState,
     work: &WorkItem,
-) -> Result<
-    Result<
-        (
-            WorkContract,
-            orbit_contracts::responsibility::ResponsibilitySpec,
-        ),
-        String,
-    >,
-    ApiError,
-> {
+) -> Result<Result<(WorkContract, u32), String>, ApiError> {
+    if let Some(request) = &work.request {
+        return asked_contract(state, work, request).await;
+    }
     let (Some(responsibility), Some(version)) =
         (work.responsibility_id, work.responsibility_version)
     else {
-        return Ok(Err("the work names no responsibility".into()));
+        return Ok(Err(
+            "the work names no responsibility and carries no request".into(),
+        ));
     };
     let (reason, spec) =
         crate::responsibilities::occurrence_decision(state, work.org_id, responsibility, version)
@@ -376,17 +375,53 @@ async fn contract_of(
         version,
     };
     match spec.occurrence(named, source, subject, Uuid::now_v7()) {
-        Ok(contract) if runs(&contract) => Ok(Ok((contract, spec))),
+        Ok(contract) if runs(&contract) => Ok(Ok((contract, spec.budgets.minutes_per_attempt))),
         Ok(_) => Ok(Err(crate::responsibilities::NOT_RUN.into())),
         Err(_) => Ok(Err("responsibility_unreadable".into())),
     }
+}
+
+/// The contract of one attempt of work somebody asked for once: the frozen request,
+/// unchanged since it was admitted, and what its requester may do now.
+async fn asked_contract(
+    state: &AppState,
+    work: &WorkItem,
+    request: &serde_json::Value,
+) -> Result<Result<(WorkContract, u32), String>, ApiError> {
+    let Ok(request) = TaskRequest::parse(request) else {
+        return Ok(Err("request_unreadable".into()));
+    };
+    if work.request_digest.as_deref() != Some(request.digest().as_str())
+        || work.owner_user_id != Some(request.requested_by)
+    {
+        return Ok(Err("request_unreadable".into()));
+    }
+    if let Err(denied) = crate::responsibilities::authorize_owner(
+        state,
+        work.org_id,
+        &crate::responsibilities::Asked {
+            tenant: request.tenant,
+            owner: request.requested_by,
+            actor: &request.actor,
+            connections: &request.connections,
+        },
+    )
+    .await?
+    {
+        return Ok(Err(denied.reason.into()));
+    }
+    let contract = request.contract(Uuid::now_v7());
+    if !runs(&contract) {
+        return Ok(Err(crate::responsibilities::NOT_RUN.into()));
+    }
+    Ok(Ok((contract, request.minutes_per_attempt)))
 }
 
 async fn start(state: &AppState, claimed: &Claimed) -> Result<(), ApiError> {
     let work = &claimed.item;
     let fence = claimed.fence();
     let org_id = work.org_id;
-    let (contract, responsibility) = match contract_of(state, work).await? {
+    let (contract, minutes_per_attempt) = match contract_of(state, work).await? {
         Ok(found) => found,
         Err(reason) => return Ok(refuse(state, fence, &reason).await?),
     };
@@ -464,6 +499,8 @@ async fn start(state: &AppState, claimed: &Claimed) -> Result<(), ApiError> {
         }
     }
     let now = Utc::now();
+    // Who asked, for work asked for once.
+    let asked = work.request.as_ref().and(work.owner_user_id);
     let mut input = serde_json::json!({
         "task": task,
         "name": work.title,
@@ -474,9 +511,9 @@ async fn start(state: &AppState, claimed: &Claimed) -> Result<(), ApiError> {
             "occurrence": work.occurrence,
         },
         "provenance": {
-            "source": "responsibility",
+            "source": if asked.is_some() { "request" } else { "responsibility" },
             "trusted": false,
-            "subject": work.responsibility_id,
+            "subject": asked.or(work.responsibility_id),
             "receivedAt": now,
         },
         "agentVersion": version.version,
@@ -496,7 +533,7 @@ async fn start(state: &AppState, claimed: &Claimed) -> Result<(), ApiError> {
             "level": spec.autonomy.level.min(READ_ONLY_LEVEL),
         });
     }
-    let budget = u64::from(responsibility.budgets.minutes_per_attempt).saturating_mul(60);
+    let budget = u64::from(minutes_per_attempt).saturating_mul(60);
     let key = execution_key(work, state.store.work_runs_started(work.id).await? + 1);
     let execution = match crate::preflight::create_execution_within_agent_limits(
         state,
@@ -508,14 +545,18 @@ async fn start(state: &AppState, claimed: &Claimed) -> Result<(), ApiError> {
             harness_kind,
             // A cadence is a schedule; the execution's source column has no value of
             // its own for it. The provenance above names the responsibility.
-            trigger_source: TriggerSource::Schedule,
+            trigger_source: if asked.is_some() {
+                TriggerSource::Manual
+            } else {
+                TriggerSource::Schedule
+            },
             placement,
             trigger_id: None,
             input,
             session_ref: None,
             skills: &[],
             timeout_seconds: spec.resources.timeout_seconds.min(budget.max(60)),
-            requested_by: None,
+            requested_by: asked,
             idempotency_key: Some(key.as_str()),
             team_run_id: None,
             team_step_index: None,

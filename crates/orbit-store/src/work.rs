@@ -38,6 +38,8 @@ pub struct NewWork<'a> {
     pub title: &'a str,
     pub owner_user_id: Option<Uuid>,
     pub responsibility: Option<(Uuid, i32)>,
+    /// The frozen request and its digest, for work asked for once.
+    pub request: Option<(&'a Value, &'a str)>,
     pub max_attempts: i32,
     pub admit: Admit,
     /// Why it was refused, when it was.
@@ -304,9 +306,9 @@ pub async fn admit_work_in(
             "INSERT INTO work_items \
                  (id, org_id, source, resource, occurrence, one_open_per_resource, source_ref, \
                   subject, title, owner_user_id, responsibility_id, responsibility_version, \
-                  state, outcome, reason, max_attempts, settled_at) \
+                  state, outcome, reason, max_attempts, settled_at, request, request_digest) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, \
-                     CASE WHEN $13 = 'settled' THEN clock_timestamp() END) \
+                     CASE WHEN $13 = 'settled' THEN clock_timestamp() END, $17, $18) \
              ON CONFLICT DO NOTHING RETURNING *",
         )
         .bind(new_id())
@@ -325,6 +327,8 @@ pub async fn admit_work_in(
         .bind(start.outcome.map(Outcome::as_str))
         .bind(new.reason)
         .bind(new.max_attempts)
+        .bind(new.request.map(|(request, _)| request))
+        .bind(new.request.map(|(_, digest)| digest))
         .fetch_optional(&mut **tx)
         .await?;
         if let Some(item) = stored {
@@ -382,7 +386,8 @@ impl Store {
     }
 
     /// Newest first. `only_owner` limits the list to work one user answers for, and
-    /// is applied before the limit.
+    /// is applied before the limit. Who answers for a responsibility's work is the
+    /// responsibility's owner now, not who owned it when the work was admitted.
     pub async fn list_work(
         &self,
         org_id: Uuid,
@@ -393,7 +398,11 @@ impl Store {
     ) -> StoreResult<Vec<WorkItem>> {
         Ok(sqlx::query_as::<_, WorkItem>(
             "SELECT * FROM work_items \
-             WHERE org_id = $1 AND ($2::uuid IS NULL OR owner_user_id = $2) \
+             WHERE org_id = $1 \
+               AND ($2::uuid IS NULL OR $2 = COALESCE( \
+                    (SELECT r.owner_user_id FROM responsibilities r \
+                      WHERE r.org_id = work_items.org_id AND r.id = work_items.responsibility_id), \
+                    owner_user_id)) \
                AND ($3::text IS NULL OR state = $3) \
                AND ($4::uuid IS NULL OR responsibility_id = $4) \
              ORDER BY created_at DESC, id DESC LIMIT $5",

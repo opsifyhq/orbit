@@ -11,5 +11,6 @@ cluster, and no report, investigation or recovery has run from these records.
 A change that breaks one of the examples breaks every stored contract of
 version 1: add a new version beside it instead.
 
-`delivered-report.json` is the one example this build runs: a report on a
-responsibility's cadence whose only evidence is a delivered output.
+`delivered-report.json` and `asked-report.json` are the examples this build runs: a
+report whose only evidence is a delivered output, on a responsibility's cadence and
+asked for once (`TaskRequest`, no responsibility in its authority).

@@ -1062,3 +1062,336 @@ async fn an_api_replica_from_before_the_narrowing_cannot_claim_a_run_from_a_work
     assert_eq!(status, StatusCode::OK, "{body}");
     drain(&app).await;
 }
+
+/// A request for a delivered report by `agent`.
+fn asked(name: &str, agent: Uuid) -> Value {
+    json!({
+        "name": name,
+        "actor": { "kind": "agent", "id": agent },
+        "goal": { "kind": "report", "title": name, "sections": ["Failed runs"], "windowHours": 72 },
+        "evidence": [{ "id": "delivery", "evaluator": "output_delivered.v1" }],
+        "attempts": 2,
+        "minutesPerAttempt": 15
+    })
+}
+
+async fn ask(app: &TestApp, token: &str, key: &str, request: Value) -> (StatusCode, Value) {
+    send(
+        &app.router,
+        auth_post(
+            "/api/v1/work",
+            token,
+            json!({ "key": key, "request": request }),
+        ),
+    )
+    .await
+}
+
+async fn work_at(app: &TestApp, token: &str, id: &str) -> (StatusCode, Value) {
+    send(&app.router, auth_get(&format!("/api/v1/work/{id}"), token)).await
+}
+
+#[tokio::test]
+async fn a_task_asked_for_once_runs_without_a_responsibility_and_asking_twice_is_asking_once() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let owner = owner_user(&app).await;
+    let token = token_for(&app.store, app.org_id, owner.id, "asks").await;
+    let agent = agent(&app, owner.id, json!([]), 2).await;
+    let key = format!("failed-runs-{}", Uuid::now_v7());
+
+    // What is refused before anything is stored.
+    let reader =
+        token_with_scopes(&app.store, app.org_id, owner.id, "reader", &["agents:read"]).await;
+    let (status, body) = ask(&app, &reader, &key, asked("Asked", agent)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let other = operator(&app, &format!("asks-{}@example.test", Uuid::now_v7())).await;
+    let (status, body) = ask(
+        &app,
+        &token,
+        &key,
+        with_field(asked("Asked", agent), "requestedBy", json!(other.id)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "request.requestedBy");
+    // A team's work is not run by this build, so it is not taken either.
+    let (status, body) = ask(
+        &app,
+        &token,
+        &key,
+        with_field(
+            asked("Asked", agent),
+            "actor",
+            json!({ "kind": "team", "id": Uuid::now_v7() }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = ask(&app, &token, "", asked("Asked", agent)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "key");
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM work_items WHERE owner_user_id = $1 AND request IS NOT NULL AND title = 'Asked'")
+        .bind(owner.id)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
+
+    // Asked twice at the same moment, and once more: one piece of work.
+    let (first, second) = tokio::join!(
+        ask(&app, &token, &key, asked("Asked", agent)),
+        ask(&app, &token, &key, asked("Asked", agent)),
+    );
+    let mut statuses = [first.0, second.0];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CREATED]);
+    let id = first.1["work"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(second.1["work"]["id"], json!(id));
+    let (status, again) = ask(&app, &token, &key, asked("Asked", agent)).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["work"]["id"], json!(id));
+    // The same key for something else is not the same request.
+    let (status, body) = ask(&app, &token, &key, asked("Something else", agent)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    let work = &first.1["work"];
+    assert_eq!(work["state"], "queued", "{work}");
+    assert_eq!(work["sourceRef"]["kind"], "manual");
+    assert_eq!(work["ownerUserId"], json!(owner.id));
+    assert!(work["responsibilityId"].is_null());
+    assert_eq!(work["request"]["requestedBy"], json!(owner.id));
+    assert_eq!(work["maxAttempts"], 2);
+
+    // Somebody else neither sees it nor steers it; it is in the asker's list.
+    let other_token = token_for(&app.store, app.org_id, other.id, "other").await;
+    assert_eq!(
+        work_at(&app, &other_token, &id).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (status, _) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/work/{id}/cancel"),
+            &other_token,
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, listed) = send(
+        &app.router,
+        auth_get("/api/v1/work?state=queued", &other_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|item| item["id"] != json!(id)));
+    let (_, listed) = send(&app.router, auth_get("/api/v1/work?state=queued", &token)).await;
+    assert!(listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["id"] == json!(id)));
+
+    // The dispatcher starts one ordinary execution from the frozen request.
+    tick(&app.state).await.unwrap();
+    let runs = runs_of(&app, agent).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].2.as_deref(), Some(format!("work:{id}:1").as_str()));
+    let (input, source, requested_by, required): (Value, String, Option<Uuid>, Vec<String>) =
+        sqlx::query_as(
+            "SELECT input, trigger_source, requested_by, required_guarantees FROM executions WHERE id = $1",
+        )
+        .bind(runs[0].0)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(source, "manual");
+    assert_eq!(requested_by, Some(owner.id));
+    assert_eq!(required, [orbit_domain::guarantees::CONTROL_PLANE_NARROWS]);
+    assert_eq!(input["workContract"]["source"]["kind"], "manual");
+    assert!(input["workContract"]["authority"]
+        .get("responsibility")
+        .is_none());
+    assert_eq!(input["provenance"]["source"], "request");
+    assert!(input["payload"]["responsibilityId"].is_null());
+
+    // It completes on the delivery, like any report.
+    assert_eq!(run_to(&app, agent, "succeeded").await, runs[0].0);
+    tick(&app.state).await.unwrap();
+    deliver_to(&app, &hook).await;
+    tick(&app.state).await.unwrap();
+    let (status, body) = work_at(&app, &token, &id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["work"]["outcome"], "completed", "{body}");
+    assert_eq!(runs_of(&app, agent).await.len(), 1);
+    // Asking again after it settled is still the same work.
+    let (status, again) = ask(&app, &token, &key, asked("Asked", agent)).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["work"]["outcome"], "completed");
+    drain(&app).await;
+}
+
+#[tokio::test]
+async fn what_the_requester_may_do_is_checked_again_when_asked_work_starts() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let owner = owner_user(&app).await;
+    let token = token_for(&app.store, app.org_id, owner.id, "asks").await;
+    let agent = agent(&app, owner.id, json!([]), 2).await;
+    let key = format!("later-{}", Uuid::now_v7());
+    let (status, body) = ask(&app, &token, &key, asked("Later", agent)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["work"]["id"].as_str().unwrap().to_owned();
+
+    // The agent is paused between the asking and the start: nothing runs.
+    sqlx::query("UPDATE agents SET status = 'paused' WHERE id = $1")
+        .bind(agent)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    let (_, body) = work_at(&app, &token, &id).await;
+    assert_eq!(body["work"]["state"], "settled", "{body}");
+    assert_eq!(body["work"]["outcome"], "failed");
+    assert_eq!(body["work"]["reason"], "actor_inactive");
+    assert!(runs_of(&app, agent).await.is_empty());
+
+    // A request that was changed in the database after it was admitted is not run.
+    sqlx::query("UPDATE agents SET status = 'active' WHERE id = $1")
+        .bind(agent)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        auth_post(&format!("/api/v1/work/{id}/reopen"), &token, json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    sqlx::query(
+        "UPDATE work_items SET request = jsonb_set(request, '{attempts}', '9') WHERE id = $1::uuid",
+    )
+    .bind(&id)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    tick(&app.state).await.unwrap();
+    let (_, body) = work_at(&app, &token, &id).await;
+    assert_eq!(body["work"]["reason"], "request_unreadable", "{body}");
+    assert!(runs_of(&app, agent).await.is_empty());
+
+    // The asker cancels what is asked and not started.
+    let (status, body) = ask(&app, &token, &format!("{key}-2"), asked("Later", agent)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let second = body["work"]["id"].as_str().unwrap().to_owned();
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/work/{second}/cancel"),
+            &token,
+            json!({ "reason": "not needed" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["work"]["outcome"], "cancelled", "{body}");
+    tick(&app.state).await.unwrap();
+    assert!(runs_of(&app, agent).await.is_empty());
+    assert_eq!(hook.count(), 0);
+    drain(&app).await;
+}
+
+fn with_field(mut value: Value, field: &str, to: Value) -> Value {
+    value[field] = to;
+    value
+}
+
+#[tokio::test]
+async fn a_responsibilitys_work_is_listed_shown_and_steered_for_its_owner_of_today() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let duty = admitted(&app, "Handed over", 2).await;
+    let id = only_work(&app, &duty).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bob = operator(&app, &format!("bob-{}@example.test", Uuid::now_v7())).await;
+    let carol = operator(&app, &format!("carol-{}@example.test", Uuid::now_v7())).await;
+    let bob_token = token_for(&app.store, app.org_id, bob.id, "bob").await;
+    let carol_token = token_for(&app.store, app.org_id, carol.id, "carol").await;
+    let lists = |token: String| {
+        let app = &app;
+        let id = id.clone();
+        async move {
+            let (status, listed) = send(&app.router, auth_get("/api/v1/work", &token)).await;
+            assert_eq!(status, StatusCode::OK, "{listed}");
+            listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == json!(id))
+        }
+    };
+    // Neither of them answers for it.
+    assert!(!lists(bob_token.clone()).await);
+    assert_eq!(
+        work_at(&app, &bob_token, &id).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // The responsibility is handed to Bob. The work was admitted under its former
+    // owner; Bob answers for it now, in the list and by id alike.
+    sqlx::query("UPDATE responsibilities SET owner_user_id = $2 WHERE id = $1")
+        .bind(duty.id)
+        .bind(bob.id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    assert!(lists(bob_token.clone()).await);
+    assert_eq!(work_at(&app, &bob_token, &id).await.0, StatusCode::OK);
+    assert!(!lists(carol_token.clone()).await);
+    assert_eq!(
+        work_at(&app, &carol_token, &id).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (status, _) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/work/{id}/cancel"),
+            &carol_token,
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // Bob steers it through the route that needs no responsibility in its path.
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/work/{id}/cancel"),
+            &bob_token,
+            json!({ "reason": "taken over" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["work"]["outcome"], "cancelled", "{body}");
+    drain(&app).await;
+}

@@ -530,6 +530,7 @@ impl Store {
                     title: &piece.title,
                     owner_user_id: Some(piece.owner_user_id),
                     responsibility: Some((pending.responsibility_id, pending.version)),
+                    request: None,
                     max_attempts: piece.attempts.unwrap_or(1).max(1),
                     admit: match piece.attempts {
                         Some(_) => orbit_contracts::work::Admit::Queued,

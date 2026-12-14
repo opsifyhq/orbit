@@ -373,6 +373,11 @@ pub struct WorkItem {
     pub owner_user_id: Option<Uuid>,
     pub responsibility_id: Option<Uuid>,
     pub responsibility_version: Option<i32>,
+    /// What was asked, for work somebody asked for once: the frozen task request.
+    /// Absent for work of a responsibility.
+    #[schema(value_type = Option<Object>)]
+    pub request: Option<serde_json::Value>,
+    pub request_digest: Option<String>,
     /// `queued`, `blocked`, `active`, `waiting`, `settled` or `uncertain`.
     pub state: String,
     /// `completed`, `failed`, `cancelled` or `refused`; present when settled.
