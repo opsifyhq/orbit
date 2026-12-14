@@ -487,6 +487,15 @@ pub async fn dispatch_pending(
 }
 
 async fn resume_fire(state: &AppState, p: &PendingFire) -> anyhow::Result<FireOutcome> {
+    // An occurrence of a responsibility (#738) never becomes an ordinary scheduled
+    // run: that run would have everything its agent may do, not what the frozen
+    // version permits. It is ended with the reason the checks give.
+    if let Some((responsibility, version)) = p.responsibility {
+        let reason =
+            crate::responsibilities::occurrence_gate(state, p.org_id, responsibility, version)
+                .await?;
+        return Ok(FireOutcome::Skipped(reason));
+    }
     let key = fire_key(p.trigger_id, p.scheduled_at);
     // Reconcile before quota and contention checks. The already-created run
     // can itself be the reason those checks would now refuse the occurrence.
@@ -534,6 +543,10 @@ fn fire_key(id: Uuid, scheduled: chrono::DateTime<Utc>) -> String {
 }
 
 async fn fire_trigger_inner(state: &AppState, trigger: Trigger) -> anyhow::Result<FireOutcome> {
+    // The schedule of a responsibility is fired through its occurrences only.
+    if trigger.responsibility_id.is_some() {
+        return Ok(FireOutcome::Skipped(crate::responsibilities::NOT_RUN));
+    }
     if let Some(team_id) = trigger.agent_team_id {
         return fire_team_trigger(state, trigger, team_id).await;
     }

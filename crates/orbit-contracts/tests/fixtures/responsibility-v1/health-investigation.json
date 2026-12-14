@@ -1,0 +1,83 @@
+{
+  "contract": 1,
+  "tenant": "0196f6a0-0000-7000-8000-00000000007e",
+  "name": "Checkout health",
+  "owner": "0196f6a0-0000-7000-8000-000000000001",
+  "actor": {
+    "kind": "team",
+    "id": "0196f6a0-0000-7000-8000-0000000000b1"
+  },
+  "subjects": [
+    {
+      "kind": "cluster_resource",
+      "resource": {
+        "tenant": "0196f6a0-0000-7000-8000-00000000007e",
+        "cluster": {
+          "server": "https://k8s.example.test:6443",
+          "uid": "7c1e7f0a-2b9d-4c55-9a51-0d3b6f1e2a10"
+        },
+        "namespace": "shop",
+        "group": "apps",
+        "kind": "Deployment",
+        "name": "checkout",
+        "uid": "b8f2a6de-51c3-4e0f-8a77-64c1d2e9f003"
+      }
+    }
+  ],
+  "goal": {
+    "kind": "health_investigation",
+    "question": "Why does the checkout deployment return 5xx since 03:10?",
+    "maxFindings": 5
+  },
+  "evidence": [
+    {
+      "id": "state",
+      "evaluator": "resource_read.v1"
+    },
+    {
+      "id": "findings",
+      "evaluator": "artifact_stored.v1"
+    }
+  ],
+  "actions": [
+    {
+      "capability": "kubernetes.pods.list",
+      "effect": "read",
+      "approvalRequired": false
+    },
+    {
+      "capability": "kubernetes.pods.logs",
+      "effect": "read",
+      "approvalRequired": false
+    },
+    {
+      "capability": "kubernetes.events.list",
+      "effect": "read",
+      "approvalRequired": false
+    }
+  ],
+  "connections": [
+    "0196f6a0-0000-7000-8000-0000000000c3"
+  ],
+  "occurs": {
+    "by": "source",
+    "source": "0196f6a0-0000-7000-8000-000000000052"
+  },
+  "budgets": {
+    "attemptsPerOccurrence": 2,
+    "minutesPerAttempt": 30,
+    "occurrencesPerDay": 24
+  },
+  "escalation": {
+    "afterFailures": 3,
+    "notify": [
+      {
+        "kind": "user",
+        "id": "0196f6a0-0000-7000-8000-000000000001"
+      }
+    ]
+  },
+  "retention": {
+    "historyDays": 365
+  }
+}

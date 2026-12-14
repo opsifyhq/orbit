@@ -205,14 +205,27 @@ impl Store {
     }
 
     pub async fn delete_agent_team(&self, org_id: Uuid, team_id: Uuid) -> StoreResult<()> {
-        let result = sqlx::query("DELETE FROM agent_teams WHERE org_id = $1 AND id = $2")
-            .bind(org_id)
-            .bind(team_id)
-            .execute(&self.pool)
-            .await?;
-        if result.rows_affected() == 0 {
+        let mut tx = self.pool.begin().await?;
+        let found: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM agent_teams WHERE org_id = $1 AND id = $2 FOR UPDATE",
+        )
+        .bind(org_id)
+        .bind(team_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if found.is_none() {
             return Err(StoreError::NotFound("agent team".into()));
         }
+        // A responsibility that acts through the team would be left with nobody to
+        // act and no schedule (#738). Retire it or give it another actor first.
+        let used_by = crate::in_use::team_used_by(&mut tx, org_id, team_id).await?;
+        StoreError::refuse_in_use("agent team", used_by)?;
+        sqlx::query("DELETE FROM agent_teams WHERE org_id = $1 AND id = $2")
+            .bind(org_id)
+            .bind(team_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         Ok(())
     }
 

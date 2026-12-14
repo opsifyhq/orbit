@@ -1,0 +1,421 @@
+//! Responsibilities: standing duties with an owner (#738, ADR 0025).
+
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::{Extension, Json};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use orbit_contracts::responsibility::{ResponsibilitySpec, SpecRefusal};
+use orbit_contracts::work_contract::Actor;
+use orbit_domain::ValidationIssue;
+use orbit_security::{AuthContext, Permission};
+use orbit_store::responsibilities::{NewResponsibilityVersion, ResponsibilityChange};
+use orbit_store::{Responsibility, ResponsibilityOccurrence, ResponsibilityVersion};
+
+use crate::access::AccessScope;
+use crate::audit;
+use crate::error::ApiError;
+use crate::paging::{Page, PageQuery};
+use crate::responsibilities::{authorize, escalation_targets, Denied};
+use crate::state::AppState;
+
+/// A new responsibility. `spec` is one version
+/// (`orbit_contracts::responsibility::ResponsibilitySpec`). `tenant` and `owner` may be
+/// left out: they default to the caller's organization and to the caller.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateResponsibilityRequest {
+    #[schema(value_type = Object)]
+    pub spec: Value,
+}
+
+/// The next version of a responsibility.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NewResponsibilityVersionRequest {
+    /// The version this edit was made from. When it is no longer the current one the
+    /// edit is refused with 409 and nothing is written.
+    pub expected_version: i32,
+    #[schema(value_type = Object)]
+    pub spec: Value,
+}
+
+/// A responsibility with its current version.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ResponsibilityDetail {
+    pub responsibility: Responsibility,
+    pub current: ResponsibilityVersion,
+    /// Whether occurrences of this responsibility start work in this release. Always
+    /// false: they are recorded with the version they froze and skipped.
+    pub runs_work: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct OccurrenceQuery {
+    /// 1 to 500, default 100.
+    pub limit: Option<i64>,
+}
+
+fn refused(denied: Denied) -> ApiError {
+    let issue = ValidationIssue::new(format!("spec.{}", denied.field), denied.message);
+    match denied.reason {
+        "permission_revoked" | "connection_revoked" => {
+            let mut error = ApiError::forbidden(issue.message.clone());
+            error.details = vec![issue];
+            error
+        }
+        _ => ApiError::validation(vec![issue]),
+    }
+}
+
+/// Read and validate a specification, with the caller's organization and the caller
+/// as defaults for `tenant` and `owner`.
+fn read_spec(auth: &AuthContext, mut value: Value) -> Result<ResponsibilitySpec, ApiError> {
+    let Some(fields) = value.as_object_mut() else {
+        return Err(ApiError::validation(vec![ValidationIssue::new(
+            "spec",
+            "the specification is an object",
+        )]));
+    };
+    fields.entry("tenant").or_insert_with(|| json!(auth.org_id));
+    fields.entry("owner").or_insert_with(|| json!(auth.user_id));
+    ResponsibilitySpec::parse(&value).map_err(|refusal| {
+        let path = match &refusal {
+            SpecRefusal::Malformed(_) => "spec".to_owned(),
+            other => format!("spec.{}", other.field()),
+        };
+        ApiError::validation(vec![ValidationIssue::new(path, refusal.to_string())])
+    })
+}
+
+/// Everything that is checked before a version is written.
+async fn check_version(
+    state: &AppState,
+    auth: &AuthContext,
+    access: &AccessScope,
+    spec: &ResponsibilitySpec,
+) -> Result<(), ApiError> {
+    // Only somebody who may act for the whole organization names another owner.
+    if spec.owner != auth.user_id && !access.is_privileged() {
+        return Err(ApiError::forbidden(
+            "only an owner or admin of the organization can make somebody else the owner",
+        ));
+    }
+    authorize(state, auth.org_id, spec)
+        .await?
+        .map_err(refused)?;
+    escalation_targets(state, auth.org_id, spec)
+        .await?
+        .map_err(refused)
+}
+
+fn new_version<'a>(
+    spec: &'a ResponsibilitySpec,
+    value: &'a Value,
+    digest: &'a str,
+) -> NewResponsibilityVersion<'a> {
+    let (agent_id, agent_team_id) = match &spec.actor {
+        Actor::Agent { id } => (Some(*id), None),
+        Actor::Team { id } => (None, Some(*id)),
+    };
+    NewResponsibilityVersion {
+        name: &spec.name,
+        owner_user_id: spec.owner,
+        agent_id,
+        agent_team_id,
+        cadence: spec.cadence(),
+        spec: value,
+        digest,
+    }
+}
+
+/// With team isolation on, a responsibility is seen by its owner and by owners and
+/// admins of the organization. Without it, by everyone who may read agents.
+fn require_view(access: &AccessScope, responsibility: &Responsibility) -> Result<(), ApiError> {
+    if access.is_privileged()
+        || responsibility.owner_user_id == access.user_id
+        || !access.team_isolation
+    {
+        Ok(())
+    } else {
+        Err(ApiError::not_found("responsibility"))
+    }
+}
+
+fn require_manage(access: &AccessScope, responsibility: &Responsibility) -> Result<(), ApiError> {
+    require_view(access, responsibility)?;
+    if access.is_privileged() || responsibility.owner_user_id == access.user_id {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden(
+            "only its owner, or an owner or admin of the organization, can change this responsibility",
+        ))
+    }
+}
+
+async fn detail(
+    state: &AppState,
+    responsibility: Responsibility,
+) -> Result<ResponsibilityDetail, ApiError> {
+    let current = state
+        .store
+        .get_responsibility_version(
+            responsibility.org_id,
+            responsibility.id,
+            responsibility.current_version,
+        )
+        .await?;
+    Ok(ResponsibilityDetail {
+        responsibility,
+        current,
+        runs_work: false,
+    })
+}
+
+#[utoipa::path(get, path = "/api/v1/responsibilities", tag = "responsibilities", params(PageQuery), responses((status = 200, body = Page<Responsibility>)))]
+pub async fn list_responsibilities(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Query(page): Query<PageQuery>,
+) -> Result<Json<Page<Responsibility>>, ApiError> {
+    auth.require(Permission::AgentsRead)?;
+    let access = AccessScope::load(&state, &auth).await?;
+    let visible: Vec<Responsibility> = state
+        .store
+        .list_responsibilities(auth.org_id)
+        .await?
+        .into_iter()
+        .filter(|responsibility| require_view(&access, responsibility).is_ok())
+        .collect();
+    Ok(Json(Page::from_vec(visible, &page, 100)?))
+}
+
+#[utoipa::path(post, path = "/api/v1/responsibilities", tag = "responsibilities", request_body = CreateResponsibilityRequest, responses((status = 201, body = ResponsibilityDetail), (status = 409, description = "The name is taken"), (status = 422, description = "The specification is refused")))]
+pub async fn create_responsibility(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<CreateResponsibilityRequest>,
+) -> Result<(StatusCode, Json<ResponsibilityDetail>), ApiError> {
+    auth.require(Permission::TriggersWrite)?;
+    let spec = read_spec(&auth, body.spec)?;
+    let access = AccessScope::load(&state, &auth).await?;
+    check_version(&state, &auth, &access, &spec).await?;
+    let value = serde_json::to_value(&spec).map_err(|e| ApiError::internal(e.to_string()))?;
+    let digest = spec.digest();
+    let responsibility = state
+        .store
+        .create_responsibility(
+            auth.org_id,
+            Some(auth.user_id),
+            &new_version(&spec, &value, &digest),
+        )
+        .await?;
+    audit::record(
+        &state,
+        &auth,
+        "responsibility.created",
+        Some("responsibility"),
+        Some(responsibility.id),
+        json!({ "version": 1, "digest": digest, "owner": spec.owner, "goal": spec.goal.kind() }),
+    )
+    .await;
+    Ok((
+        StatusCode::CREATED,
+        Json(detail(&state, responsibility).await?),
+    ))
+}
+
+#[utoipa::path(get, path = "/api/v1/responsibilities/{responsibility_id}", tag = "responsibilities", responses((status = 200, body = ResponsibilityDetail)))]
+pub async fn get_responsibility(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ResponsibilityDetail>, ApiError> {
+    auth.require(Permission::AgentsRead)?;
+    let access = AccessScope::load(&state, &auth).await?;
+    let responsibility = state.store.get_responsibility(auth.org_id, id).await?;
+    require_view(&access, &responsibility)?;
+    Ok(Json(detail(&state, responsibility).await?))
+}
+
+#[utoipa::path(get, path = "/api/v1/responsibilities/{responsibility_id}/versions", tag = "responsibilities", responses((status = 200, body = Vec<ResponsibilityVersion>)))]
+pub async fn list_responsibility_versions(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<ResponsibilityVersion>>, ApiError> {
+    auth.require(Permission::AgentsRead)?;
+    let access = AccessScope::load(&state, &auth).await?;
+    let responsibility = state.store.get_responsibility(auth.org_id, id).await?;
+    require_view(&access, &responsibility)?;
+    Ok(Json(
+        state
+            .store
+            .list_responsibility_versions(auth.org_id, id)
+            .await?,
+    ))
+}
+
+#[utoipa::path(get, path = "/api/v1/responsibilities/{responsibility_id}/versions/{version}", tag = "responsibilities", responses((status = 200, body = ResponsibilityVersion)))]
+pub async fn get_responsibility_version(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path((id, version)): Path<(Uuid, i32)>,
+) -> Result<Json<ResponsibilityVersion>, ApiError> {
+    auth.require(Permission::AgentsRead)?;
+    let access = AccessScope::load(&state, &auth).await?;
+    let responsibility = state.store.get_responsibility(auth.org_id, id).await?;
+    require_view(&access, &responsibility)?;
+    Ok(Json(
+        state
+            .store
+            .get_responsibility_version(auth.org_id, id, version)
+            .await?,
+    ))
+}
+
+#[utoipa::path(post, path = "/api/v1/responsibilities/{responsibility_id}/versions", tag = "responsibilities", request_body = NewResponsibilityVersionRequest, responses((status = 200, body = ResponsibilityDetail), (status = 409, description = "expectedVersion is no longer current, or the responsibility is retired")))]
+pub async fn add_responsibility_version(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<NewResponsibilityVersionRequest>,
+) -> Result<Json<ResponsibilityDetail>, ApiError> {
+    auth.require(Permission::TriggersWrite)?;
+    let access = AccessScope::load(&state, &auth).await?;
+    let responsibility = state.store.get_responsibility(auth.org_id, id).await?;
+    require_manage(&access, &responsibility)?;
+    let spec = read_spec(&auth, body.spec)?;
+    check_version(&state, &auth, &access, &spec).await?;
+    let value = serde_json::to_value(&spec).map_err(|e| ApiError::internal(e.to_string()))?;
+    let digest = spec.digest();
+    let updated = state
+        .store
+        .add_responsibility_version(
+            auth.org_id,
+            id,
+            body.expected_version,
+            Some(auth.user_id),
+            &new_version(&spec, &value, &digest),
+        )
+        .await?;
+    audit::record(
+        &state,
+        &auth,
+        "responsibility.versioned",
+        Some("responsibility"),
+        Some(id),
+        json!({
+            "version": updated.current_version,
+            "from": body.expected_version,
+            "digest": digest,
+            "owner": spec.owner,
+        }),
+    )
+    .await;
+    Ok(Json(detail(&state, updated).await?))
+}
+
+async fn change(
+    state: AppState,
+    auth: AuthContext,
+    id: Uuid,
+    change: ResponsibilityChange,
+) -> Result<Json<ResponsibilityDetail>, ApiError> {
+    auth.require(Permission::TriggersWrite)?;
+    let access = AccessScope::load(&state, &auth).await?;
+    let responsibility = state.store.get_responsibility(auth.org_id, id).await?;
+    require_manage(&access, &responsibility)?;
+    // Resuming is acting again: what the owner may do is checked as it is now, not as
+    // it was when the responsibility was paused.
+    if change == ResponsibilityChange::Resume && responsibility.state == "paused" {
+        let current = state
+            .store
+            .get_responsibility_version(auth.org_id, id, responsibility.current_version)
+            .await?;
+        let spec = ResponsibilitySpec::parse(&current.spec).map_err(|refusal| {
+            ApiError::conflict(format!(
+                "the current version cannot be resumed ({refusal}); write a new version first"
+            ))
+        })?;
+        authorize(&state, auth.org_id, &spec)
+            .await?
+            .map_err(refused)?;
+    }
+    let (updated, ended) = state
+        .store
+        .change_responsibility(auth.org_id, id, change)
+        .await?;
+    if updated.state != responsibility.state {
+        let action = match change {
+            ResponsibilityChange::Pause => "responsibility.paused",
+            ResponsibilityChange::Resume => "responsibility.resumed",
+            ResponsibilityChange::Retire => "responsibility.retired",
+        };
+        audit::record(
+            &state,
+            &auth,
+            action,
+            Some("responsibility"),
+            Some(id),
+            json!({ "version": updated.current_version, "waitingOccurrencesEnded": ended }),
+        )
+        .await;
+    }
+    Ok(Json(detail(&state, updated).await?))
+}
+
+#[utoipa::path(post, path = "/api/v1/responsibilities/{responsibility_id}/pause", tag = "responsibilities", responses((status = 200, body = ResponsibilityDetail), (status = 409, description = "The responsibility is retired")))]
+pub async fn pause_responsibility(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ResponsibilityDetail>, ApiError> {
+    change(state, auth, id, ResponsibilityChange::Pause).await
+}
+
+#[utoipa::path(post, path = "/api/v1/responsibilities/{responsibility_id}/resume", tag = "responsibilities", responses((status = 200, body = ResponsibilityDetail), (status = 409, description = "The responsibility is retired")))]
+pub async fn resume_responsibility(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ResponsibilityDetail>, ApiError> {
+    change(state, auth, id, ResponsibilityChange::Resume).await
+}
+
+#[utoipa::path(post, path = "/api/v1/responsibilities/{responsibility_id}/retire", tag = "responsibilities", responses((status = 200, body = ResponsibilityDetail)))]
+pub async fn retire_responsibility(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ResponsibilityDetail>, ApiError> {
+    change(state, auth, id, ResponsibilityChange::Retire).await
+}
+
+#[utoipa::path(get, path = "/api/v1/responsibilities/{responsibility_id}/occurrences", tag = "responsibilities", params(OccurrenceQuery), responses((status = 200, body = Vec<ResponsibilityOccurrence>)))]
+pub async fn list_responsibility_occurrences(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<OccurrenceQuery>,
+) -> Result<Json<Vec<ResponsibilityOccurrence>>, ApiError> {
+    auth.require(Permission::AgentsRead)?;
+    let limit = query.limit.unwrap_or(100);
+    if !(1..=500).contains(&limit) {
+        return Err(ApiError::bad_request("limit must be between 1 and 500"));
+    }
+    let access = AccessScope::load(&state, &auth).await?;
+    let responsibility = state.store.get_responsibility(auth.org_id, id).await?;
+    require_view(&access, &responsibility)?;
+    Ok(Json(
+        state
+            .store
+            .list_responsibility_occurrences(auth.org_id, id, limit)
+            .await?,
+    ))
+}

@@ -20,6 +20,7 @@ pub mod license;
 pub mod measures;
 pub mod outputs;
 pub mod readiness;
+pub mod responsibilities;
 pub mod roles;
 pub mod runtime;
 pub mod settings;

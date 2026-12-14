@@ -923,7 +923,7 @@ impl WorkContract {
     }
 }
 
-fn bounded(value: &str) -> String {
+pub(crate) fn bounded(value: &str) -> String {
     value
         .chars()
         .filter(|c| !c.is_control())
