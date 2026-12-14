@@ -56,9 +56,18 @@ the record alone.
 - The row is written **in the transaction that ends the attempt**, under the
   work's fence. There is no attempt that ended on a decision that was not kept,
   and no decision for an attempt that goes on.
-- The database refuses to update or delete a row. It goes only with its work.
+- The database refuses to update or delete a row. It goes only with its work,
+  and work is deleted only with its organization.
 - A stored decision is the one that counts. It is read back, not made again, also
   when its records change afterwards or a later build would decide otherwise.
+- A fact's tenant and run are read from the delivery record itself. A delivery
+  record names no work and no attempt; those follow from its run, which belongs
+  to one attempt. So in a stored decision `rejected` is empty unless the query
+  that reads deliveries is wrong: the check is a second lock, not the first.
+- A delivery with a status this build does not know is not guessed at. The
+  attempt waits, and its time budget ends it.
+- A run that no longer carries a contract this build can read ends the attempt
+  as failed, with no decision.
 - An output's address is a secret and what was sent is not evidence. A delivery
   fact holds the delivery's id, the output's id, the status and the receiver's
   status code.
@@ -69,7 +78,7 @@ the record alone.
 
 | Evaluator | Reads | States it gives |
 | --- | --- | --- |
-| `output_delivered.v1` | the delivery loop's records of this run | `satisfied` (one delivery succeeded), `denied` (a receiver refused or the delivery gave up), `insufficient` (none was made, or all were skipped), `expired` (only records from before the attempt), pending while one is being made |
+| `output_delivered.v1` | the delivery loop's records of this run | `satisfied` (one delivery succeeded), `denied` (a delivery ended and its receiver had answered with a refusal), `uncertain` (deliveries ended with no answer from a receiver: the report may have arrived), `insufficient` (none was made, or all were skipped), `expired` (only records from before the attempt), pending while one is being made |
 
 Every other evaluator of ADR 0023 gives `unsupported`. That includes
 `code_delivery.v1`: a code goal keeps its own stored delivery result and is not
@@ -86,7 +95,9 @@ decided here.
 | Nothing recorded, inside the quiet time | pending |
 | A delivery still being made | pending |
 | Nothing recorded after the quiet time | `not_completed`, `insufficient` |
-| Every delivery refused | `not_completed`, `denied` |
+| A receiver answered and refused | `not_completed`, `denied` |
+| The delivery gave up with no answer | `uncertain`, `uncertain` |
+| Every delivery skipped | `not_completed`, `insufficient` |
 | A fact of another organization, work, attempt or run; a team run with the execution's id; another subject; a date after the decision | set aside; `insufficient` |
 | Only a delivery from before the attempt | `not_completed`, `expired` |
 | This run's delivery failed and another run's succeeded | `not_completed`, `denied` |
@@ -102,8 +113,10 @@ decided here.
 - **It does not judge the report.** A delivered empty report is delivered.
 - **Code goals are not moved.** Their delivery result stays where it is; bringing
   it under this record is open.
-- **`partial` and `uncertain` are named and not produced** by the one evaluator
-  there is.
+- **`partial` is named and not produced** by the one evaluator there is.
+- **The ledger has no outcome for "not known".** Work whose decision is
+  `uncertain` settles as `failed`, as it did before; the decision says which it
+  was. It is not run again: a second run is a second report.
 - **Work that settled before this change has no decision.** Its history is the
   sentence it had.
 - **No page shows it.** The decision is in the API only.
@@ -130,7 +143,10 @@ decided here.
   output and retiring the responsibility, then a new connection to the same
   database and another dispatcher pass, change nothing; UPDATE and DELETE are
   refused; a refused delivery is `denied` and the receiver's error text is not in
-  the record; a cancelled attempt has no decision.
+  the record; reopened work gets a second decision and the first is unchanged; a
+  delivery that gave up unanswered is `uncertain`; a run without its contract has
+  no decision; deleting the work takes its decisions; a cancelled attempt has
+  none. A fact that is wrongly bound is tested in the contract crate only.
 - `a_teams_report_runs_through_its_steps_and_completes_when_its_output_was_delivered`:
   the decision of a team's work is bound to the team's run.
 

@@ -648,9 +648,8 @@ async fn settle_delivered(
 ) -> anyhow::Result<()> {
     let work = &attempted.item;
     let fence = attempted.fence();
-    let Some(contract) = ran
-        .input
-        .get(RUN_INPUT_KEY)
+    let carried = ran.input.get(RUN_INPUT_KEY);
+    let Some(contract) = carried
         .and_then(|value| admit(value, &Support::of_this_build()).ok())
         .filter(|contract| contract.tenant == work.org_id)
     else {
@@ -693,16 +692,28 @@ async fn settle_delivered(
         // The delivery loop gets one lease to enqueue before none counts as none.
         quiet_until: ran.finished + Duration::seconds(LEASE_SECONDS),
     };
+    // Tenant and run are taken from each record, not from what was asked for, so
+    // a record of another run would be set aside by the decision and named in it.
+    // A delivery record names no work and no attempt: those follow from its run.
     let mut facts = Vec::with_capacity(deliveries.len());
     for delivery in &deliveries {
+        let run = match (delivery.execution_id, delivery.team_run_id) {
+            (Some(id), None) => RunRef::Execution { id },
+            (None, Some(id)) => RunRef::TeamRun { id },
+            _ => ran.run,
+        };
         let Some(status) = DeliveryStatus::parse(&delivery.status) else {
-            anyhow::bail!("delivery {} has an unknown status", delivery.id);
+            // A status a later release writes. It is not guessed at: the attempt
+            // waits, and its budget ends it if nothing else does.
+            tracing::warn!(delivery = %delivery.id, status = %delivery.status, "a delivery has a status this build does not know; its work waits");
+            moved_on(state.store.renew_work(fence, LEASE_SECONDS).await)?;
+            return Ok(());
         };
         facts.push(Fact {
-            tenant: work.org_id,
+            tenant: delivery.org_id,
             work: work.id,
             attempt: contract.attempt,
-            run: ran.run,
+            run,
             subject: contract.subject.clone(),
             observed_at: delivery.updated_at,
             finding: Finding::Delivery {
@@ -738,7 +749,8 @@ async fn settle_delivered(
         .map(|requirement| requirement.evaluator.as_str().to_owned())
         .collect();
     let stored = serde_json::to_value(&*decision)?;
-    let carried = serde_json::to_value(&contract)?;
+    // The contract as the run carried it, not as this build writes it.
+    let carried = carried.cloned().unwrap_or_default();
     moved_on(
         state
             .store

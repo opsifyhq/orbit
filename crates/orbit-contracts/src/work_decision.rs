@@ -339,13 +339,23 @@ fn output_delivered(facts: &[&Fact], bound: &Bound, now: DateTime<Utc>) -> Read 
         .map(|(_, status)| status.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    // A receiver that refused is a refusal; a delivery nobody sent is no evidence.
-    let refused = current
-        .iter()
-        .any(|(_, status)| matches!(status, DeliveryStatus::Failed | DeliveryStatus::Dead));
+    // A receiver that answered and refused is a refusal. A delivery that ended with
+    // no answer may or may not have arrived: that is not known. A delivery nobody
+    // sent is no evidence.
+    let ended = |fact: &Fact| match &fact.finding {
+        Finding::Delivery {
+            status: DeliveryStatus::Failed | DeliveryStatus::Dead,
+            response_status,
+            ..
+        } => Some(response_status.is_some()),
+        Finding::Delivery { .. } => None,
+    };
+    let answers: Vec<bool> = current.iter().filter_map(|(fact, _)| ended(fact)).collect();
     Read::Done(
-        if refused {
+        if answers.contains(&true) {
             EvidenceState::Denied
+        } else if answers.contains(&false) {
+            EvidenceState::Uncertain
         } else {
             EvidenceState::Insufficient
         },

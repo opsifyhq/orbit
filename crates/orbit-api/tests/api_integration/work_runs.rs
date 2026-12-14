@@ -3712,7 +3712,8 @@ async fn a_completion_decision_is_kept_with_the_attempt_and_is_not_made_again() 
     let execution = run_to(&app, duty.agent, "succeeded").await;
     tick(&app.state).await.unwrap();
     let dead = sqlx::query(
-        "UPDATE output_deliveries SET status = 'dead', last_error = 'receiver said no' \
+        "UPDATE output_deliveries SET status = 'dead', response_status = 403, \
+             last_error = 'receiver said no' \
          WHERE output_id = $1 AND execution_id = $2",
     )
     .bind(output.id)
@@ -3737,6 +3738,75 @@ async fn a_completion_decision_is_kept_with_the_attempt_and_is_not_made_again() 
     assert_eq!(shown["reason"], body["work"]["reason"]);
     assert!(!shown["decision"].to_string().contains("receiver said no"));
     assert_eq!(decisions_of(&app, &id).await.len(), 1);
+
+    // Reopened, run again and delivered: the second attempt gets a decision of its
+    // own, and the first stays as it was.
+    let first = decisions_of(&app, &id).await;
+    let (status, body) = control(&app, &duty.token, &duty, &id, "reopen", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    tick(&app.state).await.unwrap();
+    run_to(&app, duty.agent, "succeeded").await;
+    tick(&app.state).await.unwrap();
+    deliver_to(&app, &hook).await;
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["outcome"], "completed", "{body}");
+    let both = decisions_of(&app, &id).await;
+    assert_eq!(both.len(), 2, "{body}");
+    assert_eq!(both[0], first[0]);
+    assert_eq!(both[1].0["outcome"], "completed");
+    assert_ne!(both[0].0["bound"]["attempt"], both[1].0["bound"]["attempt"]);
+    assert_eq!(
+        body["decisions"][1]["attemptSeq"],
+        body["attempts"][1]["seq"]
+    );
+
+    // A delivery that gave up with no answer from the receiver may have arrived:
+    // the decision says it is not known, and the work is not completed.
+    let duty = admitted(&app, "Never answered", 2).await;
+    tick(&app.state).await.unwrap();
+    let execution = run_to(&app, duty.agent, "succeeded").await;
+    tick(&app.state).await.unwrap();
+    sqlx::query("UPDATE output_deliveries SET status = 'dead' WHERE execution_id = $1")
+        .bind(execution)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["outcome"], "failed", "{body}");
+    assert_eq!(body["decisions"][0]["outcome"], "uncertain", "{body}");
+    assert_eq!(
+        body["decisions"][0]["decision"]["requirements"][0]["state"],
+        "uncertain"
+    );
+
+    // A run that no longer carries a contract cannot be judged: the attempt fails
+    // and no decision is made up for it.
+    let duty = admitted(&app, "Lost its contract", 2).await;
+    tick(&app.state).await.unwrap();
+    let execution = run_to(&app, duty.agent, "succeeded").await;
+    sqlx::query("UPDATE executions SET input = input - 'workContract' WHERE id = $1")
+        .bind(execution)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["outcome"], "failed", "{body}");
+    assert_eq!(
+        body["work"]["reason"],
+        "the run carries no work contract this build decides"
+    );
+    assert_eq!(body["decisions"], json!([]), "{body}");
+
+    // A decision goes only with its work: deleting the work takes its decisions.
+    sqlx::query("DELETE FROM work_items WHERE id = $1::uuid")
+        .bind(&id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    assert!(decisions_of(&app, &id).await.is_empty());
 
     // An attempt that ended before its run could be judged has no decision.
     let duty = admitted(&app, "Cancelled before it ran", 2).await;

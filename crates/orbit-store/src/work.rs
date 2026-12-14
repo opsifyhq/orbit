@@ -120,6 +120,10 @@ pub struct DeliveryState {
     pub response_status: Option<i32>,
     /// When the delivery loop last wrote the record.
     pub updated_at: DateTime<Utc>,
+    /// What the record itself says it belongs to.
+    pub org_id: Uuid,
+    pub execution_id: Option<Uuid>,
+    pub team_run_id: Option<Uuid>,
 }
 
 /// A decision to keep with the end of an attempt.
@@ -852,7 +856,8 @@ impl Store {
         execution_id: Uuid,
     ) -> StoreResult<Vec<DeliveryState>> {
         Ok(sqlx::query_as::<_, DeliveryState>(
-            "SELECT d.id, d.output_id, d.status, d.response_status, d.updated_at \
+            "SELECT d.id, d.output_id, d.status, d.response_status, d.updated_at, \
+                    d.org_id, d.execution_id, d.team_run_id \
              FROM output_deliveries d \
              WHERE d.org_id = $1 AND d.execution_id = $2 ORDER BY d.created_at, d.id",
         )
@@ -869,7 +874,8 @@ impl Store {
         team_run_id: Uuid,
     ) -> StoreResult<Vec<DeliveryState>> {
         Ok(sqlx::query_as::<_, DeliveryState>(
-            "SELECT d.id, d.output_id, d.status, d.response_status, d.updated_at \
+            "SELECT d.id, d.output_id, d.status, d.response_status, d.updated_at, \
+                    d.org_id, d.execution_id, d.team_run_id \
              FROM output_deliveries d \
              WHERE d.org_id = $1 AND d.team_run_id = $2 ORDER BY d.created_at, d.id",
         )

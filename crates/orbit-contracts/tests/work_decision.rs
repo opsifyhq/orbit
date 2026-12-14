@@ -54,7 +54,11 @@ fn delivery(contract: &WorkContract, n: u128, status: DeliveryStatus, minute: i6
             delivery: id(100 + n),
             output: id(200 + n),
             status,
-            response_status: (status == DeliveryStatus::Succeeded).then_some(204),
+            response_status: match status {
+                DeliveryStatus::Succeeded => Some(204),
+                DeliveryStatus::Failed => Some(403),
+                _ => None,
+            },
         },
     }
 }
@@ -124,7 +128,7 @@ fn evidence_that_may_still_come_is_waited_for_and_its_absence_is_not_a_completio
         decision.reason,
         "the report was written and no enabled output delivered it"
     );
-    // Every delivery refused by its receiver: denied.
+    // A receiver answered and refused: denied, also beside one that never answered.
     let refused = [
         delivery(&contract, 1, DeliveryStatus::Failed, 2),
         delivery(&contract, 2, DeliveryStatus::Dead, 3),
@@ -136,6 +140,21 @@ fn evidence_that_may_still_come_is_waited_for_and_its_absence_is_not_a_completio
         decision.reason,
         "the report was written and its delivery did not succeed (failed, dead)"
     );
+    // The delivery gave up with no answer from the receiver: it may have arrived.
+    // That is not known, and it is not called a refusal.
+    let unanswered = [delivery(&contract, 1, DeliveryStatus::Dead, 2)];
+    let decision = final_of(decide(&contract, &bound, &unanswered, at(4)));
+    assert_eq!(decision.outcome, Outcome::Uncertain);
+    assert_eq!(decision.requirements[0].state, EvidenceState::Uncertain);
+    assert_eq!(
+        decision.reason,
+        "the report was written and its delivery did not succeed (dead)"
+    );
+    // Deliveries nobody sent are no evidence.
+    let skipped = [delivery(&contract, 1, DeliveryStatus::Skipped, 2)];
+    let decision = final_of(decide(&contract, &bound, &skipped, at(4)));
+    assert_eq!(decision.outcome, Outcome::NotCompleted);
+    assert_eq!(decision.requirements[0].state, EvidenceState::Insufficient);
 }
 
 #[test]
