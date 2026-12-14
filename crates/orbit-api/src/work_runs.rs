@@ -40,12 +40,11 @@ const START_LIMIT: usize = 20;
 pub(crate) const READ_ONLY_LEVEL: u8 = 2;
 
 /// Whether this build runs the work of `contract`: the kinds it declares, done by one
-/// agent. A team's run refuses a work contract in its input, so a team's work waits.
+/// agent or by a team (ADR 0026, "A team's run from a contract").
 pub fn runs(contract: &WorkContract) -> bool {
-    matches!(contract.authority.actor, Actor::Agent { .. })
-        && serde_json::to_value(contract)
-            .ok()
-            .is_some_and(|value| admit(&value, &Support::of_this_build()).is_ok())
+    serde_json::to_value(contract)
+        .ok()
+        .is_some_and(|value| admit(&value, &Support::of_this_build()).is_ok())
 }
 
 /// The idempotency key of the execution an attempt starts. `run` numbers the runs
@@ -215,6 +214,9 @@ async fn follow(
 ) -> anyhow::Result<()> {
     let work = &attempted.item;
     let fence = attempted.fence();
+    if let Some(team_run_id) = attempted.team_run_id {
+        return follow_team(state, attempted, team_run_id, enqueued).await;
+    }
     // Claimed and nothing started yet: a replica is between the claim and the
     // execution. Its lease decides; nothing is renewed for it here.
     let Some(execution_id) = attempted.execution_id else {
@@ -281,41 +283,17 @@ async fn follow(
     }
     match status {
         Some(ExecutionStatus::Succeeded) => {
-            settle_delivered(state, attempted, &execution, enqueued).await?
-        }
-        Some(ExecutionStatus::Cancelled) => {
-            // A run cancelled directly, not through its work, cancels the work too:
-            // putting it back in the queue would only find the same cancelled run.
-            let fence = if work.cancel_requested {
-                fence
-            } else {
-                match state
-                    .store
-                    .cancel_work(
-                        work.org_id,
-                        work.id,
-                        Some("its run was cancelled"),
-                        Some(HOLDER),
-                    )
-                    .await
-                {
-                    Ok(item) => Fence {
-                        work_id: item.id,
-                        generation: item.generation,
-                    },
-                    Err(StoreError::Conflict(_)) | Err(StoreError::NotFound(_)) => return Ok(()),
-                    Err(error) => return Err(error.into()),
-                }
-            };
-            end(
+            let finished = execution.finished_at.unwrap_or(execution.updated_at);
+            settle_delivered(
                 state,
-                fence,
-                AttemptEnd::Stopped,
-                "the run was cancelled",
-                None,
+                attempted,
+                Ran::Execution(execution.id),
+                finished,
+                enqueued,
             )
-            .await?;
+            .await?
         }
+        Some(ExecutionStatus::Cancelled) => end_cancelled(state, work, fence).await?,
         other => {
             // The run held no write capability from ORBIT and the contract names no
             // effect but the delivery, which the control plane makes only after a
@@ -365,34 +343,284 @@ async fn follow(
     Ok(())
 }
 
+/// The run of an attempt was cancelled. A run cancelled directly, not through its
+/// work, cancels the work too: putting it back in the queue would only find the
+/// same cancelled run.
+async fn end_cancelled(state: &AppState, work: &WorkItem, fence: Fence) -> anyhow::Result<()> {
+    let fence = if work.cancel_requested {
+        fence
+    } else {
+        match state
+            .store
+            .cancel_work(
+                work.org_id,
+                work.id,
+                Some("its run was cancelled"),
+                Some(HOLDER),
+            )
+            .await
+        {
+            Ok(item) => Fence {
+                work_id: item.id,
+                generation: item.generation,
+            },
+            Err(StoreError::Conflict(_)) | Err(StoreError::NotFound(_)) => return Ok(()),
+            Err(error) => return Err(error.into()),
+        }
+    };
+    end(
+        state,
+        fence,
+        AttemptEnd::Stopped,
+        "the run was cancelled",
+        None,
+    )
+    .await?;
+    Ok(())
+}
+
+/// The key in a team run's payload that holds how many minutes its work gives one
+/// attempt. A team's run has no time limit of its own, so the dispatcher keeps it.
+const MINUTES_KEY: &str = "minutesPerAttempt";
+
+/// [`follow`] for work a team does: the attempt's run is the team's run. The team's
+/// own loop moves the run from step to step; this reads where it stands.
+async fn follow_team(
+    state: &AppState,
+    attempted: &AttemptedWork,
+    team_run_id: Uuid,
+    enqueued: &mut bool,
+) -> anyhow::Result<()> {
+    let work = &attempted.item;
+    let fence = attempted.fence();
+    let run = match state.store.get_team_run(work.org_id, team_run_id).await {
+        Ok(run) => run,
+        Err(StoreError::NotFound(_)) => {
+            end(
+                state,
+                fence,
+                AttemptEnd::Failed { retryable: false },
+                "the record of the run is gone",
+                None,
+            )
+            .await?;
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let contract = run
+        .input
+        .get(RUN_INPUT_KEY)
+        .and_then(|value| admit(value, &Support::of_this_build()).ok());
+    let stopped = match &contract {
+        Some(contract) if !work.cancel_requested => {
+            stop_reason(state, work.org_id, &contract.authority)
+                .await
+                .map_err(|error| anyhow::anyhow!(error.message))?
+        }
+        _ => None,
+    };
+    match run.status.as_str() {
+        "succeeded" => {
+            let finished = run.finished_at.unwrap_or(run.updated_at);
+            settle_delivered(state, attempted, Ran::Team(run.id), finished, enqueued).await?
+        }
+        "cancelled" => end_cancelled(state, work, fence).await?,
+        "failed" => {
+            // As for one agent's run: a step held no write capability from ORBIT
+            // under a contract that names no write, so a failed run left nothing of
+            // the work in doubt. Under any other contract what it changed is not known.
+            let read_only = contract.as_ref().is_some_and(|contract| {
+                contract
+                    .actions
+                    .iter()
+                    .all(|action| action.effect == CapabilityEffect::Read)
+            });
+            let reason = match &run.error {
+                Some(error) => format!("the team's run failed: {error}"),
+                None => "the team's run failed".to_string(),
+            };
+            let (how, reason) = match stopped {
+                Some(stopped) => (AttemptEnd::Failed { retryable: false }, stopped.to_string()),
+                None if read_only => (AttemptEnd::Failed { retryable: true }, reason),
+                None => (AttemptEnd::EffectUnknown, reason),
+            };
+            end(
+                state,
+                fence,
+                how,
+                &reason.chars().take(500).collect::<String>(),
+                Some(retry_at(work)),
+            )
+            .await?;
+        }
+        // Running, or waiting on a person at a step.
+        _ => {
+            if let Some(reason) = stopped {
+                match state
+                    .store
+                    .cancel_work(work.org_id, work.id, Some(reason), Some(HOLDER))
+                    .await
+                {
+                    Ok(_) | Err(StoreError::Conflict(_)) | Err(StoreError::NotFound(_)) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                crate::team_runs::cancel_work_run(state, &run, "its work may not go on").await?;
+                return Ok(());
+            }
+            if work.cancel_requested {
+                // The next pass finds the run cancelled and settles the work.
+                crate::team_runs::cancel_work_run(state, &run, "its work was cancelled").await?;
+            } else if let Some(minutes) = run.input["payload"][MINUTES_KEY]
+                .as_i64()
+                .filter(|minutes| Utc::now() - run.created_at > Duration::minutes(*minutes))
+            {
+                // A step that waits on a person counts: the attempt has one budget.
+                if crate::team_runs::cancel_work_run(state, &run, "its work ran out of time")
+                    .await?
+                {
+                    end(
+                        state,
+                        fence,
+                        AttemptEnd::Failed { retryable: true },
+                        &format!("the team's run took longer than {minutes} minutes"),
+                        Some(retry_at(work)),
+                    )
+                    .await?;
+                }
+                return Ok(());
+            }
+            moved_on(state.store.renew_work(fence, LEASE_SECONDS).await)?;
+        }
+    }
+    Ok(())
+}
+
+/// Start the team's run of `work` (ADR 0026, "A team's run from a contract").
+async fn start_team(
+    state: &AppState,
+    claimed: &Claimed,
+    contract: &WorkContract,
+    minutes_per_attempt: u32,
+    team_id: Uuid,
+) -> Result<(), ApiError> {
+    let work = &claimed.item;
+    let fence = claimed.fence();
+    let org_id = work.org_id;
+    let Some(task) = contract.goal.task() else {
+        return Ok(refuse(state, fence, crate::responsibilities::NOT_RUN).await?);
+    };
+    let team = match state.store.get_agent_team(org_id, team_id).await {
+        Ok(team) => team,
+        Err(StoreError::NotFound(_)) => {
+            return Ok(refuse(state, fence, "the team is gone").await?);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    // Evidence that cannot come to exist is refused before anything runs.
+    if !state.store.team_output_exists(org_id, team.id).await? {
+        return Ok(refuse(
+            state,
+            fence,
+            "no enabled output delivers this team's successful runs, so the report could not be shown delivered",
+        )
+        .await?);
+    }
+    let wait = |reason: String| async move {
+        moved_on(
+            state
+                .store
+                .wait_work(fence, Utc::now() + Duration::seconds(60), &reason)
+                .await,
+        )
+    };
+    let key = execution_key(work, state.store.work_runs_started(work.id).await? + 1);
+    // One run of a team at a time, as for its scheduled runs. A run this work
+    // already started is taken up again whatever else the team runs.
+    if state
+        .store
+        .get_team_run_by_idempotency_key(org_id, &key)
+        .await?
+        .is_none()
+        && state.store.has_running_team_run(org_id, team.id).await?
+    {
+        return Ok(wait("the team is running another run".into()).await?);
+    }
+    let asked = work.request.as_ref().and(work.owner_user_id);
+    let payload = serde_json::json!({
+        "workId": work.id,
+        "responsibilityId": work.responsibility_id,
+        "responsibilityVersion": work.responsibility_version,
+        "occurrence": work.occurrence,
+        MINUTES_KEY: minutes_per_attempt,
+    });
+    let run =
+        match crate::team_runs::start_work_run(state, &team, contract, &task, payload, asked, &key)
+            .await
+        {
+            Ok(run) => run,
+            Err(error) if error.code == "license_limit" || error.code == "rate_limited" => {
+                return Ok(wait(error.message).await?);
+            }
+            Err(error) => return Err(error),
+        };
+    // Whatever state the run is in, it is the attempt's run: following it settles
+    // the work, also when a replay found it already ended.
+    state
+        .store
+        .start_work_attempt(
+            fence,
+            Started {
+                execution_id: None,
+                team_run_id: Some(run.id),
+            },
+        )
+        .await?;
+    tracing::info!(work_id = %work.id, team_run_id = %run.id, "team work started");
+    Ok(())
+}
+
+/// What an attempt ran: one agent's execution, or a team's run.
+#[derive(Clone, Copy)]
+enum Ran {
+    Execution(Uuid),
+    Team(Uuid),
+}
+
 /// The evaluator `output_delivered.v1` (ADR 0023): the control plane delivered the
 /// run's output and holds the receiver's answer. It reads the control plane's own
 /// delivery records and nothing the agent said. It does not judge the report.
 async fn settle_delivered(
     state: &AppState,
     attempted: &AttemptedWork,
-    execution: &ExecutionRecord,
+    ran: Ran,
+    finished: chrono::DateTime<Utc>,
     enqueued: &mut bool,
 ) -> anyhow::Result<()> {
     let work = &attempted.item;
     let fence = attempted.fence();
-    let mut deliveries = state
-        .store
-        .output_delivery_states(work.org_id, execution.id)
-        .await?;
+    let read = || async {
+        match ran {
+            Ran::Execution(id) => state.store.output_delivery_states(work.org_id, id).await,
+            Ran::Team(id) => {
+                state
+                    .store
+                    .team_output_delivery_states(work.org_id, id)
+                    .await
+            }
+        }
+    };
+    let mut deliveries = read().await?;
     if deliveries.is_empty() && !*enqueued {
         // The delivery loop may not have seen the finished run yet. Enqueueing is
         // idempotent for each output and run.
         *enqueued = true;
         state.store.enqueue_output_deliveries().await?;
-        deliveries = state
-            .store
-            .output_delivery_states(work.org_id, execution.id)
-            .await?;
+        state.store.enqueue_team_output_deliveries().await?;
+        deliveries = read().await?;
     }
     if deliveries.is_empty() {
         // Give the delivery loop one lease to enqueue before deciding there is none.
-        let finished = execution.finished_at.unwrap_or(execution.updated_at);
         if Utc::now() - finished < Duration::seconds(LEASE_SECONDS) {
             moved_on(state.store.renew_work(fence, LEASE_SECONDS).await)?;
             return Ok(());
@@ -566,8 +794,11 @@ async fn start(state: &AppState, claimed: &Claimed) -> Result<(), ApiError> {
         Ok(found) => found,
         Err(reason) => return Ok(refuse(state, fence, &reason).await?),
     };
-    let Actor::Agent { id: agent_id } = contract.authority.actor else {
-        return Ok(refuse(state, fence, crate::responsibilities::NOT_RUN).await?);
+    let agent_id = match contract.authority.actor {
+        Actor::Agent { id } => id,
+        Actor::Team { id } => {
+            return start_team(state, claimed, &contract, minutes_per_attempt, id).await;
+        }
     };
     let Some(task) = contract.goal.task() else {
         return Ok(refuse(state, fence, crate::responsibilities::NOT_RUN).await?);

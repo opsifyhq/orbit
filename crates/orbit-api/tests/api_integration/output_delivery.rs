@@ -84,6 +84,16 @@ async fn start_s3_hook() -> Hook {
 }
 
 pub(super) async fn make_output(app: &TestApp, hook: &Hook, kind: &str) -> Output {
+    make_output_of(app, hook, kind, None).await
+}
+
+/// An output of one team's runs, or of every agent's when `team` is `None`.
+pub(super) async fn make_output_of(
+    app: &TestApp,
+    hook: &Hook,
+    kind: &str,
+    team: Option<Uuid>,
+) -> Output {
     let secret_ref = format!("secret://output/{}", Uuid::now_v7());
     app.store
         .put_secret(
@@ -100,7 +110,7 @@ pub(super) async fn make_output(app: &TestApp, hook: &Hook, kind: &str) -> Outpu
             &format!("hook-{}", Uuid::now_v7()),
             kind,
             None,
-            None,
+            team,
             &["succeeded".to_string(), "failed".to_string()],
             &secret_ref,
             None,
