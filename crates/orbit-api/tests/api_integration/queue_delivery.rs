@@ -12531,6 +12531,16 @@ async fn ledger_follows(app: &TestApp, fixture: &ClaimFixture, team: Uuid) {
     .await
     .unwrap();
     assert!(!rows.is_empty());
+    // One record for each item, however often the source was polled and the pass
+    // ran: the same issue read again is the same item and the same work.
+    let (items, keys): (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(DISTINCT external_key) FROM team_queue_items WHERE team_id = $1",
+    )
+    .bind(team)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!((items, keys), (rows.len() as i64, rows.len() as i64));
     for (key, status, hold, state, outcome) in rows {
         let expected = match (status.as_str(), hold.is_some()) {
             ("running", _) => ("active", None),

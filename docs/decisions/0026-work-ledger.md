@@ -296,6 +296,12 @@ transitions are read the same way as any other work's.
   who may also see the item's team: a private team's issue titles are not shown
   through the ledger, also where teams are not isolated. A list can therefore be
   shorter than its limit.
+- **Once the item is gone, what was found is said in the ledger.** An item goes
+  when it is removed or its team is deleted, also while it is held. Its record
+  then stays `uncertain`: what its run changed outside is still not known, and
+  the queue that would have resolved it is gone. Reconcile under `/api/v1/work`
+  is accepted for such a record, once; cancel and reopen stay refused, because
+  nothing would run the work again.
 - **A record that is final and differs is left alone.** Completed work is never
   opened again, so if a record says `completed` or `refused` and its item says
   otherwise, the pass does not look for it and writes nothing. Nothing reports

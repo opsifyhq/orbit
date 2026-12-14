@@ -110,13 +110,29 @@ async fn answers_for(state: &AppState, work: &WorkItem) -> Result<Option<Uuid>, 
 /// Work a team's queue runs is steered where the queue is: the queue decides and
 /// the ledger copies, so a change made here would be undone or, worse, would say
 /// something the queue did not decide.
-fn steered_here(work: WorkItem) -> Result<WorkItem, ApiError> {
-    if work.queue_item_id.is_some() {
-        return Err(ApiError::conflict(
+///
+/// Once the item is gone (removed, or deleted with its team) there is no queue left
+/// to steer it in. A record that it left uncertain would then never be closed, so
+/// saying what was found (`reconciling`) is allowed here; cancelling and trying again
+/// are not, because nothing would run it.
+async fn steered_here(
+    state: &AppState,
+    work: WorkItem,
+    reconciling: bool,
+) -> Result<WorkItem, ApiError> {
+    let Some(item) = work.queue_item_id else {
+        return Ok(work);
+    };
+    match state.store.get_team_queue_item(work.org_id, item).await {
+        Ok(_) => Err(ApiError::conflict(
             "this work is run by its team's queue: cancel, retry or resolve the queue item instead",
-        ));
+        )),
+        Err(orbit_store::StoreError::NotFound(_)) if reconciling => Ok(work),
+        Err(orbit_store::StoreError::NotFound(_)) => Err(ApiError::conflict(
+            "the queue item this work was for is gone: nothing would run it again. If it is uncertain, say what was found",
+        )),
+        Err(error) => Err(error.into()),
     }
-    Ok(work)
 }
 
 fn sees_all(access: &AccessScope) -> bool {
@@ -377,7 +393,7 @@ pub async fn cancel(
     Path(id): Path<Uuid>,
     crate::extract::ApiJson(body): crate::extract::ApiJson<CancelWorkRequest>,
 ) -> Result<Json<WorkDetail>, ApiError> {
-    let before = steered_here(steered_work(&state, &auth, id).await?)?;
+    let before = steered_here(&state, steered_work(&state, &auth, id).await?, false).await?;
     cancel_work(&state, &auth, before, body).await
 }
 
@@ -389,7 +405,7 @@ pub async fn reconcile(
     Path(id): Path<Uuid>,
     crate::extract::ApiJson(body): crate::extract::ApiJson<ReconcileWorkRequest>,
 ) -> Result<Json<WorkDetail>, ApiError> {
-    let before = steered_here(steered_work(&state, &auth, id).await?)?;
+    let before = steered_here(&state, steered_work(&state, &auth, id).await?, true).await?;
     reconcile_work(&state, &auth, before, body).await
 }
 
@@ -400,6 +416,6 @@ pub async fn reopen(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<WorkDetail>, ApiError> {
-    let before = steered_here(steered_work(&state, &auth, id).await?)?;
+    let before = steered_here(&state, steered_work(&state, &auth, id).await?, false).await?;
     reopen_work(&state, &auth, before).await
 }

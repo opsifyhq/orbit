@@ -502,6 +502,120 @@ async fn work_has_one_holder_and_an_old_holder_writes_nothing() {
     }
 }
 
+/// #739: a handoff that races another handoff of the same fence, a cancellation or a
+/// lost lease leaves one owner. Whatever order they land in, at most one handoff
+/// wins, the work has at most one open attempt, and that attempt names the holder
+/// and the fence the work names. The holder that gave it away writes nothing after.
+#[tokio::test]
+async fn a_handoff_that_races_a_cancel_or_a_lost_lease_leaves_one_owner() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let store = &world.store;
+    let open = |id: Uuid| async move {
+        sqlx::query_as::<_, (Option<String>, i64)>(
+            "SELECT holder, generation::bigint FROM work_attempts \
+             WHERE work_id = $1 AND result IS NULL",
+        )
+        .bind(id)
+        .fetch_all(store.pool())
+        .await
+        .unwrap()
+    };
+    let mut handed_on = 0;
+    for round in 0..24 {
+        let work = world.queued(3).await;
+        // Odd rounds: the lease has already run out when the handoff is asked for.
+        let lost = round % 2 == 1;
+        let a = world.claim("a", if lost { 0 } else { 60 }).await.unwrap();
+        assert_eq!(a.item.id, work.id);
+        let fence = a.fence();
+        let (to_b, to_c, cancelled, recovered) = tokio::join!(
+            store.hand_off_work(fence, "b", 60),
+            store.hand_off_work(fence, "c", 60),
+            async {
+                if lost {
+                    None
+                } else {
+                    Some(
+                        store
+                            .cancel_work(world.org, work.id, Some("raced"), None)
+                            .await,
+                    )
+                }
+            },
+            async {
+                if lost {
+                    Some(store.recover_work(Some(world.org)).await.unwrap())
+                } else {
+                    None
+                }
+            },
+        );
+        let won = [to_b.is_ok(), to_c.is_ok()]
+            .iter()
+            .filter(|won| **won)
+            .count();
+        assert!(won <= 1, "round {round}: both handoffs won");
+        handed_on += won;
+        let _ = (cancelled, recovered);
+
+        let now = world.get(work.id).await;
+        let attempts = open(work.id).await;
+        assert!(attempts.len() <= 1, "round {round}: {attempts:?}");
+        match (&now.holder, attempts.first()) {
+            (Some(holder), Some((named, generation))) => {
+                assert_eq!(named.as_deref(), Some(holder.as_str()), "round {round}");
+                assert_eq!(*generation, now.generation, "round {round}");
+                assert_eq!(now.state, "active", "round {round}");
+                if won == 1 {
+                    assert!(
+                        ["b", "c"].contains(&holder.as_str()),
+                        "round {round}: {holder}"
+                    );
+                }
+            }
+            (None, None) => assert_ne!(now.state, "active", "round {round}"),
+            other => panic!("round {round}: holder and open attempt disagree: {other:?}, {now:?}"),
+        }
+        // The fence that was handed on, or lost, writes nothing any more.
+        if won == 1 || now.generation != fence.generation {
+            refused(store.renew_work(fence, 60).await);
+            refused(
+                store
+                    .end_work_attempt(fence, AttemptEnd::Succeeded, None, None)
+                    .await,
+            );
+            assert_eq!(world.get(work.id).await.generation, now.generation);
+        }
+        // Leave nothing claimable for the next round.
+        if now.holder.is_some() {
+            let held = Fence {
+                work_id: work.id,
+                generation: now.generation,
+            };
+            store
+                .end_work_attempt(held, AttemptEnd::Succeeded, None, None)
+                .await
+                .unwrap();
+        } else if now.state != "settled" {
+            let _ = store
+                .cancel_work(world.org, work.id, Some("done"), None)
+                .await;
+            if let Some(again) = world.claim("sweep", 60).await {
+                store
+                    .end_work_attempt(again.fence(), AttemptEnd::Succeeded, None, None)
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+    assert!(
+        handed_on > 0,
+        "no handoff ever won: the race was not a race"
+    );
+}
+
 #[tokio::test]
 async fn an_attempt_with_an_unknown_effect_blocks_the_next_one_until_it_is_known() {
     let Some(world) = world().await else {
