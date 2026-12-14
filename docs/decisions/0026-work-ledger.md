@@ -375,6 +375,70 @@ Of a responsibility's budgets, attempts for each occurrence and minutes for each
 attempt (as the execution's time limit, never above the agent's own) are applied.
 Occurrences for each day is not.
 
+### A team's run from a contract
+
+Groundwork only: **nothing starts such a run yet.** Work whose actor is a team is
+still admitted and refused, and the dispatcher does not call
+`team_runs::start_work_run`. What exists is what must hold before it may.
+
+A team's run is many executions, one for each step, started over time by whichever
+API replica takes the run's turn. So the contract has to hold for each of them and
+against each replica:
+
+- **The run is shut to earlier replicas from its first row.** A run whose input
+  carries a work contract is inserted with `team_runs.advance_claimed_at` a hundred
+  years ahead. That column is the lease every release takes before it starts a
+  run's next step, and an earlier release takes it only when it is empty or
+  expired, so it never gets a turn. This release takes the turns of such a run on
+  a column of its own, `work_advance_claimed_at` (migration `0111`), and leaves
+  the first one as written. This matters because the last release (0.41.1) starts
+  a step of a run that carries a contract as an ordinary step, with everything the
+  team and the agent may do; the refusal in step start exists only since the
+  contract did, and no release contains only that.
+- **Every step carries the contract.** Step start copies it from the run into the
+  execution's input, so each step is written with the requirement above and is
+  narrowed where its context is built. A run that carries a contract and is not
+  shut (it was not started as a work run) starts no step and ends with the reason.
+- **A step also asks for `control-plane:narrows-team-work`.** The API that first
+  credited `control-plane:narrows-work-contract` narrows only a run whose contract
+  names its agent and refuses the context of any other. It must not claim a
+  team's step, and with what it credits it cannot: the step stays queued for a
+  replica of this release.
+- **The contract names the team; the step's agent comes from the run's frozen
+  definition.** A contract is run only by the team it names, in the organization
+  it names. A native team is refused: its members run inside one harness, where
+  the control plane narrows nothing.
+- **What the team shares stops at the contract.** Of the team's shared
+  connections a step is given those the contract names, and of its environment
+  mappings none, since no contract names one. The step is written that way, and
+  the worker API reads it that way again.
+- **A contract with no write fixes each step's autonomy** at level 2 at most,
+  never above what the team's own policy gave the step.
+- **The run's key is the platform's.** `work:` keys are refused on
+  `POST /api/v1/agent-teams/{id}/runs`, and a run that already holds the key of a
+  piece of work without being its run (another team, or no such contract) is
+  never returned as that work's run.
+
+Mixed versions, in addition to the list under "What the run is given":
+
+- Rolling upgrade or rollback: a team's work run does not advance and its steps
+  are not claimed until a replica of this release is there. Nothing runs
+  un-narrowed.
+- `POST /api/v1/team-runs/{id}/rerun` answered by a 0.41.1 replica copies an
+  ended run's input, contract included, into a new run and starts it as an
+  ordinary run of the team, under the caller's own right to use the team and its
+  connections. That run is not work: it is not shut, this release starts no
+  further step of it and ends it with the reason, and nothing settles from it.
+  This release refuses the rerun (409).
+- The run's check plan, delivery binding and Git proposals do not apply to a run
+  from a work contract: it has no completion policy, so it is given no plan and a
+  receipt or proposal sent for it is refused.
+
+Not done here, and needed before a team's work may start: where such work rests
+so that a replica of the report slice does not claim it and settle it `refused`;
+what evidence settles it; what happens to a step parked for a person against
+`minutesPerAttempt`; and cancel in both directions.
+
 ## What it does not do
 
 - **Only a delivered report runs.** Everything else is admitted and refused.

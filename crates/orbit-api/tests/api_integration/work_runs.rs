@@ -2134,6 +2134,46 @@ async fn every_step_of_a_teams_work_run_carries_the_contract_and_is_narrowed_to_
             .unwrap();
     assert!(turn.is_none(), "the turn was given back");
     check_step(1, second).await;
+
+    // One replica of this release has the turn at a time, a turn given back can be
+    // taken again, and the first column stays as the run was written with it.
+    let (_, token) = app
+        .store
+        .claim_team_run_advance(run.id, 30)
+        .await
+        .unwrap()
+        .expect("the turn");
+    assert!(app
+        .store
+        .claim_team_run_advance(run.id, 30)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(earlier_replica().await, None, "shut while a turn is held");
+    let other = token + chrono::Duration::seconds(1);
+    assert!(!app
+        .store
+        .release_team_run_advance(run.id, other)
+        .await
+        .unwrap());
+    assert!(app
+        .store
+        .release_team_run_advance(run.id, token)
+        .await
+        .unwrap());
+    let (again, _) = app
+        .store
+        .claim_team_run_advance(run.id, 30)
+        .await
+        .unwrap()
+        .expect("the turn again");
+    assert!(
+        again
+            .advance_claimed_at
+            .is_some_and(|until| until > Utc::now() + chrono::Duration::days(365 * 90)),
+        "{:?}",
+        again.advance_claimed_at
+    );
     drain(&app).await;
 }
 
