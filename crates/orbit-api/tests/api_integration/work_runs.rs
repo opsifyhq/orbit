@@ -3767,11 +3767,31 @@ async fn a_completion_decision_is_kept_with_the_attempt_and_is_not_made_again() 
     tick(&app.state).await.unwrap();
     let execution = run_to(&app, duty.agent, "succeeded").await;
     tick(&app.state).await.unwrap();
-    sqlx::query("UPDATE output_deliveries SET status = 'dead' WHERE execution_id = $1")
-        .bind(execution)
-        .execute(app.store.pool())
-        .await
-        .unwrap();
+    // An earlier send was answered with an error and retried; the last send was
+    // claimed and its sender never came back. That last send has no answer, so the
+    // earlier one's must not make this a refusal.
+    sqlx::query(
+        "UPDATE output_deliveries SET status = 'sending', attempts = $2, response_status = 500, \
+             claim_token = gen_random_uuid(), lease_until = now() - interval '1 second' \
+         WHERE execution_id = $1",
+    )
+    .bind(execution)
+    .bind(orbit_store::outputs::MAX_DELIVERY_ATTEMPTS)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    // While it is being sent nothing is decided.
+    tick(&app.state).await.unwrap();
+    assert_eq!(detail(&app, &duty).await["decisions"], json!([]));
+    deliver_to(&app, &hook).await;
+    let (status, answer): (String, Option<i32>) = sqlx::query_as(
+        "SELECT status, response_status FROM output_deliveries WHERE execution_id = $1",
+    )
+    .bind(execution)
+    .fetch_one(app.store.pool())
+    .await
+    .unwrap();
+    assert_eq!((status.as_str(), answer), ("dead", None));
     tick(&app.state).await.unwrap();
     let body = detail(&app, &duty).await;
     assert_eq!(body["work"]["outcome"], "failed", "{body}");

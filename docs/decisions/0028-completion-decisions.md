@@ -65,7 +65,13 @@ the record alone.
   to one attempt. So in a stored decision `rejected` is empty unless the query
   that reads deliveries is wrong: the check is a second lock, not the first.
 - A delivery with a status this build does not know is not guessed at. The
-  attempt waits, and its time budget ends it.
+  attempt waits until the record has a status this build knows; a warning is
+  logged on every pass. Nothing ends that wait but cancelling the work: a run
+  that has ended is past its time budget. Untested, because no release writes
+  such a status.
+- A delivery whose lease ran out after its last send has no answer, whatever an
+  earlier send was told. The delivery loop clears `response_status` when it
+  gives such a delivery up, so it is `uncertain` and not `denied`.
 - A run that no longer carries a contract this build can read ends the attempt
   as failed, with no decision.
 - An output's address is a secret and what was sent is not evidence. A delivery

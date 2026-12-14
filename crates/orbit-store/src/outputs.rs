@@ -265,6 +265,8 @@ impl Store {
     /// expired lease). Claimed rows are `sending` with a fresh lease and claim token and
     /// `attempts` already incremented, so a crash mid-send still counts as an attempt.
     /// Rows whose lease expired after the final attempt are marked `dead`.
+    /// Their `response_status` is cleared: it was an earlier attempt's answer, and the
+    /// final send got none, so whether it arrived is not known (ADR 0028).
     pub async fn claim_output_deliveries(
         &self,
         limit: i64,
@@ -274,6 +276,7 @@ impl Store {
             r#"
             UPDATE output_deliveries
             SET status = 'dead', last_error = 'lease expired after final attempt',
+                response_status = NULL,
                 claim_token = NULL, lease_until = NULL, updated_at = now()
             WHERE status = 'sending' AND lease_until < now() AND attempts >= $1
             "#,
