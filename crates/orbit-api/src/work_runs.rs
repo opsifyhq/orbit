@@ -1,0 +1,603 @@
+//! Running work from the ledger (#739, ADR 0026).
+//!
+//! The control plane starts nothing itself: it claims queued work, creates an
+//! ordinary execution through the same preflight and limits every other run goes
+//! through, and follows that execution to its end by reading PostgreSQL. A worker
+//! runs it. What the run may do is narrowed to the work contract when the worker's
+//! context is built ([`narrow_to_contract`]), so the limit does not depend on what
+//! the worker understands.
+//!
+//! This build runs one kind of work: a report made on a responsibility's cadence
+//! whose evidence is a delivered output ([`Support::of_this_build`]).
+
+use chrono::{Duration, Utc};
+use orbit_contracts::work::AttemptEnd;
+use orbit_contracts::work_contract::{
+    admit, Actor, ResponsibilityRef, SourceRef, SubjectRef, Support, WorkContract, RUN_INPUT_KEY,
+};
+use orbit_contracts::{subjects, OrbitEvent};
+use orbit_domain::{AgentSpec, AgentStatus, CapabilityEffect, ExecutionStatus, TriggerSource};
+use orbit_store::models::{ExecutionRecord, WorkItem};
+use orbit_store::work::{AttemptedWork, Claimed, Fence, Started};
+use orbit_store::StoreError;
+use uuid::Uuid;
+
+use crate::error::ApiError;
+use crate::state::AppState;
+
+/// The name every replica of the API holds work under. The fence is the generation,
+/// not the name: any replica may follow work another replica started.
+pub const HOLDER: &str = "orbit-api";
+/// How long a claim lasts without a renewal. Every tick renews what it follows.
+pub const LEASE_SECONDS: i64 = 120;
+/// The most work one tick follows and the most it starts.
+const FOLLOW_LIMIT: i64 = 200;
+const START_LIMIT: usize = 20;
+/// The highest autonomy level a run from a read-only contract is given: Recommend.
+/// Levels 1 and 2 deny every write outright (`orbit_domain::evaluate_capability`).
+const READ_ONLY_LEVEL: u8 = 2;
+
+/// Whether this build runs the work of `contract`: the kinds it declares, done by one
+/// agent. A team's run refuses a work contract in its input, so a team's work waits.
+pub fn runs(contract: &WorkContract) -> bool {
+    matches!(contract.authority.actor, Actor::Agent { .. })
+        && serde_json::to_value(contract)
+            .ok()
+            .is_some_and(|value| admit(&value, &Support::of_this_build()).is_ok())
+}
+
+/// The idempotency key of the execution an attempt starts. `attempts` counts only
+/// attempts that were not given back, so a dispatcher that died between creating the
+/// execution and recording it finds the same execution again instead of starting a
+/// second one.
+pub fn execution_key(work: &WorkItem) -> String {
+    format!("work:{}:{}", work.id, work.attempts)
+}
+
+/// One pass: follow what is being attempted, take back what was lost, start what is
+/// queued. In that order, so that a replica that was away renews its own leases
+/// before anything treats them as lost. Safe on every replica.
+pub async fn tick(state: &AppState) -> anyhow::Result<()> {
+    let mut enqueued = false;
+    for attempted in state.store.list_attempted_work(FOLLOW_LIMIT).await? {
+        let work_id = attempted.item.id;
+        if let Err(error) = follow(state, &attempted, &mut enqueued).await {
+            tracing::warn!(%work_id, %error, "following work failed");
+        }
+    }
+    let (lost, due) = state.store.recover_work(None).await?;
+    if lost + due > 0 {
+        tracing::info!(lost, due, "work recovered from the ledger");
+    }
+    for _ in 0..START_LIMIT {
+        let Some(claimed) = state.store.claim_work(None, HOLDER, LEASE_SECONDS).await? else {
+            break;
+        };
+        let work_id = claimed.item.id;
+        if let Err(error) = start(state, &claimed).await {
+            // The claim is left to its lease: recovery gives the attempt back.
+            tracing::warn!(%work_id, %error, "starting work failed");
+        }
+    }
+    Ok(())
+}
+
+/// A write that lost its fence is another replica's write having won: not an error.
+fn moved_on<T>(result: Result<T, StoreError>) -> Result<(), StoreError> {
+    match result {
+        Ok(_) | Err(StoreError::Conflict(_)) | Err(StoreError::NotFound(_)) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+async fn end(
+    state: &AppState,
+    fence: Fence,
+    end: AttemptEnd,
+    reason: &str,
+    retry_at: Option<chrono::DateTime<Utc>>,
+) -> Result<(), StoreError> {
+    moved_on(
+        state
+            .store
+            .end_work_attempt(fence, end, Some(reason), retry_at)
+            .await,
+    )
+}
+
+async fn refuse(state: &AppState, fence: Fence, reason: &str) -> Result<(), StoreError> {
+    end(
+        state,
+        fence,
+        AttemptEnd::Failed { retryable: false },
+        reason,
+        None,
+    )
+    .await
+}
+
+/// When a failed attempt is tried again: later for each attempt already made.
+fn retry_at(work: &WorkItem) -> chrono::DateTime<Utc> {
+    Utc::now() + Duration::seconds(60 * i64::from(work.attempts.max(1)))
+}
+
+async fn follow(
+    state: &AppState,
+    attempted: &AttemptedWork,
+    enqueued: &mut bool,
+) -> anyhow::Result<()> {
+    let work = &attempted.item;
+    let fence = attempted.fence();
+    // Claimed and nothing started yet: a replica is between the claim and the
+    // execution. Its lease decides; nothing is renewed for it here.
+    let Some(execution_id) = attempted.execution_id else {
+        return Ok(());
+    };
+    let execution = match state.store.get_execution(work.org_id, execution_id).await {
+        Ok(execution) => execution,
+        Err(StoreError::NotFound(_)) => {
+            end(
+                state,
+                fence,
+                AttemptEnd::Failed { retryable: false },
+                "the record of the run is gone",
+                None,
+            )
+            .await?;
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let status = execution.status.parse::<ExecutionStatus>().ok();
+    if !status.is_some_and(|status| status.is_terminal()) {
+        if work.cancel_requested {
+            // The worker reads the request and stops; the run's end settles the work.
+            moved_on(
+                state
+                    .store
+                    .request_execution_cancel(work.org_id, execution.id)
+                    .await,
+            )?;
+        }
+        moved_on(state.store.renew_work(fence, LEASE_SECONDS).await)?;
+        return Ok(());
+    }
+    match status {
+        Some(ExecutionStatus::Succeeded) => {
+            settle_delivered(state, attempted, &execution, enqueued).await?
+        }
+        Some(ExecutionStatus::Cancelled) => {
+            // A run cancelled directly, not through its work, cancels the work too:
+            // putting it back in the queue would only find the same cancelled run.
+            let fence = if work.cancel_requested {
+                fence
+            } else {
+                match state
+                    .store
+                    .cancel_work(
+                        work.org_id,
+                        work.id,
+                        Some("its run was cancelled"),
+                        Some(HOLDER),
+                    )
+                    .await
+                {
+                    Ok(item) => Fence {
+                        work_id: item.id,
+                        generation: item.generation,
+                    },
+                    Err(StoreError::Conflict(_)) | Err(StoreError::NotFound(_)) => return Ok(()),
+                    Err(error) => return Err(error.into()),
+                }
+            };
+            end(
+                state,
+                fence,
+                AttemptEnd::Stopped,
+                "the run was cancelled",
+                None,
+            )
+            .await?;
+        }
+        other => {
+            // The run held no write capability from ORBIT and the contract names no
+            // effect but the delivery, which the control plane makes only after a
+            // successful run. A failed, timed-out or lost run therefore left nothing
+            // of the work in doubt, and may be tried again. A rejected run is not.
+            let retryable = other != Some(ExecutionStatus::Rejected);
+            let reason = execution
+                .error
+                .as_ref()
+                .and_then(|error| error.get("message"))
+                .and_then(|message| message.as_str())
+                .map(|message| format!("the run ended as {}: {message}", execution.status))
+                .unwrap_or_else(|| format!("the run ended as {}", execution.status));
+            end(
+                state,
+                fence,
+                AttemptEnd::Failed { retryable },
+                &reason.chars().take(500).collect::<String>(),
+                Some(retry_at(work)),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+/// The evaluator `output_delivered.v1` (ADR 0023): the control plane delivered the
+/// run's output and holds the receiver's answer. It reads the control plane's own
+/// delivery records and nothing the agent said. It does not judge the report.
+async fn settle_delivered(
+    state: &AppState,
+    attempted: &AttemptedWork,
+    execution: &ExecutionRecord,
+    enqueued: &mut bool,
+) -> anyhow::Result<()> {
+    let work = &attempted.item;
+    let fence = attempted.fence();
+    let mut deliveries = state
+        .store
+        .output_delivery_states(work.org_id, execution.id)
+        .await?;
+    if deliveries.is_empty() && !*enqueued {
+        // The delivery loop may not have seen the finished run yet. Enqueueing is
+        // idempotent for each output and run.
+        *enqueued = true;
+        state.store.enqueue_output_deliveries().await?;
+        deliveries = state
+            .store
+            .output_delivery_states(work.org_id, execution.id)
+            .await?;
+    }
+    if deliveries.is_empty() {
+        // Give the delivery loop one lease to enqueue before deciding there is none.
+        let finished = execution.finished_at.unwrap_or(execution.updated_at);
+        if Utc::now() - finished < Duration::seconds(LEASE_SECONDS) {
+            moved_on(state.store.renew_work(fence, LEASE_SECONDS).await)?;
+            return Ok(());
+        }
+        end(
+            state,
+            fence,
+            AttemptEnd::Failed { retryable: false },
+            "the report was written and no enabled output delivered it",
+            None,
+        )
+        .await?;
+        return Ok(());
+    }
+    if deliveries
+        .iter()
+        .any(|delivery| matches!(delivery.status.as_str(), "pending" | "sending"))
+    {
+        moved_on(state.store.renew_work(fence, LEASE_SECONDS).await)?;
+        return Ok(());
+    }
+    if deliveries
+        .iter()
+        .any(|delivery| delivery.status == "succeeded")
+    {
+        end(
+            state,
+            fence,
+            AttemptEnd::Succeeded,
+            "output_delivered.v1: an output was delivered and its receiver answered",
+            None,
+        )
+        .await?;
+        return Ok(());
+    }
+    // Not retried: a second run would write a second report, and a receiver that
+    // did answer late would get both.
+    let statuses = deliveries
+        .iter()
+        .map(|delivery| delivery.status.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    end(
+        state,
+        fence,
+        AttemptEnd::Failed { retryable: false },
+        &format!("the report was written and its delivery did not succeed ({statuses})"),
+        None,
+    )
+    .await?;
+    Ok(())
+}
+
+/// The contract of one attempt of `work`, checked again against what is true now.
+/// `Err` carries the reason the work is refused at use.
+async fn contract_of(
+    state: &AppState,
+    work: &WorkItem,
+) -> Result<
+    Result<
+        (
+            WorkContract,
+            orbit_contracts::responsibility::ResponsibilitySpec,
+        ),
+        String,
+    >,
+    ApiError,
+> {
+    let (Some(responsibility), Some(version)) =
+        (work.responsibility_id, work.responsibility_version)
+    else {
+        return Ok(Err("the work names no responsibility".into()));
+    };
+    let (reason, spec) =
+        crate::responsibilities::occurrence_decision(state, work.org_id, responsibility, version)
+            .await?;
+    let Some(spec) = spec else {
+        return Ok(Err(reason.into()));
+    };
+    let (Ok(source), Ok(subject), Ok(version)) = (
+        serde_json::from_value::<SourceRef>(work.source_ref.clone()),
+        serde_json::from_value::<SubjectRef>(work.subject.clone()),
+        u32::try_from(version),
+    ) else {
+        return Ok(Err("the work's source or subject does not parse".into()));
+    };
+    let named = ResponsibilityRef {
+        id: responsibility,
+        version,
+    };
+    match spec.occurrence(named, source, subject, Uuid::now_v7()) {
+        Ok(contract) if runs(&contract) => Ok(Ok((contract, spec))),
+        Ok(_) => Ok(Err(crate::responsibilities::NOT_RUN.into())),
+        Err(_) => Ok(Err("responsibility_unreadable".into())),
+    }
+}
+
+async fn start(state: &AppState, claimed: &Claimed) -> anyhow::Result<()> {
+    let work = &claimed.item;
+    let fence = claimed.fence();
+    let org_id = work.org_id;
+    let (contract, responsibility) = match contract_of(state, work).await? {
+        Ok(found) => found,
+        Err(reason) => return Ok(refuse(state, fence, &reason).await?),
+    };
+    let Actor::Agent { id: agent_id } = contract.authority.actor else {
+        return Ok(refuse(state, fence, crate::responsibilities::NOT_RUN).await?);
+    };
+    let Some(task) = contract.goal.task() else {
+        return Ok(refuse(state, fence, crate::responsibilities::NOT_RUN).await?);
+    };
+    let agent = state.store.get_agent(org_id, agent_id).await?;
+    if AgentStatus::parse(&agent.status) != Some(AgentStatus::Active) {
+        return Ok(refuse(state, fence, "the agent is not active").await?);
+    }
+    let version = state.store.get_current_version(org_id, &agent).await?;
+    let spec: AgentSpec = serde_json::from_value(version.spec.clone())?;
+    // Evidence that cannot come to exist is refused before anything runs.
+    if !state.store.agent_output_exists(org_id, agent.id).await? {
+        return Ok(refuse(
+            state,
+            fence,
+            "no enabled output delivers this agent's successful runs, so the report could not be shown delivered",
+        )
+        .await?);
+    }
+    let wait = |reason: String| async move {
+        moved_on(
+            state
+                .store
+                .wait_work(fence, Utc::now() + Duration::seconds(60), &reason)
+                .await,
+        )
+    };
+    let harness_kind = match spec.harness.as_ref().map(|harness| harness.kind) {
+        Some(kind) => kind,
+        None => match state.default_harness().await {
+            Some(kind) => kind,
+            None => return Ok(wait("no harness is configured".into()).await?),
+        },
+    };
+    let placement = spec
+        .harness
+        .as_ref()
+        .map(|harness| harness.placement.as_str())
+        .unwrap_or("auto");
+    let owner = Some(contract.authority.owner);
+    match crate::preflight::evaluate_background(&crate::preflight::BackgroundPreflight {
+        state,
+        org_id,
+        owners: &[owner, agent.owner_user_id],
+        agent: &agent,
+        spec: &spec,
+        harness: harness_kind,
+        extra_connection_ids: &[],
+        team: None,
+    })
+    .await
+    {
+        crate::preflight::BackgroundVerdict::Allowed => {}
+        crate::preflight::BackgroundVerdict::Denied(error) => {
+            crate::preflight::audit_denied_run(
+                state,
+                org_id,
+                "work.start_denied",
+                "work",
+                work.id,
+                &error,
+                owner,
+            )
+            .await;
+            return Ok(refuse(state, fence, &format!("refused: {}", error.message)).await?);
+        }
+        crate::preflight::BackgroundVerdict::Delayed(_, error) => {
+            return Ok(wait(error.message).await?);
+        }
+    }
+    let now = Utc::now();
+    let input = serde_json::json!({
+        "task": task,
+        "name": work.title,
+        "payload": {
+            "workId": work.id,
+            "responsibilityId": work.responsibility_id,
+            "responsibilityVersion": work.responsibility_version,
+            "occurrence": work.occurrence,
+        },
+        "provenance": {
+            "source": "responsibility",
+            "trusted": false,
+            "subject": work.responsibility_id,
+            "receivedAt": now,
+        },
+        "agentVersion": version.version,
+        RUN_INPUT_KEY: contract,
+    });
+    let budget = u64::from(responsibility.budgets.minutes_per_attempt).saturating_mul(60);
+    let key = execution_key(work);
+    let execution = match crate::preflight::create_execution_within_agent_limits(
+        state,
+        orbit_store::executions::NewExecution {
+            org_id,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind,
+            // A cadence is a schedule; the execution's source column has no value of
+            // its own for it. The provenance above names the responsibility.
+            trigger_source: TriggerSource::Schedule,
+            placement,
+            trigger_id: None,
+            input,
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: spec.resources.timeout_seconds.min(budget.max(60)),
+            requested_by: None,
+            idempotency_key: Some(key.as_str()),
+            team_run_id: None,
+            team_step_index: None,
+        },
+        &spec,
+        crate::preflight::AgentLimits::ConcurrencyAndQuota,
+    )
+    .await
+    {
+        Ok(execution) => execution,
+        Err(error) if error.code == "license_limit" || error.code == "rate_limited" => {
+            return Ok(wait(error.message).await?);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    state
+        .store
+        .start_work_attempt(
+            fence,
+            Started {
+                execution_id: Some(execution.id),
+                team_run_id: None,
+            },
+        )
+        .await?;
+    if execution.status == ExecutionStatus::Queued.as_str() {
+        let event = OrbitEvent::new(
+            subjects::EXECUTION_REQUESTED,
+            "orbit-api-work",
+            serde_json::json!({
+                "executionId": execution.id,
+                "agentId": agent.id,
+                "workId": work.id,
+                "harness": harness_kind.as_str(),
+            }),
+        )
+        .with_org(org_id)
+        .with_idempotency(format!("exec:{}", execution.id));
+        if let Err(error) = state.bus.publish(event).await {
+            tracing::warn!(%error, "work execution publish failed; polling will pick it up");
+        }
+    }
+    tracing::info!(work_id = %work.id, execution_id = %execution.id, "work started");
+    Ok(())
+}
+
+/// Hold a run to its work contract. Called where the worker's context is built, for
+/// an execution whose input carries a contract: the agent's own grants are the most
+/// the run can have, and the contract takes away everything it does not name.
+///
+/// - Only connections the contract's authority names stay bound.
+/// - Of their capabilities, only those the contract lists as actions stay, and only
+///   with the effect the connector's catalog gives them. For a contract with no
+///   write among its actions, only reads stay.
+/// - A binding left with nothing is removed, because an empty list means the
+///   connector's default reads.
+/// - A contract with no write gets an autonomy level that denies writes.
+///
+/// A contract this build does not run is refused: an execution carrying one was
+/// queued by another release.
+///
+/// This narrows what the tool broker allows. It does not contain what the harness's
+/// own tools can reach from the worker (#703).
+pub async fn narrow_to_contract(
+    state: &AppState,
+    execution: &ExecutionRecord,
+    spec: &mut AgentSpec,
+) -> Result<(), ApiError> {
+    let Some(value) = execution.input.get(RUN_INPUT_KEY) else {
+        return Ok(());
+    };
+    let contract = admit(value, &Support::of_this_build()).map_err(|refusal| {
+        ApiError::conflict(format!(
+            "{}: {refusal}",
+            orbit_contracts::work_contract::NOT_RUN
+        ))
+    })?;
+    let for_this_agent = matches!(
+        contract.authority.actor,
+        Actor::Agent { id } if id == execution.agent_id
+    );
+    if contract.tenant != execution.org_id || !for_this_agent {
+        return Err(ApiError::conflict(
+            "the run's work contract names another organization or agent",
+        ));
+    }
+    let writes = contract
+        .actions
+        .iter()
+        .any(|action| action.effect != CapabilityEffect::Read);
+    let mut kept = Vec::new();
+    for mut binding in std::mem::take(&mut spec.connectors) {
+        if !binding
+            .connection_id
+            .is_some_and(|id| contract.authority.connections.contains(&id))
+        {
+            continue;
+        }
+        let catalog = state
+            .store
+            .get_connector_by_slug(execution.org_id, &binding.connector)
+            .await?
+            .map(|connector| connector.capabilities)
+            .unwrap_or_default();
+        let connector = binding.connector.clone();
+        binding.capabilities.retain(|capability| {
+            let name = format!("{connector}.{capability}");
+            let effect = catalog
+                .as_array()
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .find(|item| item.get("id").and_then(|id| id.as_str()) == Some(capability))
+                })
+                .and_then(|item| item.get("effect"))
+                .and_then(|effect| effect.as_str())
+                .and_then(CapabilityEffect::parse);
+            contract
+                .actions
+                .iter()
+                .any(|action| action.capability == name && Some(action.effect) == effect)
+        });
+        if !binding.capabilities.is_empty() {
+            kept.push(binding);
+        }
+    }
+    spec.connectors = kept;
+    if !writes {
+        spec.autonomy.level = spec.autonomy.level.min(READ_ONLY_LEVEL);
+    }
+    Ok(())
+}

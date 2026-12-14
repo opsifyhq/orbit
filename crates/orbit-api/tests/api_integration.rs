@@ -73,3 +73,6 @@ mod queue_delivery;
 
 #[path = "api_integration/worker_approvals.rs"]
 mod worker_approvals;
+
+#[path = "api_integration/work_runs.rs"]
+mod work_runs;

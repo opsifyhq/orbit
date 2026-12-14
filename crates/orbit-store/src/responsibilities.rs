@@ -46,6 +46,9 @@ pub struct OccurrenceWork {
     pub subject: serde_json::Value,
     pub title: String,
     pub owner_user_id: Uuid,
+    /// How many attempts the work gets when this build runs it. `None` is work this
+    /// build does not run: it is admitted and closed as refused in the same step.
+    pub attempts: Option<i32>,
 }
 
 /// One version as the API validated it.
@@ -494,13 +497,15 @@ impl Store {
         ))
     }
 
-    /// End an occurrence as skipped, with the reason, and say so in the audit log.
+    /// End an occurrence, with the reason, and say so in the audit log.
     ///
     /// `work` is what the occurrence stands for when every check of the
     /// responsibility passed. It is admitted to the work ledger (#739) in this
-    /// transaction and settled as refused with the same reason, because nothing
-    /// runs a work contract yet: the occurrence and its work are recorded together
-    /// or not at all, and a replay admits nothing twice. Returns the work's ids.
+    /// transaction: the occurrence and its work are recorded together or not at all,
+    /// and a replay admits nothing twice. Work this build runs is queued and the
+    /// occurrence ends as started; work it does not run is settled as refused with
+    /// `reason`, and an occurrence with none to run ends as skipped. Returns the
+    /// work's ids.
     pub async fn finish_occurrence(
         &self,
         pending: PendingOccurrence,
@@ -508,6 +513,12 @@ impl Store {
         work: &[OccurrenceWork],
     ) -> StoreResult<Vec<Uuid>> {
         let mut tx = pending.tx;
+        let started = work.iter().any(|piece| piece.attempts.is_some());
+        let (outcome, action) = if started {
+            ("started", "responsibility.occurrence_started")
+        } else {
+            ("skipped", "responsibility.occurrence_skipped")
+        };
         let mut work_ids = Vec::with_capacity(work.len());
         for piece in work {
             let admitted = crate::work::admit_work_in(
@@ -519,9 +530,12 @@ impl Store {
                     title: &piece.title,
                     owner_user_id: Some(piece.owner_user_id),
                     responsibility: Some((pending.responsibility_id, pending.version)),
-                    max_attempts: 1,
-                    admit: orbit_contracts::work::Admit::Refused,
-                    reason: Some(reason),
+                    max_attempts: piece.attempts.unwrap_or(1).max(1),
+                    admit: match piece.attempts {
+                        Some(_) => orbit_contracts::work::Admit::Queued,
+                        None => orbit_contracts::work::Admit::Refused,
+                    },
+                    reason: piece.attempts.is_none().then_some(reason),
                 },
             )
             .await?;
@@ -529,26 +543,28 @@ impl Store {
         }
         sqlx::query(
             "UPDATE responsibility_occurrences \
-             SET outcome = 'skipped', reason = $3, finished_at = clock_timestamp() \
+             SET outcome = $4, reason = $3, finished_at = clock_timestamp() \
              WHERE responsibility_id = $1 AND scheduled_at = $2 AND outcome IS NULL",
         )
         .bind(pending.responsibility_id)
         .bind(pending.scheduled_at)
-        .bind(reason)
+        .bind(if started { "work_admitted" } else { reason })
+        .bind(outcome)
         .execute(&mut *tx)
         .await?;
         sqlx::query(
             "INSERT INTO audit_logs (org_id, actor_type, action, target_type, target_id, metadata) \
-             VALUES ($1, 'system', 'responsibility.occurrence_skipped', 'responsibility', $2, $3)",
+             VALUES ($1, 'system', $4, 'responsibility', $2, $3)",
         )
         .bind(pending.org_id)
         .bind(pending.responsibility_id)
         .bind(json!({
-            "reason": reason,
+            "reason": if started { "work_admitted" } else { reason },
             "scheduledAt": pending.scheduled_at,
             "version": pending.version,
             "workIds": work_ids,
         }))
+        .bind(action)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;

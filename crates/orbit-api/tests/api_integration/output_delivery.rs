@@ -10,32 +10,32 @@ use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::Mutex as StdMutex;
 
 /// deliver_pending is global across orgs; serialize these tests so counts are exact.
-fn guard() -> &'static tokio::sync::Mutex<()> {
+pub(super) fn guard() -> &'static tokio::sync::Mutex<()> {
     static GUARD: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
     GUARD.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
 /// The test hooks listen on 127.0.0.1, which the outbound guard (#142) refuses unless
 /// the app's policy exempts it.
-async fn delivery_app() -> Option<TestApp> {
+pub(super) async fn delivery_app() -> Option<TestApp> {
     test_app_allowing_loopback().await
 }
 
 #[derive(Clone)]
-struct Hook {
+pub(super) struct Hook {
     url: String,
     hits: Arc<StdMutex<Vec<HeaderMap>>>,
-    status: Arc<AtomicU16>,
+    pub(super) status: Arc<AtomicU16>,
     delay_ms: Arc<AtomicU64>,
 }
 
 impl Hook {
-    fn count(&self) -> usize {
+    pub(super) fn count(&self) -> usize {
         self.hits.lock().unwrap().len()
     }
 }
 
-async fn start_hook() -> Hook {
+pub(super) async fn start_hook() -> Hook {
     let hook = Hook {
         url: String::new(),
         hits: Arc::new(StdMutex::new(Vec::new())),
@@ -83,7 +83,7 @@ async fn start_s3_hook() -> Hook {
     Hook { url, ..hook }
 }
 
-async fn make_output(app: &TestApp, hook: &Hook, kind: &str) -> Output {
+pub(super) async fn make_output(app: &TestApp, hook: &Hook, kind: &str) -> Output {
     let secret_ref = format!("secret://output/{}", Uuid::now_v7());
     app.store
         .put_secret(

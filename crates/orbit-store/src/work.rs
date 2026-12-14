@@ -91,6 +91,31 @@ impl Claimed {
     }
 }
 
+/// Work under attempt, with the run the attempt started.
+#[derive(Debug, Clone)]
+pub struct AttemptedWork {
+    pub item: WorkItem,
+    pub execution_id: Option<Uuid>,
+}
+
+impl AttemptedWork {
+    pub fn fence(&self) -> Fence {
+        Fence {
+            work_id: self.item.id,
+            generation: self.item.generation,
+        }
+    }
+}
+
+/// One delivery of a run's output, as the control plane recorded it.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct DeliveryState {
+    pub id: Uuid,
+    pub output_id: Uuid,
+    pub status: String,
+    pub response_status: Option<i32>,
+}
+
 /// What an attempt points at once it started something.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Started {
@@ -686,6 +711,70 @@ impl Store {
     ) -> StoreResult<WorkItem> {
         self.by_operator(org_id, id, Event::Reopen, None, actor)
             .await
+    }
+
+    /// Work that is being attempted and the run its attempt started, oldest lease
+    /// first: what a dispatcher follows to its end. `execution_id` is `None` for an
+    /// attempt that was claimed and has not started anything yet.
+    pub async fn list_attempted_work(&self, limit: i64) -> StoreResult<Vec<AttemptedWork>> {
+        let rows = sqlx::query_as::<_, (Uuid, i64, Option<Uuid>)>(
+            "SELECT w.id, w.generation, a.execution_id \
+             FROM work_items w \
+             JOIN work_attempts a ON a.work_id = w.id AND a.result IS NULL \
+             WHERE w.state = 'active' \
+             ORDER BY w.lease_until LIMIT $1",
+        )
+        .bind(limit.clamp(1, 500))
+        .fetch_all(&self.pool)
+        .await?;
+        let mut attempted = Vec::with_capacity(rows.len());
+        for (work_id, generation, execution_id) in rows {
+            let Some(item) = sqlx::query_as::<_, WorkItem>(
+                "SELECT * FROM work_items WHERE id = $1 AND generation = $2 AND state = 'active'",
+            )
+            .bind(work_id)
+            .bind(generation)
+            .fetch_optional(&self.pool)
+            .await?
+            else {
+                continue;
+            };
+            attempted.push(AttemptedWork { item, execution_id });
+        }
+        Ok(attempted)
+    }
+
+    /// Where the deliveries of one run's output stand: the status of each, for the
+    /// evaluator `output_delivered.v1`. Empty when no output covers the run.
+    pub async fn output_delivery_states(
+        &self,
+        org_id: Uuid,
+        execution_id: Uuid,
+    ) -> StoreResult<Vec<DeliveryState>> {
+        Ok(sqlx::query_as::<_, DeliveryState>(
+            "SELECT d.id, d.output_id, d.status, d.response_status \
+             FROM output_deliveries d \
+             WHERE d.org_id = $1 AND d.execution_id = $2 ORDER BY d.created_at, d.id",
+        )
+        .bind(org_id)
+        .bind(execution_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Whether an enabled output delivers this agent's successful runs. A report whose
+    /// evidence is a delivery cannot be completed without one.
+    pub async fn agent_output_exists(&self, org_id: Uuid, agent_id: Uuid) -> StoreResult<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM outputs o \
+             WHERE o.org_id = $1 AND o.enabled AND o.team_id IS NULL \
+               AND 'succeeded' = ANY(o.events) \
+               AND (cardinality(o.agent_ids) = 0 OR $2 = ANY(o.agent_ids)))",
+        )
+        .bind(org_id)
+        .bind(agent_id)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     /// The replay from PostgreSQL: take back work whose holder's lease ran out, and

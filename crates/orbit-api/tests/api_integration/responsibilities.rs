@@ -7,7 +7,7 @@ use orbit_api::background::dispatch_occurrence;
 
 /// A responsibility that reports every hour through `agent`.
 /// `tell` is who hears of repeated failures.
-fn report(name: &str, agent: Uuid, connections: &[Uuid], tell: Uuid) -> Value {
+pub(super) fn report(name: &str, agent: Uuid, connections: &[Uuid], tell: Uuid) -> Value {
     json!({
         "contract": 1,
         "name": name,
@@ -24,12 +24,12 @@ fn report(name: &str, agent: Uuid, connections: &[Uuid], tell: Uuid) -> Value {
     })
 }
 
-fn with(mut spec: Value, pointer: &str, value: Value) -> Value {
+pub(super) fn with(mut spec: Value, pointer: &str, value: Value) -> Value {
     *spec.pointer_mut(pointer).expect(pointer) = value;
     spec
 }
 
-async fn create(app: &TestApp, token: &str, spec: Value) -> (StatusCode, Value) {
+pub(super) async fn create(app: &TestApp, token: &str, spec: Value) -> (StatusCode, Value) {
     send(
         &app.router,
         auth_post("/api/v1/responsibilities", token, json!({ "spec": spec })),
@@ -37,7 +37,7 @@ async fn create(app: &TestApp, token: &str, spec: Value) -> (StatusCode, Value) 
     .await
 }
 
-fn id_of(body: &Value) -> Uuid {
+pub(super) fn id_of(body: &Value) -> Uuid {
     body["responsibility"]["id"]
         .as_str()
         .unwrap_or_else(|| panic!("{body}"))
@@ -47,7 +47,7 @@ fn id_of(body: &Value) -> Uuid {
 
 /// Make the schedule due and wait for its occurrence. A claim in another test may
 /// hold the schedule for a moment, and a claim skips what is locked.
-async fn occur(app: &TestApp, id: Uuid) {
+pub(super) async fn occur(app: &TestApp, id: Uuid) {
     let moved = sqlx::query(
         "UPDATE responsibilities SET next_occurrence_at = now() - interval '30 seconds' WHERE id = $1",
     )
@@ -74,7 +74,7 @@ async fn occur(app: &TestApp, id: Uuid) {
 }
 
 /// One occurrence, taken through the dispatcher: what became of it.
-async fn occurrence(app: &TestApp, id: Uuid) -> &'static str {
+pub(super) async fn occurrence(app: &TestApp, id: Uuid) -> &'static str {
     occur(app, id).await;
     let pending = app
         .store
@@ -86,7 +86,7 @@ async fn occurrence(app: &TestApp, id: Uuid) -> &'static str {
     dispatch_occurrence(&app.state, pending).await.unwrap()
 }
 
-async fn history(app: &TestApp, token: &str, id: Uuid) -> Vec<Value> {
+pub(super) async fn history(app: &TestApp, token: &str, id: Uuid) -> Vec<Value> {
     let (status, body) = send(
         &app.router,
         auth_get(&format!("/api/v1/responsibilities/{id}/occurrences"), token),
@@ -96,7 +96,7 @@ async fn history(app: &TestApp, token: &str, id: Uuid) -> Vec<Value> {
     body.as_array().unwrap().clone()
 }
 
-async fn work(app: &TestApp, token: &str, id: Uuid) -> Vec<Value> {
+pub(super) async fn work(app: &TestApp, token: &str, id: Uuid) -> Vec<Value> {
     let (status, body) = send(
         &app.router,
         auth_get(&format!("/api/v1/responsibilities/{id}/work"), token),
@@ -106,7 +106,7 @@ async fn work(app: &TestApp, token: &str, id: Uuid) -> Vec<Value> {
     body.as_array().unwrap().clone()
 }
 
-async fn act(app: &TestApp, token: &str, id: Uuid, action: &str) -> (StatusCode, Value) {
+pub(super) async fn act(app: &TestApp, token: &str, id: Uuid, action: &str) -> (StatusCode, Value) {
     send(
         &app.router,
         auth_post(

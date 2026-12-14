@@ -34,7 +34,7 @@ an overview.
 - Idempotent execution creation: send an `Idempotency-Key` header or an `idempotencyKey`
   body field. Keys are scoped to the organization; a repeated key returns the execution
   that was already created, but only for the same agent (otherwise 409). Keys starting
-  with `team:`, `trigger:`, `runtime:` or `rerun:` are reserved for executions ORBIT
+  with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved for executions ORBIT
   creates itself and are rejected (422).
 - Every growing collection uses the same envelope: `?limit=100&cursor=<opaque>` returns
   `{ "items": [...], "nextCursor": null, "total": 42 }`. `limit` must be 1–500; an

@@ -698,6 +698,9 @@ async fn build_context(
     // A queued execution may have been accepted by an earlier release.
     crate::preflight::require_supported_limits(&spec)?;
     merge_team_connections(state, org_id, execution, &mut spec).await;
+    // A run from a work contract may do what the contract names and no more (#739).
+    // Narrowed here, in the control plane, so it holds for every worker version.
+    crate::work_runs::narrow_to_contract(state, execution, &mut spec).await?;
     // Enforced for executions that carry the requirement (#703). One queued before
     // that existed runs as it would have.
     let policy = if execution.required_guarantees.is_empty() {
@@ -1611,6 +1614,7 @@ pub(super) async fn validate_git_proposal(
     }
     let mut spec: AgentSpec = serde_json::from_value(version.spec).map_err(|_| stale())?;
     merge_team_connections(state, org, execution, &mut spec).await;
+    crate::work_runs::narrow_to_contract(state, execution, &mut spec).await?;
     orbit_domain::apply_run_autonomy(&mut spec.autonomy, &execution.input);
     let conn = state
         .store

@@ -45,12 +45,15 @@ does without a record of what the last one was asked.
    and for every occurrence: the owner exists, is active and holds
    `triggers:write`; the owner may use the agent or team and it is active; the
    owner may use every connection.
-8. **Occurrences are recorded and not run in this release.** A responsibility's
-   work is a work contract, and nothing enforces a contract's permitted actions
-   for a run yet (ADR 0023, `NOT_RUN`). Starting an ordinary run of the agent
-   instead would give it everything the agent may do, which is more than the
-   responsibility permits. An occurrence that passes every check ends as
-   `skipped` with `work_contracts_not_run`. `runsWork: false` says so in the API.
+8. **One kind of occurrence is run; the rest are recorded.** A responsibility's
+   work is a work contract. An occurrence that passes every check is admitted to
+   the work ledger (ADR 0026). A report by one agent whose only evidence is a
+   delivered output is queued and run, held to the contract's actions by the
+   control plane; the occurrence ends as `started` with `work_admitted`, and
+   `runsWork: true` says so in the API. Every other responsibility ends its
+   occurrences as `skipped` with `work_contracts_not_run` and shows
+   `runsWork: false`: starting an ordinary run of the agent instead would give it
+   everything the agent may do, which is more than the responsibility permits.
 
 ## What each event does
 
@@ -95,8 +98,8 @@ it does not know), so going back needs the database restored.
 |---|---|
 | Owner, actor, connections | Enforced when written, on resume and for every occurrence |
 | Cadence | Enforced: it is the schedule |
-| Subjects, goal, evidence, actions | Validated as a work contract when written. Not enforced: nothing runs |
-| Budgets, escalation, retention | Validated and stored. Not enforced: nothing is counted, nobody is told and nothing is removed. Escalation targets must exist when a version is written |
+| Subjects, goal, evidence, actions | Validated as a work contract when written. Enforced for the one kind that runs, a delivered report (ADR 0026); otherwise nothing runs |
+| Budgets, escalation, retention | Validated and stored. Attempts for each occurrence and minutes for each attempt are applied to work that runs. Nothing else is enforced: occurrences for each day are not counted, nobody is told and nothing is removed. Escalation targets must exist when a version is written |
 | Occurs by a source | Validated and stored. No source exists, so it cannot occur |
 
 ## API

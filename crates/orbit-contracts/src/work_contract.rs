@@ -353,6 +353,37 @@ impl GoalSpec {
             Self::Code { .. } => "code",
         }
     }
+
+    /// The task a run is given for this goal, when the goal alone says what to do.
+    ///
+    /// A contract carries no free-form instruction, so the text is derived from the
+    /// goal's bounded fields and from nothing else: the same goal always gives the
+    /// same task. It tells the agent what to produce. It grants nothing; what the run
+    /// may do is decided from the contract's actions, not from these words.
+    pub fn task(&self) -> Option<String> {
+        match self {
+            Self::Report {
+                title,
+                sections,
+                window_hours,
+            } => {
+                let mut task = format!(
+                    "Write the report \"{title}\" about the last {window_hours} hours.\n\n\
+                     Use exactly these sections, in this order, each under its own heading:\n"
+                );
+                for (index, section) in sections.iter().enumerate() {
+                    task.push_str(&format!("{}. {section}\n", index + 1));
+                }
+                task.push_str(
+                    "\nReport only what you read during this run and say where a section has \
+                     nothing to report. Change nothing: this run may only read. Your final \
+                     answer is the report; it is delivered as written.",
+                );
+                Some(task)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The platform's evaluators. The list is closed: a contract names one of these or is
@@ -532,16 +563,19 @@ impl Support {
         }
     }
 
-    /// What this build dispatches from a work contract: nothing yet. Code-host work
-    /// still runs from its delivery contract (ADR 0019, ADR 0020). Goal kinds are
-    /// added here by the change that makes them run, with its tests.
+    /// What this build dispatches from a work contract: a report made on a
+    /// responsibility's cadence, whose evidence is a delivered output (#739). Its
+    /// artifact cannot be evidence until something stores artifacts (#740), so a
+    /// report that requires `artifact_stored.v1` is not run. Code-host work still runs
+    /// from its delivery contract (ADR 0019, ADR 0020). Goal kinds are added here by
+    /// the change that makes them run, with its tests.
     pub fn of_this_build() -> Self {
         Self {
             versions: BTreeSet::from([WORK_CONTRACT_VERSION]),
-            goals: BTreeSet::new(),
-            subjects: BTreeSet::new(),
-            sources: BTreeSet::new(),
-            evaluators: BTreeSet::new(),
+            goals: BTreeSet::from(["report"]),
+            subjects: BTreeSet::from(["none"]),
+            sources: BTreeSet::from(["cadence"]),
+            evaluators: BTreeSet::from([Evaluator::OutputDelivered]),
         }
     }
 }

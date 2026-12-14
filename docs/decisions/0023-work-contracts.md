@@ -41,7 +41,7 @@ dispatch for code-host work, which is not what this decision is for.
 
 This change adds the types, the rules, their fixtures and their tests in
 `orbit_contracts::work_contract`. It adds no table, handler, evaluator or
-adapter, and nothing dispatches a work contract: see
+adapter. What is dispatched from a work contract since then is listed under
 [What this build runs](#what-this-build-runs).
 
 ## The record
@@ -164,15 +164,23 @@ one, with the name of what it lacks, and is never taken for a broken record.
 
 ## What this build runs
 
-Nothing, from a work contract. `Support::of_this_build()` lists version 1 and
-no goal kind, so every contract is refused with "the goal … is not supported
-by this build". `Support::of_contract_v1()` is everything version 1 defines; it
-is for reading and checking contracts and says nothing about what runs.
+One thing: a report on a responsibility's cadence, done by one agent, whose only
+evidence is `output_delivered.v1` (#739, [ADR 0026](0026-work-ledger.md)).
+`Support::of_this_build()` lists version 1, the goal `report`, the subject
+`none`, the source `cadence` and that one evaluator. Every other contract is
+refused by the name of the first thing the build does not know, for example "the
+evaluator artifact_stored.v1 is not supported by this build".
+`Support::of_contract_v1()` is everything version 1 defines; it is for reading
+and checking contracts and says nothing about what runs.
 
-`Support` is a value in the build, not a record on the wire. How a worker
-declares what it runs (beside its guarantees, in the declaration of ADR 0020)
-is decided by the change that first dispatches a work contract (#739); this
-change fixes only what is declared and that nothing is inferred.
+`Support` is a value in the build, not a record on the wire. No worker declares
+what contracts it runs: a report needs none, because the control plane narrows
+the run to the contract before a worker sees it (ADR 0026). A goal that needs
+something of the worker brings its declaration with it, beside the guarantees of
+ADR 0020.
+
+`output_delivered.v1` is implemented for this one case, from the control plane's
+delivery records. The other evaluators remain #741.
 
 Code-host work keeps running from its delivery contract. A goal kind is added
 to `of_this_build` by the change that makes it run, together with its tests,
@@ -281,6 +289,7 @@ again.
 
 - #738 persists a responsibility and freezes its version into `authority`.
 - #739 admits work from manual, scheduled and source-driven starts, writes the
-  contract into the run and adds the first goal kind to `of_this_build`.
+  contract into the run and adds the first goal kind to `of_this_build`. Done for
+  a responsibility's delivered report; the other starts are open.
 - #741 implements the evaluators other than `code_delivery.v1`.
 - #568 defines what an `event` occurrence is and how it is acknowledged.

@@ -76,26 +76,116 @@ current one.
 
 - An occurrence of a responsibility that passes every check is admitted as work,
   one piece for each resource in scope, in the transaction that ends the
-  occurrence, and closed as `refused` with `work_contracts_not_run`. An occurrence
-  that a check stopped is not work.
+  occurrence. An occurrence that a check stopped is not work.
+- **One kind of work is run: a report on a responsibility's cadence, done by one
+  agent, whose only evidence is `output_delivered.v1`.** It is queued and the
+  occurrence ends as `started` with `work_admitted`. All other work is closed as
+  `refused` with `work_contracts_not_run`, as before: a team's work, any other
+  goal, and a report that requires `artifact_stored.v1`, because nothing stores
+  artifacts until #740. `Support::of_this_build()` is the list.
 - `GET /api/v1/responsibilities/{id}/work` and `…/work/{workId}` show the work,
   its attempts and its transitions, to whoever may see the responsibility.
-- Migration 0106 adds three tables and changes no existing one.
+- Migration 0106 adds three tables and changes no existing one. Running reports
+  needed no migration.
+
+### How a report runs
+
+The API runs nothing. A loop on every replica (`work`, every 5 seconds) does
+three things in this order, from PostgreSQL alone, so that a missed bus event
+delays nothing and a replica that was away renews its leases before anything
+treats them as lost:
+
+1. **Follow.** For work under attempt, read the execution its attempt started.
+   While it is not finished the lease is renewed, and a cancel requested on the
+   work is passed to the execution. When it is finished the attempt ends.
+2. **Recover.** Work whose lease ran out goes back to the queue, and waiting work
+   whose time came is queued.
+3. **Start.** Claim queued work and create an ordinary execution for the agent,
+   through the same preflight, quota and licence checks as a scheduled run.
+
+What is checked when work starts, again, whatever was true when it was admitted:
+the responsibility is active and its frozen version readable, its owner may still
+do this, the agent is active, the contract is one this build runs, and an enabled
+output delivers the agent's successful runs. A check that fails ends the work as
+`failed` with the reason. A quota, a licence limit or an unavailable harness puts
+it down for a minute without using an attempt.
+
+The execution's input carries the contract (`workContract`) and a task derived
+from the goal's own fields (`GoalSpec::task`); a contract holds no free-form
+instruction. Its idempotency key is `work:{work}:{attempt}`, where the attempt
+number counts only attempts that were not given back. A dispatcher that dies
+between creating the execution and recording it therefore finds the same
+execution on the next claim. Callers may not use the `work:` prefix.
+
+| The execution ends as | The attempt ends as | The work becomes |
+|---|---|---|
+| `succeeded`, a delivery still pending | not yet | stays `active` |
+| `succeeded`, an output delivered and answered | succeeded | `settled` / `completed` |
+| `succeeded`, no delivery succeeded, or none exists | failed, not retried | `settled` / `failed` |
+| `failed`, `timed_out` (a lost worker ends as `failed`) | failed, retryable | `waiting`, then `queued`, until the budget of attempts is used |
+| `rejected` | failed, not retried | `settled` / `failed` |
+| `cancelled` | stopped | `settled` / `cancelled` |
+
+A written report whose delivery failed is not run again: a second run is a second
+report, and a receiver that did answer late would get both. A person can read the
+reason on the work.
+
+A failed or lost run of a report is retried and not marked `uncertain`. The run
+held no write capability from ORBIT, and the only effect the contract names, the
+delivery, is made by the control plane after a successful run and recorded by it.
+That reasoning holds for a contract with no write among its actions and for
+nothing else; work that may write must end `uncertain` when its attempt is lost.
+
+### What the run is given
+
+The contract's actions are a ceiling, and it is applied by the control plane where
+a worker's context is built (`work_runs::narrow_to_contract`), so it holds for
+every worker version:
+
+- only connections the contract's authority names stay bound;
+- of their capabilities, only those the contract lists as actions, with the effect
+  the connector's catalog gives them;
+- a binding left with nothing is removed, because an empty list means the
+  connector's default reads;
+- a contract with no write is run at autonomy level 2 at most, where
+  `evaluate_capability` denies every write without an approval path.
+
+An execution that carries a contract this build does not run is refused when its
+context is built. It is never given the agent's own grants instead.
+
+**What this does not contain.** The narrowing is about what the tool broker
+allows. It does not limit the harness's own tools on the worker: a shell, the
+filesystem, the network, or a credential a worker profile puts in the
+environment. A report run is therefore a run that ORBIT gives no write capability,
+not a run that can change nothing. Containing the worker is #703.
+
+**What the evidence says.** `output_delivered.v1` reads the control plane's own
+delivery records for the execution: at least one output was delivered and its
+receiver answered with success. It reads nothing the agent said. It does not judge
+the report: not its sections, not whether it is true.
+
+Of a responsibility's budgets, attempts for each occurrence and minutes for each
+attempt (as the execution's time limit, never above the agent's own) are applied.
+Occurrences for each day is not.
 
 ## What it does not do
 
-- **Nothing claims work outside tests.** Claim, lease, handoff, retry, cancel and
-  reconcile are in the store and tested against PostgreSQL; no dispatcher or
-  worker calls them yet, and there is no API to cancel or reconcile. Work
-  contracts are still not run (ADR 0023).
+- **Only a delivered report runs.** Everything else is admitted and refused.
+- **There is no API to cancel, reconcile or reopen work.** The store does all
+  three and the dispatcher honours a cancel, but nothing sets one over HTTP.
+  Pausing or retiring a responsibility stops work that has not started, when it
+  comes to start; it does not stop an attempt that is running.
 - **Existing paths are not routed through it.** Manual runs, schedule triggers and
   GitHub and GitLab queue items keep their own records and rules. Their history
   is untouched, and has not been compared before and after an upgrade because
   nothing about them changed.
 - **No API admits a one-off task.** The key and the store accept a manual request;
   the endpoint comes with the change that can run it.
-- **No recovery pass is scheduled.** `recover_work` runs in tests only, because
-  nothing holds a lease yet.
+- **No worker declares what contracts it runs.** None needs to for a report,
+  because the limit is applied before the worker sees the run.
+- **Not run against a real harness.** The tests drive a worker's HTTP calls by
+  hand and deliver to a local receiver. No report has been written by a model
+  through this path.
 
 ## Consequences
 

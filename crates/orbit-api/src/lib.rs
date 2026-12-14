@@ -43,6 +43,7 @@ pub mod team_outcomes;
 pub mod team_runs;
 pub mod team_workflow;
 pub mod telemetry;
+pub mod work_runs;
 pub mod work_sources;
 pub mod worker_auth;
 pub mod worker_tokens;
