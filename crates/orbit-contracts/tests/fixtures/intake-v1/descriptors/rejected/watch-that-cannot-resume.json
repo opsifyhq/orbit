@@ -1,0 +1,16 @@
+{
+  "refusal": "inconsistent source descriptor: a watch resumes from a position or from what was not acknowledged",
+  "descriptor": {
+    "contract": 1,
+    "kind": "kafka",
+    "records": "event",
+    "modes": [
+      "resumable_watch"
+    ],
+    "revisions": "none",
+    "positions": false,
+    "redelivery": "never",
+    "acknowledgement": "none",
+    "detectsLoss": false
+  }
+}

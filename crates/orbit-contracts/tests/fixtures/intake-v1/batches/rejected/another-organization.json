@@ -1,0 +1,25 @@
+{
+  "source": "kafka",
+  "refusal": "the batch names another organization than its source",
+  "batch": {
+    "contract": 1,
+    "tenant": "018f3c1e-7b2a-7c44-9d2e-000000000001",
+    "source": "018f3c1e-7b2a-7c44-9d2e-00000000a001",
+    "order": {
+      "by": "reader",
+      "generation": 1,
+      "after": 0
+    },
+    "records": [
+      {
+        "kind": "event",
+        "key": "orders.created:0:1",
+        "attention": false,
+        "payload": {
+          "type": "order.created"
+        }
+      }
+    ],
+    "checkpoint": "2"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "refusal": "inconsistent source descriptor: what is held until acknowledged is acknowledged per record",
+  "descriptor": {
+    "contract": 1,
+    "kind": "amqp",
+    "records": "event",
+    "modes": [
+      "resumable_watch"
+    ],
+    "revisions": "none",
+    "positions": false,
+    "redelivery": "until_acknowledged",
+    "acknowledgement": "none",
+    "detectsLoss": false
+  }
+}

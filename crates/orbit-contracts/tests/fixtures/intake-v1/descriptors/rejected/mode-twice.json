@@ -1,0 +1,17 @@
+{
+  "refusal": "inconsistent source descriptor: a mode is listed once",
+  "descriptor": {
+    "contract": 1,
+    "kind": "kafka",
+    "records": "event",
+    "modes": [
+      "resumable_watch",
+      "resumable_watch"
+    ],
+    "revisions": "none",
+    "positions": true,
+    "redelivery": "from_position",
+    "acknowledgement": "position",
+    "detectsLoss": true
+  }
+}

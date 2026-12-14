@@ -1,0 +1,33 @@
+{
+  "source": "kafka",
+  "batch": {
+    "contract": 1,
+    "tenant": "018f3c1e-7b2a-7c44-9d2e-3a5b6c7d8e9f",
+    "source": "018f3c1e-7b2a-7c44-9d2e-00000000a001",
+    "order": {
+      "by": "reader",
+      "generation": 1,
+      "after": 41
+    },
+    "records": [
+      {
+        "kind": "event",
+        "key": "orders.created:0:1041",
+        "attention": true,
+        "payload": {
+          "type": "order.created"
+        },
+        "subject": "customer-17"
+      },
+      {
+        "kind": "event",
+        "key": "orders.created:0:1042",
+        "attention": false,
+        "payload": {
+          "type": "order.created"
+        }
+      }
+    ],
+    "checkpoint": "{\"orders.created\":{\"0\":1043}}"
+  }
+}

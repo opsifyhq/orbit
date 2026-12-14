@@ -224,3 +224,5 @@ sections:
         title: 0022 Observation without idle model calls
       - path: decisions/0023-work-contracts.md
         title: 0023 Work contracts
+      - path: decisions/0024-intake-contract.md
+        title: 0024 Intake contract

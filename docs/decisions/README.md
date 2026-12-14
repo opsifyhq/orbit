@@ -26,3 +26,4 @@ new decision; do not edit an accepted one, supersede it.
 - [0021 — Measure a delegated task by its outcome, not by its executions](0021-task-measures.md)
 - [0022 — Observe continuously without calling a model while nothing happens](0022-observation-without-idle-model-calls.md) (proposed)
 - [0023 — A work contract that does not need a repository](0023-work-contracts.md)
+- [0024 — One intake contract for watches, polls, queues and webhooks](0024-intake-contract.md) (proposed)

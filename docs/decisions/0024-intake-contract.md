@@ -1,0 +1,175 @@
+# 0024 — One intake contract for watches, polls, queues and webhooks
+
+Status: proposed (#568). Builds on [ADR 0022](0022-observation-without-idle-model-calls.md),
+which decided that observation is not execution and that every source ends in one
+idempotent admission. This record is the contract of that path.
+
+## Context
+
+ADR 0022 left open "the contract a source adapter implements". Its proof of concept
+knew one kind of record: the state of a resource, with a version that is an integer.
+The sources of #734 and of the original proposal in #568 do not all fit that:
+
+- A Kafka record or a webhook delivery is something that **happened once**. A
+  thousand of them are a thousand things; coalescing them on a key loses work.
+- A Kubernetes `resourceVersion`, an EWS `ChangeKey` and an EWS `SyncState` are
+  **tokens**. The platform cannot tell an older one from a newer one, so "replaced
+  only by a newer version" and "the checkpoint moves forward" cannot be computed by
+  comparing them.
+- A queue with manual acknowledgement has **no position** at all.
+
+Two names were taken. A *work source* is a team queue's code host
+(`WorkSourceDefinition`), and `SourceRef` in a work contract says what started a
+piece of work. This contract is called **intake**.
+
+## Decision
+
+`orbit_contracts::intake`, version 1. A descriptor or a batch of any other version
+is refused as that version, before anything else is read.
+
+1. **Two kinds of record, declared by the source.**
+   - A **state** is one row per key and is replaced by a later one. At most one
+     piece of work is open per key.
+   - An **event** is one row per key and is never replaced. A key that is handed
+     over again changes nothing.
+
+   A source has one kind. A record of the other kind is rejected.
+2. **Revisions are ordered or opaque, and the contract does not pretend otherwise.**
+   An ordered revision is a number: an older state never replaces a newer one, in
+   whatever order they arrive. An opaque revision only says "the same": the order of
+   two states is the order in which one fenced reader hands them over. So a source
+   of **pushed states needs ordered revisions**; nobody orders what senders push.
+3. **A position is opaque. Order comes from the lease and a counter.** A reader's
+   batch names the lease generation and the sequence number of the checkpoint it
+   read from. Admission stores the batch only when that is still the latest
+   checkpoint, and counts one up. A batch from a reader that was behind stores
+   nothing and is told the latest checkpoint. This is what "moves forward, never
+   back" means in ADR 0022, without comparing positions.
+4. **A delivery is not leased.** What a sender pushes is received by any API
+   replica. It is identified by the sender's delivery id, stored once, and not
+   ordered among other deliveries. This refines point 5 of ADR 0022, where every
+   admission named a generation: a generation orders readers, and deliveries have
+   no reader.
+5. **Acknowledge only what admission stored.** `turn` is the one sequence every
+   reader keeps: read from the stored checkpoint, hand the batch over, acknowledge.
+   The proof an adapter needs to acknowledge (`Durable`) can only be made there,
+   after admission answered "stored" or "stored before". Fenced, behind, refused and
+   unavailable acknowledge nothing. A failed acknowledgement is not an error of
+   intake: the records come again and are known.
+6. **A whole batch is refused for faults of configuration; one record is rejected
+   alone.** Another organization, an undeclared mode or a later version refuse the
+   batch, and nothing of it is stored or acknowledged. A record with an invalid key,
+   the wrong kind or a payload over the limit is kept as a rejection while the rest
+   is stored and the batch is acknowledged, so one record that can never be stored
+   does not stop its source for ever.
+7. **A picture of the present comes in parts.** A read of everything is a snapshot
+   with an id. Keys that no part named are gone, but only once the last part is
+   stored. A picture that stops half-way removes nothing and is drawn again, under
+   a new id. A key that anything else reported while the picture was drawn (a
+   delivery, a change) is not removed, and neither is a key whose record was
+   rejected: the thing was named, so it exists. Only a source that declares a
+   scheduled read may hand over a picture.
+8. **A gap is part of the batch that follows it.** When the other side cannot resume
+   from the stored position, the reader reads the present and the batch carries the
+   gap. It is stored with the first part, so it is on record even if the read never
+   finishes.
+9. **A source declares what it cannot do.** Modes, kind of record, revisions,
+   positions, redelivery, acknowledgement and whether it notices loss are fields of
+   its descriptor, checked for contradictions. `loses_while_away` and `reconciles`
+   are derived from them, not from the source's name.
+10. **Records are untrusted and carry no secret.** Every batch names its
+    organization and is refused for a source of another. Keys, opaque revisions,
+    subjects, positions, the reason of a gap, payloads and batches have size limits. Records refuse unknown fields. A payload is data
+    for a later step, never an instruction.
+
+**What is promised: at-least-once intake and idempotent admission.** Nothing is
+promised about effects outside ORBIT. An execution that a record leads to can still
+write twice; that is governed by the delivery contracts (ADR 0020) and work
+contracts (ADR 0023).
+
+## Compatibility requirements
+
+Each row is a descriptor in `intake::testing::shapes`, checked in as a fixture and
+validated by a test. "Fake" names the fake other side that passes
+`assert_source_contract`. No client library for any of them is in the workspace.
+
+| Source | Records | Key | Revision | Position | Told it is safe by | Notices loss | Fake | Adapter |
+|---|---|---|---|---|---|---|---|---|
+| Kubernetes list and watch | state | group, kind, namespace, name (or UID) | `resourceVersion`, opaque | `resourceVersion` of the collection | nothing | yes: `410 Gone`, then list | `FakeResources` | #745 |
+| Inbound webhook | event | the sender's delivery id | none | none | the answer to the request | no | delivery tests | #746 |
+| Scheduled issue read (today's team queue poll) | state | provider, repository, number | time of last update, ordered; two changes within one tick of that clock are one, and the second is not stored | none | nothing | no; the next read is the present | `FakeIssues` | not migrated |
+| Kafka | event | `topic:partition:offset` | none | offsets per partition | committing offsets after admission | yes: offset out of range | `FakeLog` | deferred |
+| RabbitMQ | event | `message_id` | none | none | acknowledging each message | no | `FakeQueue` | deferred |
+| Exchange `SyncFolderItems` | state | `ItemId` | `ChangeKey`, opaque | `SyncState` | nothing | yes: invalid `SyncState` | shape of `FakeResources` | deferred |
+
+Requirements an adapter must meet that the table does not show:
+
+- **Kafka.** Auto-commit off. One reader per source means one consumer per source;
+  a consumer group that rebalances partitions between several is not covered by
+  one lease and needs a source per partition or a later version of this contract.
+  Per-partition ordering of executions is #744.
+- **RabbitMQ.** Manual acknowledgement and a bounded prefetch no larger than a
+  batch. A publisher that sets no `message_id` gives the adapter no stable key: a
+  hash of the body would drop a second, identical message, so such a queue is
+  refused instead of guessed at. Dead-lettering stays with ORBIT's work, not the
+  broker.
+- **Exchange.** The body and attachments are not in the payload; an agent fetches
+  them through the connector. Exchange Online needs a Microsoft Graph adapter of
+  the same shape.
+- **Webhook.** The signature is verified before admission. A sender that never
+  retries (`webhook.once`) is the one shape that loses silently, and its
+  descriptor says so.
+
+## What existing scaffolding this uses
+
+ADR 0022 listed parts of the code that are present and inert.
+
+| Name | Used by this contract |
+|---|---|
+| `TriggerSpec::Webhook`, `TriggerSpec::Event` | No. They say that an agent wants to be started; intake says what was observed. #746 decides whether a webhook trigger becomes a source. |
+| `processed_events` table | No. It is keyed by an event id alone, without a source or an organization. Deliveries are stored per source by #743. |
+| `ConnectorManifest.webhooks` | No. It stays a capability flag. A descriptor is per source, not per connector. |
+
+## Evidence
+
+Controlled tests in memory. No database, no network, no real system.
+
+- `ReferenceAdmission` is the meaning of "admitted" as code. #743 replaces it with
+  PostgreSQL and must answer the same.
+- `assert_source_contract` runs a reader through: an undisturbed read; every second
+  acknowledgement lost; a stop before admission; a stop between admission and the
+  acknowledgement; storage down; a lease taken before the read and between read and
+  batch; a reader behind the checkpoint. After each, what is stored must equal the
+  undisturbed read. Four fakes pass it at two batch sizes.
+- 50 resources that change 1,000 times are 50 rows and 50 pieces of work. 1,000 log
+  records and 1,000 queue messages, redelivered, are 1,000 rows each.
+- 54 fixtures under `crates/orbit-contracts/tests/fixtures/intake-v1`: 7 and 10
+  accepted, 20 and 17 refused, each for a stated reason.
+- Each of these rules was broken on purpose and a test failed: events
+  deduplicated, the lease checked, the organization checked, a partial picture
+  removing nothing, a finished picture sparing what was rejected or reported in
+  between, a removed key returning at its old revision, no picture from a source
+  that is not read on a schedule, an older ordered state not replacing a newer
+  one, and no acknowledgement after fenced, behind or refused. One rule-break was not caught and is not a rule: a queue
+  reader that goes on past messages it has not acknowledged stores the same.
+
+## Not decided here
+
+- Tables, the worker API route and real leases: #743.
+- When work closes and what it is (#739). The reference admission closes work only
+  when a test says so.
+- Filters, correlation, rate limits and ordering per subject: #744.
+- Retention and replay: #747.
+- Several consumers for one source.
+- The original proposal's `orbit-source` service, `WorkSource` resource, task
+  templates and dead-letter handling. They stay in #568 as future scope.
+
+## Consequences
+
+- An adapter is two functions, `read` and `acknowledge`, and a descriptor. It cannot
+  acknowledge early by mistake.
+- A source whose other side has only tokens depends on its lease for order. Losing
+  the fencing would let an old state replace a new one, so #743 must make the lease
+  check and the write one transaction.
+- Nothing in this release reads a source through this contract. The module is a
+  target contract until #743, #745 and #746 land.

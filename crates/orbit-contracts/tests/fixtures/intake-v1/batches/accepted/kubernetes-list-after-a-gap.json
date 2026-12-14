@@ -1,0 +1,38 @@
+{
+  "source": "kubernetes.watch",
+  "batch": {
+    "contract": 1,
+    "tenant": "018f3c1e-7b2a-7c44-9d2e-3a5b6c7d8e9f",
+    "source": "018f3c1e-7b2a-7c44-9d2e-00000000a001",
+    "order": {
+      "by": "reader",
+      "generation": 4,
+      "after": 9
+    },
+    "records": [
+      {
+        "kind": "state",
+        "key": "apps/v1/Deployment/shop/api",
+        "revision": {
+          "order": "opaque",
+          "value": "rv9001"
+        },
+        "present": true,
+        "attention": false,
+        "payload": {
+          "availableReplicas": 2
+        }
+      }
+    ],
+    "scope": {
+      "of": "snapshot",
+      "id": "list-2",
+      "last": true
+    },
+    "checkpoint": "9001",
+    "gap": {
+      "after": "814",
+      "reason": "too old resource version: 814 (8990)"
+    }
+  }
+}

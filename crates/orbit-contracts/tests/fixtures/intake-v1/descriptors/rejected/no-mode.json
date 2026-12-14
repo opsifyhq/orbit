@@ -1,0 +1,14 @@
+{
+  "refusal": "inconsistent source descriptor: a source has at least one mode",
+  "descriptor": {
+    "contract": 1,
+    "kind": "kafka",
+    "records": "event",
+    "modes": [],
+    "revisions": "none",
+    "positions": true,
+    "redelivery": "from_position",
+    "acknowledgement": "position",
+    "detectsLoss": true
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "contract": 1,
+  "kind": "amqp",
+  "records": "event",
+  "modes": [
+    "resumable_watch"
+  ],
+  "revisions": "none",
+  "positions": false,
+  "redelivery": "until_acknowledged",
+  "acknowledgement": "per_record",
+  "detectsLoss": false
+}

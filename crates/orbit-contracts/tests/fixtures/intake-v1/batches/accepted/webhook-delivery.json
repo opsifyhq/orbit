@@ -1,0 +1,22 @@
+{
+  "source": "webhook",
+  "batch": {
+    "contract": 1,
+    "tenant": "018f3c1e-7b2a-7c44-9d2e-3a5b6c7d8e9f",
+    "source": "018f3c1e-7b2a-7c44-9d2e-00000000a001",
+    "order": {
+      "by": "delivery",
+      "id": "dlv-7c1e"
+    },
+    "records": [
+      {
+        "kind": "event",
+        "key": "dlv-7c1e",
+        "attention": true,
+        "payload": {
+          "type": "order.created"
+        }
+      }
+    ]
+  }
+}
