@@ -352,6 +352,81 @@ pub struct ResponsibilityOccurrence {
     pub finished_at: Option<DateTime<Utc>>,
 }
 
+/// One unit of work, whatever started it (#739).
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkItem {
+    pub id: Uuid,
+    pub org_id: Uuid,
+    /// What started it, without the occurrence (`cadence:<responsibility>`, …).
+    pub source: String,
+    /// What it is about, as a digest: a rename is the same resource.
+    pub resource: String,
+    /// Which time, delivery or request within the source.
+    pub occurrence: String,
+    pub one_open_per_resource: bool,
+    #[schema(value_type = Object)]
+    pub source_ref: serde_json::Value,
+    #[schema(value_type = Object)]
+    pub subject: serde_json::Value,
+    pub title: String,
+    pub owner_user_id: Option<Uuid>,
+    pub responsibility_id: Option<Uuid>,
+    pub responsibility_version: Option<i32>,
+    /// `queued`, `blocked`, `active`, `waiting`, `settled` or `uncertain`.
+    pub state: String,
+    /// `completed`, `failed`, `cancelled` or `refused`; present when settled.
+    pub outcome: Option<String>,
+    pub reason: Option<String>,
+    pub attempts: i32,
+    pub max_attempts: i32,
+    pub cancel_requested: bool,
+    /// The fence: grows with every change of holder.
+    pub generation: i64,
+    pub holder: Option<String>,
+    pub lease_until: Option<DateTime<Utc>>,
+    pub next_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub settled_at: Option<DateTime<Utc>>,
+}
+
+/// One attempt at a piece of work.
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkAttempt {
+    pub work_id: Uuid,
+    pub seq: i32,
+    pub generation: i64,
+    pub holder: String,
+    /// Set once the attempt started something.
+    pub started_at: Option<DateTime<Utc>>,
+    pub execution_id: Option<Uuid>,
+    pub team_run_id: Option<Uuid>,
+    /// `succeeded`, `failed`, `stopped`, `effect_unknown`, `lease_lost` or `put_down`;
+    /// absent while it is in flight.
+    pub result: Option<String>,
+    pub error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+/// One transition of a piece of work. Never changed.
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkTransition {
+    pub work_id: Uuid,
+    pub seq: i32,
+    /// Absent for the admission.
+    pub from_state: Option<String>,
+    pub to_state: String,
+    pub event: String,
+    pub reason: Option<String>,
+    pub generation: i64,
+    pub actor: Option<String>,
+    pub at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionRecord {

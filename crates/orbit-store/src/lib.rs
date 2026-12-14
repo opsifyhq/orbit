@@ -64,6 +64,7 @@ pub mod skills;
 pub mod team_queue;
 pub mod tool_policies;
 pub mod triggers;
+pub mod work;
 pub mod worker_launches;
 pub mod worker_profiles;
 pub mod worker_tokens;
