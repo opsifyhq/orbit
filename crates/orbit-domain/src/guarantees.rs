@@ -261,6 +261,15 @@ impl WorkerGuarantees {
     }
 }
 
+/// The requirement of an execution that carries a work contract: it is handed out
+/// only by a control plane that narrows the run to that contract (ADR 0026).
+///
+/// It has the shape of a worker requirement and is not one. No worker declares it:
+/// the API that serves a claim adds it to what it credits, and an API from before
+/// the narrowing existed does not, so such a replica leaves the execution queued
+/// instead of serving it with everything its agent may do.
+pub const CONTROL_PLANE_NARROWS: &str = "control-plane:narrows-work-contract";
+
 fn entry(host: CodeHostKind, guarantee: Guarantee) -> String {
     format!("{}:{}", host.as_str(), guarantee.as_str())
 }

@@ -194,6 +194,9 @@ test("a worker's declaration is read per code host", () => {
 test("a queued run under a policy says what it waits for", () => {
   assert.equal(guaranteeWait([], [{ live: true }]), null);
   assert.equal(guaranteeWait(undefined, []), null);
+  // What the control plane owes itself is not something a worker is waited for.
+  assert.equal(guaranteeWait(["control-plane:narrows-work-contract"], [{ live: true }]), null);
+  assert.equal(guaranteeWait(["control-plane:narrows-work-contract"], []), null);
   const required = ["github:write_receipts", "github:broker_only_writes"];
   // Nobody online: the general hint about workers covers it.
   assert.equal(guaranteeWait(required, [{ live: false, guarantees: current }])!.waiting, null);

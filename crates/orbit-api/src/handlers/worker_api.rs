@@ -578,7 +578,11 @@ pub async fn claim(
     // Work under a completion policy goes only to a worker whose credited declaration
     // covers what the policy asks of it; any other worker leaves it queued (#703).
     let credited = credited_declaration(&state, profile.as_ref(), body.guarantees.as_ref()).await?;
-    let guarantees = orbit_domain::guarantees::WorkerGuarantees::entries(credited.as_ref());
+    let mut guarantees = orbit_domain::guarantees::WorkerGuarantees::entries(credited.as_ref());
+    // This API narrows a run to its work contract where it builds the context
+    // (`work_runs::narrow_to_contract`), so it may hand such runs out. An earlier
+    // replica does not add this and leaves them queued (#739).
+    guarantees.push(orbit_domain::guarantees::CONTROL_PLANE_NARROWS.to_owned());
     let declaration = credited
         .as_ref()
         .map(|credited| serde_json::json!(credited));
@@ -662,7 +666,14 @@ pub async fn context(
             serde_json::from_str::<orbit_domain::guarantees::WorkerGuarantees>(value).ok()
         });
     let credited = credited_declaration(&state, profile.as_ref(), declared.as_ref()).await?;
-    let missing = crate::broker_only::missing(&execution.required_guarantees, credited.as_ref());
+    // What the control plane itself owes is not a worker's to declare.
+    let owed_by_worker: Vec<String> = execution
+        .required_guarantees
+        .iter()
+        .filter(|entry| *entry != orbit_domain::guarantees::CONTROL_PLANE_NARROWS)
+        .cloned()
+        .collect();
+    let missing = crate::broker_only::missing(&owed_by_worker, credited.as_ref());
     if !missing.is_empty() {
         let message = crate::broker_only::launch_refusal(&missing);
         fail_claimed(&state, &execution, &message).await;
@@ -703,7 +714,11 @@ async fn build_context(
     crate::work_runs::narrow_to_contract(state, execution, &mut spec).await?;
     // Enforced for executions that carry the requirement (#703). One queued before
     // that existed runs as it would have.
-    let policy = if execution.required_guarantees.is_empty() {
+    let policy = if execution
+        .required_guarantees
+        .iter()
+        .all(|entry| entry == orbit_domain::guarantees::CONTROL_PLANE_NARROWS)
+    {
         None
     } else {
         run_policy(state, execution).await?

@@ -9,7 +9,6 @@
   `artifact_stored.v1`, is still admitted and refused with
   `work_contracts_not_run`. Idempotency keys starting with `work:` are now
   reserved. There is no API yet to cancel or reconcile work.
-  **Upgrade order:** the limit is applied by the API replica that serves the
-  worker, so replace every API replica before such a responsibility has an
-  occurrence (pause it for a rolling upgrade), and pause it and let its work
-  settle before rolling back.
+  An API replica from before this release does not serve these runs: they carry
+  a requirement only this release's API credits and wait in the queue during a
+  rolling upgrade or after a rollback.
