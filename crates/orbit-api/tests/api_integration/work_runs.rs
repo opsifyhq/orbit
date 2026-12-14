@@ -3472,3 +3472,102 @@ async fn a_teams_work_that_cannot_start_leaves_no_run_and_a_run_without_work_is_
     assert_eq!(hook.count(), 0);
     drain(&app).await;
 }
+
+/// #739: a team's work is seen and steered by who answers for its responsibility
+/// and by nobody else, and the run goes on with the team it started with when the
+/// team is edited while it runs.
+#[tokio::test]
+async fn a_teams_work_is_steered_only_by_who_may_and_keeps_the_team_it_started_with() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    let team = team_admitted(&app, "Team of its owner", 2).await;
+    let duty = team.duty();
+    super::output_delivery::make_output_of(&app, &hook, "webhook", Some(team.team)).await;
+    tick(&app.state).await.unwrap();
+    let id = only_work(&app, &duty).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = team_runs_of(&app, team.team).await[0].0;
+
+    // Not a caller who can only read, and not another user: the second is not told
+    // that the work exists, in the list, by its address or through a control.
+    let owner = owner_user(&app).await;
+    let reader =
+        token_with_scopes(&app.store, app.org_id, owner.id, "reader", &["agents:read"]).await;
+    let other = operator(&app, &format!("other-{}@example.test", Uuid::now_v7())).await;
+    let other_token = token_for(&app.store, app.org_id, other.id, "other").await;
+    for action in ["cancel", "reopen"] {
+        let (status, body) = control(&app, &reader, &duty, &id, action, json!({})).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{action}: {body}");
+        let (status, body) = control(&app, &other_token, &duty, &id, action, json!({})).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{action}: {body}");
+    }
+    let (status, body) = control(
+        &app,
+        &other_token,
+        &duty,
+        &id,
+        "reconcile",
+        json!({ "found": "nothing", "reason": "I say so" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = work_at(&app, &other_token, &id).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = send(
+        &app.router,
+        auth_get(
+            &format!("/api/v1/responsibilities/{}/work/{id}", duty.id),
+            &other_token,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, listed) = send(&app.router, auth_get("/api/v1/work", &other_token)).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert!(
+        !listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == json!(id)),
+        "{listed}"
+    );
+    // Its owner sees it, with the team's run of its attempt.
+    let (status, body) = work_at(&app, &duty.token, &id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["attempts"][0]["teamRunId"], json!(run), "{body}");
+    assert_eq!(only_work(&app, &duty).await["state"], "active");
+    assert_eq!(team_runs_of(&app, team.team).await[0].1, "running");
+
+    // The team is edited while its work runs: its second step is given to another
+    // agent. The run was written with the team as it was, and goes on with that.
+    let third = agent(&app, owner.id, json!([]), 2).await;
+    let changed = sqlx::query(
+        "UPDATE agent_teams SET definition = jsonb_set(definition, '{steps}', $2) WHERE id = $1",
+    )
+    .bind(team.team)
+    .bind(json!([{ "agentId": team.agents[0] }, { "agentId": third }]))
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    run_to(&app, team.agents[0], "succeeded").await;
+    turn(&app, run).await;
+    let steps = app.store.list_team_steps(run).await.unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[1].agent_id, team.agents[1]);
+    assert!(runs_of(&app, third).await.is_empty());
+    run_to(&app, team.agents[1], "succeeded").await;
+    turn(&app, run).await;
+    deliver_to(&app, &hook).await;
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["outcome"], "completed", "{body}");
+    assert_eq!(hook.count(), 1);
+    drain(&app).await;
+}
