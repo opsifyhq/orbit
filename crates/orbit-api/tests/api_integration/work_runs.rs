@@ -1553,3 +1553,134 @@ async fn retiring_or_revoking_stops_work_that_runs_and_pausing_lets_it_finish() 
     assert_eq!(hook.count(), 1);
     drain(&app).await;
 }
+
+/// #739: an item of a team's queue has a record in the ledger, kept by the pass the
+/// API makes. The queue's own answers are the same before and after that pass, the
+/// record follows a run started and cancelled in the queue, and the ledger's own
+/// controls are refused for it: the queue decides, the ledger copies.
+#[tokio::test]
+async fn work_a_team_queue_runs_is_shown_and_steered_only_in_its_queue() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let item = queue_item(&app, team, "acme/app#41", 3).await;
+    let queue = || async {
+        let (status, body) = send(
+            &app.router,
+            get(&format!("/api/v1/agent-teams/{team}/queue")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    };
+    let record = || async {
+        let (status, listed) = send(&app.router, get("/api/v1/work?limit=500")).await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        let found = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|work| work["queueItemId"] == json!(item))
+            .cloned()?;
+        let (status, detail) = send(
+            &app.router,
+            get(&format!("/api/v1/work/{}", found["id"].as_str().unwrap())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{detail}");
+        Some(detail)
+    };
+
+    // No record before the pass; the queue reads the same after it.
+    assert!(record().await.is_none());
+    let before = queue().await;
+    orbit_api::work_runs::follow_queues(&app.state)
+        .await
+        .unwrap();
+    assert_eq!(queue().await, before);
+    let detail = record().await.expect("a record");
+    assert_eq!(detail["work"]["state"], "blocked", "{detail}");
+    assert_eq!(detail["work"]["sourceRef"]["kind"], "queue", "{detail}");
+    assert_eq!(detail["work"]["sourceRef"]["externalKey"], "acme/app#41");
+    assert_eq!(states(&detail), ["queued", "blocked"]);
+    let id = detail["work"]["id"].as_str().unwrap().to_owned();
+
+    // The ledger's dispatcher starts nothing for it.
+    orbit_api::work_runs::tick(&app.state).await.unwrap();
+    assert_eq!(record().await.unwrap()["work"]["state"], "blocked");
+
+    // Started in the queue: the record is active and its attempt names the run.
+    let (status, started) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team}/queue/{item}/run"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{started}");
+    let before = queue().await;
+    orbit_api::work_runs::tick(&app.state).await.unwrap();
+    assert_eq!(queue().await, before);
+    let detail = record().await.unwrap();
+    assert_eq!(detail["work"]["state"], "active", "{detail}");
+    assert_eq!(detail["work"]["holder"], "team-queue");
+    let run = app
+        .store
+        .get_team_queue_item(app.org_id, item)
+        .await
+        .unwrap()
+        .team_run_id
+        .unwrap();
+    assert_eq!(detail["attempts"][0]["teamRunId"], json!(run), "{detail}");
+
+    // Steering it in the ledger is refused, whatever the control; nothing changes.
+    for (control, body) in [
+        ("cancel", json!({ "reason": "stop" })),
+        (
+            "reconcile",
+            json!({ "found": "nothing", "reason": "looked at the repository" }),
+        ),
+        ("reopen", json!({})),
+    ] {
+        let (status, refused) = send(
+            &app.router,
+            post(&format!("/api/v1/work/{id}/{control}"), body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{control}: {refused}");
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("run by its team's queue"),
+            "{refused}"
+        );
+    }
+    assert_eq!(record().await.unwrap()["work"]["state"], "active");
+
+    // Cancelled in the queue: the record settles as cancelled.
+    let (status, cancelled) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team}/queue/{item}/cancel"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cancelled}");
+    let before = queue().await;
+    orbit_api::work_runs::tick(&app.state).await.unwrap();
+    assert_eq!(queue().await, before);
+    let detail = record().await.unwrap();
+    assert_eq!(detail["work"]["state"], "settled", "{detail}");
+    assert_eq!(detail["work"]["outcome"], "cancelled", "{detail}");
+    assert_eq!(detail["attempts"][0]["result"], "stopped", "{detail}");
+
+    // Somebody who does not answer for the team's work does not see the record.
+    let bob = operator(&app, &format!("queue-bob-{}@example.test", Uuid::now_v7())).await;
+    let token = token_for(&app.store, app.org_id, bob.id, "bob").await;
+    let (status, _) = send(&app.router, auth_get(&format!("/api/v1/work/{id}"), &token)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
