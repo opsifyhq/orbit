@@ -53,7 +53,12 @@ current one.
    work's generation. Every write of a holder carries the generation it was given
    and is refused when the work has moved on; the database refuses a generation
    that goes down, and a holder on work that is not active.
-9. **A lease lost before the attempt started anything** returns the work to the
+9. **Queued work can always be claimed.** Putting work down until a time or an
+   answer costs no attempt, cancelled work that is put down settles as cancelled,
+   and a retry is offered only while an attempt is left: no sequence of events
+   leaves work in the queue that nobody can take (tested over every sequence).
+   Reopening work is refused while other work for the same resource is open.
+   **A lease lost before the attempt started anything** returns the work to the
    queue and gives the attempt back. Whether it had started is a fact the holder
    writes (`work_attempts.started_at`) before it starts anything.
 10. **PostgreSQL is the replay.** Expired leases and waits that came due are

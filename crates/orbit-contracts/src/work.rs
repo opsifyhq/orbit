@@ -332,6 +332,11 @@ impl std::fmt::Display for Refused {
 ///   cancelled if it stopped or failed, uncertain if nobody knows.
 /// - **A lease lost before the attempt started** returns the work to the queue and
 ///   gives the attempt back. Lost after it started, the effect is unknown.
+/// - **Putting work down is not a failed attempt.** The attempt is given back, so
+///   work that waited for an answer can always be taken up again. Work that was
+///   cancelled is not put down: it settles as cancelled.
+/// - **Queued work can always be claimed.** No sequence of events leaves work in
+///   the queue cancelled or without an attempt left (tested over every sequence).
 /// - **Every change of owner moves the fence**: claim, handoff, lease lost.
 /// - **Settled is final**, except that a person may reopen work that failed or was
 ///   cancelled.
@@ -384,7 +389,13 @@ pub fn step(at: &Position, event: Event) -> Result<Next, Refused> {
             AttemptEnd::Failed { retryable: true } if left => to(Waiting, true),
             AttemptEnd::Failed { .. } => settle(Outcome::Failed, true),
         },
-        (Active, Event::Wait) => to(Waiting, true),
+        (Active, Event::Wait) if at.cancel_requested => settle(Outcome::Cancelled, true),
+        (Active, Event::Wait) => Next {
+            state: Waiting,
+            attempts: at.attempts.saturating_sub(1),
+            fence: true,
+            ..stay
+        },
         (Active, Event::Handoff) => to(Active, true),
         (Active, Event::LeaseLost { started: true }) => to(Uncertain, true),
         (Active, Event::LeaseLost { started: false }) if at.cancel_requested => {
@@ -507,15 +518,40 @@ mod tests {
         all
     }
 
-    /// Every transition there is, written out. A change to `step` that adds or
+    /// Every position work can reach from admission, for one to three attempts.
+    fn reachable() -> Vec<Position> {
+        let mut seen = Vec::new();
+        let mut todo: Vec<Position> = (1..=3).map(|max| Admit::Queued.position(max)).collect();
+        while let Some(position) = todo.pop() {
+            if seen.contains(&position) {
+                continue;
+            }
+            seen.push(position);
+            for event in events() {
+                if let Ok(next) = step(&position, event) {
+                    todo.push(Position {
+                        state: next.state,
+                        outcome: next.outcome,
+                        attempts: next.attempts,
+                        cancel_requested: next.cancel_requested,
+                        max_attempts: position.max_attempts,
+                    });
+                }
+            }
+        }
+        seen
+    }
+
+    /// Every transition there is, written out, over every position work can reach:
+    /// cancelled or not, with attempts left or not. A change to `step` that adds or
     /// removes one fails here and has to be written down.
     #[test]
     fn the_legal_transitions_are_exactly_these() {
         let mut legal = Vec::new();
-        for state in WorkState::ALL {
+        for position in reachable() {
             for event in events() {
-                if let Ok(next) = step(&at(state), event) {
-                    legal.push((state, event.name(), next.state));
+                if let Ok(next) = step(&position, event) {
+                    legal.push((position.state, event.name(), next.state));
                 }
             }
         }
@@ -531,8 +567,12 @@ mod tests {
             (Active, "attempt_ended", Waiting),
             (Active, "attempt_ended", Uncertain),
             (Active, "wait", Waiting),
+            // Cancelled work is not put down.
+            (Active, "wait", Settled),
             (Active, "handoff", Active),
             (Active, "lease_lost", Queued),
+            // Cancelled, and its holder went away before starting anything.
+            (Active, "lease_lost", Settled),
             (Active, "lease_lost", Uncertain),
             (Active, "cancel", Active),
             (Waiting, "due", Queued),
@@ -544,6 +584,28 @@ mod tests {
         ];
         expected.sort();
         assert_eq!(legal, expected);
+    }
+
+    /// Whatever happened before, work in the queue can be claimed, and work that
+    /// waits or is blocked can get there: nothing is stranded where no event but a
+    /// person's cancel moves it.
+    #[test]
+    fn no_sequence_of_events_strands_work() {
+        let positions = reachable();
+        assert!(positions.len() > 20, "{}", positions.len());
+        for position in &positions {
+            assert!(position.attempts <= position.max_attempts, "{position:?}");
+            match position.state {
+                Queued => assert!(step(position, Event::Claim).is_ok(), "{position:?}"),
+                Blocked | Waiting => {
+                    assert!(!position.cancel_requested, "{position:?}");
+                    assert!(position.attempts < position.max_attempts, "{position:?}");
+                }
+                Settled => assert!(position.outcome.is_some(), "{position:?}"),
+                Active | Uncertain => assert!(position.attempts >= 1, "{position:?}"),
+            }
+            assert_eq!(position.outcome.is_some(), position.state == Settled);
+        }
     }
 
     #[test]
@@ -626,6 +688,19 @@ mod tests {
         // Never claimed again once cancelled.
         let lost = step(&active, Event::LeaseLost { started: false }).unwrap();
         assert_eq!(lost.outcome, Some(Outcome::Cancelled));
+        // Nor put down to be taken up later.
+        assert_eq!(
+            step(&active, Event::Wait).unwrap().outcome,
+            Some(Outcome::Cancelled)
+        );
+        // Putting work down is not a failed attempt: it is given back, also when it
+        // was the last one.
+        let last = Position {
+            attempts: 3,
+            ..at(Active)
+        };
+        let put_down = step(&last, Event::Wait).unwrap();
+        assert_eq!((put_down.state, put_down.attempts), (Waiting, 2));
     }
 
     #[test]

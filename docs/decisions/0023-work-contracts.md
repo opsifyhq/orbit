@@ -244,7 +244,8 @@ refusals are files under `crates/orbit-contracts/tests/fixtures/`:
 
 | Fixture | Shows |
 | --- | --- |
-| `work-v1/scheduled-report.json` | A report from a schedule, about nothing outside ORBIT, with no action |
+| `work-v1/scheduled-report.json` | A report from a responsibility's cadence, about nothing outside ORBIT, with no action |
+| `work-v1/trigger-report.json` | The same report from a schedule trigger |
 | `work-v1/health-investigation.json` | Reads on a deployment after an event, proven by the platform's own read |
 | `work-v1/approved-recovery.json` | One approved restart, proven by approval, receipt and a read afterwards |
 | `work-v1/code-read-only.json`, `work-v1/code-tested-change.json` | The two existing code goals |

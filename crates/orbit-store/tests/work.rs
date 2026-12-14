@@ -266,6 +266,18 @@ async fn two_replicas_that_admit_at_once_open_one_piece_of_work() {
         Admitted::Duplicate(item) => assert_eq!(state(&item), ("settled", Some("cancelled"))),
         other => panic!("{other:?}"),
     }
+    // The cancelled one cannot be reopened while the newer one is open: that would
+    // be two. It is refused, and nothing changed.
+    let message = refused(world.store.reopen_work(world.org, open.id, None).await);
+    assert!(message.contains("same resource"), "{message}");
+    assert_eq!(
+        state(&world.get(open.id).await),
+        ("settled", Some("cancelled"))
+    );
+    assert_eq!(
+        world.history(open.id).await.last().unwrap(),
+        "cancel>settled"
+    );
     // The database holds both rules, whoever writes.
     let forced = sqlx::query(
         "INSERT INTO work_items (id, org_id, source, resource, occurrence, one_open_per_resource, \
@@ -644,6 +656,22 @@ async fn cancelling_retrying_and_reopening_follow_the_attempt() {
     assert_eq!(state(&ended), ("settled", Some("cancelled")));
     assert!(world.claim("b", 60).await.is_none());
 
+    // Cancelled work that its holder puts down for later does not come back.
+    let parked = world.queued(3).await;
+    let p = world.claim("p", 60).await.unwrap();
+    assert_eq!(p.item.id, parked.id);
+    store
+        .cancel_work(world.org, parked.id, None, None)
+        .await
+        .unwrap();
+    let put_down = store
+        .wait_work(p.fence(), Utc::now() - Duration::seconds(1), "approval")
+        .await
+        .unwrap();
+    assert_eq!(state(&put_down), ("settled", Some("cancelled")));
+    assert_eq!(store.recover_work(Some(world.org)).await.unwrap(), (0, 0));
+    assert!(world.claim("b", 60).await.is_none());
+
     // Work nobody holds is cancelled at once; blocked work is not claimed.
     let idle = world.queued(3).await;
     let blocked = store
@@ -691,8 +719,8 @@ async fn cancelling_retrying_and_reopening_follow_the_attempt() {
     assert_eq!(store.recover_work(Some(world.org)).await.unwrap(), (0, 1));
     let second = world.claim("b", 60).await.unwrap();
     assert_eq!((second.item.attempts, second.attempt), (2, 2));
-    // The holder puts it down for a person's answer, and takes it up again. The
-    // attempts allowed are spent, so it cannot be claimed and waits to be settled.
+    // The holder puts it down for a person's answer, on its last attempt. Putting
+    // down is not failing: the attempt is given back, and the work is taken up again.
     let put_down = store
         .wait_work(
             second.fence(),
@@ -705,14 +733,20 @@ async fn cancelling_retrying_and_reopening_follow_the_attempt() {
         (put_down.state.as_str(), put_down.reason.as_deref()),
         ("waiting", Some("approval"))
     );
+    assert_eq!(put_down.attempts, 1);
     store.recover_work(Some(world.org)).await.unwrap();
     assert_eq!(world.get(retried.id).await.state, "queued");
-    assert!(world.claim("c", 60).await.is_none(), "no attempt is left");
-    let cancelled = store
-        .cancel_work(world.org, retried.id, None, None)
+    let third = world.claim("c", 60).await.unwrap();
+    assert_eq!((third.item.attempts, third.attempt), (2, 3));
+    // Now it fails for the second time, and no attempt is left: it failed.
+    let retryable = AttemptEnd::Failed { retryable: true };
+    let failed = store
+        .end_work_attempt(third.fence(), retryable, Some("503"), None)
         .await
         .unwrap();
-    assert_eq!(state(&cancelled), ("settled", Some("cancelled")));
+    assert_eq!(state(&failed), ("settled", Some("failed")));
+    assert_eq!(failed.reason.as_deref(), Some("503"));
+    assert!(world.claim("d", 60).await.is_none());
     // A person reopens it: it has its attempts again.
     let reopened = store
         .reopen_work(world.org, retried.id, Some("operator"))
@@ -720,19 +754,23 @@ async fn cancelling_retrying_and_reopening_follow_the_attempt() {
         .unwrap();
     assert_eq!((reopened.state.as_str(), reopened.attempts), ("queued", 0));
     assert!(reopened.outcome.is_none() && reopened.settled_at.is_none());
-    let third = world.claim("c", 60).await.unwrap();
-    assert_eq!(third.attempt, 3);
+    let fourth = world.claim("d", 60).await.unwrap();
+    assert_eq!(fourth.attempt, 4);
+    let fatal = AttemptEnd::Failed { retryable: false };
     let failed = store
-        .end_work_attempt(
-            third.fence(),
-            AttemptEnd::Failed { retryable: false },
-            Some("400"),
-            None,
-        )
+        .end_work_attempt(fourth.fence(), fatal, Some("400"), None)
         .await
         .unwrap();
     assert_eq!(state(&failed), ("settled", Some("failed")));
     assert_eq!(failed.reason.as_deref(), Some("400"));
+    let results: Vec<_> = store
+        .list_work_attempts(world.org, retried.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|attempt| attempt.result.unwrap())
+        .collect();
+    assert_eq!(results, ["failed", "put_down", "failed", "failed"]);
 
     // Another organization sees and touches none of it.
     let other = Uuid::now_v7();
@@ -758,7 +796,7 @@ async fn cancelling_retrying_and_reopening_follow_the_attempt() {
         .list_work(world.org, None, Some("settled"), None, 50)
         .await
         .unwrap();
-    assert_eq!(listed.len(), 3);
+    assert_eq!(listed.len(), 4);
 }
 
 /// The migration adds tables and touches nothing that was there: queue items,

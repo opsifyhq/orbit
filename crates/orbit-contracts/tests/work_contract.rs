@@ -16,8 +16,9 @@ use orbit_domain::CapabilityEffect;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-const EXAMPLES: [&str; 5] = [
+const EXAMPLES: [&str; 6] = [
     "scheduled-report",
+    "trigger-report",
     "health-investigation",
     "approved-recovery",
     "code-read-only",
@@ -87,6 +88,17 @@ fn generic_work_needs_no_repository_issue_text_convention_or_harness() {
     assert_eq!(report.subject, SubjectRef::None {});
     assert_eq!(report.subject.strength(), None);
     assert!(matches!(report.source, SourceRef::Cadence { .. }));
+    // The same report from a schedule trigger is the same kind of work.
+    assert!(matches!(
+        accepted("trigger-report").source,
+        SourceRef::Schedule { .. }
+    ));
+    // Work from a responsibility's cadence is held to that responsibility, not to
+    // another one.
+    assert_eq!(
+        refused("cadence-of-another-responsibility"),
+        Refusal::Invalid("work from a responsibility's cadence is held to that responsibility")
+    );
     // No field anywhere names a harness: the type refuses one.
     assert!(matches!(refused("harness-field"), Refusal::Malformed(_)));
     assert!(matches!(

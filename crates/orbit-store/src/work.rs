@@ -218,7 +218,19 @@ async fn apply(
     .bind(extra.next_at)
     .bind(extra.reason)
     .fetch_one(&mut **tx)
-    .await?;
+    .await
+    .map_err(|error| {
+        // The only unique rule a change of state can break: work that goes back to
+        // the queue while other work for its resource is open.
+        let error = StoreError::from(error);
+        if error.is_unique_violation() {
+            StoreError::Conflict(
+                "other work for the same resource is open; settle that first".into(),
+            )
+        } else {
+            error
+        }
+    })?;
     record(
         tx,
         &updated,
@@ -412,7 +424,7 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         let queued = sqlx::query_as::<_, WorkItem>(
             "SELECT * FROM work_items \
-             WHERE state = 'queued' AND attempts < max_attempts \
+             WHERE state = 'queued' AND attempts < max_attempts AND NOT cancel_requested \
                AND ($1::uuid IS NULL OR org_id = $1) \
              ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED",
         )
@@ -516,7 +528,8 @@ impl Store {
         Ok(updated)
     }
 
-    /// The holder puts the work down until `until`.
+    /// The holder puts the work down until `until`. It costs no attempt. Work that
+    /// was cancelled is not put down: it settles as cancelled.
     pub async fn wait_work(
         &self,
         fence: Fence,
