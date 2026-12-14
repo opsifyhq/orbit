@@ -24,6 +24,7 @@ pub mod task_request;
 pub mod tools;
 pub mod work;
 pub mod work_contract;
+pub mod work_decision;
 pub mod worker;
 
 pub use connector::*;

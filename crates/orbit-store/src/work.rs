@@ -118,6 +118,20 @@ pub struct DeliveryState {
     pub output_id: Uuid,
     pub status: String,
     pub response_status: Option<i32>,
+    /// When the delivery loop last wrote the record.
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A decision to keep with the end of an attempt.
+#[derive(Debug, Clone, Copy)]
+pub struct NewDecision<'a> {
+    pub version: i16,
+    pub outcome: &'a str,
+    pub reason: &'a str,
+    pub evaluators: &'a [String],
+    pub decision: &'a serde_json::Value,
+    pub contract: &'a serde_json::Value,
+    pub decided_at: DateTime<Utc>,
 }
 
 /// What an attempt points at once it started something.
@@ -545,8 +559,43 @@ impl Store {
         error: Option<&str>,
         retry_at: Option<DateTime<Utc>>,
     ) -> StoreResult<WorkItem> {
+        self.end_work_attempt_decided(fence, end, error, retry_at, None)
+            .await
+    }
+
+    /// [`Self::end_work_attempt`], with the decision the end rests on. The decision
+    /// and the end commit together, under the fence: there is no attempt that ended
+    /// on a decision that was not kept, and no decision for an attempt that goes on.
+    pub async fn end_work_attempt_decided(
+        &self,
+        fence: Fence,
+        end: AttemptEnd,
+        error: Option<&str>,
+        retry_at: Option<DateTime<Utc>>,
+        decided: Option<&NewDecision<'_>>,
+    ) -> StoreResult<WorkItem> {
         let mut tx = self.pool.begin().await?;
         let item = held(&mut tx, fence).await?;
+        if let Some(decided) = decided {
+            sqlx::query(
+                "INSERT INTO work_decisions \
+                     (work_id, attempt_seq, org_id, version, outcome, reason, evaluators, \
+                      decision, contract, decided_at) \
+                 SELECT a.work_id, a.seq, $2, $3, $4, $5, $6, $7, $8, $9 \
+                 FROM work_attempts a WHERE a.work_id = $1 AND a.result IS NULL",
+            )
+            .bind(item.id)
+            .bind(item.org_id)
+            .bind(decided.version)
+            .bind(decided.outcome)
+            .bind(decided.reason)
+            .bind(decided.evaluators)
+            .bind(decided.decision)
+            .bind(decided.contract)
+            .bind(decided.decided_at)
+            .execute(&mut *tx)
+            .await?;
+        }
         let result = match end {
             AttemptEnd::Succeeded => "succeeded",
             AttemptEnd::Failed { .. } => "failed",
@@ -763,6 +812,23 @@ impl Store {
         Ok(attempted)
     }
 
+    /// The decisions made for a piece of work's attempts, oldest first.
+    pub async fn list_work_decisions(
+        &self,
+        org_id: Uuid,
+        work_id: Uuid,
+    ) -> StoreResult<Vec<crate::models::WorkDecision>> {
+        Ok(sqlx::query_as::<_, crate::models::WorkDecision>(
+            "SELECT work_id, attempt_seq, version, outcome, reason, evaluators, decision, \
+                    decided_at \
+             FROM work_decisions WHERE org_id = $1 AND work_id = $2 ORDER BY attempt_seq",
+        )
+        .bind(org_id)
+        .bind(work_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// How many of the work's ended attempts started a run. One more than this
     /// numbers the run of the attempt in flight: it does not grow when a claim is
     /// given back before it started anything, and it does not start over when
@@ -786,7 +852,7 @@ impl Store {
         execution_id: Uuid,
     ) -> StoreResult<Vec<DeliveryState>> {
         Ok(sqlx::query_as::<_, DeliveryState>(
-            "SELECT d.id, d.output_id, d.status, d.response_status \
+            "SELECT d.id, d.output_id, d.status, d.response_status, d.updated_at \
              FROM output_deliveries d \
              WHERE d.org_id = $1 AND d.execution_id = $2 ORDER BY d.created_at, d.id",
         )
@@ -803,7 +869,7 @@ impl Store {
         team_run_id: Uuid,
     ) -> StoreResult<Vec<DeliveryState>> {
         Ok(sqlx::query_as::<_, DeliveryState>(
-            "SELECT d.id, d.output_id, d.status, d.response_status \
+            "SELECT d.id, d.output_id, d.status, d.response_status, d.updated_at \
              FROM output_deliveries d \
              WHERE d.org_id = $1 AND d.team_run_id = $2 ORDER BY d.created_at, d.id",
         )

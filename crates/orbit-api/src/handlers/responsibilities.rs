@@ -76,6 +76,10 @@ pub struct WorkDetail {
     pub attempts: Vec<WorkAttempt>,
     /// Oldest first; the first is the admission.
     pub transitions: Vec<WorkTransition>,
+    /// Whether each attempt met the work contract, decided from the control plane's
+    /// records and kept as decided (ADR 0028). Oldest first. An attempt that ended
+    /// before its run could be judged (cancelled, failed, refused) has none.
+    pub decisions: Vec<orbit_store::WorkDecision>,
 }
 
 /// Why work is cancelled. Kept with the transition.
@@ -515,6 +519,10 @@ pub async fn get_responsibility_work(
     }
     Ok(Json(WorkDetail {
         attempts: state.store.list_work_attempts(auth.org_id, work_id).await?,
+        decisions: state
+            .store
+            .list_work_decisions(auth.org_id, work_id)
+            .await?,
         transitions: state
             .store
             .list_work_transitions(auth.org_id, work_id)
@@ -547,6 +555,10 @@ pub(super) async fn work_detail(
 ) -> Result<Json<WorkDetail>, ApiError> {
     Ok(Json(WorkDetail {
         attempts: state.store.list_work_attempts(work.org_id, work.id).await?,
+        decisions: state
+            .store
+            .list_work_decisions(work.org_id, work.id)
+            .await?,
         transitions: state
             .store
             .list_work_transitions(work.org_id, work.id)

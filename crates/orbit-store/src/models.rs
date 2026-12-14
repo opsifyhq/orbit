@@ -401,6 +401,27 @@ pub struct WorkItem {
     pub settled_at: Option<DateTime<Utc>>,
 }
 
+/// Whether one attempt met its work contract (ADR 0028). Written once, with the
+/// attempt's end, and never changed.
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkDecision {
+    pub work_id: Uuid,
+    /// The attempt it decided (`WorkAttempt::seq`).
+    pub attempt_seq: i32,
+    pub version: i16,
+    /// `completed`, `not_completed`, `uncertain` or `unsupported`.
+    pub outcome: String,
+    pub reason: String,
+    /// The evaluators it used, each with its version in the name.
+    pub evaluators: Vec<String>,
+    /// The whole decision: what it is bound to, each requirement's state and reason,
+    /// the facts it accepted and those it set aside. No credentials, no agent output.
+    #[schema(value_type = Object)]
+    pub decision: serde_json::Value,
+    pub decided_at: DateTime<Utc>,
+}
+
 /// One attempt at a piece of work.
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
 #[serde(rename_all = "camelCase")]
