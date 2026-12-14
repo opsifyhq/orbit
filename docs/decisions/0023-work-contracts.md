@@ -140,8 +140,10 @@ A closed list. The name carries the version.
 | `effect_receipt.v1` | broker | no | The broker's receipt for a write it made for this attempt |
 | `resource_read.v1` | control plane | yes | The control plane read the subject itself, with its own request |
 
-This change names them and fixes who produces their evidence. It implements
-none of them beyond what exists for `code_delivery.v1`; the others are #741.
+This change names them and fixes who produces their evidence. `code_delivery.v1`
+is the evaluator of ADR 0019 and 0020. `output_delivered.v1` is decided and kept
+as [ADR 0028](0028-completion-decisions.md) describes; the others have no code
+yet (#741).
 
 There is no evaluator that runs a user's script, calls a model or reads the
 agent's answer. A contract that names one is refused as unsupported, and a

@@ -713,7 +713,13 @@ async fn settle_delivered(
             },
         });
     }
-    let decision = match decide(&contract, &bound, &facts, Utc::now()) {
+    // The decision's clock is this replica's, and never earlier than a record it
+    // reads: the records carry the database's time, which may be ahead of ours.
+    let now = facts
+        .iter()
+        .map(|fact| fact.observed_at)
+        .fold(Utc::now(), std::cmp::max);
+    let decision = match decide(&contract, &bound, &facts, now) {
         Verdict::Pending(_) => {
             moved_on(state.store.renew_work(fence, LEASE_SECONDS).await)?;
             return Ok(());

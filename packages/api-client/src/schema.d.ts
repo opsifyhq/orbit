@@ -7487,10 +7487,43 @@ export interface components {
             /** Format: uuid */
             workId: string;
         };
+        /**
+         * @description Whether one attempt met its work contract (ADR 0028). Written once, with the
+         *     attempt's end, and never changed.
+         */
+        WorkDecision: {
+            /**
+             * Format: int32
+             * @description The attempt it decided (`WorkAttempt::seq`).
+             */
+            attemptSeq: number;
+            /** Format: date-time */
+            decidedAt: string;
+            /**
+             * @description The whole decision: what it is bound to, each requirement's state and reason,
+             *     the facts it accepted and those it set aside. No credentials, no agent output.
+             */
+            decision: Record<string, never>;
+            /** @description The evaluators it used, each with its version in the name. */
+            evaluators: string[];
+            /** @description `completed`, `not_completed`, `uncertain` or `unsupported`. */
+            outcome: string;
+            reason: string;
+            /** Format: int32 */
+            version: number;
+            /** Format: uuid */
+            workId: string;
+        };
         /** @description One piece of work with its attempts and every transition it went through. */
         WorkDetail: {
             /** @description Oldest first. Empty while nothing runs a work contract. */
             attempts: components["schemas"]["WorkAttempt"][];
+            /**
+             * @description Whether each attempt met the work contract, decided from the control plane's
+             *     records and kept as decided (ADR 0028). Oldest first. An attempt that ended
+             *     before its run could be judged (cancelled, failed, refused) has none.
+             */
+            decisions: components["schemas"]["WorkDecision"][];
             /** @description Oldest first; the first is the admission. */
             transitions: components["schemas"]["WorkTransition"][];
             work: components["schemas"]["WorkItem"];

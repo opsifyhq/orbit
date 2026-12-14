@@ -1,0 +1,139 @@
+# 0028 — Completion is decided from records and kept
+
+Status: proposed (#741). Builds on [ADR 0023](0023-work-contracts.md) (work
+contracts and their evaluators) and [ADR 0026](0026-work-ledger.md) (the work
+ledger). The delivery result of a code goal ([ADR 0019](0019-github-completion.md),
+[ADR 0020](0020-shared-delivery-contracts.md)) is unchanged.
+
+## Context
+
+Three things are easy to take for one another:
+
+- how a run ended (an execution's or a team run's status),
+- what the source was told (issue sync, a queue's labels),
+- whether the goal was met.
+
+For code goals the third is a stored delivery result, decided by one evaluator.
+For everything else the dispatcher of ADR 0026 compared delivery rows inline and
+wrote only a sentence to the work's history. What it compared, with which records,
+and what it set aside was not kept, so it could not be shown or checked later.
+
+## Decision
+
+Whether an attempt met its work contract is a **decision**: a record made by one
+function from records the platform made itself, stored once, never changed.
+
+- `orbit_contracts::work_decision::decide(contract, bound, facts, now)` is a
+  function of its arguments. It reads no clock, no database and no network.
+- A **fact** is a record the control plane or the broker made: today, a delivery
+  of the run's output. It names what it is about: tenant, work, attempt, run and
+  subject. Nothing in a fact is something the agent said, and the run's status
+  and answer are not arguments.
+- The **bound** says what the decision is about: tenant, work, the attempt the
+  contract names, the run (an execution or a team run), the moment the run was
+  written (evidence counts from there) and until when evidence that is not there
+  may still come.
+- A fact that is not bound to exactly that tenant, work, attempt, run and subject,
+  or that is dated after the decision, is **set aside with the reason** and
+  decides nothing. It stays in the record under `rejected`.
+- Each requirement of the contract gets a state: `satisfied`, `insufficient`,
+  `expired`, `partial`, `denied`, `uncertain` or `unsupported`. None is folded
+  into a plain "failed".
+- The outcome is `completed` only when every requirement is satisfied;
+  `unsupported` when one names an evaluator this build has no code for;
+  `not_completed` when one is known not to be satisfied; `uncertain` otherwise.
+- While evidence may still come the answer is **pending**, and nothing is stored.
+- The contract that is decided is the one the run carried, not the responsibility
+  as it is now.
+
+### What is kept
+
+`work_decisions` (migration `0115`): one row for an attempt, with the decision,
+the contract the run carried, the evaluators by name and version, and the clock.
+The decision holds the facts it accepted, so `Decision::replay` decides again from
+the record alone.
+
+- The row is written **in the transaction that ends the attempt**, under the
+  work's fence. There is no attempt that ended on a decision that was not kept,
+  and no decision for an attempt that goes on.
+- The database refuses to update or delete a row. It goes only with its work.
+- A stored decision is the one that counts. It is read back, not made again, also
+  when its records change afterwards or a later build would decide otherwise.
+- An output's address is a secret and what was sent is not evidence. A delivery
+  fact holds the delivery's id, the output's id, the status and the receiver's
+  status code.
+- `GET /api/v1/work/{id}` and the responsibility's work address return the
+  decisions beside the attempts.
+
+### Evaluators with code
+
+| Evaluator | Reads | States it gives |
+| --- | --- | --- |
+| `output_delivered.v1` | the delivery loop's records of this run | `satisfied` (one delivery succeeded), `denied` (a receiver refused or the delivery gave up), `insufficient` (none was made, or all were skipped), `expired` (only records from before the attempt), pending while one is being made |
+
+Every other evaluator of ADR 0023 gives `unsupported`. That includes
+`code_delivery.v1`: a code goal keeps its own stored delivery result and is not
+decided here.
+
+### Worked examples
+
+`cargo test -p orbit-contracts --test work_decision`, on the fixtures of ADR 0023:
+
+| Case | Result |
+| --- | --- |
+| One delivery failed, one succeeded | `completed`, resting on the one that succeeded |
+| The same inputs again, and the stored record replayed | the same bytes |
+| Nothing recorded, inside the quiet time | pending |
+| A delivery still being made | pending |
+| Nothing recorded after the quiet time | `not_completed`, `insufficient` |
+| Every delivery refused | `not_completed`, `denied` |
+| A fact of another organization, work, attempt or run; a team run with the execution's id; another subject; a date after the decision | set aside; `insufficient` |
+| Only a delivery from before the attempt | `not_completed`, `expired` |
+| This run's delivery failed and another run's succeeded | `not_completed`, `denied` |
+| A stored report, an investigation, a recovery, a code goal | `unsupported`, also with a delivery that succeeded |
+
+## What it does not do
+
+- **One evaluator.** Observation (`resource_read.v1`), a bounded change with its
+  postcondition (`approval_recorded.v1`, `effect_receipt.v1`, `resource_read.v1`)
+  and the stored artifact (`artifact_stored.v1`, #740) have no code. Nothing in
+  the control plane reads a subject yet. There is no goal kind for "nothing had to
+  be done"; it needs a contract change.
+- **It does not judge the report.** A delivered empty report is delivered.
+- **Code goals are not moved.** Their delivery result stays where it is; bringing
+  it under this record is open.
+- **`partial` and `uncertain` are named and not produced** by the one evaluator
+  there is.
+- **Work that settled before this change has no decision.** Its history is the
+  sentence it had.
+- **No page shows it.** The decision is in the API only.
+
+## Consequences
+
+- The reasons in a work's history are the ones they were: the decision's reason
+  is the sentence the dispatcher wrote before.
+- An API replica from before this change settles a report without a decision.
+  During a rolling upgrade some attempts have none. Rolling back past migration
+  `0115` needs a database restore.
+- The decision's clock is the deciding replica's, moved forward to the newest
+  record it reads, because those carry the database's time.
+- Adding an evaluator is a variant of `Finding`, a function beside
+  `output_delivered`, and examples. A new version of one is a new name; stored
+  decisions keep the name they were made with.
+
+## Evidence
+
+- `crates/orbit-contracts/tests/work_decision.rs`: the table above.
+- `a_completion_decision_is_kept_with_the_attempt_and_is_not_made_again`
+  (`orbit-api`): nothing is stored while the delivery may still be made; the
+  stored record replays to itself; changing the delivery row, disabling the
+  output and retiring the responsibility, then a new connection to the same
+  database and another dispatcher pass, change nothing; UPDATE and DELETE are
+  refused; a refused delivery is `denied` and the receiver's error text is not in
+  the record; a cancelled attempt has no decision.
+- `a_teams_report_runs_through_its_steps_and_completes_when_its_output_was_delivered`:
+  the decision of a team's work is bound to the team's run.
+
+Controlled integration only: a worker's calls made by hand, a local receiver,
+PostgreSQL in a container. "Restart" here is a new connection pool on the same
+database; the database process was not restarted.

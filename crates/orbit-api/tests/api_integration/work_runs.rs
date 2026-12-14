@@ -2857,6 +2857,15 @@ async fn a_teams_report_runs_through_its_steps_and_completes_when_its_output_was
     assert_eq!(body["work"]["outcome"], "completed");
     assert_eq!(body["work"]["attempts"], 1);
     assert_eq!(body["attempts"][0]["result"], "succeeded", "{body}");
+    // The decision is bound to the team's run and rests on the team's delivery.
+    let decision = &body["decisions"][0]["decision"];
+    assert_eq!(
+        decision["bound"]["run"],
+        json!({ "kind": "team_run", "id": run }),
+        "{body}"
+    );
+    assert_eq!(decision["authority"]["actor"]["id"], json!(team.team));
+    assert_eq!(decision["requirements"][0]["state"], "satisfied");
 
     // Settled work is not run again.
     tick(&app.state).await.unwrap();
@@ -3569,5 +3578,179 @@ async fn a_teams_work_is_steered_only_by_who_may_and_keeps_the_team_it_started_w
     let body = detail(&app, &duty).await;
     assert_eq!(body["work"]["outcome"], "completed", "{body}");
     assert_eq!(hook.count(), 1);
+    drain(&app).await;
+}
+
+/// The decision kept for a piece of work's attempts, as stored: decision, contract.
+async fn decisions_of(app: &TestApp, work: &str) -> Vec<(Value, Value)> {
+    sqlx::query_as(
+        "SELECT decision, contract FROM work_decisions WHERE work_id = $1::uuid ORDER BY attempt_seq",
+    )
+    .bind(work)
+    .fetch_all(app.store.pool())
+    .await
+    .unwrap()
+}
+
+/// #741 (ADR 0028): whether an attempt met its contract is decided from the control
+/// plane's records, kept with the attempt's end, and not made again when the
+/// records change afterwards.
+#[tokio::test]
+async fn a_completion_decision_is_kept_with_the_attempt_and_is_not_made_again() {
+    use orbit_contracts::work_contract::{admit, Support};
+    use orbit_contracts::work_decision::{Decision, Verdict};
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    let output = make_output(&app, &hook, "webhook").await;
+    let duty = admitted(&app, "Decided", 2).await;
+    let id = only_work(&app, &duty).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    tick(&app.state).await.unwrap();
+    let execution = run_to(&app, duty.agent, "succeeded").await;
+
+    // The run succeeded and says so. Nothing is decided while the delivery may still
+    // be made, and nothing is stored.
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["state"], "active", "{body}");
+    assert_eq!(body["decisions"], json!([]), "{body}");
+
+    deliver_to(&app, &hook).await;
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["outcome"], "completed", "{body}");
+    let shown = &body["decisions"][0];
+    assert_eq!(body["decisions"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(shown["attemptSeq"], body["attempts"][0]["seq"], "{body}");
+    assert_eq!(shown["outcome"], "completed");
+    assert_eq!(shown["evaluators"], json!(["output_delivered.v1"]));
+    let decision = &shown["decision"];
+    assert_eq!(decision["bound"]["work"], json!(id), "{decision}");
+    assert_eq!(
+        decision["bound"]["run"],
+        json!({ "kind": "execution", "id": execution }),
+        "{decision}"
+    );
+    assert_eq!(decision["goal"], "report");
+    assert_eq!(decision["requirements"][0]["state"], "satisfied");
+    assert_eq!(decision["facts"][0]["finding"]["output"], json!(output.id));
+    assert_eq!(decision["facts"][0]["finding"]["status"], "succeeded");
+    // The receiver's address is a secret and what was sent is not evidence: neither
+    // is in the record.
+    let text = decision.to_string();
+    assert!(!text.contains("http"), "{text}");
+    assert!(!text.contains("Failed runs"), "{text}");
+
+    // Decided again from what was stored, with the stored clock: the same record.
+    let stored = decisions_of(&app, &id).await;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(&stored[0].0, decision);
+    let contract = admit(&stored[0].1, &Support::of_this_build()).unwrap();
+    let kept: Decision = serde_json::from_value(stored[0].0.clone()).unwrap();
+    assert_eq!(contract.attempt, kept.bound.attempt);
+    let Verdict::Final(replayed) = kept.replay(&contract) else {
+        panic!("a stored decision replays to a decision");
+    };
+    assert_eq!(serde_json::to_value(&*replayed).unwrap(), stored[0].0);
+
+    // What it read changes afterwards: the delivery record, the output, the
+    // responsibility. A new connection to the same database and another pass of the
+    // dispatcher leave the decision and the work as they were.
+    sqlx::query("UPDATE output_deliveries SET status = 'failed' WHERE execution_id = $1")
+        .bind(execution)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE outputs SET enabled = false WHERE id = $1")
+        .bind(output.id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let (status, body) = act(&app, &duty.token, duty.id, "retire").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reopened = delivery_app().await.unwrap();
+    tick(&reopened.state).await.unwrap();
+    tick(&app.state).await.unwrap();
+    assert_eq!(decisions_of(&reopened, &id).await, stored);
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["outcome"], "completed", "{body}");
+    assert_eq!(&body["decisions"][0]["decision"], decision);
+
+    // The row is history: the database refuses to change it or take it away.
+    for statement in [
+        "UPDATE work_decisions SET outcome = 'not_completed' WHERE work_id = $1::uuid",
+        "DELETE FROM work_decisions WHERE work_id = $1::uuid",
+    ] {
+        let refused = sqlx::query(statement)
+            .bind(&id)
+            .execute(app.store.pool())
+            .await;
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("a work decision is not")),
+            "{statement}: {refused:?}"
+        );
+    }
+    assert_eq!(decisions_of(&app, &id).await, stored);
+
+    // A receiver that refused: the run's success and its text complete nothing, and
+    // the decision says which record said no.
+    let hook = start_hook().await;
+    let output = make_output(&app, &hook, "webhook").await;
+    let duty = admitted(&app, "Refused by its receiver", 2).await;
+    let id = only_work(&app, &duty).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    tick(&app.state).await.unwrap();
+    let execution = run_to(&app, duty.agent, "succeeded").await;
+    tick(&app.state).await.unwrap();
+    let dead = sqlx::query(
+        "UPDATE output_deliveries SET status = 'dead', last_error = 'receiver said no' \
+         WHERE output_id = $1 AND execution_id = $2",
+    )
+    .bind(output.id)
+    .bind(execution)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(dead.rows_affected(), 1);
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["outcome"], "failed", "{body}");
+    let shown = &body["decisions"][0];
+    assert_eq!(shown["outcome"], "not_completed", "{body}");
+    assert_eq!(shown["decision"]["requirements"][0]["state"], "denied");
+    assert_eq!(
+        shown["decision"]["requirements"][0]["evidence"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(shown["reason"], body["work"]["reason"]);
+    assert!(!shown["decision"].to_string().contains("receiver said no"));
+    assert_eq!(decisions_of(&app, &id).await.len(), 1);
+
+    // An attempt that ended before its run could be judged has no decision.
+    let duty = admitted(&app, "Cancelled before it ran", 2).await;
+    let id = only_work(&app, &duty).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    tick(&app.state).await.unwrap();
+    let (status, body) = control(&app, &duty.token, &duty, &id, "cancel", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    tick(&app.state).await.unwrap();
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["outcome"], "cancelled", "{body}");
+    assert_eq!(body["decisions"], json!([]), "{body}");
     drain(&app).await;
 }
