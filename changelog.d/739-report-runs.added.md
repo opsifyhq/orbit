@@ -8,7 +8,7 @@
   the worker. All other work, including a team's and a report that requires
   `artifact_stored.v1`, is still admitted and refused with
   `work_contracts_not_run`. Idempotency keys starting with `work:` are now
-  reserved. There is no API yet to cancel or reconcile work.
+  reserved.
   An API replica from before this release does not serve these runs: they carry
   a requirement only this release's API credits and wait in the queue during a
   rolling upgrade or after a rollback.
