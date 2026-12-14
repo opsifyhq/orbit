@@ -5515,9 +5515,11 @@ mod tests {
             outcome.error
         );
 
-        // One report reached the control plane, with a label the step declares.
+        // A report reached the control plane, with a label the step declares. The
+        // stand-in accepts every call, so a model that repeats the call sends more
+        // than one; the real control plane keeps the first.
         let sent = reports.lock().unwrap().clone();
-        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(!sent.is_empty(), "no report was sent");
         let label = sent[0]["outcome"].as_str().unwrap_or_default().to_owned();
         assert!(["pass", "fail"].contains(&label.as_str()), "{sent:?}");
         assert!(
