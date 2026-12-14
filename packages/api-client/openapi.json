@@ -22391,9 +22391,30 @@
               "string",
               "null"
             ],
-            "description": "Workflow runs: the outcome label the agent reported, if the step has outcomes."
+            "description": "Workflow runs: the outcome label that routed the workflow, if the step has\noutcomes. Written when the step is settled."
           },
           "output": {},
+          "reportedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "reportedOutcome": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The label the step reported through the broker while it ran, if it did. It\nstays when the step's execution failed afterwards; `outcome` is then `null`."
+          },
+          "reportedVia": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "How `outcome` was obtained: `tool` (the step called `report_outcome`) or `text`\n(the `OUTCOME:` line of its answer). `null` without an outcome and for steps\nsettled before this was recorded."
+          },
           "runId": {
             "type": "string",
             "format": "uuid"

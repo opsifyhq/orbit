@@ -2274,6 +2274,73 @@ async fn stored_github_and_legacy_gitlab_runs_are_read_as_before() {
         .any(|r| r["id"] == "guarantees"));
 }
 
+/// #610, #741: what a step reported is the agent's statement. The delivery result of a
+/// run with a policy is decided from the platform's own evidence and is the same with
+/// and without a reported outcome on its step.
+#[tokio::test]
+async fn a_reported_outcome_is_not_delivery_evidence() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let (team, _) = github_outcome_fixture(&app).await;
+    let store = &app.store;
+    let org = app.org_id;
+    let mut source =
+        store.get_agent_team(org, team).await.unwrap().definition["workSource"].clone();
+    source["completionPolicy"] = json!({"version":"v1","goal":{"kind":"read_only"}});
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/agent-teams/{team}"),
+            json!({"workSource": source}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let mut results = Vec::new();
+    for (issue, reported) in [(51, false), (52, true)] {
+        let (status, body, _) = run_queue_item(
+            &app,
+            team,
+            &format!("acme/app#{issue}"),
+            json!({"task": "read"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let run: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+        if reported {
+            // As a stored report and a routed outcome would look on the step.
+            let changed = sqlx::query(
+                "UPDATE team_steps SET reported_outcome = 'pass', reported_call_id = 'c1', \
+                 reported_at = now(), outcome = 'pass', reported_via = 'tool' WHERE run_id = $1",
+            )
+            .bind(run)
+            .execute(&raw_pool().await)
+            .await
+            .unwrap();
+            assert_eq!(changed.rows_affected(), 1);
+        }
+        // The run fails without an answer: nothing was delivered.
+        store
+            .finish_team_run(run, "failed", None, Some("the harness crashed"))
+            .await
+            .unwrap()
+            .unwrap();
+        reconcile_own_outcomes(&app).await.unwrap();
+        let (_, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
+        let delivery = shown["run"]["delivery"].clone();
+        assert!(delivery.is_object(), "{shown}");
+        assert_ne!(delivery["result"], json!("completed"), "{delivery}");
+        results.push((
+            delivery["result"].clone(),
+            delivery["reason"].clone(),
+            delivery["requirements"].clone(),
+        ));
+    }
+    assert_eq!(results[0], results[1]);
+}
+
 #[tokio::test]
 async fn github_completion_snapshot_survives_edits_and_rerun() {
     let Some(app) = test_app_allowing_loopback().await else {

@@ -18,6 +18,7 @@ pub mod proposal;
 pub mod provider;
 pub mod review;
 pub mod source_claim;
+pub mod step_result;
 pub mod tools;
 pub mod work_contract;
 pub mod worker;

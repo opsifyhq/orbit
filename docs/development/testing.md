@@ -45,17 +45,17 @@ and a new test has an obvious home (#665):
 
 | Area | File | Tests | Command |
 |---|---|---:|---|
-| Team queues, work sources and claims, completion policies, delivery results, issue synchronisation, recovery holds | `api_integration/queue_delivery.rs` | 63 | `cargo test -p orbit-api --test api_integration queue_delivery::` |
+| Team queues, work sources and claims, completion policies, delivery results, issue synchronisation, recovery holds | `api_integration/queue_delivery.rs` | 64 | `cargo test -p orbit-api --test api_integration queue_delivery::` |
 | Worker API, profiles and launches, runtimes, approvals with their proposals and reviews | `api_integration/worker_approvals.rs` | 58 | `cargo test -p orbit-api --test api_integration worker_approvals::` |
 | Providers, connections, skills, visibility, roles, tokens, settings, environment mappings | `api_integration/catalog_permissions.rs` | 73 | `cargo test -p orbit-api --test api_integration catalog_permissions::` |
-| Teams: validation, runs and their steps, schedules, A2A team tasks, workflows | `api_integration/teams_workflows.rs` | 27 | `cargo test -p orbit-api --test api_integration teams_workflows::` |
+| Teams: validation, runs and their steps, schedules, A2A team tasks, workflows | `api_integration/teams_workflows.rs` | 29 | `cargo test -p orbit-api --test api_integration teams_workflows::` |
 | Agents and executions: CRUD and versions, starting and rerunning, idempotency, concurrency, placement, harness selection, schedule occurrences | `api_integration/agents_executions.rs` | 23 | `cargo test -p orbit-api --test api_integration agents_executions::` |
 | The HTTP surface: public routes, authentication, docs, error envelope, paging, request ids, audit log | `api_integration/http_surface.rs` | 20 | `cargo test -p orbit-api --test api_integration http_surface::` |
 | Licence phases, premium features and the limits on agents, workers and executions | `api_integration/licence_limits.rs` | 18 | `cargo test -p orbit-api --test api_integration licence_limits::` |
 | Output delivery | `api_integration/output_delivery.rs` | 15 | `cargo test -p orbit-api --test api_integration output_delivery::` |
 | The metrics endpoint | `api_integration/metrics.rs` | 5 | `cargo test -p orbit-api --test api_integration metrics::` |
 
-All 302 run with `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-api --test
+All 305 run with `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-api --test
 api_integration`, and with the workspace command above. None is ignored, and
 `api_integration.rs` itself holds no test: it declares the modules and the imports
 they share. A test keeps its name; the module is a prefix, so a filter by name (`…

@@ -6656,9 +6656,25 @@ export interface components {
             nodeId?: string | null;
             /** Format: uuid */
             orgId: string;
-            /** @description Workflow runs: the outcome label the agent reported, if the step has outcomes. */
+            /**
+             * @description Workflow runs: the outcome label that routed the workflow, if the step has
+             *     outcomes. Written when the step is settled.
+             */
             outcome?: string | null;
             output?: unknown;
+            /** Format: date-time */
+            reportedAt?: string | null;
+            /**
+             * @description The label the step reported through the broker while it ran, if it did. It
+             *     stays when the step's execution failed afterwards; `outcome` is then `null`.
+             */
+            reportedOutcome?: string | null;
+            /**
+             * @description How `outcome` was obtained: `tool` (the step called `report_outcome`) or `text`
+             *     (the `OUTCOME:` line of its answer). `null` without an outcome and for steps
+             *     settled before this was recorded.
+             */
+            reportedVia?: string | null;
             /** Format: uuid */
             runId: string;
             skills: string[];
