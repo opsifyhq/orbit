@@ -1548,6 +1548,135 @@ pub async fn step_outcome(
     Ok(Json(StepOutcomeRecorded { outcome, recorded }))
 }
 
+fn artifact_refused(refusal: orbit_contracts::artifact::Refusal) -> ApiError {
+    use orbit_contracts::artifact::Refusal;
+    let status = match refusal {
+        Refusal::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+        _ => StatusCode::UNPROCESSABLE_ENTITY,
+    };
+    ApiError::new(status, refusal.code(), refusal.to_string())
+}
+
+/// #740 (ADR 0029): a running execution stores a typed artifact. The worker sends a
+/// name, a kind, a version and the content. Where the artifact came from is read
+/// here from the execution the worker holds: the agent, the team's step and its
+/// try, and the work and attempt of a run started from a work contract. Nothing in
+/// the request can name another producer.
+///
+/// The content is checked for shape and size, stored in one fixed form, and
+/// identified by the SHA-256 of those bytes. It is not judged and not believed.
+pub async fn store_artifact(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(execution_id): Path<Uuid>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<
+        orbit_contracts::artifact::StoreArtifact,
+    >,
+) -> Result<Json<orbit_contracts::artifact::ArtifactStored>, ApiError> {
+    use orbit_contracts::artifact::{admit, valid_name, ArtifactRef, ArtifactStored, Refusal};
+    use orbit_store::ArtifactWrite;
+    let execution = ensure_execution(&state, &auth, execution_id).await?;
+    if !valid_name(&body.name) {
+        return Err(artifact_refused(Refusal::InvalidName));
+    }
+    let admitted = admit(&body.kind, body.version, &body.content).map_err(artifact_refused)?;
+    let step = state.store.team_step_by_execution(execution.id).await?;
+    // The contract's attempt is in the input of the run that was started from it:
+    // the execution's own, or its team run's.
+    let mut carried = execution
+        .input
+        .get(orbit_contracts::work_contract::RUN_INPUT_KEY)
+        .cloned();
+    if carried.is_none() {
+        if let Some(step) = &step {
+            let run = state
+                .store
+                .get_team_run(execution.org_id, step.run_id)
+                .await?;
+            carried = run
+                .input
+                .get(orbit_contracts::work_contract::RUN_INPUT_KEY)
+                .cloned();
+        }
+    }
+    let work_attempt = carried
+        .as_ref()
+        .and_then(|contract| contract.get("attempt"))
+        .and_then(|attempt| attempt.as_str())
+        .and_then(|attempt| attempt.parse::<Uuid>().ok());
+    // Both or neither: an artifact is bound to work only when the ledger and the
+    // run agree that there is some.
+    let work = match work_attempt {
+        Some(attempt) => state
+            .store
+            .work_of_execution(execution.id)
+            .await?
+            .map(|work| (work, attempt)),
+        None => None,
+    };
+    let written = state
+        .store
+        .store_artifact(&orbit_store::NewArtifact {
+            org_id: execution.org_id,
+            execution_id: execution.id,
+            agent_id: execution.agent_id,
+            team_run_id: step.as_ref().map(|step| step.run_id),
+            step_node: step.as_ref().and_then(|step| step.node_id.as_deref()),
+            step_attempt: step.as_ref().map(|step| step.attempt),
+            work_id: work.map(|(work, _)| work),
+            work_attempt: work.map(|(_, attempt)| attempt),
+            name: &body.name,
+            kind: admitted.kind.as_str(),
+            version: i32::from(admitted.version),
+            digest: &admitted.digest,
+            content: &admitted.content,
+        })
+        .await?;
+    let (stored, recorded) = match written {
+        ArtifactWrite::Stored(artifact) => (artifact, true),
+        ArtifactWrite::Repeated(artifact) => (artifact, false),
+        ArtifactWrite::NameTaken(existing) => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "artifact_name_taken",
+                format!(
+                    "this execution already stored '{}' with other content (digest {})",
+                    existing.name, existing.digest
+                ),
+            ))
+        }
+        ArtifactWrite::NotRunning => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "artifact_not_running",
+                "only a running execution stores artifacts",
+            ))
+        }
+        ArtifactWrite::OverLimit => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "artifact_limit",
+                format!(
+                    "an execution stores at most {} artifacts and {} bytes in all",
+                    orbit_contracts::artifact::MAX_PER_EXECUTION,
+                    orbit_contracts::artifact::MAX_BYTES_PER_EXECUTION
+                ),
+            ))
+        }
+    };
+    Ok(Json(ArtifactStored {
+        artifact: ArtifactRef {
+            id: stored.id,
+            name: stored.name,
+            kind: admitted.kind,
+            version: admitted.version,
+            digest: stored.digest,
+            size: stored.size_bytes,
+        },
+        recorded,
+    }))
+}
+
 pub async fn event(
     State(state): State<AppState>,
     auth: WorkerAuth,

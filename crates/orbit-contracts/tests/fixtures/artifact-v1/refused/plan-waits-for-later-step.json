@@ -1,0 +1,21 @@
+{
+  "refusedAs": "artifact_malformed",
+  "kind": "plan",
+  "version": 1,
+  "content": {
+    "goal": "g",
+    "steps": [
+      {
+        "id": "a",
+        "action": "do",
+        "after": [
+          "b"
+        ]
+      },
+      {
+        "id": "b",
+        "action": "do"
+      }
+    ]
+  }
+}

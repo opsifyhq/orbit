@@ -3,6 +3,7 @@ pub mod access_teams;
 pub mod account;
 pub mod agents;
 pub mod approvals;
+pub mod artifacts;
 pub mod auth_oidc;
 pub mod bulk_lifecycle;
 pub mod catalog;

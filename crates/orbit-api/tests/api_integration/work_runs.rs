@@ -3824,3 +3824,81 @@ async fn a_completion_decision_is_kept_with_the_attempt_and_is_not_made_again() 
     assert_eq!(body["decisions"], json!([]), "{body}");
     drain(&app).await;
 }
+
+/// #740 (ADR 0029): an artifact stored by a run that was started from a work
+/// contract is bound to the piece of work and to the contract's attempt. Both are
+/// read from the ledger and the run, not from the worker.
+#[tokio::test]
+async fn an_artifact_of_contract_work_is_bound_to_the_work_and_its_attempt() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let duty = admitted(&app, "Stores its report", 2).await;
+    let work = only_work(&app, &duty).await["id"].clone();
+    tick(&app.state).await.unwrap();
+    let (token, worker_id) = worker(&app, "reports").await;
+    let execution = loop {
+        let claimed = claim_as(&app, &token, &worker_id)
+            .await
+            .expect("a queued run");
+        let owner: Uuid = sqlx::query_scalar("SELECT agent_id FROM executions WHERE id = $1")
+            .bind(claimed)
+            .fetch_one(app.store.pool())
+            .await
+            .unwrap();
+        if owner == duty.agent {
+            break claimed;
+        }
+        end_execution(app.store.pool(), claimed, "failed").await;
+    };
+    let base = format!("/api/v1/worker/executions/{execution}");
+    let (status, body) = send(
+        &app.router,
+        worker_request("POST", &format!("{base}/running"), &token, Some(json!({}))),
+    )
+    .await;
+    assert!(status.is_success(), "{status}: {body}");
+    let (status, body) = send(
+        &app.router,
+        worker_request(
+            "POST",
+            &format!("{base}/artifacts"),
+            &token,
+            Some(json!({
+                "name": "weekly",
+                "kind": "report",
+                "version": 1,
+                "content": { "title": "Failed runs", "sections": [
+                    { "heading": "Failed runs", "body": "None in the last 24 hours." }
+                ]},
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["artifact"]["id"].as_str().unwrap().to_owned();
+    let (status, detail) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/artifacts/{id}"), &duty.token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    let attempt: Value =
+        sqlx::query_scalar("SELECT input->'workContract'->'attempt' FROM executions WHERE id = $1")
+            .bind(execution)
+            .fetch_one(app.store.pool())
+            .await
+            .unwrap();
+    assert!(attempt.is_string());
+    assert_eq!(detail["artifact"]["workId"], work, "{detail}");
+    assert_eq!(detail["artifact"]["workAttempt"], attempt, "{detail}");
+    assert_eq!(detail["artifact"]["teamRunId"], Value::Null);
+    // Storing the artifact completes nothing: the work is still running.
+    assert_eq!(only_work(&app, &duty).await["state"], "active");
+    end_execution(app.store.pool(), execution, "failed").await;
+    tick(&app.state).await.unwrap();
+    drain(&app).await;
+}

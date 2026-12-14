@@ -1,0 +1,20 @@
+{
+  "kind": "finding_set",
+  "version": 1,
+  "content": {
+    "findings": [
+      {
+        "id": "F1",
+        "title": "Certificate expires in 6 days",
+        "severity": "high",
+        "subject": "ingress/shop",
+        "detail": "notAfter is 2026-12-20T00:00:00Z."
+      },
+      {
+        "id": "F2",
+        "title": "Two replicas pending",
+        "severity": "medium"
+      }
+    ]
+  }
+}

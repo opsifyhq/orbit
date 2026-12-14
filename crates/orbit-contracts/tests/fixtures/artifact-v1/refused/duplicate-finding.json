@@ -1,0 +1,19 @@
+{
+  "refusedAs": "artifact_malformed",
+  "kind": "finding_set",
+  "version": 1,
+  "content": {
+    "findings": [
+      {
+        "id": "F1",
+        "title": "x",
+        "severity": "low"
+      },
+      {
+        "id": "F1",
+        "title": "y",
+        "severity": "low"
+      }
+    ]
+  }
+}

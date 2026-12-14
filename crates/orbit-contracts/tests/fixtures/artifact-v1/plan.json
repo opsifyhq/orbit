@@ -1,0 +1,27 @@
+{
+  "kind": "plan",
+  "version": 1,
+  "content": {
+    "goal": "Renew the certificate of ingress/shop",
+    "steps": [
+      {
+        "id": "check",
+        "action": "Read the certificate and its issuer."
+      },
+      {
+        "id": "renew",
+        "action": "Ask for approval to renew it.",
+        "after": [
+          "check"
+        ]
+      },
+      {
+        "id": "verify",
+        "action": "Read the certificate again.",
+        "after": [
+          "renew"
+        ]
+      }
+    ]
+  }
+}

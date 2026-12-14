@@ -46,6 +46,8 @@ use fixtures::*;
 // gets a module here, not a test binary of its own.
 #[path = "api_integration/agents_executions.rs"]
 mod agents_executions;
+#[path = "api_integration/artifacts.rs"]
+mod artifacts;
 
 #[path = "api_integration/catalog_permissions.rs"]
 mod catalog_permissions;

@@ -1689,6 +1689,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_norway",
+ "thiserror",
  "tokio",
  "tokio-util",
  "utoipa",

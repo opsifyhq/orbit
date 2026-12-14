@@ -1,0 +1,18 @@
+{
+  "kind": "verification_result",
+  "version": 1,
+  "content": {
+    "subject": "ingress/shop certificate",
+    "checks": [
+      {
+        "name": "not expired",
+        "result": "passed",
+        "detail": "notAfter is 2027-03-14T00:00:00Z."
+      },
+      {
+        "name": "served by every replica",
+        "result": "not_run"
+      }
+    ]
+  }
+}

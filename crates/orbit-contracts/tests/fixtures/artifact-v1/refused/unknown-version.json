@@ -1,0 +1,18 @@
+{
+  "refusedAs": "artifact_unknown_version",
+  "kind": "report",
+  "version": 2,
+  "content": {
+    "title": "Weekly delivery summary",
+    "sections": [
+      {
+        "heading": "Completed work",
+        "body": "Four items were completed."
+      },
+      {
+        "heading": "Failed runs",
+        "body": "None in the last 7 days."
+      }
+    ]
+  }
+}

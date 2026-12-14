@@ -959,11 +959,11 @@ async fn team_step_executions_cannot_be_rerun_alone() {
 
 // ---------------------------------------------------------------- team workflows (#9)
 
-fn workflow_node(id: &str, agent: Uuid, outcomes: &[&str]) -> Value {
+pub(super) fn workflow_node(id: &str, agent: Uuid, outcomes: &[&str]) -> Value {
     json!({ "id": id, "name": format!("Step {id}"), "agentId": agent, "outcomes": outcomes })
 }
 
-fn workflow_edge(from: &str, to: &str, when: &str, outcome: Option<&str>) -> Value {
+pub(super) fn workflow_edge(from: &str, to: &str, when: &str, outcome: Option<&str>) -> Value {
     json!({
         "id": format!("{from}-{to}-{when}-{}", outcome.unwrap_or("")),
         "from": from,
@@ -973,7 +973,7 @@ fn workflow_edge(from: &str, to: &str, when: &str, outcome: Option<&str>) -> Val
     })
 }
 
-async fn make_workflow_team(app: &TestApp, workflow: Value) -> (StatusCode, Value) {
+pub(super) async fn make_workflow_team(app: &TestApp, workflow: Value) -> (StatusCode, Value) {
     send(
         &app.router,
         post(
@@ -1149,7 +1149,11 @@ async fn a_workflow_branches_on_an_outcome_and_loops_until_it_changes() {
 
 /// The running step of workflow step `node`, with its execution claimed and running
 /// as a worker would have it.
-async fn running_workflow_step(app: &TestApp, run_id: Uuid, node: &str) -> orbit_store::TeamStep {
+pub(super) async fn running_workflow_step(
+    app: &TestApp,
+    run_id: Uuid,
+    node: &str,
+) -> orbit_store::TeamStep {
     let steps = app.store.list_team_steps(run_id).await.unwrap();
     let step = steps
         .into_iter()
@@ -1168,7 +1172,7 @@ async fn running_workflow_step(app: &TestApp, run_id: Uuid, node: &str) -> orbit
 }
 
 /// End a step that `running_workflow_step` started and advance the run once.
-async fn end_workflow_step(
+pub(super) async fn end_workflow_step(
     app: &TestApp,
     run_id: Uuid,
     step: &orbit_store::TeamStep,
