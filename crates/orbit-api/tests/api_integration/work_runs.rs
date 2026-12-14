@@ -1004,6 +1004,135 @@ async fn claim_like(
         .unwrap()
 }
 
+/// Release 0.41.1 and earlier read no requirement on an execution: their claims take
+/// any queued row. What stops them is in the database (migration 0111): a statement
+/// that takes a run from a work contract out of the queue has to write
+/// `narrowing_claimed_at`, and theirs do not. The three statements below are the
+/// ones of 0.41.1 that set an execution `dispatched`, with their own SET lists.
+#[tokio::test]
+async fn a_release_that_knows_no_work_contract_cannot_take_its_run_out_of_the_queue() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let duty = admitted(&app, "Release before", 2).await;
+    tick(&app.state).await.unwrap();
+    let runs = runs_of(&app, duty.agent).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let run = runs[0].0;
+    let token: Uuid = sqlx::query_scalar("SELECT id FROM worker_tokens WHERE org_id = $1 LIMIT 1")
+        .bind(app.org_id)
+        .fetch_optional(app.store.pool())
+        .await
+        .unwrap()
+        .unwrap_or_else(Uuid::now_v7);
+    // `claim_next_queued` (the id is given here; its WHERE picks the oldest row).
+    const POLL: &str = "UPDATE executions \
+         SET status = 'dispatched', worker_id = $2, worker_token_id = $3, worker_version = $4, \
+             started_at = COALESCE(started_at, now()), updated_at = now() \
+         WHERE id = (SELECT id FROM executions WHERE id = $1 AND status = 'queued' \
+                     FOR UPDATE SKIP LOCKED) \
+         RETURNING id";
+    // `claim_execution`.
+    const BY_ID: &str = "UPDATE executions \
+         SET status = 'dispatched', worker_id = $2, started_at = COALESCE(started_at, now()), \
+             updated_at = now() \
+         WHERE id = $1 AND status = 'queued' RETURNING id";
+    // The claim of a worker launched for one execution.
+    const LAUNCHED: &str = "UPDATE executions \
+         SET status = 'dispatched', worker_id = $2, worker_token_id = $3, \
+             started_at = COALESCE(started_at, now()), updated_at = now() \
+         WHERE id = $1 AND status = 'queued' RETURNING id";
+    let earlier = |execution: Uuid| {
+        let pool = app.store.pool().clone();
+        async move {
+            let mut taken = Vec::new();
+            let poll: Option<Uuid> = sqlx::query_scalar(POLL)
+                .bind(execution)
+                .bind("earlier")
+                .bind(token)
+                .bind("0.41.1")
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+            taken.extend(poll.map(|_| "poll"));
+            let by_id: Option<Uuid> = sqlx::query_scalar(BY_ID)
+                .bind(execution)
+                .bind("earlier")
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+            taken.extend(by_id.map(|_| "by id"));
+            let launched: Option<Uuid> = sqlx::query_scalar(LAUNCHED)
+                .bind(execution)
+                .bind("earlier")
+                .bind(token)
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+            taken.extend(launched.map(|_| "launched"));
+            taken
+        }
+    };
+    let status = |execution: Uuid| {
+        let pool = app.store.pool().clone();
+        async move {
+            sqlx::query_as::<_, (String, Option<String>)>(
+                "SELECT status, worker_id FROM executions WHERE id = $1",
+            )
+            .bind(execution)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+
+    // None of them takes the run, and the row is as it was.
+    assert_eq!(earlier(run).await, Vec::<&str>::new());
+    assert_eq!(status(run).await, ("queued".to_string(), None));
+
+    // An ordinary run is taken by them exactly as before.
+    let ordinary = new_execution(&app, app.agent_id).await;
+    assert_eq!(earlier(ordinary).await, ["poll"]);
+    end_execution(app.store.pool(), ordinary, "failed").await;
+
+    // This release takes the run, and gives it back to the queue (a worker that
+    // went away). The earlier release still does not take it: a mark left by this
+    // release's claim does not let another statement through.
+    let claimed = claim_like(&app, "this-release", true)
+        .await
+        .expect("the run");
+    assert_eq!(claimed.id, run);
+    assert!(app
+        .store
+        .release_claimed_execution(run, "this-release")
+        .await
+        .unwrap());
+    assert_eq!(status(run).await, ("queued".to_string(), None));
+    assert_eq!(earlier(run).await, Vec::<&str>::new());
+    assert_eq!(status(run).await.0, "queued");
+
+    // The other two claims of this release take it too.
+    let by_id = app
+        .store
+        .claim_execution(run, "this-release")
+        .await
+        .unwrap();
+    assert_eq!(by_id.map(|execution| execution.id), Some(run));
+    assert!(app
+        .store
+        .release_claimed_execution(run, "this-release")
+        .await
+        .unwrap());
+
+    // It can still be cancelled or fail while queued: the limit is on being served.
+    end_execution(app.store.pool(), run, "cancelled").await;
+    assert_eq!(status(run).await.0, "cancelled");
+    drain(&app).await;
+}
+
 #[tokio::test]
 async fn an_api_replica_from_before_the_narrowing_cannot_claim_a_run_from_a_work_contract() {
     let Some(app) = delivery_app().await else {
@@ -1025,9 +1154,9 @@ async fn an_api_replica_from_before_the_narrowing_cannot_claim_a_run_from_a_work
             .await
             .unwrap();
     assert_eq!(required, [orbit_domain::guarantees::CONTROL_PLANE_NARROWS]);
-    // A report writes nothing. The run also carries a fixed autonomy that every
-    // release applies where it decides a write, so a replica from before the
-    // narrowing that answers a later call of this run still denies writes.
+    // A report writes nothing. The run also carries a fixed autonomy in its input,
+    // which the worker applies, so its tool broker denies writes whichever replica
+    // answered its calls.
     let input: Value = sqlx::query_scalar("SELECT input FROM executions WHERE id = $1")
         .bind(runs[0].0)
         .fetch_one(app.store.pool())

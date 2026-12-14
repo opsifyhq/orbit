@@ -267,7 +267,9 @@ impl Store {
             r#"
             UPDATE executions
             SET status = 'dispatched', worker_id = $2, worker_token_id = $3,
-                started_at = COALESCE(started_at, now()), updated_at = now()
+                started_at = COALESCE(started_at, now()), updated_at = now(),
+                -- See `claim_next_queued_declared` and migration 0111.
+                narrowing_claimed_at = clock_timestamp()
             WHERE id = $1 AND status = 'queued'
             RETURNING *
             "#,
