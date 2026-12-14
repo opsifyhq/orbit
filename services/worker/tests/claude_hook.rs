@@ -86,12 +86,14 @@ fn run_hook(url: Option<&str>, token: Option<&str>, input: &str) -> Output {
         command.env("ORBIT_BROKER_TOKEN", token);
     }
     let mut child = command.spawn().expect("run orbit-worker claude-hook");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
+    // A hook that decides before it reads its input (missing configuration) may exit
+    // first and close the pipe. That is a decision, not a failed test: the exit code and
+    // output below are what Claude Code acts on. Any other write error still fails.
+    match child.stdin.take().unwrap().write_all(input.as_bytes()) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
+        Err(error) => panic!("write hook input: {error}"),
+    }
     child.wait_with_output().expect("hook output")
 }
 
