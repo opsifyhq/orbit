@@ -430,9 +430,10 @@ Mixed versions, in addition to the list under "What the run is given":
   connections. That run is not work: it is not shut, this release starts no
   further step of it and ends it with the reason, and nothing settles from it.
   This release refuses the rerun (409).
-- The run's check plan, delivery binding and Git proposals do not apply to a run
-  from a work contract: it has no completion policy, so it is given no plan and a
-  receipt or proposal sent for it is refused.
+- No completion policy applies to a run from a work contract. Its steps are given
+  no check plan and no delivery attempt, and the readers of a run's policy keep
+  refusing such a run, so a check receipt sent for one of its steps is refused
+  (tested) and a write intent or Git proposal meets the same readers.
 
 Not done here, and needed before a team's work may start: where such work rests
 so that a replica of the report slice does not claim it and settle it `refused`;

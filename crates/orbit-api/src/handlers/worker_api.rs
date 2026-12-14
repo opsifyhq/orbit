@@ -868,13 +868,30 @@ async fn build_context(
             .effective_tool_policy_rules(org_id, execution.agent_id)
             .await,
     )?;
+    // A run from a work contract has no completion policy: no check plan and no
+    // delivery attempt are looked up for it. The readers of a run's policy keep
+    // refusing such a run everywhere else, so a receipt, a write intent or a
+    // proposal sent for it is refused and never read as a run without a policy.
+    let from_contract = execution
+        .input
+        .get(orbit_contracts::work_contract::RUN_INPUT_KEY)
+        .is_some();
+    let (check_plan, bound_check_plan, delivery_attempt) = if from_contract {
+        (None, None, None)
+    } else {
+        (
+            state.store.check_plan(execution).await?,
+            state.store.bound_check_plan(execution).await?,
+            match state.store.delivery_binding(execution).await? {
+                Some(binding) => Some(binding.attempt_ref().map_err(ApiError::conflict)?),
+                None => None,
+            },
+        )
+    };
     let context = WorkerExecutionContext {
-        check_plan: state.store.check_plan(execution).await?,
-        bound_check_plan: state.store.bound_check_plan(execution).await?,
-        delivery_attempt: match state.store.delivery_binding(execution).await? {
-            Some(binding) => Some(binding.attempt_ref().map_err(ApiError::conflict)?),
-            None => None,
-        },
+        check_plan,
+        bound_check_plan,
+        delivery_attempt,
         execution: with_subagent_instructions(execution, &subagent_instructions),
         spec,
         model,

@@ -2080,6 +2080,29 @@ async fn every_step_of_a_teams_work_run_carries_the_contract_and_is_narrowed_to_
                          "capabilities": ["issues.list"] }]),
                 "step {index}: {context}"
             );
+            // No completion policy applies to it: it is given no check plan and
+            // no delivery attempt, and a check receipt sent for it is refused.
+            assert_eq!(context["checkPlan"], Value::Null, "step {index}");
+            assert_eq!(context["boundCheckPlan"], Value::Null, "step {index}");
+            assert_eq!(context["deliveryAttempt"], Value::Null, "step {index}");
+            let now = Utc::now();
+            let (status, body) = send(
+                &app.router,
+                worker_request(
+                    "POST",
+                    &format!("/api/v1/worker/executions/{execution}/checks"),
+                    &worker_token,
+                    Some(json!({
+                        "check": "node-test-v1", "phase": "final",
+                        "dispatchedAt": context["execution"]["startedAt"],
+                        "startedAt": now, "finishedAt": now,
+                        "commit": "a".repeat(40), "tree": "b".repeat(40),
+                        "exitCode": 0, "result": "passed",
+                    })),
+                ),
+            )
+            .await;
+            assert!(status.is_client_error(), "step {index}: {status} {body}");
             for (connection, expected) in
                 [(named, StatusCode::OK), (unnamed, StatusCode::FORBIDDEN)]
             {
