@@ -5417,6 +5417,127 @@ mod tests {
         json!({ "task": "go", "team": { "step": { "id": "test", "outcomes": ["pass", "fail"] } } })
     }
 
+    /// A real OpenCode run with a real model reports its step's outcome through this
+    /// broker (#610): the harness lists the tool over the MCP bridge, the model calls
+    /// it, and the broker sends one report with a declared label. Only the control
+    /// plane is a stand-in. It spends model credits, so it is ignored by default.
+    ///
+    ///   cargo build -p orbit-worker
+    ///   ORBIT_OPENCODE_E2E=1 ORBIT_OPENCODE_TEST_MODEL=<provider/model> \
+    ///   ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker \
+    ///   cargo test -p orbit-worker opencode_reports_a_step_outcome -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "requires the OpenCode CLI, provider auth and ORBIT_HOOK_BIN; spends model credits"]
+    async fn opencode_reports_a_step_outcome_through_this_broker_with_a_real_model() {
+        if std::env::var("ORBIT_OPENCODE_E2E").ok().as_deref() != Some("1") {
+            eprintln!("set ORBIT_OPENCODE_E2E=1 to run");
+            return;
+        }
+        let worker = std::env::var("ORBIT_HOOK_BIN").expect(
+            "set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)",
+        );
+        let model = std::env::var("ORBIT_OPENCODE_TEST_MODEL")
+            .expect("set ORBIT_OPENCODE_TEST_MODEL to a provider/model OpenCode can reach");
+        let binary = std::env::var("ORBIT_OPENCODE_BINARY").unwrap_or_else(|_| "opencode".into());
+
+        let recorded = (200, json!({ "outcome": "fail", "recorded": true }));
+        let (client, reports, audits) = audited_outcome_api(vec![recorded]).await;
+        let task = "Review this change: `fn add(a: i32, b: i32) -> i32 { a - b }`. \
+                    It is meant to add two numbers. Decide whether it passes review.";
+        let input = json!({
+            "task": task,
+            "team": { "step": { "id": "review", "outcomes": ["pass", "fail"] } }
+        });
+        let spec: AgentSpec = serde_json::from_value(json!({
+            "instructions": { "system": "You review small code changes. Do not modify any files." },
+            "autonomy": { "level": 1, "approvalMode": "auto" }
+        }))
+        .unwrap();
+        let mut execution = broker_execution();
+        execution.harness_kind = "opencode".into();
+        execution.input = input.clone();
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        let pause = orbit_contracts::PauseClock::with_budget(Duration::from_secs(60));
+        let handle = start_with_http(
+            client,
+            &spec,
+            &execution,
+            &root,
+            &[],
+            BrokerRuntime {
+                http: reqwest::Client::new(),
+                pause: pause.clone(),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("a step with outcomes gets the broker");
+        assert!(
+            handle
+                .tool_names
+                .iter()
+                .any(|name| name == "report_outcome"),
+            "{:?}",
+            handle.tool_names
+        );
+
+        let adapter = orbit_harness::HarnessRegistry::builtin()
+            .require(orbit_domain::HarnessKind::OpenCode)
+            .unwrap();
+        let mut run = orbit_harness::testing::execution_request(adapter.as_ref(), task);
+        // What the runner gives the harness: the instructions with the tool's
+        // directive, and the bridge with this execution's broker URL and token.
+        run.instructions.system =
+            crate::prompt::system_instructions(&spec.instructions.system, &input, true);
+        run.harness_config = json!({
+            "binary": binary,
+            "model": model,
+            "orbitMcp": {
+                "command": [worker, "mcp-broker"],
+                "environment": {
+                    "ORBIT_BROKER_URL": handle.url,
+                    "ORBIT_BROKER_TOKEN": handle.token,
+                },
+            },
+        });
+        run.autonomy = orbit_domain::AutonomyLevel::from_level(1).unwrap();
+        run.resources.timeout_seconds = 240;
+        run.workspace.root = root.to_string_lossy().into_owned();
+        run.pause = pause;
+        let outcome = adapter.execute(run).await.expect("execution");
+        assert_eq!(
+            outcome.status,
+            orbit_domain::ExecutionStatus::Succeeded,
+            "{:?}",
+            outcome.error
+        );
+
+        // One report reached the control plane, with a label the step declares.
+        let sent = reports.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let label = sent[0]["outcome"].as_str().unwrap_or_default().to_owned();
+        assert!(["pass", "fail"].contains(&label.as_str()), "{sent:?}");
+        assert!(
+            sent[0]["callId"].as_str().is_some_and(|id| !id.is_empty()),
+            "{sent:?}"
+        );
+        let audited = audits.lock().unwrap().clone();
+        assert!(
+            audited
+                .iter()
+                .any(|row| row["metadata"]["tool"] == "report_outcome"),
+            "{audited:?}"
+        );
+        eprintln!(
+            "model {model}: reported {label}; report {}; answer {:?}",
+            sent[0],
+            outcome.output.as_ref().map(|output| output.to_string())
+        );
+    }
+
     #[tokio::test]
     async fn a_step_with_outcomes_is_served_the_report_tool() {
         let recorded = (200, json!({ "outcome": "fail", "recorded": true }));
