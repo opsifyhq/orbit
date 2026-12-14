@@ -176,6 +176,8 @@ struct Extra<'a> {
     /// When waiting work goes on.
     next_at: Option<DateTime<Utc>>,
     reason: Option<&'a str>,
+    /// Said in the transition only, not kept on the work.
+    note: Option<&'a str>,
     actor: Option<&'a str>,
 }
 
@@ -236,7 +238,7 @@ async fn apply(
         &updated,
         Some(&item.state),
         event.name(),
-        extra.reason,
+        extra.reason.or(extra.note),
         extra.actor,
     )
     .await?;
@@ -572,7 +574,7 @@ impl Store {
             Extra {
                 holder: Some((to, lease_secs)),
                 actor: item.holder.as_deref(),
-                reason: Some(to),
+                note: Some(to),
                 ..Extra::default()
             },
         )

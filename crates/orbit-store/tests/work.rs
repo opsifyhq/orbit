@@ -451,6 +451,8 @@ async fn work_has_one_holder_and_an_old_holder_writes_nothing() {
             .end_work_attempt(b.fence(), AttemptEnd::Succeeded, None, None)
             .await,
     );
+    // The handoff names the new holder in the history, not as the work's reason.
+    assert!(handed.reason.is_none(), "{:?}", handed.reason);
     let c = Fence {
         work_id: work.id,
         generation: handed.generation,
