@@ -1,0 +1,122 @@
+# 0025 — Owned responsibilities
+
+Status: proposed (#738). Builds on [ADR 0023](0023-work-contracts.md) (the work
+contract an occurrence becomes) and [ADR 0024](0024-intake-contract.md) (the
+sources a responsibility may later occur by).
+
+## Context
+
+A saved agent or a schedule does not say who answers for an ongoing duty, what
+it covers, or what it may do. A schedule trigger starts a run with everything
+its agent may do, under no person's name, and an edit changes what the next run
+does without a record of what the last one was asked.
+
+## Decision
+
+1. **A responsibility is a named record with an owner.** One specification
+   (`orbit_contracts::responsibility::ResponsibilitySpec`, contract version 1)
+   holds the tenant, the owner (a user), the agent or agent team that acts, the
+   subjects in scope, a goal, the evidence that shows it met, the actions
+   permitted at most, the connections it may use, when it occurs (a cadence or a
+   source), budgets, escalation and retention. Unknown fields are refused.
+2. **It names things by id only.** No credential, address or token is in a
+   specification. Secrets stay in connections.
+3. **Versions are never changed.** An edit writes the next version and names the
+   version it was made from; when that is no longer current the edit is refused
+   with 409 and nothing is written. The database refuses an update of a stored
+   version, and a version number that goes down.
+4. **An occurrence freezes its version.** The scheduler's claim reads the current
+   version under a lock an edit waits for, and writes it into the occurrence in
+   the transaction that advances the schedule. An occurrence names the version
+   before an edit or the one after it, and keeps it.
+5. **Three states: active, paused, retired.** Retired is final; the database
+   refuses to leave it. The name of a retired responsibility is free again.
+6. **The cadence is an ordinary schedule trigger that only the responsibility
+   changes.** Enabling, disabling or deleting that trigger through the trigger
+   API is refused with 409. The claim also takes a responsibility's schedule only
+   while the responsibility is active, whatever the trigger's switch says, so no
+   writer of that switch restarts a paused or retired duty.
+7. **What the owner may do is read when it matters, never copied.** The same
+   check runs when a version is written, when a paused responsibility is resumed
+   and for every occurrence: the owner exists, is active and holds
+   `triggers:write`; the owner may use the agent or team and it is active; the
+   owner may use every connection.
+8. **Occurrences are recorded and not run in this release.** A responsibility's
+   work is a work contract, and nothing enforces a contract's permitted actions
+   for a run yet (ADR 0023, `NOT_RUN`). Starting an ordinary run of the agent
+   instead would give it everything the agent may do, which is more than the
+   responsibility permits. An occurrence that passes every check ends as
+   `skipped` with `work_contracts_not_run`. `runsWork: false` says so in the API.
+
+## What each event does
+
+No occurrence is ever active in this release, so the second column is what the
+code does and the third is what the decision requires of the release that runs
+them. The third column is not implemented.
+
+| Event | Waiting occurrence (implemented) | Running occurrence (required later) |
+|---|---|---|
+| Pause | Ended as `skipped`/`responsibility_paused`. The schedule stops. One the dispatcher holds at that moment is ended by the dispatcher with the same reason. | Finishes under its frozen version. Nothing new starts. |
+| Resume | The owner's permissions are checked first; a failed check refuses the resume. The next time is computed from now. Times that passed while paused are not made up. | — |
+| Retire | Ended as `skipped`/`responsibility_retired`. The schedule stops for good. Versions and occurrences stay. | Cancelled; an action already sent is reconciled before the occurrence closes. |
+| Connection unshared or deleted | Deleting a connection a non-retired responsibility names is refused (409, names the responsibility). Unsharing is allowed; the occurrence ends as `connection_revoked`. | Checked again before every use of the connection; the use is refused. |
+| Owner disabled or removed | `owner_lost`. | Stops at the next use of anything. |
+| Owner's role no longer allows scheduling; owner may no longer use the agent or team | `permission_revoked`. | As above. |
+| Agent not active | `actor_inactive`. A permanent delete of the agent or team is refused while a non-retired responsibility names it. | As above. |
+| Edit, same cadence | Keeps its version. A time that is due and not yet claimed is kept and occurs with the new version. | Keeps its version. |
+| Edit, other cadence | Keeps its version. The next time is computed from now with the new cadence. | Keeps its version. |
+| Edit to "by a source" | The schedule stops. | Keeps its version. |
+| Times missed while the scheduler was away | The oldest is handed to the dispatcher. Up to 100 later ones are recorded as `skipped`/`missed_tick` and none is run late. | — |
+| Daylight saving | A local time that does not exist occurs at the next time that does; a local time that happens twice occurs at the first. One occurrence a day either way. | — |
+| Storage fails during the check | The occurrence waits and is checked again. | — |
+
+Every skipped occurrence also writes a `trigger.skipped` audit row. Creating,
+versioning, pausing, resuming and retiring write `responsibility.*` rows.
+
+## What is stored and what is enforced
+
+| Field | State |
+|---|---|
+| Owner, actor, connections | Enforced when written, on resume and for every occurrence |
+| Cadence | Enforced: it is the schedule |
+| Subjects, goal, evidence, actions | Validated as a work contract when written. Not enforced: nothing runs |
+| Budgets, escalation, retention | Validated and stored. Not enforced: nothing is counted, nobody is told and nothing is removed. Escalation targets must exist when a version is written |
+| Occurs by a source | Validated and stored. No source exists, so it cannot occur |
+
+## API
+
+`/api/v1/responsibilities`: list, create; `/{id}`: read with the current
+version; `/{id}/versions` and `/{id}/versions/{n}`: history and one version;
+`POST /{id}/versions` with `expectedVersion`; `POST /{id}/pause`, `/resume`,
+`/retire`; `/{id}/occurrences`. Writes need `triggers:write`, reads
+`agents:read`. Only the owner, or an owner or admin of the organization,
+changes a responsibility, and only an owner or admin names somebody else as
+owner. With team isolation on, others do not see it.
+
+## Not decided here
+
+- Running an occurrence, and with it "recheck on use", budgets, escalation and
+  retention.
+- Transferring a responsibility whose owner is gone. Today an owner or admin
+  writes a new version that names another owner.
+- A responsibility owned by a team.
+- A screen in the web app.
+
+## Evidence
+
+Controlled tests with PostgreSQL 17 on macOS arm64; no real harness and no live
+system.
+
+- `cargo test -p orbit-contracts --test responsibility_contract`: 3 accepted and
+  23 refused specifications.
+- `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-store --test responsibilities`:
+  eight edits of one version at once (one wins); an edit and a claim at once, in
+  both orders; missed times; both daylight-saving days of 2026 in
+  Europe/Amsterdam; a process that stops holding an occurrence; every writer of
+  the schedule's switch against a paused and a retired responsibility.
+- `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-api --test api_integration responsibilities::`:
+  the API, and one occurrence for each thing an owner can lose.
+
+The first version of the edit-and-claim test deadlocked: an edit locked the
+responsibility and then its schedule, the claim the other way round. Every
+change now locks the schedule first.

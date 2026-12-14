@@ -6539,6 +6539,559 @@
         }
       }
     },
+    "/api/v1/responsibilities": {
+      "get": {
+        "tags": [
+          "responsibilities"
+        ],
+        "operationId": "list_responsibilities",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Items per page. Must be 1 to 500; each endpoint documents its default.\nValues outside the range are rejected with 400.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Opaque cursor from the previous page's `nextCursor`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Responsibility"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "responsibilities"
+        ],
+        "operationId": "create_responsibility",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateResponsibilityRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponsibilityDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/responsibilities/{responsibility_id}": {
+      "get": {
+        "tags": [
+          "responsibilities"
+        ],
+        "operationId": "get_responsibility",
+        "parameters": [
+          {
+            "name": "responsibility_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponsibilityDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/responsibilities/{responsibility_id}/occurrences": {
+      "get": {
+        "tags": [
+          "responsibilities"
+        ],
+        "operationId": "list_responsibility_occurrences",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 500, default 100.",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "responsibility_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ResponsibilityOccurrence"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/responsibilities/{responsibility_id}/pause": {
+      "post": {
+        "tags": [
+          "responsibilities"
+        ],
+        "operationId": "pause_responsibility",
+        "parameters": [
+          {
+            "name": "responsibility_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponsibilityDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/responsibilities/{responsibility_id}/resume": {
+      "post": {
+        "tags": [
+          "responsibilities"
+        ],
+        "operationId": "resume_responsibility",
+        "parameters": [
+          {
+            "name": "responsibility_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponsibilityDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/responsibilities/{responsibility_id}/retire": {
+      "post": {
+        "tags": [
+          "responsibilities"
+        ],
+        "operationId": "retire_responsibility",
+        "parameters": [
+          {
+            "name": "responsibility_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponsibilityDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/responsibilities/{responsibility_id}/versions": {
+      "get": {
+        "tags": [
+          "responsibilities"
+        ],
+        "operationId": "list_responsibility_versions",
+        "parameters": [
+          {
+            "name": "responsibility_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ResponsibilityVersion"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "responsibilities"
+        ],
+        "operationId": "add_responsibility_version",
+        "parameters": [
+          {
+            "name": "responsibility_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewResponsibilityVersionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponsibilityDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/responsibilities/{responsibility_id}/versions/{version}": {
+      "get": {
+        "tags": [
+          "responsibilities"
+        ],
+        "operationId": "get_responsibility_version",
+        "parameters": [
+          {
+            "name": "responsibility_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponsibilityVersion"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/roles": {
       "get": {
         "tags": [
@@ -13921,6 +14474,19 @@
           }
         }
       },
+      "CreateResponsibilityRequest": {
+        "type": "object",
+        "description": "A new responsibility. `spec` is one version\n(`orbit_contracts::responsibility::ResponsibilitySpec`). `tenant` and `owner` may be\nleft out: they default to the caller's organization and to the caller.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "type": "object"
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateSkillRequest": {
         "type": "object",
         "required": [
@@ -16699,6 +17265,25 @@
         },
         "additionalProperties": false
       },
+      "NewResponsibilityVersionRequest": {
+        "type": "object",
+        "description": "The next version of a responsibility.",
+        "required": [
+          "expectedVersion",
+          "spec"
+        ],
+        "properties": {
+          "expectedVersion": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The version this edit was made from. When it is no longer the current one the\nedit is refused with 409 and nothing is written."
+          },
+          "spec": {
+            "type": "object"
+          }
+        },
+        "additionalProperties": false
+      },
       "NextAction": {
         "type": "string",
         "description": "A safe next step for a person, named so every surface words it the same way.",
@@ -18354,6 +18939,109 @@
           }
         }
       },
+      "Page_Responsibility": {
+        "type": "object",
+        "description": "The shared list envelope. `total` counts the items available to this request after\naccess filtering; sources that cap their query report the size of that window.",
+        "required": [
+          "items",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A standing duty that somebody owns (#738).",
+              "required": [
+                "id",
+                "orgId",
+                "name",
+                "state",
+                "currentVersion",
+                "ownerUserId",
+                "createdAt",
+                "updatedAt"
+              ],
+              "properties": {
+                "createdAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "createdBy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
+                },
+                "currentVersion": {
+                  "type": "integer",
+                  "format": "int32"
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "nextOccurrenceAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time",
+                  "description": "When the next occurrence is due. Absent while paused, when retired, and for a\nresponsibility that does not occur on a schedule."
+                },
+                "orgId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "ownerUserId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "retiredAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "state": {
+                  "type": "string",
+                  "description": "`active`, `paused` or `retired`. Retired is final."
+                },
+                "triggerId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid",
+                  "description": "The schedule that carries its cadence, when it has one."
+                },
+                "updatedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            },
+            "description": "Items on this page, in the endpoint's documented order."
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass back as `cursor` to fetch the next page; `null` at the end of the list."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of items available to this request after filtering."
+          }
+        }
+      },
       "Page_Skill": {
         "type": "object",
         "description": "The shared list envelope. `total` counts the items available to this request after\naccess filtering; sources that cap their query report the size of that window.",
@@ -18894,6 +19582,14 @@
                     "null"
                   ],
                   "format": "uuid"
+                },
+                "responsibilityId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid",
+                  "description": "The responsibility whose cadence this schedule carries (#738). Such a trigger\nis paused, resumed and removed through its responsibility only."
                 },
                 "updatedAt": {
                   "type": "string",
@@ -20658,6 +21354,194 @@
           }
         },
         "additionalProperties": false
+      },
+      "Responsibility": {
+        "type": "object",
+        "description": "A standing duty that somebody owns (#738).",
+        "required": [
+          "id",
+          "orgId",
+          "name",
+          "state",
+          "currentVersion",
+          "ownerUserId",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "currentVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nextOccurrenceAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the next occurrence is due. Absent while paused, when retired, and for a\nresponsibility that does not occur on a schedule."
+          },
+          "orgId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "ownerUserId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "retiredAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "state": {
+            "type": "string",
+            "description": "`active`, `paused` or `retired`. Retired is final."
+          },
+          "triggerId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The schedule that carries its cadence, when it has one."
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ResponsibilityDetail": {
+        "type": "object",
+        "description": "A responsibility with its current version.",
+        "required": [
+          "responsibility",
+          "current",
+          "runsWork"
+        ],
+        "properties": {
+          "current": {
+            "$ref": "#/components/schemas/ResponsibilityVersion"
+          },
+          "responsibility": {
+            "$ref": "#/components/schemas/Responsibility"
+          },
+          "runsWork": {
+            "type": "boolean",
+            "description": "Whether occurrences of this responsibility start work in this release. Always\nfalse: they are recorded with the version they froze and skipped."
+          }
+        }
+      },
+      "ResponsibilityOccurrence": {
+        "type": "object",
+        "description": "One occurrence of a responsibility and the version it froze.",
+        "required": [
+          "responsibilityId",
+          "version",
+          "scheduledAt"
+        ],
+        "properties": {
+          "finishedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "outcome": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`started`, `skipped` or `failed`; absent while it waits."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "responsibilityId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "scheduledAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The version that was current when the occurrence was claimed."
+          }
+        }
+      },
+      "ResponsibilityVersion": {
+        "type": "object",
+        "description": "One version of a responsibility. Never changed after it was written.",
+        "required": [
+          "responsibilityId",
+          "version",
+          "spec",
+          "digest",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "responsibilityId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "spec": {
+            "type": "object",
+            "description": "`orbit_contracts::responsibility::ResponsibilitySpec`."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
       },
       "RestoreVersionRequest": {
         "type": "object",
@@ -22734,6 +23618,14 @@
             ],
             "format": "uuid"
           },
+          "responsibilityId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The responsibility whose cadence this schedule carries (#738). Such a trigger\nis paused, resumed and removed through its responsibility only."
+          },
           "updatedAt": {
             "type": "string",
             "format": "date-time"
@@ -24075,6 +24967,10 @@
     {
       "name": "triggers",
       "description": "Schedules, webhooks and event triggers"
+    },
+    {
+      "name": "responsibilities",
+      "description": "Standing duties with an owner, their versions and occurrences"
     },
     {
       "name": "dashboard",

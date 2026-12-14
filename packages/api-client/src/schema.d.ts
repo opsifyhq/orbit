@@ -1564,6 +1564,134 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/responsibilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_responsibilities"];
+        put?: never;
+        post: operations["create_responsibility"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/responsibilities/{responsibility_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_responsibility"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/responsibilities/{responsibility_id}/occurrences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_responsibility_occurrences"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/responsibilities/{responsibility_id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["pause_responsibility"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/responsibilities/{responsibility_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["resume_responsibility"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/responsibilities/{responsibility_id}/retire": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["retire_responsibility"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/responsibilities/{responsibility_id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_responsibility_versions"];
+        put?: never;
+        post: operations["add_responsibility_version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/responsibilities/{responsibility_id}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_responsibility_version"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/roles": {
         parameters: {
             query?: never;
@@ -3616,6 +3744,14 @@ export interface components {
             kind: string;
             name: string;
         };
+        /**
+         * @description A new responsibility. `spec` is one version
+         *     (`orbit_contracts::responsibility::ResponsibilitySpec`). `tenant` and `owner` may be
+         *     left out: they default to the caller's organization and to the caller.
+         */
+        CreateResponsibilityRequest: {
+            spec: Record<string, never>;
+        };
         CreateSkillRequest: {
             content: string;
             description?: string;
@@ -4554,6 +4690,16 @@ export interface components {
             /** Format: int64 */
             outputMicrosPerMillion?: number;
         };
+        /** @description The next version of a responsibility. */
+        NewResponsibilityVersionRequest: {
+            /**
+             * Format: int32
+             * @description The version this edit was made from. When it is no longer the current one the
+             *     edit is refused with 409 and nothing is written.
+             */
+            expectedVersion: number;
+            spec: Record<string, never>;
+        };
         /**
          * @description A safe next step for a person, named so every surface words it the same way.
          * @enum {string}
@@ -5175,6 +5321,52 @@ export interface components {
          * @description The shared list envelope. `total` counts the items available to this request after
          *     access filtering; sources that cap their query report the size of that window.
          */
+        Page_Responsibility: {
+            /** @description Items on this page, in the endpoint's documented order. */
+            items: {
+                /** Format: date-time */
+                createdAt: string;
+                /** Format: uuid */
+                createdBy?: string | null;
+                /** Format: int32 */
+                currentVersion: number;
+                /** Format: uuid */
+                id: string;
+                name: string;
+                /**
+                 * Format: date-time
+                 * @description When the next occurrence is due. Absent while paused, when retired, and for a
+                 *     responsibility that does not occur on a schedule.
+                 */
+                nextOccurrenceAt?: string | null;
+                /** Format: uuid */
+                orgId: string;
+                /** Format: uuid */
+                ownerUserId: string;
+                /** Format: date-time */
+                retiredAt?: string | null;
+                /** @description `active`, `paused` or `retired`. Retired is final. */
+                state: string;
+                /**
+                 * Format: uuid
+                 * @description The schedule that carries its cadence, when it has one.
+                 */
+                triggerId?: string | null;
+                /** Format: date-time */
+                updatedAt: string;
+            }[];
+            /** @description Pass back as `cursor` to fetch the next page; `null` at the end of the list. */
+            nextCursor?: string | null;
+            /**
+             * Format: int64
+             * @description Number of items available to this request after filtering.
+             */
+            total: number;
+        };
+        /**
+         * @description The shared list envelope. `total` counts the items available to this request after
+         *     access filtering; sources that cap their query report the size of that window.
+         */
         Page_Skill: {
             /** @description Items on this page, in the endpoint's documented order. */
             items: {
@@ -5373,6 +5565,12 @@ export interface components {
                 ownerTeamId?: string | null;
                 /** Format: uuid */
                 ownerUserId?: string | null;
+                /**
+                 * Format: uuid
+                 * @description The responsibility whose cadence this schedule carries (#738). Such a trigger
+                 *     is paused, resumed and removed through its responsibility only.
+                 */
+                responsibilityId?: string | null;
                 /** Format: date-time */
                 updatedAt: string;
                 visibility: string;
@@ -5996,6 +6194,82 @@ export interface components {
             network?: components["schemas"]["NetworkPolicy"] | null;
             /** Format: int64 */
             timeoutSeconds?: number;
+        };
+        /** @description A standing duty that somebody owns (#738). */
+        Responsibility: {
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: uuid */
+            createdBy?: string | null;
+            /** Format: int32 */
+            currentVersion: number;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /**
+             * Format: date-time
+             * @description When the next occurrence is due. Absent while paused, when retired, and for a
+             *     responsibility that does not occur on a schedule.
+             */
+            nextOccurrenceAt?: string | null;
+            /** Format: uuid */
+            orgId: string;
+            /** Format: uuid */
+            ownerUserId: string;
+            /** Format: date-time */
+            retiredAt?: string | null;
+            /** @description `active`, `paused` or `retired`. Retired is final. */
+            state: string;
+            /**
+             * Format: uuid
+             * @description The schedule that carries its cadence, when it has one.
+             */
+            triggerId?: string | null;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        /** @description A responsibility with its current version. */
+        ResponsibilityDetail: {
+            current: components["schemas"]["ResponsibilityVersion"];
+            responsibility: components["schemas"]["Responsibility"];
+            /**
+             * @description Whether occurrences of this responsibility start work in this release. Always
+             *     false: they are recorded with the version they froze and skipped.
+             */
+            runsWork: boolean;
+        };
+        /** @description One occurrence of a responsibility and the version it froze. */
+        ResponsibilityOccurrence: {
+            /** Format: date-time */
+            finishedAt?: string | null;
+            /** @description `started`, `skipped` or `failed`; absent while it waits. */
+            outcome?: string | null;
+            reason?: string | null;
+            /** Format: uuid */
+            responsibilityId: string;
+            /** Format: uuid */
+            runId?: string | null;
+            /** Format: date-time */
+            scheduledAt: string;
+            /**
+             * Format: int32
+             * @description The version that was current when the occurrence was claimed.
+             */
+            version: number;
+        };
+        /** @description One version of a responsibility. Never changed after it was written. */
+        ResponsibilityVersion: {
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: uuid */
+            createdBy?: string | null;
+            digest: string;
+            /** Format: uuid */
+            responsibilityId: string;
+            /** @description `orbit_contracts::responsibility::ResponsibilitySpec`. */
+            spec: Record<string, never>;
+            /** Format: int32 */
+            version: number;
         };
         /** @description Body of a version restore. */
         RestoreVersionRequest: {
@@ -6790,6 +7064,12 @@ export interface components {
             ownerTeamId?: string | null;
             /** Format: uuid */
             ownerUserId?: string | null;
+            /**
+             * Format: uuid
+             * @description The responsibility whose cadence this schedule carries (#738). Such a trigger
+             *     is paused, resumed and removed through its responsibility only.
+             */
+            responsibilityId?: string | null;
             /** Format: date-time */
             updatedAt: string;
             visibility: string;
@@ -10702,6 +10982,302 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProviderUsage"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    list_responsibilities: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Items per page. Must be 1 to 500; each endpoint documents its default.
+                 *     Values outside the range are rejected with 400.
+                 */
+                limit?: number;
+                /** @description Opaque cursor from the previous page's `nextCursor`. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_Responsibility"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    create_responsibility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateResponsibilityRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponsibilityDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_responsibility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                responsibility_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponsibilityDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    list_responsibility_occurrences: {
+        parameters: {
+            query?: {
+                /** @description 1 to 500, default 100. */
+                limit?: number | null;
+            };
+            header?: never;
+            path: {
+                responsibility_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponsibilityOccurrence"][];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    pause_responsibility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                responsibility_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponsibilityDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    resume_responsibility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                responsibility_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponsibilityDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    retire_responsibility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                responsibility_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponsibilityDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    list_responsibility_versions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                responsibility_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponsibilityVersion"][];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    add_responsibility_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                responsibility_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewResponsibilityVersionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponsibilityDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_responsibility_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                responsibility_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponsibilityVersion"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
