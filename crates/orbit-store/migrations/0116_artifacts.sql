@@ -8,7 +8,9 @@
 --   artifact_revocations that it was revoked, by whom and why. Only added.
 CREATE TABLE artifacts (
     id            uuid PRIMARY KEY,
-    org_id        uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    -- No reference to the organization: an artifact goes with its execution, and
+    -- a second way to delete it would run into the rule below.
+    org_id        uuid NOT NULL,
     -- The producer. Read from the execution by the control plane, never sent.
     execution_id  uuid NOT NULL REFERENCES executions(id) ON DELETE CASCADE,
     agent_id      uuid NOT NULL,

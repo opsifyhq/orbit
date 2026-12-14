@@ -276,6 +276,37 @@ async fn a_step_stores_typed_artifacts_bound_to_what_produced_them() {
     let (status, body) = store(&app, &token, web.execution_id.unwrap(), large("big4", 12)).await;
     assert_envelope(status, &body, StatusCode::CONFLICT, "artifact_limit");
 
+    // A revoked name is not stored again, also not with the content it had.
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/artifacts/{}/revoke", of[1]),
+            &user,
+            json!({ "reason": "wrong cluster" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = store(
+        &app,
+        &token,
+        api.execution_id.unwrap(),
+        findings("From api"),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "artifact_revoked");
+
+    // An execution that was asked to stop stores nothing more.
+    sqlx::query("UPDATE executions SET cancel_requested = true WHERE id = $1")
+        .bind(api.execution_id.unwrap())
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let mut body = findings("x");
+    body["name"] = json!("after-stop");
+    let (status, body) = store(&app, &token, api.execution_id.unwrap(), body).await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "artifact_not_running");
+
     // Who may see an artifact is who may see its execution.
     let reader = token_with_scopes(
         &app.store,
@@ -350,6 +381,34 @@ async fn a_step_stores_typed_artifacts_bound_to_what_produced_them() {
     assert_eq!(detail["artifact"]["digest"], reference["digest"]);
     assert_eq!(detail["artifact"]["stepNode"], "plan");
 
+    // A user with every permission who may not see the agent's runs is not told
+    // that the artifact exists, on any route.
+    make_private(&app.store, app.org_id, "agents", agent, owner.id).await;
+    let stranger = operator(&app, &format!("stranger-{}@example.test", Uuid::now_v7())).await;
+    let stranger = token_for(&app.store, app.org_id, stranger.id, "stranger").await;
+    for request in [
+        auth_get(&format!("/api/v1/artifacts/{}", of[0]), &stranger),
+        auth_get(
+            &format!("/api/v1/executions/{}/artifacts", web.execution_id.unwrap()),
+            &stranger,
+        ),
+        auth_post(
+            &format!("/api/v1/artifacts/{}/revoke", of[0]),
+            &stranger,
+            json!({ "reason": "not mine" }),
+        ),
+    ] {
+        let (status, body) = send(&app.router, request).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    }
+    let (status, detail) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/artifacts/{}", of[0]), &user),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["artifact"]["revokedAt"], Value::Null);
+
     // The database keeps all of it as it is.
     let artifact: Uuid = id.parse().unwrap();
     let kept: Uuid = of[0].parse().unwrap();
@@ -389,18 +448,20 @@ async fn a_step_stores_typed_artifacts_bound_to_what_produced_them() {
             "{statement}: {refused:?}"
         );
     }
-    // An artifact goes with its execution, and takes its content and revocation.
-    sqlx::query("DELETE FROM executions WHERE id = $1")
-        .bind(execution)
+    // An artifact goes with its execution, and so with its organization: content,
+    // revocations and all.
+    sqlx::query("DELETE FROM organizations WHERE id = $1")
+        .bind(app.org_id)
         .execute(app.store.pool())
         .await
         .unwrap();
     let left: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM artifacts WHERE execution_id = $1) \
-              + (SELECT count(*) FROM artifact_revocations WHERE artifact_id = $2)",
+        "SELECT (SELECT count(*) FROM artifacts WHERE org_id = $1) \
+              + (SELECT count(*) FROM artifact_revocations WHERE org_id = $1) \
+              + (SELECT count(*) FROM artifact_contents WHERE artifact_id = $2)",
     )
-    .bind(execution)
-    .bind(artifact)
+    .bind(app.org_id)
+    .bind(kept)
     .fetch_one(app.store.pool())
     .await
     .unwrap();

@@ -52,6 +52,37 @@ fn every_kind_has_an_example_that_is_admitted_and_stored_in_one_form() {
     assert_eq!(kinds, ArtifactKind::ALL);
 }
 
+/// The stored form is part of the contract: a field that moves in a type would
+/// change the digest of every artifact of that kind. Version 1 is pinned here.
+#[test]
+fn the_digest_of_each_example_is_pinned() {
+    let pinned = [
+        (
+            "finding-set",
+            "180747b7fbfdb58e9a8af68ca47af862a4473c758859025986d2f65d63e28d2c",
+        ),
+        (
+            "inventory",
+            "a825a37f7f0522e1460be49668b48fe2055ee69e3dbe3c935081ca5fa336ee1b",
+        ),
+        (
+            "report",
+            "7fe706ee9cbe9ab5acbd7810fbe1b43d2c6024f93841bb038c8dd6efc9359985",
+        ),
+        (
+            "plan",
+            "36fa5e0a337f50f3523e9fb530b232e6a1be00c5c43197da4a91c473275ad945",
+        ),
+        (
+            "verification-result",
+            "035eb0b92622714b81a0abdad2dc2f77371b193fe2cd1cfb5a62a8c900d6b9e9",
+        ),
+    ];
+    for (name, digest) in pinned {
+        assert_eq!(admit_file(&file(name)).unwrap().digest, digest, "{name}");
+    }
+}
+
 #[test]
 fn the_same_content_has_one_digest_however_it_was_written() {
     let a = json!({ "items": [

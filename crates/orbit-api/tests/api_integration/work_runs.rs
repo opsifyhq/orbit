@@ -3900,5 +3900,72 @@ async fn an_artifact_of_contract_work_is_bound_to_the_work_and_its_attempt() {
     assert_eq!(only_work(&app, &duty).await["state"], "active");
     end_execution(app.store.pool(), execution, "failed").await;
     tick(&app.state).await.unwrap();
+
+    // A step of a team's run from a contract: bound to the step, to the work, and to
+    // the attempt its run carries, which is the one the completion decision reads.
+    let team = team_admitted(&app, "Team stores its report", 2).await;
+    let duty = team.duty();
+    super::output_delivery::make_output_of(&app, &hook, "webhook", Some(team.team)).await;
+    let work = only_work(&app, &duty).await["id"].clone();
+    tick(&app.state).await.unwrap();
+    let run = team_runs_of(&app, team.team).await[0].0;
+    let step: Uuid = sqlx::query_scalar(
+        "SELECT execution_id FROM team_steps WHERE run_id = $1 AND execution_id IS NOT NULL",
+    )
+    .bind(run)
+    .fetch_one(app.store.pool())
+    .await
+    .unwrap();
+    let execution = loop {
+        let claimed = claim_as(&app, &token, &worker_id)
+            .await
+            .expect("the team's first step");
+        if claimed == step {
+            break claimed;
+        }
+        end_execution(app.store.pool(), claimed, "failed").await;
+    };
+    let base = format!("/api/v1/worker/executions/{execution}");
+    let (status, body) = send(
+        &app.router,
+        worker_request("POST", &format!("{base}/running"), &token, Some(json!({}))),
+    )
+    .await;
+    assert!(status.is_success(), "{status}: {body}");
+    let (status, body) = send(
+        &app.router,
+        worker_request(
+            "POST",
+            &format!("{base}/artifacts"),
+            &token,
+            Some(json!({
+                "name": "inventory",
+                "kind": "inventory",
+                "version": 1,
+                "content": { "items": [{ "kind": "run", "name": "none failed" }] },
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let stored: (Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<i32>) = sqlx::query_as(
+        "SELECT work_id, work_attempt, team_run_id, step_attempt FROM artifacts WHERE id = $1::uuid",
+    )
+    .bind(body["artifact"]["id"].as_str().unwrap())
+    .fetch_one(app.store.pool())
+    .await
+    .unwrap();
+    let carried: String =
+        sqlx::query_scalar("SELECT input->'workContract'->>'attempt' FROM team_runs WHERE id = $1")
+            .bind(run)
+            .fetch_one(app.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(stored.0.map(|id| json!(id)), Some(work));
+    assert_eq!(stored.1.map(|id| id.to_string()), Some(carried));
+    assert_eq!((stored.2, stored.3), (Some(run), Some(1)));
+    end_execution(app.store.pool(), execution, "failed").await;
+    turn(&app, run).await;
+    tick(&app.state).await.unwrap();
     drain(&app).await;
 }

@@ -81,9 +81,11 @@ reorder what the digest covers.
 | Name | 1 to 64 of `a-z 0-9 - _`, unique in its execution |
 
 Storing a name again with the same content is a repeat and answers with the
-same artifact. Other content under a taken name is refused. Only a running
-execution stores artifacts; the execution's row is locked for the write, so the
-limits hold between API replicas.
+same artifact. Other content under a taken name is refused, and so is any
+content under a name that was revoked. Only a running execution that was not
+asked to stop stores artifacts; the execution's row is locked for the write, so
+the limits hold between API replicas. There is no limit for a team's run or for
+an organization.
 
 ### What can change
 
@@ -104,14 +106,16 @@ the artifact was, its digest and its producer stay. It cannot be undone.
 - `POST /api/v1/worker/executions/{id}/artifacts` (worker): store.
   Refusals: `artifact_invalid_name`, `artifact_unknown_kind`,
   `artifact_unknown_version`, `artifact_malformed` (422), `artifact_too_large`
-  (413), `artifact_name_taken`, `artifact_not_running`, `artifact_limit` (409).
+  (413), `artifact_name_taken`, `artifact_revoked`, `artifact_not_running`,
+  `artifact_limit` (409).
 - `GET /api/v1/executions/{id}/artifacts`: what an execution stored, without
   content.
 - `GET /api/v1/artifacts/{id}`: the artifact with its content and
   `digestMatches`. Content whose bytes no longer have their digest is not
   returned.
 - `POST /api/v1/artifacts/{id}/revoke` with a reason: needs the permission to
-  cancel executions and use of the execution. Audited as `artifact.revoked`
+  cancel executions (`executions:cancel`) and use of the execution. There is no
+  permission of its own for it, although it cannot be undone. Audited as `artifact.revoked`
   with kind, digest and size.
 
 Who may see an artifact is who may see its execution; anyone else gets 404.
@@ -142,7 +146,9 @@ Who may see an artifact is who may see its execution; anyone else gets 404.
 - An older API replica answers the store route with 404. A worker that got one
   must treat the artifact as not stored.
 - Rolling back past migration `0116` needs a database restore.
-- Deleting an execution deletes its artifacts.
+- Deleting an execution deletes its artifacts, and that is the only way one is
+  deleted: `artifacts` has no reference to the organization, so deleting an
+  organization removes them through its executions.
 
 ## Evidence
 
@@ -151,10 +157,13 @@ Who may see an artifact is who may see its execution; anyone else gets 404.
   request that names a producer is refused; names.
 - `a_step_stores_typed_artifacts_bound_to_what_produced_them` (`orbit-api`):
   provenance of a workflow step; repeat; taken name; malformed, oversized and
-  unknown content; another organization's worker; both limits; an ended
-  execution; two parallel steps with the same name; visibility; revocation; the
-  database refusing changes; deletion with the execution.
-- `an_artifact_of_contract_work_is_bound_to_the_work_and_its_attempt`.
+  unknown content; another organization's worker; both limits; an execution
+  asked to stop and one that ended; two parallel steps with the same name; a
+  user who may not see the execution (404 on every route); revocation and a
+  revoked name; the database refusing changes; deletion with the organization.
+- `an_artifact_of_contract_work_is_bound_to_the_work_and_its_attempt`: an
+  agent's run, and a step of a team's run, whose attempt is the one its run
+  carries.
 
 Controlled integration only: a worker's calls made by hand, PostgreSQL in a
 container. No harness, no real workspace.

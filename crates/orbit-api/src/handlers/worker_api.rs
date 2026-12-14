@@ -1582,23 +1582,21 @@ pub async fn store_artifact(
     let admitted = admit(&body.kind, body.version, &body.content).map_err(artifact_refused)?;
     let step = state.store.team_step_by_execution(execution.id).await?;
     // The contract's attempt is in the input of the run that was started from it:
-    // the execution's own, or its team run's.
-    let mut carried = execution
-        .input
-        .get(orbit_contracts::work_contract::RUN_INPUT_KEY)
-        .cloned();
-    if carried.is_none() {
-        if let Some(step) = &step {
-            let run = state
-                .store
-                .get_team_run(execution.org_id, step.run_id)
-                .await?;
-            carried = run
-                .input
-                .get(orbit_contracts::work_contract::RUN_INPUT_KEY)
-                .cloned();
-        }
-    }
+    // for a step that is its team's run, which is the one the completion decision
+    // reads (ADR 0028); otherwise the execution's own.
+    let carried = match &step {
+        Some(step) => state
+            .store
+            .get_team_run(execution.org_id, step.run_id)
+            .await?
+            .input
+            .get(orbit_contracts::work_contract::RUN_INPUT_KEY)
+            .cloned(),
+        None => execution
+            .input
+            .get(orbit_contracts::work_contract::RUN_INPUT_KEY)
+            .cloned(),
+    };
     let work_attempt = carried
         .as_ref()
         .and_then(|contract| contract.get("attempt"))
@@ -1645,11 +1643,21 @@ pub async fn store_artifact(
                 ),
             ))
         }
+        ArtifactWrite::Revoked(existing) => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "artifact_revoked",
+                format!(
+                    "'{}' was revoked; a revoked name is not stored again",
+                    existing.name
+                ),
+            ))
+        }
         ArtifactWrite::NotRunning => {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,
                 "artifact_not_running",
-                "only a running execution stores artifacts",
+                "only a running execution that was not asked to stop stores artifacts",
             ))
         }
         ArtifactWrite::OverLimit => {

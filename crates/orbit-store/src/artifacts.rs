@@ -68,7 +68,11 @@ pub enum ArtifactWrite {
     Repeated(Artifact),
     /// The name is taken by other content.
     NameTaken(Artifact),
-    /// The execution is not running: only a running execution stores artifacts.
+    /// The name was stored and revoked. It is not stored again, also not with the
+    /// content it had.
+    Revoked(Artifact),
+    /// The execution is not running, or was asked to stop: only a running
+    /// execution stores artifacts.
     NotRunning,
     /// The execution already holds its number or its bytes of artifacts.
     OverLimit,
@@ -96,7 +100,8 @@ impl Store {
     pub async fn store_artifact(&self, new: &NewArtifact<'_>) -> StoreResult<ArtifactWrite> {
         let mut tx = self.pool.begin().await?;
         let running: Option<bool> = sqlx::query_scalar(
-            "SELECT status = 'running' FROM executions WHERE id = $1 AND org_id = $2 FOR UPDATE",
+            "SELECT status = 'running' AND NOT cancel_requested FROM executions \
+             WHERE id = $1 AND org_id = $2 FOR UPDATE",
         )
         .bind(new.execution_id)
         .bind(new.org_id)
@@ -115,7 +120,9 @@ impl Store {
             let same = existing.kind == new.kind
                 && existing.version == new.version
                 && existing.digest == new.digest;
-            return Ok(if same {
+            return Ok(if existing.revoked_at.is_some() {
+                ArtifactWrite::Revoked(existing)
+            } else if same {
                 ArtifactWrite::Repeated(existing)
             } else {
                 ArtifactWrite::NameTaken(existing)
