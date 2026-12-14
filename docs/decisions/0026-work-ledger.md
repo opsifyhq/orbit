@@ -390,7 +390,7 @@ against each replica:
   years ahead. That column is the lease every release takes before it starts a
   run's next step, and an earlier release takes it only when it is empty or
   expired, so it never gets a turn. This release takes the turns of such a run on
-  a column of its own, `work_advance_claimed_at` (migration `0111`), and leaves
+  a column of its own, `work_advance_claimed_at` (migration `0112`), and leaves
   the first one as written. This matters because the last release (0.41.1) starts
   a step of a run that carries a contract as an ordinary step, with everything the
   team and the agent may do; the refusal in step start exists only since the
@@ -399,11 +399,13 @@ against each replica:
   execution's input, so each step is written with the requirement above and is
   narrowed where its context is built. A run that carries a contract and is not
   shut (it was not started as a work run) starts no step and ends with the reason.
-- **A step also asks for `control-plane:narrows-team-work`.** The API that first
-  credited `control-plane:narrows-work-contract` narrows only a run whose contract
-  names its agent and refuses the context of any other. It must not claim a
-  team's step, and with what it credits it cannot: the step stays queued for a
-  replica of this release.
+- **A step also asks for `control-plane:narrows-team-work`.** A build from main
+  between #808 and this change (no release) credits
+  `control-plane:narrows-work-contract`, narrows only a run whose contract names
+  its agent and refuses the context of any other. It must not claim a team's
+  step, and with what it credits it cannot: the step stays queued. A released
+  API (0.41.1 and earlier) is stopped where every claim is, by the trigger of
+  migration `0111`, because the step's input carries the contract.
 - **The contract names the team; the step's agent comes from the run's frozen
   definition.** A contract is run only by the team it names, in the organization
   it names. A native team is refused: its members run inside one harness, where
@@ -421,9 +423,11 @@ against each replica:
 
 Mixed versions, in addition to the list under "What the run is given":
 
-- Rolling upgrade or rollback: a team's work run does not advance and its steps
-  are not claimed until a replica of this release is there. Nothing runs
-  un-narrowed.
+- Rolling upgrade: a team's work run does not advance and its steps are not
+  claimed until a replica of this release takes them. What an earlier replica
+  can still do to a step this release claimed is the same as for a report run
+  ("a later call answered by an earlier replica"), with one difference: of what
+  the team shares, the step was written with only what the contract names.
 - `POST /api/v1/team-runs/{id}/rerun` answered by a 0.41.1 replica copies an
   ended run's input, contract included, into a new run and starts it as an
   ordinary run of the team, under the caller's own right to use the team and its

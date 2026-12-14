@@ -381,7 +381,7 @@ async fn upgrade(url: String) {
         snapshot("github_delivery_verifications").await,
         verifications_before
     );
-    // Runs got one column since (0111), empty on every row; nothing else differs.
+    // Runs got one column since (0112), empty on every row; nothing else differs.
     let runs_after: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t) - 'work_advance_claimed_at'
                                    ORDER BY (to_jsonb(t) - 'work_advance_claimed_at')::text),

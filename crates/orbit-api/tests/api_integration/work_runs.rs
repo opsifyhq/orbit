@@ -1979,9 +1979,10 @@ async fn every_step_of_a_teams_work_run_carries_the_contract_and_is_narrowed_to_
     .unwrap();
     assert_eq!(taken, Some(plain));
 
-    // The API of the release before this one credits the first requirement and not
-    // the second. It narrows only a run whose contract names its agent, so it must
-    // not take this step: with exactly what it credits, the step stays queued.
+    // A build from before this change (unreleased; main since #808) credits the
+    // first requirement and not the second. It narrows only a run whose contract
+    // names its agent, so it must not take this step: with exactly what it credits,
+    // the step stays queued. A released API is stopped by the claim trigger instead.
     let mut before = orbit_domain::guarantees::WorkerGuarantees::entries(
         serde_json::from_value(current_guarantees()).ok().as_ref(),
     );
