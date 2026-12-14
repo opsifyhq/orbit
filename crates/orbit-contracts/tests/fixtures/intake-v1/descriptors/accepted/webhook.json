@@ -1,0 +1,13 @@
+{
+  "contract": 1,
+  "kind": "webhook",
+  "records": "event",
+  "modes": [
+    "push"
+  ],
+  "revisions": "none",
+  "positions": false,
+  "redelivery": "sender_retries",
+  "acknowledgement": "response",
+  "detectsLoss": false
+}

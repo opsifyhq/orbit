@@ -54,7 +54,8 @@ Three ways to learn that something changed were compared:
    lease was taken is refused whole, including its delivery id, so nothing it held is
    half stored and the sender's retry is admitted by the new holder. This is the
    claim and lease pattern of triggers, queue items and workers, with the fencing
-   token made explicit.
+   token made explicit. [ADR 0024](0024-intake-contract.md) point 4 refines this for
+   pushed deliveries, which have no reader and are not leased.
 6. **A burst is bounded by subjects, not by events.** Observations coalesce on their
    key and work is at most one open item per key, so 10,000 changes of 50 resources
    open 50 items. Batches have a size limit and a reader that falls behind keeps its

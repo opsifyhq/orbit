@@ -1,0 +1,16 @@
+{
+  "refusal": "inconsistent source descriptor: a state has revisions",
+  "descriptor": {
+    "contract": 1,
+    "kind": "issues.poll",
+    "records": "state",
+    "modes": [
+      "scheduled_read"
+    ],
+    "revisions": "none",
+    "positions": false,
+    "redelivery": "never",
+    "acknowledgement": "none",
+    "detectsLoss": false
+  }
+}

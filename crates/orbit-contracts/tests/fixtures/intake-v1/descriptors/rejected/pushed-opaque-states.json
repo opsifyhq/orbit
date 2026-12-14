@@ -1,0 +1,17 @@
+{
+  "refusal": "inconsistent source descriptor: pushed states need ordered revisions",
+  "descriptor": {
+    "contract": 1,
+    "kind": "kubernetes.watch",
+    "records": "state",
+    "modes": [
+      "push",
+      "resumable_watch"
+    ],
+    "revisions": "opaque",
+    "positions": true,
+    "redelivery": "from_position",
+    "acknowledgement": "none",
+    "detectsLoss": true
+  }
+}

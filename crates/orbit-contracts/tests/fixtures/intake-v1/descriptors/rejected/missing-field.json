@@ -1,0 +1,15 @@
+{
+  "refusal": "malformed source descriptor",
+  "descriptor": {
+    "contract": 1,
+    "kind": "kafka",
+    "records": "event",
+    "modes": [
+      "resumable_watch"
+    ],
+    "revisions": "none",
+    "positions": true,
+    "redelivery": "from_position",
+    "acknowledgement": "position"
+  }
+}
