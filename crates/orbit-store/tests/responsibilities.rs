@@ -409,9 +409,10 @@ async fn edits_at_once_write_one_version_and_a_claim_never_sees_half_an_edit() {
 
     // A claim and an edit at the same moment, twelve times. The occurrence names the
     // version before the edit or the one after it, and that version exists.
-    let mut current = 2;
     let mut claim_first = 0;
     for round in 0..12 {
+        // Version 2 is current before the first round.
+        let current = 2 + round as i32;
         let at = a_moment_ago() - Duration::seconds(round);
         world.due_at(&duty, at).await;
         let note = format!("round-{round}");
@@ -446,7 +447,6 @@ async fn edits_at_once_write_one_version_and_a_claim_never_sees_half_an_edit() {
             .await
             .expect("the frozen version exists");
         claim_first += usize::from(version == current);
-        current += 1;
     }
     // Which side wins a round is not decided here; what happened is printed.
     eprintln!("the claim came before the edit in {claim_first} of 12 rounds");
