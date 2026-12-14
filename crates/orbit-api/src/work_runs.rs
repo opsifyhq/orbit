@@ -130,7 +130,9 @@ pub async fn follow_queues(state: &AppState) -> Result<(), StoreError> {
     // The search that grows with history is made on one pass in twelve: once a
     // minute for each replica, and on its first pass.
     static PASSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let ended_too = PASSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 12 == 0;
+    let ended_too = PASSES
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .is_multiple_of(12);
     follow_queues_with(state, ended_too).await
 }
 
