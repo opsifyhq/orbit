@@ -574,6 +574,37 @@ impl Store {
             .await
     }
 
+    /// Remove a running team run that has no step and no execution: one that was
+    /// written and started nothing. `false` when it has either, or is gone.
+    pub async fn delete_stepless_team_run(&self, run_id: Uuid) -> StoreResult<bool> {
+        let result = sqlx::query(
+            "DELETE FROM team_runs r WHERE r.id = $1 AND r.status = 'running' \
+                   AND NOT EXISTS (SELECT 1 FROM team_steps s WHERE s.run_id = r.id) \
+                   AND NOT EXISTS (SELECT 1 FROM executions e WHERE e.team_run_id = r.id)",
+        )
+        .bind(run_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Running team runs that were started for a piece of work which is settled or
+    /// gone: nothing follows them, and while they stand the team counts as busy.
+    pub async fn team_work_runs_without_work(&self, limit: i64) -> StoreResult<Vec<TeamRun>> {
+        Ok(sqlx::query_as::<_, TeamRun>(
+            "SELECT r.* FROM team_runs r \
+                 WHERE r.status = 'running' AND r.idempotency_key LIKE 'work:%' \
+                   AND jsonb_exists(r.input, 'workContract') \
+                   AND r.input->'payload'->>'workId' IS NOT NULL \
+                   AND NOT EXISTS (SELECT 1 FROM work_items w \
+                       WHERE w.id::text = r.input->'payload'->>'workId' AND w.state <> 'settled') \
+                 ORDER BY r.created_at LIMIT $1",
+        )
+        .bind(limit.clamp(1, 500))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// Like [`Self::request_team_run_cancel`] for every run of a team. Call it before the
     /// team is deleted: deleting it detaches the executions (`team_run_id` is
     /// `ON DELETE SET NULL`), and nothing would stop them afterwards.

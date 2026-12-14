@@ -98,6 +98,8 @@ impl Claimed {
 pub struct AttemptedWork {
     pub item: WorkItem,
     pub execution_id: Option<Uuid>,
+    /// The team's run the attempt started, for work whose actor is a team.
+    pub team_run_id: Option<Uuid>,
 }
 
 impl AttemptedWork {
@@ -730,8 +732,8 @@ impl Store {
     /// first: what a dispatcher follows to its end. `execution_id` is `None` for an
     /// attempt that was claimed and has not started anything yet.
     pub async fn list_attempted_work(&self, limit: i64) -> StoreResult<Vec<AttemptedWork>> {
-        let rows = sqlx::query_as::<_, (Uuid, i64, Option<Uuid>)>(
-            "SELECT w.id, w.generation, a.execution_id \
+        let rows = sqlx::query_as::<_, (Uuid, i64, Option<Uuid>, Option<Uuid>)>(
+            "SELECT w.id, w.generation, a.execution_id, a.team_run_id \
              FROM work_items w \
              JOIN work_attempts a ON a.work_id = w.id AND a.result IS NULL \
              WHERE w.state = 'active' AND w.queue_item_id IS NULL \
@@ -741,7 +743,7 @@ impl Store {
         .fetch_all(&self.pool)
         .await?;
         let mut attempted = Vec::with_capacity(rows.len());
-        for (work_id, generation, execution_id) in rows {
+        for (work_id, generation, execution_id, team_run_id) in rows {
             let Some(item) = sqlx::query_as::<_, WorkItem>(
                 "SELECT * FROM work_items WHERE id = $1 AND generation = $2 AND state = 'active'",
             )
@@ -752,7 +754,11 @@ impl Store {
             else {
                 continue;
             };
-            attempted.push(AttemptedWork { item, execution_id });
+            attempted.push(AttemptedWork {
+                item,
+                execution_id,
+                team_run_id,
+            });
         }
         Ok(attempted)
     }
@@ -764,7 +770,8 @@ impl Store {
     pub async fn work_runs_started(&self, work_id: Uuid) -> StoreResult<i64> {
         Ok(sqlx::query_scalar(
             "SELECT count(*) FROM work_attempts \
-             WHERE work_id = $1 AND result IS NOT NULL AND execution_id IS NOT NULL",
+             WHERE work_id = $1 AND result IS NOT NULL \
+               AND (execution_id IS NOT NULL OR team_run_id IS NOT NULL)",
         )
         .bind(work_id)
         .fetch_one(&self.pool)
@@ -786,6 +793,36 @@ impl Store {
         .bind(org_id)
         .bind(execution_id)
         .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// [`Self::output_delivery_states`] for a team's run.
+    pub async fn team_output_delivery_states(
+        &self,
+        org_id: Uuid,
+        team_run_id: Uuid,
+    ) -> StoreResult<Vec<DeliveryState>> {
+        Ok(sqlx::query_as::<_, DeliveryState>(
+            "SELECT d.id, d.output_id, d.status, d.response_status \
+             FROM output_deliveries d \
+             WHERE d.org_id = $1 AND d.team_run_id = $2 ORDER BY d.created_at, d.id",
+        )
+        .bind(org_id)
+        .bind(team_run_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Whether an enabled output delivers this team's successful runs.
+    pub async fn team_output_exists(&self, org_id: Uuid, team_id: Uuid) -> StoreResult<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM outputs o \
+             WHERE o.org_id = $1 AND o.enabled AND o.team_id = $2 \
+               AND 'succeeded' = ANY(o.events))",
+        )
+        .bind(org_id)
+        .bind(team_id)
+        .fetch_one(&self.pool)
         .await?)
     }
 

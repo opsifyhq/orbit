@@ -54,7 +54,7 @@ pub struct ResponsibilityDetail {
     pub responsibility: Responsibility,
     pub current: ResponsibilityVersion,
     /// Whether occurrences of the current version start work that this release runs
-    /// (ADR 0026): today a report by one agent whose only evidence is a delivered
+    /// (ADR 0026): today a report by one agent or one team whose only evidence is a delivered
     /// output. When false, occurrences are recorded with the version they froze and
     /// their work is refused.
     pub runs_work: bool,
@@ -648,6 +648,19 @@ pub(super) async fn reconcile_work(
                 return Err(ApiError::conflict(format!(
                     "the run of its last attempt has not ended (execution {execution_id} is {}); cancel that run first",
                     execution.status
+                )));
+            }
+            Ok(_) | Err(orbit_store::StoreError::NotFound(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    // The same for work a team does: its attempt's run is the team's run.
+    if let Some(team_run_id) = attempts.last().and_then(|attempt| attempt.team_run_id) {
+        match state.store.get_team_run(auth.org_id, team_run_id).await {
+            Ok(run) if !matches!(run.status.as_str(), "succeeded" | "failed" | "cancelled") => {
+                return Err(ApiError::conflict(format!(
+                    "the run of its last attempt has not ended (team run {team_run_id} is {}); cancel that run first",
+                    run.status
                 )));
             }
             Ok(_) | Err(orbit_store::StoreError::NotFound(_)) => {}

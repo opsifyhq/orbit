@@ -1426,7 +1426,7 @@ async fn a_task_asked_for_once_runs_without_a_responsibility_and_asking_twice_is
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["error"]["details"][0]["path"], "request.requestedBy");
-    // A team's work is not run by this build, so it is not taken either.
+    // A team that does not exist is not taken.
     let (status, body) = ask(
         &app,
         &token,
@@ -2184,8 +2184,8 @@ async fn every_step_of_a_teams_work_run_carries_the_contract_and_is_narrowed_to_
     .await;
     let team = app.store.get_agent_team(app.org_id, team).await.unwrap();
 
-    // A responsibility whose actor is the team. This build still refuses its
-    // occurrences (nothing starts such a run yet); the run is started here directly.
+    // A responsibility whose actor is the team. The run is started here directly,
+    // not by the dispatcher, to look at each step.
     let token = token_for(&app.store, app.org_id, owner.id, "team-narrow").await;
     let spec = with(
         with(
@@ -2443,7 +2443,7 @@ async fn every_step_of_a_teams_work_run_carries_the_contract_and_is_narrowed_to_
             .await
             .unwrap();
     assert!(turn.is_none(), "the turn was given back");
-    check_step(1, second).await;
+    let last = check_step(1, second).await;
 
     // One replica of this release has the turn at a time, a turn given back can be
     // taken again, and the first column stays as the run was written with it.
@@ -2471,7 +2471,7 @@ async fn every_step_of_a_teams_work_run_carries_the_contract_and_is_narrowed_to_
         .release_team_run_advance(run.id, token)
         .await
         .unwrap());
-    let (again, _) = app
+    let (again, held) = app
         .store
         .claim_team_run_advance(run.id, 30)
         .await
@@ -2484,6 +2484,41 @@ async fn every_step_of_a_teams_work_run_carries_the_contract_and_is_narrowed_to_
         "{:?}",
         again.advance_claimed_at
     );
+    assert!(app
+        .store
+        .release_team_run_advance(run.id, held)
+        .await
+        .unwrap());
+
+    // The last step ends and the run ends with it: succeeded, its turn given back,
+    // still shut to an earlier release, and its team's output is given the run.
+    app.store.mark_execution_running(last, None).await.unwrap();
+    app.store
+        .finish_execution(
+            last,
+            orbit_domain::ExecutionStatus::Succeeded,
+            Some(&json!({ "summary": "reported" })),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let current = app.store.get_team_run(app.org_id, run.id).await.unwrap();
+    orbit_api::team_runs::advance(&app.state, current)
+        .await
+        .unwrap();
+    let ended = app.store.get_team_run(app.org_id, run.id).await.unwrap();
+    assert_eq!(ended.status, "succeeded", "{:?}", ended.error);
+    assert_eq!(app.store.list_team_steps(run.id).await.unwrap().len(), 2);
+    let turn: Option<chrono::DateTime<Utc>> =
+        sqlx::query_scalar("SELECT work_advance_claimed_at FROM team_runs WHERE id = $1")
+            .bind(run.id)
+            .fetch_one(app.store.pool())
+            .await
+            .unwrap();
+    assert!(turn.is_none(), "the turn was given back at the end");
+    assert_eq!(earlier_replica().await, None, "an ended run stays shut");
     drain(&app).await;
 }
 
@@ -2661,5 +2696,779 @@ async fn a_teams_work_run_is_started_only_for_its_own_team_and_key() {
         "{error:?}"
     );
     assert_eq!(app.store.list_team_steps(midway).await.unwrap().len(), 1);
+    drain(&app).await;
+}
+
+struct TeamDuty {
+    token: String,
+    id: Uuid,
+    team: Uuid,
+    agents: [Uuid; 2],
+}
+
+/// A responsibility for a delivered report whose actor is a team of two steps,
+/// with one occurrence admitted as work.
+async fn team_admitted(app: &TestApp, name: &str, attempts: u8) -> TeamDuty {
+    team_admitted_with(app, name, attempts, |_| json!({})).await
+}
+
+/// [`team_admitted`], with more of the team's definition, given its first agent.
+async fn team_admitted_with(
+    app: &TestApp,
+    name: &str,
+    attempts: u8,
+    extra: impl Fn(Uuid) -> Value,
+) -> TeamDuty {
+    let owner = owner_user(app).await;
+    let token = token_for(&app.store, app.org_id, owner.id, name).await;
+    let first = agent(app, owner.id, json!([]), 2).await;
+    let second = agent(app, owner.id, json!([]), 2).await;
+    let team = make_team(app, vec![first, second], extra(first)).await;
+    let spec = with(
+        with(
+            delivered(name, first, &[], owner.id),
+            "/actor",
+            json!({ "kind": "team", "id": team }),
+        ),
+        "/budgets/attemptsPerOccurrence",
+        json!(attempts),
+    );
+    let (status, body) = create(app, &token, spec).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["runsWork"], true, "{body}");
+    let id = id_of(&body);
+    assert_eq!(occurrence(app, id).await, "work_admitted");
+    TeamDuty {
+        token,
+        id,
+        team,
+        agents: [first, second],
+    }
+}
+
+impl TeamDuty {
+    fn duty(&self) -> Duty {
+        Duty {
+            token: self.token.clone(),
+            id: self.id,
+            agent: self.agents[0],
+        }
+    }
+}
+
+/// The runs of one team, oldest first: id, status, key, error.
+async fn team_runs_of(
+    app: &TestApp,
+    team: Uuid,
+) -> Vec<(Uuid, String, Option<String>, Option<String>)> {
+    sqlx::query_as(
+        "SELECT id, status, idempotency_key, error FROM team_runs \
+         WHERE team_id = $1 ORDER BY created_at, id",
+    )
+    .bind(team)
+    .fetch_all(app.store.pool())
+    .await
+    .unwrap()
+}
+
+/// Take the team run's turn, as the team loop of this release does.
+async fn turn(app: &TestApp, run: Uuid) {
+    let current = app.store.get_team_run(app.org_id, run).await.unwrap();
+    orbit_api::team_runs::advance(&app.state, current)
+        .await
+        .unwrap();
+}
+
+/// #739: work whose actor is a team is run by the team, one step after the other,
+/// each held to the contract, and is completed only when the team's own output was
+/// delivered.
+#[tokio::test]
+async fn a_teams_report_runs_through_its_steps_and_completes_when_its_output_was_delivered() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    let team = team_admitted(&app, "Team daily", 2).await;
+    let duty = team.duty();
+    super::output_delivery::make_output_of(&app, &hook, "webhook", Some(team.team)).await;
+    let item = only_work(&app, &duty).await;
+    assert_eq!(item["state"], "queued", "{item}");
+    let work_id = item["id"].as_str().unwrap().to_string();
+
+    // The dispatcher starts the team's run, under the key of the work's first run.
+    tick(&app.state).await.unwrap();
+    assert_eq!(only_work(&app, &duty).await["state"], "active");
+    let runs = team_runs_of(&app, team.team).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].1, "running");
+    assert_eq!(
+        runs[0].2.as_deref(),
+        Some(format!("work:{work_id}:1").as_str())
+    );
+    let run = runs[0].0;
+    let attempt: (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT execution_id, team_run_id FROM work_attempts \
+         WHERE work_id = $1::uuid AND result IS NULL",
+    )
+    .bind(&work_id)
+    .fetch_one(app.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(attempt, (None, Some(run)));
+    let steps = app.store.list_team_steps(run).await.unwrap();
+    assert_eq!(steps.len(), 1);
+    let input: Value = sqlx::query_scalar("SELECT input FROM executions WHERE id = $1")
+        .bind(steps[0].execution_id.unwrap())
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(input["workContract"]["goal"]["kind"], "report", "{input}");
+    assert_eq!(
+        input["teamAutonomy"],
+        json!({ "mode": "fixed", "level": 2 }),
+        "{input}"
+    );
+
+    // More ticks while it runs start nothing else and settle nothing.
+    tick(&app.state).await.unwrap();
+    tick(&app.state).await.unwrap();
+    assert_eq!(team_runs_of(&app, team.team).await.len(), 1);
+    assert_eq!(only_work(&app, &duty).await["state"], "active");
+
+    // A worker runs each step; the team's turn starts the next and ends the run.
+    run_to(&app, team.agents[0], "succeeded").await;
+    turn(&app, run).await;
+    tick(&app.state).await.unwrap();
+    assert_eq!(only_work(&app, &duty).await["state"], "active");
+    run_to(&app, team.agents[1], "succeeded").await;
+    turn(&app, run).await;
+    assert_eq!(team_runs_of(&app, team.team).await[0].1, "succeeded");
+
+    // The run's success alone completes nothing: the evidence is the delivery.
+    tick(&app.state).await.unwrap();
+    assert_eq!(only_work(&app, &duty).await["state"], "active");
+    assert_eq!(hook.count(), 0);
+    deliver_to(&app, &hook).await;
+    assert_eq!(hook.count(), 1);
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["state"], "settled", "{body}");
+    assert_eq!(body["work"]["outcome"], "completed");
+    assert_eq!(body["work"]["attempts"], 1);
+    assert_eq!(body["attempts"][0]["result"], "succeeded", "{body}");
+
+    // Settled work is not run again.
+    tick(&app.state).await.unwrap();
+    assert_eq!(team_runs_of(&app, team.team).await.len(), 1);
+    assert_eq!(hook.count(), 1);
+    drain(&app).await;
+}
+
+/// #739: what stops a team's work, and what does not start it.
+#[tokio::test]
+async fn a_teams_work_is_refused_stopped_timed_and_found_again() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    let id_of_work = |item: &Value| -> Uuid { item["id"].as_str().unwrap().parse().unwrap() };
+
+    // No output of the team: refused before anything runs. An output of every
+    // agent's runs is not the team's.
+    make_output(&app, &hook, "webhook").await;
+    let team = team_admitted(&app, "Team nowhere", 2).await;
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &team.duty()).await;
+    assert_eq!(body["work"]["state"], "settled", "{body}");
+    assert_eq!(body["work"]["outcome"], "failed");
+    assert!(
+        body["work"]["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("no enabled output delivers this team's successful runs"),
+        "{body}"
+    );
+    assert!(team_runs_of(&app, team.team).await.is_empty());
+
+    // Cancelling the work cancels the team's run and its step; the cancelled run
+    // settles the work.
+    let team = team_admitted(&app, "Team stop the work", 2).await;
+    let duty = team.duty();
+    super::output_delivery::make_output_of(&app, &hook, "webhook", Some(team.team)).await;
+    tick(&app.state).await.unwrap();
+    let run = team_runs_of(&app, team.team).await[0].0;
+    let step = app.store.list_team_steps(run).await.unwrap()[0]
+        .execution_id
+        .unwrap();
+    app.store
+        .cancel_work(
+            app.org_id,
+            id_of_work(&only_work(&app, &duty).await),
+            Some("not needed"),
+            Some("test"),
+        )
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    let runs = team_runs_of(&app, team.team).await;
+    assert_eq!(runs[0].1, "cancelled", "{runs:?}");
+    assert_eq!(runs[0].3.as_deref(), Some("its work was cancelled"));
+    let status: String = sqlx::query_scalar("SELECT status FROM executions WHERE id = $1")
+        .bind(step)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(status, "cancelled");
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["state"], "settled", "{body}");
+    assert_eq!(body["work"]["outcome"], "cancelled");
+
+    // Cancelling the team's run itself cancels the work instead of queueing it again.
+    let team = team_admitted(&app, "Team stop the run", 2).await;
+    let duty = team.duty();
+    super::output_delivery::make_output_of(&app, &hook, "webhook", Some(team.team)).await;
+    tick(&app.state).await.unwrap();
+    let run = team_runs_of(&app, team.team).await[0].0;
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{run}/cancel"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["state"], "settled", "{body}");
+    assert_eq!(body["work"]["outcome"], "cancelled");
+    tick(&app.state).await.unwrap();
+    assert_eq!(team_runs_of(&app, team.team).await.len(), 1);
+
+    // A team's run has no time limit of its own: the dispatcher keeps the attempt's.
+    // A run older than the budget is cancelled and the attempt failed; the work is
+    // tried again with a run of its own.
+    let team = team_admitted(&app, "Team too slow", 2).await;
+    let duty = team.duty();
+    super::output_delivery::make_output_of(&app, &hook, "webhook", Some(team.team)).await;
+    tick(&app.state).await.unwrap();
+    let run = team_runs_of(&app, team.team).await[0].0;
+    let minutes: i64 = sqlx::query_scalar(
+        "SELECT (input->'payload'->>'minutesPerAttempt')::bigint FROM team_runs WHERE id = $1",
+    )
+    .bind(run)
+    .fetch_one(app.store.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE team_runs SET created_at = now() - make_interval(mins => $2::int + 1) WHERE id = $1",
+    )
+    .bind(run)
+    .bind(minutes as i32)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    tick(&app.state).await.unwrap();
+    let runs = team_runs_of(&app, team.team).await;
+    assert_eq!(runs[0].1, "cancelled", "{runs:?}");
+    assert_eq!(runs[0].3.as_deref(), Some("its work ran out of time"));
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["attempts"][0]["result"], "failed", "{body}");
+    assert!(
+        body["attempts"][0]["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("the team's run took longer than"),
+        "{body}"
+    );
+    assert_ne!(body["work"]["state"], "settled", "{body}");
+    let work_id = id_of_work(&body["work"]);
+    sqlx::query("UPDATE work_items SET next_at = now() WHERE id = $1")
+        .bind(work_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    tick(&app.state).await.unwrap();
+    let runs = team_runs_of(&app, team.team).await;
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert_eq!(
+        runs[1].2.as_deref(),
+        Some(format!("work:{work_id}:2").as_str())
+    );
+    assert_eq!(runs[1].1, "running");
+    app.store
+        .cancel_work(app.org_id, work_id, Some("done here"), Some("test"))
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    tick(&app.state).await.unwrap();
+
+    // One run of a team at a time, as for its scheduled runs: while the team runs
+    // something else its work waits, and starts when that run is over.
+    let team = team_admitted(&app, "Team busy", 2).await;
+    let duty = team.duty();
+    super::output_delivery::make_output_of(&app, &hook, "webhook", Some(team.team)).await;
+    let other = start_run(&app, team.team).await;
+    tick(&app.state).await.unwrap();
+    let item = only_work(&app, &duty).await;
+    assert_eq!(item["state"], "waiting", "{item}");
+    assert_eq!(item["reason"], "the team is running another run", "{item}");
+    assert_eq!(team_runs_of(&app, team.team).await.len(), 1);
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{other}/cancel"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let work_id = id_of_work(&item);
+    sqlx::query("UPDATE work_items SET next_at = now() WHERE id = $1")
+        .bind(work_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    tick(&app.state).await.unwrap();
+    let runs = team_runs_of(&app, team.team).await;
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert_eq!(runs[1].1, "running");
+    app.store
+        .cancel_work(app.org_id, work_id, Some("done here"), Some("test"))
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    tick(&app.state).await.unwrap();
+
+    // A dispatcher that stopped after writing the run and before its first step:
+    // the run is shut to everything but its turn, so the next dispatcher finds it
+    // by its key and starts the step.
+    let team = team_admitted(&app, "Team found again", 2).await;
+    let duty = team.duty();
+    super::output_delivery::make_output_of(&app, &hook, "webhook", Some(team.team)).await;
+    let work_id = id_of_work(&only_work(&app, &duty).await);
+    tick(&app.state).await.unwrap();
+    let run = team_runs_of(&app, team.team).await[0].0;
+    // Put it back as that dispatcher left it: no step, no execution, the claim lost.
+    sqlx::query("DELETE FROM team_steps WHERE run_id = $1")
+        .bind(run)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM executions WHERE team_run_id = $1")
+        .bind(run)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE work_attempts SET started_at = NULL, team_run_id = NULL \
+         WHERE work_id = $1 AND result IS NULL",
+    )
+    .bind(work_id)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE work_items SET lease_until = now() - interval '1 second' WHERE id = $1")
+        .bind(work_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    tick(&app.state).await.unwrap();
+    let runs = team_runs_of(&app, team.team).await;
+    assert_eq!(runs.len(), 1, "the same run, not a second: {runs:?}");
+    assert_eq!(runs[0].0, run);
+    assert_eq!(app.store.list_team_steps(run).await.unwrap().len(), 1);
+    assert_eq!(only_work(&app, &duty).await["state"], "active");
+
+    // Release 0.41.1 can copy a run's input, contract included, into a new run and
+    // start its steps as ordinary steps. Neither statement is accepted: the run is
+    // not written unless it is shut, and no step of a run that carries a contract
+    // is written without the contract.
+    let input: Value = sqlx::query_scalar("SELECT input FROM team_runs WHERE id = $1")
+        .bind(run)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    let copied = sqlx::query(
+        "INSERT INTO team_runs (id, org_id, team_id, status, input, requested_by, idempotency_key) \
+         VALUES ($1, $2, $3, 'running', $4, NULL, NULL)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(app.org_id)
+    .bind(team.team)
+    .bind(&input)
+    .execute(app.store.pool())
+    .await;
+    assert!(
+        copied
+            .as_ref()
+            .is_err_and(|error| error.to_string().contains("written shut")),
+        "{copied:?}"
+    );
+    let step: Uuid = sqlx::query_scalar("SELECT id FROM executions WHERE team_run_id = $1")
+        .bind(run)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    let bare = sqlx::query(
+        "INSERT INTO executions (id, org_id, agent_id, agent_version_id, agent_name, \
+             harness_kind, trigger_source, placement, input, timeout_seconds, team_run_id, \
+             team_step_index, status) \
+         SELECT $2, org_id, agent_id, agent_version_id, agent_name, harness_kind, \
+             trigger_source, placement, input - 'workContract', timeout_seconds, team_run_id, \
+             7, 'queued' FROM executions WHERE id = $1",
+    )
+    .bind(step)
+    .bind(Uuid::now_v7())
+    .execute(app.store.pool())
+    .await;
+    assert!(
+        bare.as_ref()
+            .is_err_and(|error| error.to_string().contains("carries the contract")),
+        "{bare:?}"
+    );
+    app.store
+        .cancel_work(app.org_id, work_id, Some("done here"), Some("test"))
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    tick(&app.state).await.unwrap();
+    assert_eq!(hook.count(), 0);
+    drain(&app).await;
+}
+
+/// #739: a team's work that cannot start yet costs nothing and leaves no run
+/// behind, and a run nothing follows any more is ended.
+#[tokio::test]
+async fn a_teams_work_that_cannot_start_leaves_no_run_and_a_run_without_work_is_ended() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    let id_of_work = |item: &Value| -> Uuid { item["id"].as_str().unwrap().parse().unwrap() };
+    let again = |work: Uuid| {
+        let app = &app;
+        async move {
+            sqlx::query("UPDATE work_items SET next_at = now() WHERE id = $1")
+                .bind(work)
+                .execute(app.store.pool())
+                .await
+                .unwrap();
+            tick(&app.state).await.unwrap();
+        }
+    };
+
+    // The first step's agent is at its hourly limit: the work waits. No attempt is
+    // spent and no run is left holding the key, however often it is tried.
+    let team = team_admitted(&app, "Team delayed", 2).await;
+    let duty = team.duty();
+    super::output_delivery::make_output_of(&app, &hook, "webhook", Some(team.team)).await;
+    let limit = |to: Value| {
+        let (app, agent) = (&app, team.agents[0]);
+        async move {
+            sqlx::query(
+                "UPDATE agent_versions SET spec = jsonb_set(spec, '{autonomy,maxExecutionsPerHour}', $2) \
+                 WHERE agent_id = $1",
+            )
+            .bind(agent)
+            .bind(to)
+            .execute(app.store.pool())
+            .await
+            .unwrap();
+        }
+    };
+    limit(json!(0)).await;
+    tick(&app.state).await.unwrap();
+    let item = only_work(&app, &duty).await;
+    let work_id = id_of_work(&item);
+    again(work_id).await;
+    again(work_id).await;
+    let item = only_work(&app, &duty).await;
+    assert_eq!(item["state"], "waiting", "{item}");
+    assert_eq!(item["attempts"], 0, "{item}");
+    assert!(
+        item["reason"].as_str().unwrap().contains("quota reached"),
+        "{item}"
+    );
+    let runs = team_runs_of(&app, team.team).await;
+    assert!(runs.is_empty(), "{runs:?}");
+    assert!(!app
+        .store
+        .has_running_team_run(app.org_id, team.team)
+        .await
+        .unwrap());
+    // The limit is lifted: the work starts, with the key of its first run.
+    limit(Value::Null).await;
+    again(work_id).await;
+    let runs = team_runs_of(&app, team.team).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(
+        runs[0].2.as_deref(),
+        Some(format!("work:{work_id}:1").as_str())
+    );
+    assert_eq!(only_work(&app, &duty).await["attempts"], 1);
+
+    // Retiring the responsibility while the team runs cancels the work and the run.
+    let (status, body) = act(&app, &duty.token, duty.id, "retire").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    tick(&app.state).await.unwrap();
+    let runs = team_runs_of(&app, team.team).await;
+    assert_eq!(runs[0].1, "cancelled", "{runs:?}");
+    assert_eq!(runs[0].3.as_deref(), Some("its work may not go on"));
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["state"], "settled", "{body}");
+    assert_eq!(body["work"]["outcome"], "cancelled");
+
+    // A native team and a team with a workflow are refused before a run is written.
+    for (name, extra, why) in [
+        ("Team native", json!({ "mode": "native" }), "a native team"),
+        (
+            "Team workflow",
+            json!({ "mode": "workflow" }),
+            "a team with a workflow",
+        ),
+    ] {
+        let team = team_admitted_with(&app, name, 2, |first| {
+            let mut extra = extra.clone();
+            if extra["mode"] == "workflow" {
+                extra["workflow"] = json!({
+                    "nodes": [{ "id": "only", "name": "Only", "agentId": first, "outcomes": [] }],
+                    "edges": [{ "id": "start-only", "from": "start", "to": "only",
+                                "when": "always", "outcome": null }],
+                });
+            }
+            extra
+        })
+        .await;
+        super::output_delivery::make_output_of(&app, &hook, "webhook", Some(team.team)).await;
+        tick(&app.state).await.unwrap();
+        let body = detail(&app, &team.duty()).await;
+        assert_eq!(body["work"]["state"], "settled", "{name}: {body}");
+        assert_eq!(body["work"]["outcome"], "failed", "{name}: {body}");
+        assert!(
+            body["work"]["reason"].as_str().unwrap().contains(why),
+            "{name}: {body}"
+        );
+        assert!(team_runs_of(&app, team.team).await.is_empty(), "{name}");
+    }
+
+    // A run written by a dispatcher that stopped before its first step, whose work
+    // was cancelled before anyone found the run again: nothing follows it, so it
+    // is ended, and the team is not held busy by it.
+    let team = team_admitted(&app, "Team left behind", 2).await;
+    let duty = team.duty();
+    super::output_delivery::make_output_of(&app, &hook, "webhook", Some(team.team)).await;
+    tick(&app.state).await.unwrap();
+    let item = only_work(&app, &duty).await;
+    let work_id = id_of_work(&item);
+    let run = team_runs_of(&app, team.team).await[0].0;
+    sqlx::query("DELETE FROM team_steps WHERE run_id = $1")
+        .bind(run)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM executions WHERE team_run_id = $1")
+        .bind(run)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE work_attempts SET started_at = NULL, team_run_id = NULL \
+         WHERE work_id = $1 AND result IS NULL",
+    )
+    .bind(work_id)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE work_items SET lease_until = now() - interval '1 second' WHERE id = $1")
+        .bind(work_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let (status, body) = control(
+        &app,
+        &duty.token,
+        &duty,
+        &work_id.to_string(),
+        "cancel",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    tick(&app.state).await.unwrap();
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["state"], "settled", "{body}");
+    assert_eq!(body["work"]["outcome"], "cancelled");
+    let runs = team_runs_of(&app, team.team).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].1, "cancelled", "{runs:?}");
+    assert_eq!(runs[0].3.as_deref(), Some("its work is settled"));
+    assert!(!app
+        .store
+        .has_running_team_run(app.org_id, team.team)
+        .await
+        .unwrap());
+
+    // The dispatcher that cancelled a run for its time and stopped before ending
+    // the attempt: the next one ends the attempt as failed and the work is tried
+    // again, instead of taking the cancelled run for a cancelled piece of work.
+    let team = team_admitted(&app, "Team out of time", 2).await;
+    let duty = team.duty();
+    super::output_delivery::make_output_of(&app, &hook, "webhook", Some(team.team)).await;
+    tick(&app.state).await.unwrap();
+    let run = team_runs_of(&app, team.team).await[0].0;
+    let current = app.store.get_team_run(app.org_id, run).await.unwrap();
+    let cancelled = app
+        .store
+        .request_team_run_cancel(app.org_id, run)
+        .await
+        .unwrap();
+    assert_eq!(cancelled.len(), 1);
+    app.store
+        .finish_team_run(
+            current.id,
+            "cancelled",
+            None,
+            Some("its work ran out of time"),
+        )
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["attempts"][0]["result"], "failed", "{body}");
+    assert_eq!(body["attempts"][0]["teamRunId"], json!(run), "{body}");
+    assert_ne!(body["work"]["state"], "settled", "{body}");
+    assert_ne!(body["work"]["outcome"], "cancelled", "{body}");
+    let work_id = id_of_work(&body["work"]);
+    let (status, body) = control(
+        &app,
+        &duty.token,
+        &duty,
+        &work_id.to_string(),
+        "cancel",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Work whose dispatcher lost its lease after the team's run started is
+    // uncertain. Nothing can be said about it while that run goes on: saying it
+    // changed nothing would start a second run beside the first.
+    let team = team_admitted(&app, "Team uncertain", 2).await;
+    let duty = team.duty();
+    super::output_delivery::make_output_of(&app, &hook, "webhook", Some(team.team)).await;
+    tick(&app.state).await.unwrap();
+    let work_id = id_of_work(&only_work(&app, &duty).await);
+    let run = team_runs_of(&app, team.team).await[0].0;
+    sqlx::query("UPDATE work_items SET lease_until = now() - interval '1 second' WHERE id = $1")
+        .bind(work_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    app.store.recover_work(Some(app.org_id)).await.unwrap();
+    assert_eq!(only_work(&app, &duty).await["state"], "uncertain");
+    let found = json!({ "found": "nothing", "reason": "looked at the receiver" });
+    let (status, body) = control(
+        &app,
+        &duty.token,
+        &duty,
+        &work_id.to_string(),
+        "reconcile",
+        found.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("team run {run} is running")),
+        "{body}"
+    );
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{run}/cancel"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = control(
+        &app,
+        &duty.token,
+        &duty,
+        &work_id.to_string(),
+        "reconcile",
+        found,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = control(
+        &app,
+        &duty.token,
+        &duty,
+        &work_id.to_string(),
+        "cancel",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    tick(&app.state).await.unwrap();
+
+    // Asked for once, with a team as the actor: taken, and run by the team.
+    let team = team_admitted(&app, "Team asked", 2).await;
+    super::output_delivery::make_output_of(&app, &hook, "webhook", Some(team.team)).await;
+    let duty = team.duty();
+    let first = id_of_work(&only_work(&app, &duty).await);
+    let (status, body) = control(
+        &app,
+        &duty.token,
+        &duty,
+        &first.to_string(),
+        "cancel",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let before = team_runs_of(&app, team.team).await.len();
+    assert_eq!(before, 0);
+    let (status, body) = ask(
+        &app,
+        &team.token,
+        &format!("team-asked-{}", Uuid::now_v7()),
+        with_field(
+            asked("Team asked once", team.agents[0]),
+            "actor",
+            json!({ "kind": "team", "id": team.team }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let asked_id = body["work"]["id"].as_str().unwrap().to_owned();
+    tick(&app.state).await.unwrap();
+    tick(&app.state).await.unwrap();
+    tick(&app.state).await.unwrap();
+    let (status, body) = work_at(&app, &team.token, &asked_id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let runs = team_runs_of(&app, team.team).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(body["work"]["state"], "active", "{body}");
+    assert_eq!(body["attempts"][0]["teamRunId"], json!(runs[0].0), "{body}");
+    assert_eq!(
+        runs[0].2.as_deref(),
+        Some(format!("work:{asked_id}:1").as_str())
+    );
+    for run in runs {
+        let _ = send(
+            &app.router,
+            post(&format!("/api/v1/team-runs/{}/cancel", run.0), json!({})),
+        )
+        .await;
+    }
+    for _ in 0..4 {
+        tick(&app.state).await.unwrap();
+    }
+    assert_eq!(hook.count(), 0);
     drain(&app).await;
 }

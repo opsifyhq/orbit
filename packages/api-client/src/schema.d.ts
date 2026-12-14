@@ -6491,7 +6491,7 @@ export interface components {
             responsibility: components["schemas"]["Responsibility"];
             /**
              * @description Whether occurrences of the current version start work that this release runs
-             *     (ADR 0026): today a report by one agent whose only evidence is a delivered
+             *     (ADR 0026): today a report by one agent or one team whose only evidence is a delivered
              *     output. When false, occurrences are recorded with the version they froze and
              *     their work is refused.
              */

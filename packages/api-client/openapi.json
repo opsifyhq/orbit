@@ -22326,7 +22326,7 @@
           },
           "runsWork": {
             "type": "boolean",
-            "description": "Whether occurrences of the current version start work that this release runs\n(ADR 0026): today a report by one agent whose only evidence is a delivered\noutput. When false, occurrences are recorded with the version they froze and\ntheir work is refused."
+            "description": "Whether occurrences of the current version start work that this release runs\n(ADR 0026): today a report by one agent or one team whose only evidence is a delivered\noutput. When false, occurrences are recorded with the version they froze and\ntheir work is refused."
           }
         }
       },

@@ -620,6 +620,13 @@ pub async fn start_work_run(
         if definition.mode == "native" {
             return Err(not_run("a native team is not run from a work contract"));
         }
+        // Not run yet: a workflow's parked steps and routes are untested under a
+        // contract and its time budget.
+        if definition.workflow().is_some() {
+            return Err(not_run(
+                "a team with a workflow is not run from a work contract yet",
+            ));
+        }
     }
     let input = serde_json::json!({
         "task": task,
@@ -643,14 +650,22 @@ pub async fn start_work_run(
             {
                 // The run this key already started. Any other run under the key is
                 // not this work's: it is never handed back as if it were.
+                // The same work's run: the same contract but for the attempt it
+                // names, which is new each time the work is taken up. The run keeps
+                // the contract it was written with.
                 Some(existing)
                     if existing.team_id == team.id
-                        && existing
-                            .input
-                            .get(orbit_contracts::work_contract::RUN_INPUT_KEY)
-                            == input.get(orbit_contracts::work_contract::RUN_INPUT_KEY) =>
+                        && same_work(
+                            existing
+                                .input
+                                .get(orbit_contracts::work_contract::RUN_INPUT_KEY),
+                            input.get(orbit_contracts::work_contract::RUN_INPUT_KEY),
+                        ) =>
                 {
-                    Ok(existing)
+                    match start_missing_first_steps(state, &existing, &definition).await {
+                        Ok(()) => Ok(existing),
+                        Err(error) => Err(first_step_failed(state, &existing, error).await),
+                    }
                 }
                 Some(_) => Err(ApiError::conflict(
                     "another run already holds the key of this work's run",
@@ -668,20 +683,130 @@ pub async fn start_work_run(
     }
     .await;
     if let Err(error) = started {
-        if let Ok(cancelled) = state
-            .store
-            .request_team_run_cancel(run.org_id, run.id)
-            .await
-        {
-            announce_cancel(state, run.org_id, &cancelled).await;
-        }
-        let _ = state
-            .store
-            .update_team_run(run.id, "failed", None, Some(&error.message))
-            .await;
-        return Err(error);
+        return Err(first_step_failed(state, &run, error).await);
     }
     Ok(run)
+}
+
+/// The first step of a work run could not be started. A run that has no step is
+/// taken away again: it did nothing, and left standing it would hold the key of
+/// the work's run, so that a delay would cost the work an attempt, and it would
+/// count as the team's running run while nothing can move it. A run that did get
+/// a step is ended as failed, with its steps cancelled.
+async fn first_step_failed(state: &AppState, run: &TeamRun, error: ApiError) -> ApiError {
+    match state.store.delete_stepless_team_run(run.id).await {
+        Ok(true) => return error,
+        Ok(false) => {}
+        Err(store) => {
+            tracing::warn!(error = %store, team_run_id = %run.id, "removing a work run that started nothing failed");
+        }
+    }
+    if let Ok(cancelled) = state
+        .store
+        .request_team_run_cancel(run.org_id, run.id)
+        .await
+    {
+        announce_cancel(state, run.org_id, &cancelled).await;
+    }
+    let _ = state
+        .store
+        .update_team_run(run.id, "failed", None, Some(&error.message))
+        .await;
+    error
+}
+
+/// Whether two stored work contracts are one piece of work: equal in everything
+/// but the attempt they name.
+fn same_work(a: Option<&serde_json::Value>, b: Option<&serde_json::Value>) -> bool {
+    let without_attempt = |value: &serde_json::Value| {
+        let mut value = value.clone();
+        if let Some(object) = value.as_object_mut() {
+            object.remove("attempt");
+        }
+        value
+    };
+    match (a, b) {
+        (Some(a), Some(b)) => without_attempt(a) == without_attempt(b),
+        _ => false,
+    }
+}
+
+/// A work run that was written and whose first step was not: the API replica that
+/// wrote it stopped in between. The run is shut to everything but its turn, so
+/// nothing else would start it. Taken under the run's turn, so two replicas do not
+/// both start it.
+async fn start_missing_first_steps(
+    state: &AppState,
+    run: &TeamRun,
+    definition: &TeamDefinition,
+) -> Result<(), ApiError> {
+    if run.status != "running" || !state.store.list_team_steps(run.id).await?.is_empty() {
+        return Ok(());
+    }
+    // A workflow's start takes the run's turn itself and plans from the steps
+    // that exist. A sequence's first step is started under the turn here.
+    let first = if definition.workflow().is_some() {
+        start_first_steps(state, run, definition).await?
+    } else {
+        let Some((current, lease)) = state
+            .store
+            .claim_team_run_advance(run.id, ADVANCE_LEASE_SECS)
+            .await?
+        else {
+            return Ok(());
+        };
+        let started = async {
+            if current.status != "running" || !state.store.list_team_steps(run.id).await?.is_empty()
+            {
+                return Ok(None);
+            }
+            Ok::<_, ApiError>(Some(start_first_steps(state, &current, definition).await?))
+        }
+        .await;
+        if let Err(error) = state.store.release_team_run_advance(run.id, lease).await {
+            tracing::warn!(%error, team_run_id = %run.id, "releasing a work run's turn failed; it expires");
+        }
+        match started? {
+            Some(first) => first,
+            None => return Ok(()),
+        }
+    };
+    for step in &first.started {
+        auto_launch_step(state, run, definition, step, None).await?;
+    }
+    Ok(())
+}
+
+/// End a team's work run because its work may not go on: its steps are cancelled,
+/// the run is marked cancelled with `reason`, and steps started meanwhile are swept
+/// again. `false` when the run had already ended.
+pub(crate) async fn cancel_work_run(
+    state: &AppState,
+    run: &TeamRun,
+    reason: &str,
+) -> Result<bool, orbit_store::StoreError> {
+    let cancelled = state
+        .store
+        .request_team_run_cancel(run.org_id, run.id)
+        .await?;
+    announce_cancel(state, run.org_id, &cancelled).await;
+    let ended = state
+        .store
+        .finish_team_run(run.id, "cancelled", None, Some(reason))
+        .await?
+        .is_some();
+    let late = state
+        .store
+        .request_team_run_cancel(run.org_id, run.id)
+        .await?;
+    announce_cancel(state, run.org_id, &late).await;
+    if ended {
+        state
+            .store
+            .close_running_team_steps(run.id, "cancelled", None)
+            .await?;
+    }
+    Ok(ended)
 }
 
 pub(crate) async fn start_step_with(
@@ -762,7 +887,14 @@ pub(crate) async fn start_step_with(
     match crate::preflight::evaluate_background(&crate::preflight::BackgroundPreflight {
         state,
         org_id: run.org_id,
-        owners: &[run.requested_by, team.owner_user_id],
+        // A run from a work contract is made for the contract's owner.
+        owners: &[
+            contract
+                .as_ref()
+                .map(|contract| contract.authority.owner)
+                .or(run.requested_by),
+            team.owner_user_id,
+        ],
         agent: &agent,
         spec: &spec,
         harness: harness_kind,
@@ -772,8 +904,13 @@ pub(crate) async fn start_step_with(
     .await
     {
         crate::preflight::BackgroundVerdict::Allowed => {}
-        crate::preflight::BackgroundVerdict::Denied(error)
-        | crate::preflight::BackgroundVerdict::Delayed(_, error) => return Err(error),
+        crate::preflight::BackgroundVerdict::Denied(error) => return Err(error),
+        // A run from a work contract is started by the work dispatcher, which waits
+        // on this code instead of spending an attempt: a delay is not a failure.
+        crate::preflight::BackgroundVerdict::Delayed(_, error) if contract.is_some() => {
+            return Err(ApiError::rate_limited(error.message));
+        }
+        crate::preflight::BackgroundVerdict::Delayed(_, error) => return Err(error),
     }
     let native = definition.mode == "native";
     if native && harness_kind != HarnessKind::OpenCode {

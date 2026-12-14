@@ -164,7 +164,8 @@ one, with the name of what it lacks, and is never taken for a broken record.
 
 ## What this build runs
 
-One thing: a report on a responsibility's cadence, done by one agent, whose only
+One thing: a report on a responsibility's cadence, done by one agent or by a team
+(a team needs an enabled output of its own), whose only
 evidence is `output_delivered.v1` (#739, [ADR 0026](0026-work-ledger.md)).
 `Support::of_this_build()` lists version 1, the goal `report`, the subject
 `none`, the source `cadence` and that one evaluator. Every other contract is
