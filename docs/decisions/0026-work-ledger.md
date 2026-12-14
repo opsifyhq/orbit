@@ -160,6 +160,28 @@ delivery, is made by the control plane after a successful run and recorded by it
 That reasoning holds for a contract with no write among its actions and for
 nothing else; work that may write must end `uncertain` when its attempt is lost.
 
+### What stops work that runs
+
+ADR 0025 says what each change to a responsibility does to a running occurrence.
+For work this build runs:
+
+- **Pause:** what runs finishes under its frozen version. Work that has not
+  started is refused when it comes to start.
+- **Retire, owner lost, a permission or a connection revoked, the agent not
+  active:** every pass of the dispatcher checks the authority of running work
+  again. When it no longer holds, the work is cancelled with the reason
+  (`responsibility_retired`, `owner_lost`, `permission_revoked`,
+  `connection_revoked`, `actor_inactive`), the run is asked to stop, and its end
+  settles the work as cancelled.
+- **At every use:** the worker's context, a credential request and a Git proposal
+  of such a run are refused with the same reason, without waiting for the pass.
+- The same holds for a task asked for once, with the requester as owner.
+
+What a run already did is not undone. A report's delivery happens after the run
+succeeds, so a run stopped this way delivered nothing. Contracts with external
+writes are not run yet; reconciling a write already sent belongs to the change that
+runs them.
+
 ### A task asked for once
 
 Work does not need a standing duty. `POST /api/v1/work` takes a key and a task
@@ -258,9 +280,6 @@ Occurrences for each day is not.
 ## What it does not do
 
 - **Only a delivered report runs.** Everything else is admitted and refused.
-- **Pausing or retiring a responsibility does not stop its work.** Work that has
-  not started is refused when it comes to start; an attempt that is running goes
-  on until it ends or its work is cancelled.
 - **Existing paths are not routed through it.** Manual runs, schedule triggers and
   GitHub and GitLab queue items keep their own records and rules. Their history
   is untouched, and has not been compared before and after an upgrade because

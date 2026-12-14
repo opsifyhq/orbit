@@ -3,7 +3,7 @@
 //! PostgreSQL, and completed only when the control plane delivered its output.
 
 use super::output_delivery::{delivery_app, guard, make_output, start_hook};
-use super::responsibilities::{create, history, id_of, occurrence, report, with, work};
+use super::responsibilities::{act, create, history, id_of, occurrence, report, with, work};
 use super::*;
 use orbit_api::output_delivery::deliver_pending;
 use orbit_api::work_runs::{self, tick};
@@ -1393,5 +1393,96 @@ async fn a_responsibilitys_work_is_listed_shown_and_steered_for_its_owner_of_tod
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["work"]["outcome"], "cancelled", "{body}");
+    drain(&app).await;
+}
+
+#[tokio::test]
+async fn retiring_or_revoking_stops_work_that_runs_and_pausing_lets_it_finish() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+
+    // Paused while its work runs: nothing new starts, and what runs finishes under
+    // its frozen version.
+    let duty = admitted(&app, "Paused midway", 2).await;
+    tick(&app.state).await.unwrap();
+    let (status, body) = act(&app, &duty.token, duty.id, "pause").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    tick(&app.state).await.unwrap();
+    assert_eq!(only_work(&app, &duty).await["state"], "active");
+    assert_eq!(runs_of(&app, duty.agent).await[0].1, "queued");
+    let execution = run_to(&app, duty.agent, "succeeded").await;
+    assert_eq!(execution, runs_of(&app, duty.agent).await[0].0);
+    tick(&app.state).await.unwrap();
+    deliver_to(&app, &hook).await;
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["outcome"], "completed", "{body}");
+
+    // Retired while its work runs: the work is cancelled with the reason, and its run
+    // with it. A worker that already has the run is given nothing more.
+    let duty = admitted(&app, "Retired midway", 2).await;
+    tick(&app.state).await.unwrap();
+    let execution = runs_of(&app, duty.agent).await[0].0;
+    let (token, worker_id) = worker(&app, "retired").await;
+    assert_eq!(claim_as(&app, &token, &worker_id).await, Some(execution));
+    let (status, body) = act(&app, &duty.token, duty.id, "retire").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let request = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/worker/executions/{execution}/context"))
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(&app.router, request).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("responsibility_retired"),
+        "{body}"
+    );
+    tick(&app.state).await.unwrap();
+    let cancel: bool = sqlx::query_scalar("SELECT cancel_requested FROM executions WHERE id = $1")
+        .bind(execution)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    assert!(cancel);
+    end_execution(app.store.pool(), execution, "cancelled").await;
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["outcome"], "cancelled", "{body}");
+    let reasons: Vec<&str> = body["transitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|transition| transition["reason"].as_str())
+        .collect();
+    assert!(reasons.contains(&"responsibility_retired"), "{reasons:?}");
+    assert_eq!(runs_of(&app, duty.agent).await.len(), 1);
+
+    // The agent is paused while the work runs: the owner may no longer have it
+    // work, so the run is stopped the same way.
+    let duty = admitted(&app, "Agent paused midway", 2).await;
+    tick(&app.state).await.unwrap();
+    let execution = runs_of(&app, duty.agent).await[0].0;
+    sqlx::query("UPDATE agents SET status = 'paused' WHERE id = $1")
+        .bind(duty.agent)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    tick(&app.state).await.unwrap();
+    assert_eq!(runs_of(&app, duty.agent).await[0].1, "cancelled");
+    let _ = execution;
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["outcome"], "cancelled", "{body}");
+    assert_eq!(hook.count(), 1);
     drain(&app).await;
 }
