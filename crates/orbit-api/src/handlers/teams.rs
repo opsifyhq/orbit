@@ -1029,6 +1029,197 @@ pub async fn delete_team(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// A person's decision on a workflow step that needs attention.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChooseStepOutcomeRequest {
+    /// One of the outcomes the step declares.
+    pub outcome: String,
+    /// Why, for the audit log. At most 500 characters.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RetryStepRequest {
+    /// Why, for the audit log. At most 500 characters.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// The parked step of a live workflow run, with the workflow step it ran, for whoever
+/// may run the team. Everything else is a 404 or a 409 that says why.
+async fn parked_step(
+    state: &AppState,
+    auth: &AuthContext,
+    run_id: Uuid,
+    step_id: Uuid,
+) -> Result<
+    (
+        orbit_store::TeamRun,
+        orbit_domain::WorkflowDefinition,
+        Vec<orbit_store::TeamStep>,
+        orbit_store::TeamStep,
+    ),
+    ApiError,
+> {
+    auth.require(Permission::ExecutionsCreate)?;
+    let run = state.store.get_team_run(auth.org_id, run_id).await?;
+    require_team_use(state, auth, run.team_id).await?;
+    let steps = state.store.list_team_steps(run.id).await?;
+    let step = steps
+        .iter()
+        .find(|step| step.id == step_id)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("team run step"))?;
+    if run.status != "running" {
+        return Err(ApiError::conflict("the team run already ended"));
+    }
+    if step.status != orbit_domain::workflow::STEP_NEEDS_ATTENTION {
+        return Err(ApiError::conflict(format!(
+            "the step is {} and does not wait for a decision",
+            step.status
+        )));
+    }
+    let workflow = crate::team_runs::run_definition(&run)
+        .and_then(|definition| definition.workflow)
+        .ok_or_else(|| ApiError::conflict("the run is not a workflow run"))?;
+    Ok((run, workflow, steps, step))
+}
+
+/// Advance a run after a decision. The decision is stored; if this fails the
+/// background loop advances the run.
+async fn advance_after_decision(state: &AppState, run: orbit_store::TeamRun) {
+    let run_id = run.id;
+    if let Err(error) = crate::team_runs::advance(state, run).await {
+        tracing::warn!(%error, %run_id, "advancing the run after a step decision failed; the loop retries");
+    }
+}
+
+/// #610: choose the outcome of a workflow step that finished without reporting one.
+/// The label must be one the step declares in the run as it was frozen. The choice
+/// routes the workflow like a report does and is recorded as the caller's
+/// (`reportedVia: operator`, audit action `team_run.step.outcome_chosen`). It is not
+/// evidence of anything outside the workflow. A step that hands on data cannot be
+/// settled this way: a chosen outcome has no data, so such a step is retried.
+#[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/steps/{step_id}/outcome", tag = "agent-teams", request_body = ChooseStepOutcomeRequest, responses((status = 200, body = TeamRunDetail), (status = 409, description = "the run ended, the step does not wait for a decision, or it hands on data"), (status = 422, description = "not an outcome of the step")))]
+pub async fn choose_step_outcome(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path((run_id, step_id)): Path<(Uuid, Uuid)>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<ChooseStepOutcomeRequest>,
+) -> Result<Json<TeamRunDetail>, ApiError> {
+    let (run, workflow, _, step) = parked_step(&state, &auth, run_id, step_id).await?;
+    let reason = super::responsibilities::bounded_reason(body.reason.as_deref())?;
+    let node = step
+        .node_id
+        .as_deref()
+        .and_then(|id| workflow.node(id))
+        .ok_or_else(|| ApiError::conflict("the step is not in the run's workflow"))?;
+    if node.output_schema.is_some() {
+        return Err(ApiError::conflict(
+            "this step hands data to the next step and a chosen outcome has none; retry the step instead",
+        ));
+    }
+    let outcome = orbit_contracts::step_result::declared_label(&node.outcomes, &body.outcome)
+        .map_err(|refusal| {
+            ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                refusal.code(),
+                format!("'{}' is {refusal}", body.outcome),
+            )
+        })?;
+    let decided = state
+        .store
+        .decide_parked_team_step(auth.org_id, run.id, step.id, Some(&outcome))
+        .await?
+        .ok_or_else(|| ApiError::conflict("the step no longer waits for a decision"))?;
+    crate::audit::record(
+        &state,
+        &auth,
+        "team_run.step.outcome_chosen",
+        Some("team_run"),
+        Some(run.id),
+        serde_json::json!({
+            "stepId": decided.id,
+            "step": decided.node_id,
+            "attempt": decided.attempt,
+            "outcome": outcome,
+            "reason": reason,
+            "waitedFor": step.error,
+        }),
+    )
+    .await;
+    advance_after_decision(&state, run).await;
+    let run = state.store.get_team_run(auth.org_id, run_id).await?;
+    let steps = state.store.list_team_steps(run.id).await?;
+    Ok(Json(TeamRunDetail { run, steps }))
+}
+
+/// #610: run a workflow step that needs attention again. The parked step becomes
+/// history (`retried`) and the run starts the same workflow step once more through
+/// its ordinary rules: permissions, autonomy and limits are checked as for any step,
+/// and the new run counts against the step's limit. The agent does its work again,
+/// so anything it already changed outside ORBIT may be changed twice: that is the
+/// caller's decision, recorded as `team_run.step.retried`.
+#[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/steps/{step_id}/retry", tag = "agent-teams", request_body = RetryStepRequest, responses((status = 200, body = TeamRunDetail), (status = 409, description = "the run ended, the step does not wait for a decision, or it reached its limit")))]
+pub async fn retry_step(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path((run_id, step_id)): Path<(Uuid, Uuid)>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<RetryStepRequest>,
+) -> Result<Json<TeamRunDetail>, ApiError> {
+    let (run, workflow, steps, step) = parked_step(&state, &auth, run_id, step_id).await?;
+    let reason = super::responsibilities::bounded_reason(body.reason.as_deref())?;
+    let node = step
+        .node_id
+        .as_deref()
+        .and_then(|id| workflow.node(id))
+        .ok_or_else(|| ApiError::conflict("the step is not in the run's workflow"))?;
+    // Refused here, before anything changes: past its limit the run would fail.
+    let runs = steps
+        .iter()
+        .filter(|other| other.node_id == step.node_id)
+        .count() as u32;
+    if runs >= node.max_runs() {
+        return Err(ApiError::conflict(format!(
+            "step '{}' reached its limit of {} runs in this run; choose its outcome or cancel the run",
+            node.name.trim(),
+            node.max_runs()
+        )));
+    }
+    if steps.len() >= orbit_domain::workflow::WORKFLOW_MAX_STEPS_PER_RUN {
+        return Err(ApiError::conflict(
+            "the run reached its limit of steps; choose the outcome or cancel the run",
+        ));
+    }
+    let decided = state
+        .store
+        .decide_parked_team_step(auth.org_id, run.id, step.id, None)
+        .await?
+        .ok_or_else(|| ApiError::conflict("the step no longer waits for a decision"))?;
+    crate::audit::record(
+        &state,
+        &auth,
+        "team_run.step.retried",
+        Some("team_run"),
+        Some(run.id),
+        serde_json::json!({
+            "stepId": decided.id,
+            "step": decided.node_id,
+            "attempt": decided.attempt,
+            "reason": reason,
+            "waitedFor": step.error,
+        }),
+    )
+    .await;
+    advance_after_decision(&state, run).await;
+    let run = state.store.get_team_run(auth.org_id, run_id).await?;
+    let steps = state.store.list_team_steps(run.id).await?;
+    Ok(Json(TeamRunDetail { run, steps }))
+}
+
 /// Stop a team run: request cancellation of its live executions, mark the run
 /// `cancelled` and cancel the queue item it was started for, if any.
 #[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/cancel", tag = "agent-teams", responses((status = 200, body = TeamRunDetail), (status = 409, description = "the run already ended")))]

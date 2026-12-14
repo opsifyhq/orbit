@@ -398,19 +398,41 @@ pub struct WorkflowToken {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkflowStepStatus {
+    /// Working, or parked until a person decides ([`STEP_NEEDS_ATTENTION`]): either
+    /// way the run waits for it and nothing follows it yet.
     Running,
     Succeeded,
     Failed,
+    /// Run again on a person's decision ([`STEP_RETRIED`]). It delivers nothing and
+    /// fails nothing, and what started it is free to start its step once more.
+    Replaced,
 }
+
+/// The stored status of a step whose execution succeeded without the outcome (or the
+/// data) the workflow needs to go on, where that would have failed the run (#610). A
+/// person chooses the outcome or has the step run again.
+pub const STEP_NEEDS_ATTENTION: &str = "needs_attention";
+/// The stored status of a parked step a person had run again.
+pub const STEP_RETRIED: &str = "retried";
 
 impl WorkflowStepStatus {
     pub fn parse(status: &str) -> Self {
         match status {
             "succeeded" => Self::Succeeded,
-            "running" | "pending" => Self::Running,
+            "running" | "pending" | STEP_NEEDS_ATTENTION => Self::Running,
+            STEP_RETRIED => Self::Replaced,
             _ => Self::Failed,
         }
     }
+}
+
+/// Whether a step of `node_id` that cannot be routed is parked for a person instead
+/// of failed: only where its failure would end the run. A step with a line "when it
+/// fails" or "always" keeps that line's handling, as before.
+pub fn parks_without_outcome(workflow: &WorkflowDefinition, node_id: &str) -> bool {
+    !workflow.edges.iter().any(|edge| {
+        edge.from == node_id && matches!(edge.when, WorkflowWhen::Failure | WorkflowWhen::Always)
+    })
 }
 
 /// What the engine needs to know about a step a run has created.
@@ -456,7 +478,7 @@ pub struct WorkflowPlan {
 
 fn edge_matches(edge: &WorkflowEdge, step: &WorkflowStepState) -> bool {
     match (edge.when, step.status) {
-        (_, WorkflowStepStatus::Running) => false,
+        (_, WorkflowStepStatus::Running | WorkflowStepStatus::Replaced) => false,
         (WorkflowWhen::Always, _) => true,
         (WorkflowWhen::Success, status) => status == WorkflowStepStatus::Succeeded,
         (WorkflowWhen::Failure, status) => status == WorkflowStepStatus::Failed,
@@ -511,7 +533,10 @@ pub fn plan(workflow: &WorkflowDefinition, steps: &[WorkflowStepState]) -> Workf
         }
     }
     for step in steps {
-        if step.status == WorkflowStepStatus::Running {
+        if matches!(
+            step.status,
+            WorkflowStepStatus::Running | WorkflowStepStatus::Replaced
+        ) {
             continue;
         }
         let delivered = delivered_edges(workflow, step);
@@ -532,8 +557,11 @@ pub fn plan(workflow: &WorkflowDefinition, steps: &[WorkflowStepState]) -> Workf
             ));
         }
     }
+    // What a replaced step took is waiting again: its step starts once more through
+    // the same rules, limits included.
     let taken: HashSet<&WorkflowToken> = steps
         .iter()
+        .filter(|step| step.status != WorkflowStepStatus::Replaced)
         .flat_map(|step| step.activated_by.iter())
         .collect();
     let mut waiting: BTreeMap<String, Vec<WorkflowToken>> = BTreeMap::new();
@@ -1165,6 +1193,143 @@ mod tests {
             "{issues:?}"
         );
         assert!(data_directive(&schema).contains("\"verdict\""));
+    }
+
+    #[test]
+    fn a_parked_step_holds_the_run_and_a_replaced_one_runs_again_within_its_limit() {
+        let mut test = node("test");
+        test.outcomes = vec!["pass".into(), "fail".into()];
+        test.max_runs = Some(2);
+        let workflow = WorkflowDefinition {
+            nodes: vec![node("plan"), test, node("docs"), node("ship")],
+            edges: vec![
+                ok("start", "plan"),
+                ok("plan", "test"),
+                ok("plan", "docs"),
+                edge("test", "ship", WorkflowWhen::Outcome, Some("pass")),
+                ok("docs", "ship"),
+            ],
+        };
+        assert_eq!(workflow.validate(), Vec::new());
+        assert!(parks_without_outcome(&workflow, "test"));
+        let state = |index: i32, node: &str, status: &str, from: Vec<(&str, Option<i32>)>| {
+            WorkflowStepState {
+                index,
+                node_id: node.into(),
+                status: WorkflowStepStatus::parse(status),
+                outcome: None,
+                activated_by: from
+                    .into_iter()
+                    .map(|(from, step)| WorkflowToken {
+                        edge: workflow
+                            .edges
+                            .iter()
+                            .find(|edge| edge.from == from && Some(index) != step)
+                            .map(|edge| edge.id.clone())
+                            .unwrap(),
+                        step,
+                    })
+                    .collect(),
+            }
+        };
+        let token = |from: &str, to: &str, step: Option<i32>| WorkflowToken {
+            edge: workflow
+                .edges
+                .iter()
+                .find(|edge| edge.from == from && edge.to == to)
+                .unwrap()
+                .id
+                .clone(),
+            step,
+        };
+        let step = |index: i32, node: &str, status: &str, tokens: Vec<WorkflowToken>| {
+            let mut made = state(index, node, status, Vec::new());
+            made.activated_by = tokens;
+            made
+        };
+        let plan_step = step(0, "plan", "succeeded", vec![token("start", "plan", None)]);
+        let docs = step(2, "docs", "succeeded", vec![token("plan", "docs", Some(0))]);
+        let parked = step(
+            1,
+            "test",
+            STEP_NEEDS_ATTENTION,
+            vec![token("plan", "test", Some(0))],
+        );
+
+        // Parked: the run waits, the join does not start, nothing fails.
+        let waiting = plan(
+            &workflow,
+            &[plan_step.clone(), parked.clone(), docs.clone()],
+        );
+        assert_eq!(waiting.verdict, WorkflowVerdict::Running);
+        assert!(waiting.start.is_empty(), "{:?}", waiting.start);
+
+        // A person chose the outcome: the step is an ordinary succeeded step.
+        let mut chosen = parked.clone();
+        chosen.status = WorkflowStepStatus::Succeeded;
+        chosen.outcome = Some("pass".into());
+        let goes_on = plan(&workflow, &[plan_step.clone(), chosen, docs.clone()]);
+        assert_eq!(
+            goes_on
+                .start
+                .iter()
+                .map(|start| start.node_id.as_str())
+                .collect::<Vec<_>>(),
+            ["ship"]
+        );
+
+        // A person had it run again: the same delivery starts the step once more, as
+        // its second run, and the replaced row neither fails the run nor delivers.
+        let mut replaced = parked.clone();
+        replaced.status = WorkflowStepStatus::parse(STEP_RETRIED);
+        let again = plan(
+            &workflow,
+            &[plan_step.clone(), replaced.clone(), docs.clone()],
+        );
+        assert_eq!(again.verdict, WorkflowVerdict::Running);
+        assert_eq!(again.start.len(), 1);
+        assert_eq!(again.start[0].node_id, "test");
+        assert_eq!(again.start[0].attempt, 2);
+        assert_eq!(again.start[0].tokens, parked.activated_by);
+        // While the second run works, the plan is stable.
+        let second = step(3, "test", "running", parked.activated_by.clone());
+        let stable = plan(
+            &workflow,
+            &[
+                plan_step.clone(),
+                replaced.clone(),
+                docs.clone(),
+                second.clone(),
+            ],
+        );
+        assert!(stable.start.is_empty());
+        assert_eq!(stable.verdict, WorkflowVerdict::Running);
+        // The replaced run counts against the step's limit: a third run is refused.
+        let mut second_replaced = second;
+        second_replaced.status = WorkflowStepStatus::Replaced;
+        let over = plan(&workflow, &[plan_step, replaced, docs, second_replaced]);
+        assert!(
+            matches!(&over.verdict, WorkflowVerdict::Failed(failure) if failure.message.contains("limit of 2 runs")),
+            "{:?}",
+            over.verdict
+        );
+
+        // A step whose failure a line handles is not parked: that line keeps working.
+        let mut handled = workflow.clone();
+        handled
+            .edges
+            .push(edge("test", "docs", WorkflowWhen::Failure, None));
+        assert!(!parks_without_outcome(&handled, "test"));
+        let mut always = workflow.clone();
+        always
+            .edges
+            .push(edge("test", "docs", WorkflowWhen::Always, None));
+        assert!(!parks_without_outcome(&always, "test"));
+        // A status this build does not know still reads as failed.
+        assert_eq!(
+            WorkflowStepStatus::parse("mystery"),
+            WorkflowStepStatus::Failed
+        );
     }
 
     #[test]

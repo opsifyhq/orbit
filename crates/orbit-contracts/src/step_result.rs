@@ -58,6 +58,10 @@ pub enum ReportedVia {
     Tool,
     /// Read from the `OUTCOME:` line of the step's answer.
     Text,
+    /// Chosen by a person for a step that finished without one (`needs_attention`).
+    /// An audited decision, not the agent's report: it carries no data and is no
+    /// more evidence of anything outside the workflow than a report is.
+    Operator,
 }
 
 impl ReportedVia {
@@ -65,6 +69,7 @@ impl ReportedVia {
         match self {
             Self::Tool => "tool",
             Self::Text => "text",
+            Self::Operator => "operator",
         }
     }
 
@@ -72,6 +77,7 @@ impl ReportedVia {
         match value {
             "tool" => Some(Self::Tool),
             "text" => Some(Self::Text),
+            "operator" => Some(Self::Operator),
             _ => None,
         }
     }
@@ -502,6 +508,7 @@ mod tests {
         .is_err());
         assert_eq!(serde_json::to_value(ReportedVia::Tool).unwrap(), "tool");
         assert_eq!(ReportedVia::parse("text"), Some(ReportedVia::Text));
-        assert_eq!(ReportedVia::parse("operator"), None);
+        assert_eq!(ReportedVia::parse("operator"), Some(ReportedVia::Operator));
+        assert_eq!(ReportedVia::parse("guess"), None);
     }
 }

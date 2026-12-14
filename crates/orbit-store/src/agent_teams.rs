@@ -248,7 +248,7 @@ impl Store {
             ), closed AS (
                 UPDATE team_steps
                 SET status = 'cancelled', finished_at = now(), updated_at = now()
-                WHERE run_id IN (SELECT id FROM runs) AND status = 'running'
+                WHERE run_id IN (SELECT id FROM runs) AND status IN ('running', 'needs_attention')
             )
             SELECT id FROM runs
             "#,
@@ -638,7 +638,7 @@ impl Store {
                     error = CASE WHEN $2 = 'cancelled' THEN error
                                  ELSE 'stopped because the run ended' END,
                     finished_at = now(), updated_at = now()
-                WHERE run_id IN (SELECT id FROM run) AND status = 'running'
+                WHERE run_id IN (SELECT id FROM run) AND status IN ('running', 'needs_attention')
             )
             SELECT * FROM run
             "#,
@@ -676,7 +676,7 @@ impl Store {
                     error = CASE WHEN $2 = 'cancelled' THEN error
                                  ELSE 'stopped because the run ended' END,
                     finished_at = now(), updated_at = now()
-                WHERE $5 AND run_id IN (SELECT id FROM run) AND status = 'running'
+                WHERE $5 AND run_id IN (SELECT id FROM run) AND status IN ('running', 'needs_attention')
             )
             SELECT * FROM run
             "#,
@@ -771,7 +771,7 @@ impl Store {
             r#"
             UPDATE team_steps
             SET status = $2, error = $3, finished_at = now(), updated_at = now()
-            WHERE run_id = $1 AND status = 'running'
+            WHERE run_id = $1 AND status IN ('running', 'needs_attention')
             "#,
         )
         .bind(run_id)
@@ -917,6 +917,78 @@ impl Store {
         .bind(reported_via)
         .fetch_optional(&self.pool)
         .await?)
+    }
+
+    /// Park a running step whose execution succeeded without what the workflow needs
+    /// to go on (#610). Conditional on `status = 'running'`, like every settlement.
+    pub async fn park_team_step(
+        &self,
+        step_id: Uuid,
+        output: Option<&Value>,
+        reason: &str,
+    ) -> StoreResult<Option<TeamStep>> {
+        self.finish_team_step_with_outcome(
+            step_id,
+            "needs_attention",
+            output,
+            Some(reason),
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// A person's decision on a parked step: `Some(outcome)` settles it as succeeded
+    /// with that outcome, `None` marks it retried so the run starts the step again.
+    /// One statement: of two decisions one wins, and none lands once the run ended.
+    /// `None` means nothing changed.
+    pub async fn decide_parked_team_step(
+        &self,
+        org_id: Uuid,
+        run_id: Uuid,
+        step_id: Uuid,
+        outcome: Option<&str>,
+    ) -> StoreResult<Option<TeamStep>> {
+        Ok(sqlx::query_as::<_, TeamStep>(
+            r#"
+            UPDATE team_steps s
+            SET status = CASE WHEN $4::text IS NULL THEN 'retried' ELSE 'succeeded' END,
+                outcome = $4,
+                reported_via = CASE WHEN $4::text IS NULL THEN NULL ELSE 'operator' END,
+                error = CASE WHEN $4::text IS NULL THEN s.error ELSE NULL END,
+                updated_at = now()
+            FROM team_runs r
+            WHERE s.id = $3 AND s.run_id = $2 AND r.id = s.run_id AND r.org_id = $1
+              AND r.status = 'running' AND s.status = 'needs_attention'
+            RETURNING s.*
+            "#,
+        )
+        .bind(org_id)
+        .bind(run_id)
+        .bind(step_id)
+        .bind(outcome)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Fail the steps of a run that were parked for longer than `hours`, with the
+    /// reason they were parked for. Returns how many.
+    pub async fn expire_parked_team_steps(&self, run_id: Uuid, hours: i32) -> StoreResult<u64> {
+        Ok(sqlx::query(
+            r#"
+            UPDATE team_steps
+            SET status = 'failed',
+                error = concat_ws(' ', error, '(nobody decided within the time a parked step waits)'),
+                updated_at = now()
+            WHERE run_id = $1 AND status = 'needs_attention'
+              AND finished_at < now() - make_interval(hours => $2)
+            "#,
+        )
+        .bind(run_id)
+        .bind(hours)
+        .execute(&self.pool)
+        .await?
+        .rows_affected())
     }
 
     /// Record the outcome a running step reported through the broker (#610). One
