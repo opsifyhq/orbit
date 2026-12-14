@@ -907,8 +907,13 @@ pub(crate) async fn start_step_with(
                 .and_then(|level| u8::try_from(level).ok())
                 .unwrap_or(spec.autonomy.level)
                 .min(crate::work_runs::READ_ONLY_LEVEL);
-            input[orbit_domain::TEAM_AUTONOMY_KEY] =
-                serde_json::json!({ "mode": "fixed", "level": level });
+            // Only the mode and the level are set: an approval mode the team's
+            // policy fixed for the step stays as it is.
+            if !input[orbit_domain::TEAM_AUTONOMY_KEY].is_object() {
+                input[orbit_domain::TEAM_AUTONOMY_KEY] = serde_json::json!({});
+            }
+            input[orbit_domain::TEAM_AUTONOMY_KEY]["mode"] = serde_json::json!("fixed");
+            input[orbit_domain::TEAM_AUTONOMY_KEY]["level"] = serde_json::json!(level);
         }
     }
     // #194: set only here, server-side, after the run was authorised with approvals:decide.

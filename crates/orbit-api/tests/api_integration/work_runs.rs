@@ -2174,7 +2174,12 @@ async fn every_step_of_a_teams_work_run_carries_the_contract_and_is_narrowed_to_
     let team = make_team(
         &app,
         vec![first, second],
-        json!({ "connectionIds": [unnamed], "envMappingIds": [Uuid::now_v7()] }),
+        json!({
+            "connectionIds": [unnamed], "envMappingIds": [Uuid::now_v7()],
+            // The team's own policy is stricter in one way (it always asks) and
+            // looser in another (level 3). The step keeps the first.
+            "autonomy": { "mode": "fixed", "level": 3, "approvalMode": "always" },
+        }),
     )
     .await;
     let team = app.store.get_agent_team(app.org_id, team).await.unwrap();
@@ -2321,7 +2326,7 @@ async fn every_step_of_a_teams_work_run_carries_the_contract_and_is_narrowed_to_
             );
             assert_eq!(
                 input[orbit_domain::TEAM_AUTONOMY_KEY],
-                json!({ "mode": "fixed", "level": 2 }),
+                json!({ "mode": "fixed", "level": 2, "approvalMode": "always" }),
                 "step {index}"
             );
             // The worker that takes it is given one binding with one capability.
