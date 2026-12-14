@@ -133,7 +133,13 @@ impl Store {
                          FROM team_runs r
                          WHERE r.id = $15
                            AND jsonb_typeof(r.input->'workerRequirement') = 'array'),
-                        '{}'::text[]),
+                        '{}'::text[])
+                    -- A run from a work contract is served only by an API that narrows
+                    -- it to the contract (#739). Written with the row, so there is no
+                    -- moment at which an earlier API replica could claim it.
+                    || CASE WHEN jsonb_exists($10::jsonb, 'workContract')
+                            THEN ARRAY['control-plane:narrows-work-contract']::text[]
+                            ELSE '{}'::text[] END,
                     -- The agent version's own requirement plus those of every skill the run
                     -- uses (the version's skills and the run's extra ones), sorted once.
                     ARRAY(

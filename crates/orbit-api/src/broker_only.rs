@@ -216,6 +216,17 @@ pub fn connection_variable(policy: &RunPolicy, name: &str, origin: &str) -> ApiE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What stops an API replica from before work contracts at the context of a run
+    /// it launched a worker for (#739): it knows no such entry, so no declaration
+    /// covers it. This function is unchanged since those releases.
+    #[test]
+    fn what_the_control_plane_owes_is_missing_from_every_worker_declaration() {
+        let everything = WorkerGuarantees::of_this_build(CodeHostKind::ALL);
+        let required = [orbit_domain::guarantees::CONTROL_PLANE_NARROWS.to_owned()];
+        assert_eq!(missing(&required, Some(&everything)), required);
+        assert_eq!(missing(&required, None), required);
+    }
     use CodeHostKind::*;
 
     fn policy(host: CodeHostKind, goal: GoalKind) -> RunPolicy {

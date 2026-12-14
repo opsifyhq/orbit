@@ -178,17 +178,32 @@ The same narrowing decides which connection's credential a worker is handed for
 the run. An execution that carries a contract this build does not run is refused
 when its context is built. It is never given the agent's own grants instead.
 
-**Every API replica must be this release before a report runs.** The narrowing
-is in the API that serves the worker. A replica of an earlier release does not
-know it and would hand the run the agent's own grants. During a rolling upgrade
-an earlier replica can serve the claim of an execution a new replica created, and
-after a rollback so can every replica. Nothing in the code prevents this.
+**An API replica from before the narrowing does not serve these runs.** The
+narrowing is in the API that serves the worker, and an earlier replica does not
+know it. During a rolling upgrade, or after a rollback, such a replica could
+otherwise claim an execution a newer one created and hand the run the agent's own
+grants. So an execution whose input carries a work contract is written with the
+requirement `control-plane:narrows-work-contract`, in the same statement that
+creates it. It has the shape of a worker requirement and no worker declares it:
+the API that serves a claim adds it to what it credits. An earlier replica does
+not, and its claim leaves the execution queued.
 
-- Upgrade: pause responsibilities whose `runsWork` would be true (a report with
-  only `output_delivered.v1`), or replace all API replicas at once, and resume
-  when none of the earlier release is left.
-- Rollback: pause those responsibilities and let their work settle first, or
-  cancel the queued executions whose idempotency key starts with `work:`.
+- Rolling upgrade: nothing to do. Report runs wait for a replica of this release.
+- Rollback: report runs stay queued and their work stays as it is until a replica
+  of this release is back. Nothing runs un-narrowed.
+- A worker started for one execution (Jobs mode) by an earlier replica is refused
+  when it asks for the context, and the execution fails with the reason. The work
+  then retries within its budget. It fails closed; it does not run un-narrowed.
+- A worker that took the run from this release can have a later call answered by
+  an earlier replica. Two things hold there. A contract with no write (every
+  contract this build runs) also puts a fixed read-only autonomy in the run's
+  input, which every release applies where it decides a write, so a Git proposal
+  is refused. And the worker asks for credentials only of the connections in the
+  context it was given, which this release narrowed. An earlier replica would
+  still answer a credential request for another connection of the agent if a
+  worker made one; workers of this release do not.
+- An execution queued by a build between the report slice and this gate has no
+  such requirement. No release contains only the former.
 
 **What this does not contain.** The narrowing is about what the tool broker
 allows. It does not limit the harness's own tools on the worker: a shell, the

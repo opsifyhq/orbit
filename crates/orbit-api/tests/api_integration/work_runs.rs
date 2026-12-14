@@ -944,3 +944,121 @@ async fn work_is_cancelled_reconciled_and_reopened_over_http_by_who_may_change_i
     assert_eq!(hook.count(), 0);
     drain(&app).await;
 }
+
+/// A claim as the store receives it. `credits_narrowing` is whether the API serving
+/// it adds what only an API that narrows runs to their contract adds.
+async fn claim_like(
+    app: &TestApp,
+    worker_id: &str,
+    credits_narrowing: bool,
+) -> Option<orbit_store::models::ExecutionRecord> {
+    let mut guarantees = orbit_domain::guarantees::WorkerGuarantees::entries(
+        serde_json::from_value(current_guarantees()).ok().as_ref(),
+    );
+    if credits_narrowing {
+        guarantees.push(orbit_domain::guarantees::CONTROL_PLANE_NARROWS.to_owned());
+    }
+    app.store
+        .claim_next_queued_declared(orbit_store::executions::WorkerClaim {
+            org_id: app.org_id,
+            worker_id,
+            harnesses: &["mock".to_string()],
+            target: "local",
+            agent_ids: &[],
+            profile_scoped: false,
+            team_id: None,
+            token_id: None,
+            connectors: &[],
+            version: None,
+            tools: &[],
+            guarantees: &guarantees,
+            declaration: None,
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_api_replica_from_before_the_narrowing_cannot_claim_a_run_from_a_work_contract() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let duty = admitted(&app, "Mixed versions", 2).await;
+    tick(&app.state).await.unwrap();
+    let runs = runs_of(&app, duty.agent).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+
+    // The requirement is written with the execution.
+    let required: Vec<String> =
+        sqlx::query_scalar("SELECT required_guarantees FROM executions WHERE id = $1")
+            .bind(runs[0].0)
+            .fetch_one(app.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(required, [orbit_domain::guarantees::CONTROL_PLANE_NARROWS]);
+    // A report writes nothing. The run also carries a fixed autonomy that every
+    // release applies where it decides a write, so a replica from before the
+    // narrowing that answers a later call of this run still denies writes.
+    let input: Value = sqlx::query_scalar("SELECT input FROM executions WHERE id = $1")
+        .bind(runs[0].0)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    let mut autonomy = orbit_domain::AutonomySpec {
+        level: 5,
+        ..Default::default()
+    };
+    orbit_domain::apply_run_autonomy(&mut autonomy, &input);
+    assert!(autonomy.level <= 2, "{input}");
+
+    // An earlier API replica credits a worker with everything a worker can declare
+    // and nothing more. That is what it passes to the same claim statement, and the
+    // run stays queued: it is not served without the narrowing.
+    assert!(claim_like(&app, "served-by-earlier-api", false)
+        .await
+        .is_none());
+    assert_eq!(runs_of(&app, duty.agent).await[0].1, "queued");
+
+    // An ordinary run carries no such requirement, so the earlier replica still
+    // serves everything it served before.
+    let other = new_execution(&app, app.agent_id).await;
+    let claimed = claim_like(&app, "served-by-earlier-api", false)
+        .await
+        .expect("an ordinary run");
+    assert_eq!(claimed.id, other);
+    assert!(claimed.required_guarantees.is_empty());
+    end_execution(app.store.pool(), other, "failed").await;
+
+    // This release's API takes it, over HTTP, with a worker that declares nothing.
+    let (token, worker_id) = worker(&app, "current").await;
+    let (status, body) = send(
+        &app.router,
+        worker_request(
+            "POST",
+            "/api/v1/worker/claim",
+            &token,
+            Some(json!({ "workerId": worker_id, "harnesses": ["mock"], "target": "local" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["execution"]["execution"]["id"],
+        json!(runs[0].0),
+        "{body}"
+    );
+    // A worker started for that one execution reads its context without declaring
+    // anything either: what the control plane owes is not asked of the worker.
+    let request = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/worker/executions/{}/context", runs[0].0))
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(&app.router, request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    drain(&app).await;
+}

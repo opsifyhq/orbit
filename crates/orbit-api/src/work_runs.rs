@@ -464,7 +464,7 @@ async fn start(state: &AppState, claimed: &Claimed) -> Result<(), ApiError> {
         }
     }
     let now = Utc::now();
-    let input = serde_json::json!({
+    let mut input = serde_json::json!({
         "task": task,
         "name": work.title,
         "payload": {
@@ -482,6 +482,20 @@ async fn start(state: &AppState, claimed: &Claimed) -> Result<(), ApiError> {
         "agentVersion": version.version,
         RUN_INPUT_KEY: contract,
     });
+    // The narrowing is in the API that serves the worker, and a worker that took the
+    // run here can have a later call answered by a replica from before it existed.
+    // So a contract with no write also carries a fixed run autonomy, which every
+    // release applies (`orbit_domain::apply_run_autonomy`) where it decides a write.
+    if !contract
+        .actions
+        .iter()
+        .any(|action| action.effect != CapabilityEffect::Read)
+    {
+        input[orbit_domain::TEAM_AUTONOMY_KEY] = serde_json::json!({
+            "mode": "fixed",
+            "level": spec.autonomy.level.min(READ_ONLY_LEVEL),
+        });
+    }
     let budget = u64::from(responsibility.budgets.minutes_per_attempt).saturating_mul(60);
     let key = execution_key(work, state.store.work_runs_started(work.id).await? + 1);
     let execution = match crate::preflight::create_execution_within_agent_limits(

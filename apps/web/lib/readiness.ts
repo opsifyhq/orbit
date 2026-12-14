@@ -233,7 +233,10 @@ export function guaranteeWait(
 ): { need: string; waiting: string | null } | null {
   const entries = (required ?? [])
     .map((entry) => entry.split(":"))
-    .filter((parts): parts is [string, string] => parts.length === 2);
+    .filter((parts): parts is [string, string] => parts.length === 2)
+    // What the control plane owes itself (a run from a work contract) is not a
+    // worker's to declare, so no worker is waited for on its account.
+    .filter(([owner]) => owner !== "control-plane");
   if (!entries.length) return null;
   const host = codeHostName(entries[0][0]);
   const need = `It runs under a completion policy, so only a worker that keeps ${host} credentials out of the agent's reach may take it.`;
