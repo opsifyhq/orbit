@@ -333,32 +333,67 @@ The same narrowing decides which connection's credential a worker is handed for
 the run. An execution that carries a contract this build does not run is refused
 when its context is built. It is never given the agent's own grants instead.
 
-**An API replica from before the narrowing does not serve these runs.** The
+**An API replica from before the narrowing does not take these runs.** The
 narrowing is in the API that serves the worker, and an earlier replica does not
-know it. During a rolling upgrade, or after a rollback, such a replica could
-otherwise claim an execution a newer one created and hand the run the agent's own
-grants. So an execution whose input carries a work contract is written with the
-requirement `control-plane:narrows-work-contract`, in the same statement that
-creates it. It has the shape of a worker requirement and no worker declares it:
-the API that serves a claim adds it to what it credits. An earlier replica does
-not, and its claim leaves the execution queued.
+know it. During a rolling upgrade such a replica could otherwise claim an
+execution a newer one created and hand the run the agent's own grants. Two things
+stop it, for two kinds of earlier replica:
+
+- **Release 0.41.1 and earlier** take any queued execution; they read no
+  requirement written on it. The limit is therefore in the database, where every
+  release has to pass it (migration `0111`): a statement that takes an execution
+  whose input carries a work contract out of the queue must itself write
+  `executions.narrowing_claimed_at`. The three claims of this release do. A
+  statement of an earlier release does not name the column, a trigger leaves the
+  row as it was, and that replica answers its worker that there is nothing to
+  claim. A value left by an earlier claim does not count, so a run given back to
+  the queue is still shut. Cancelling or failing a queued run is not affected.
+- **A build with worker requirements but without the narrowing** (between #703
+  and #808; no release) also meets the requirement
+  `control-plane:narrows-work-contract`, written with the execution. It has the
+  shape of a worker requirement and no worker declares it: the API that serves a
+  claim adds it to what it credits.
+
+The first version of this section named only the second and said it covered every
+earlier replica. It did not cover a released one; the trigger does (#739).
 
 - Rolling upgrade: nothing to do. Report runs wait for a replica of this release.
-- Rollback: report runs stay queued and their work stays as it is until a replica
-  of this release is back. Nothing runs un-narrowed.
-- A worker started for one execution (Jobs mode) by an earlier replica is refused
-  when it asks for the context, and the execution fails with the reason. The work
-  then retries within its budget. It fails closed; it does not run un-narrowed.
-- A worker that took the run from this release can have a later call answered by
-  an earlier replica. Two things hold there. A contract with no write (every
-  contract this build runs) also puts a fixed read-only autonomy in the run's
-  input, which every release applies where it decides a write, so a Git proposal
-  is refused. And the worker asks for credentials only of the connections in the
-  context it was given, which this release narrowed. An earlier replica would
-  still answer a credential request for another connection of the agent if a
-  worker made one; workers of this release do not.
-- An execution queued by a build between the report slice and this gate has no
-  such requirement. No release contains only the former.
+  While an earlier replica is still answering, a worker that polls it is told
+  there is no work for as long as a report run is the oldest it could take.
+- Rollback to 0.41.1 or earlier is not possible on this database without
+  restoring it: those releases do not start against migrations they do not know.
+- A launch an earlier replica starts for such an execution (Jobs mode; in 0.41.1
+  the API claims the execution before it starts the worker) fails with "execution
+  was no longer queued for this launch", and the execution stays queued. Read in
+  the 0.41.1 source, not run against it.
+- **A later call answered by an earlier replica is refused.** A worker that took
+  the run from this release can, while a 0.41.1 replica is still answering, have
+  a later call land there. That replica narrows nothing, so it must serve none of
+  them. Every worker route of 0.41.1 that takes an execution (context, running,
+  events, complete, cancel, approvals, a connection's credential) first compares
+  `executions.worker_token_id` with the caller's token and answers 404 when they
+  differ. For a run from a work contract that column therefore holds a value no
+  token has, and the token that claimed it is kept in
+  `contract_worker_token_id`, which only this release reads (migration `0112`,
+  `serving_token(...)`). A trigger does this for every statement that binds a
+  worker to such a row, whichever release wrote it; a row that is not held by a
+  worker holds no token at all.
+  - What a 404 from the earlier replica does to the run, read in the worker:
+    a `running` or `complete` report is sent again for about 90 seconds by a
+    worker of this release, so it can reach a replica of this release; a 0.41.1
+    worker takes the 404 as the answer, and the run then fails before its
+    harness starts, or its result is not recorded and the run ends when its
+    lease does. The cancel poll logs the failure and goes on. Events are tried
+    a few times and dropped. A context, credential or approval request fails
+    inside the run. The earlier replica does not renew the run's lease.
+  - What that does to the work: a failed, timed-out or lost report run is tried
+    again within `attemptsPerOccurrence`. An occurrence can use up its attempts
+    during the upgrade and settle failed. It is not served un-narrowed.
+  - The worker routes of 0.41.1 that take an execution all pass that check
+    (memory included). The one that takes none hands out a worker profile's
+    environment, which no contract narrows in this release either (#703).
+  - Read in the 0.41.1 source and tested against the statements it reads the
+    token with. Not run against a 0.41.1 binary.
 
 **What this does not contain.** The narrowing is about what the tool broker
 allows. It does not limit the harness's own tools on the worker: a shell, the

@@ -262,7 +262,7 @@ async fn complete_with_retry(
 ) -> anyhow::Result<bool> {
     let policy = state.retry;
     policy
-        .run("complete", || state.client.complete(execution_id, request))
+        .run_held("complete", || state.client.complete(execution_id, request))
         .await
 }
 
@@ -862,7 +862,7 @@ async fn run_execution_inner(
     let (event_tx, mut event_rx) = mpsc::channel::<HarnessEvent>(256);
     let running = state
         .retry
-        .run("report running", || {
+        .run_held("report running", || {
             state
                 .client
                 .running(execution_id, execution.session_ref.as_deref())
