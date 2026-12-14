@@ -57,11 +57,14 @@ does without a record of what the last one was asked.
 
 ## What each event does
 
-No occurrence is ever active in this release, so the second column is what the
-code does and the third is what the decision requires of the release that runs
-them. The third column is not implemented.
+The second column is what the code does to an occurrence that waits. The third is
+what the decision requires for one that runs. For the one kind of work that runs (a
+delivered report, ADR 0026) the third column is implemented for pause, retire, an
+owner disabled or removed, a revoked permission or connection, and an agent that is
+not active: see "What stops work that runs" there. Reconciling an action already
+sent applies to work with external writes, which is not run yet.
 
-| Event | Waiting occurrence (implemented) | Running occurrence (required later) |
+| Event | Waiting occurrence (implemented) | Running occurrence |
 |---|---|---|
 | Pause | Ended as `skipped`/`responsibility_paused`. The schedule stops. One the dispatcher holds at that moment is ended by the dispatcher with the same reason. | Finishes under its frozen version. Nothing new starts. |
 | Resume | The owner's permissions are checked first; a failed check refuses the resume. The next time is computed from now. Times that passed while paused are not made up. | — |

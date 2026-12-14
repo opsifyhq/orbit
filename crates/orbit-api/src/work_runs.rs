@@ -184,6 +184,36 @@ async fn follow(
     };
     let status = execution.status.parse::<ExecutionStatus>().ok();
     if !status.is_some_and(|status| status.is_terminal()) {
+        // Work that may not go on is cancelled, and its run with it on the next pass.
+        if !work.cancel_requested {
+            let authority = execution
+                .input
+                .get(RUN_INPUT_KEY)
+                .and_then(|value| admit(value, &Support::of_this_build()).ok())
+                .map(|contract| contract.authority);
+            if let Some(authority) = authority {
+                if let Some(reason) = stop_reason(state, work.org_id, &authority)
+                    .await
+                    .map_err(|error| anyhow::anyhow!(error.message))?
+                {
+                    match state
+                        .store
+                        .cancel_work(work.org_id, work.id, Some(reason), Some(HOLDER))
+                        .await
+                    {
+                        Ok(_) | Err(StoreError::Conflict(_)) | Err(StoreError::NotFound(_)) => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                    moved_on(
+                        state
+                            .store
+                            .request_execution_cancel(work.org_id, execution.id)
+                            .await,
+                    )?;
+                    return Ok(());
+                }
+            }
+        }
         if work.cancel_requested {
             // The worker reads the request and stops; the run's end settles the work.
             moved_on(
@@ -238,6 +268,29 @@ async fn follow(
             // effect but the delivery, which the control plane makes only after a
             // successful run. A failed, timed-out or lost run therefore left nothing
             // of the work in doubt, and may be tried again. A rejected run is not.
+            // Work that may not go on is not tried again: its run was refused at the
+            // worker's claim, or failed while its authority was being taken away.
+            let authority = execution
+                .input
+                .get(RUN_INPUT_KEY)
+                .and_then(|value| admit(value, &Support::of_this_build()).ok())
+                .map(|contract| contract.authority);
+            if let Some(authority) = authority {
+                if let Some(stopped) = stop_reason(state, work.org_id, &authority)
+                    .await
+                    .map_err(|error| anyhow::anyhow!(error.message))?
+                {
+                    end(
+                        state,
+                        fence,
+                        AttemptEnd::Failed { retryable: false },
+                        stopped,
+                        None,
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            }
             let retryable = other != Some(ExecutionStatus::Rejected);
             let reason = execution
                 .error
@@ -338,6 +391,41 @@ async fn settle_delivered(
     )
     .await?;
     Ok(())
+}
+
+/// Why work under `authority` may not go on, when it may not: its responsibility was
+/// retired, or its owner may no longer have this actor work with these connections.
+/// A paused responsibility stops nothing that runs: what started finishes under its
+/// frozen version (ADR 0025).
+pub async fn stop_reason(
+    state: &AppState,
+    org_id: Uuid,
+    authority: &orbit_contracts::work_contract::Authority,
+) -> Result<Option<&'static str>, ApiError> {
+    if let Some(named) = &authority.responsibility {
+        match state.store.get_responsibility(org_id, named.id).await {
+            Ok(responsibility) => {
+                if !matches!(responsibility.state.as_str(), "active" | "paused") {
+                    return Ok(Some("responsibility_retired"));
+                }
+            }
+            Err(StoreError::NotFound(_)) => return Ok(Some("responsibility_missing")),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(crate::responsibilities::authorize_owner(
+        state,
+        org_id,
+        &crate::responsibilities::Asked {
+            tenant: authority.tenant,
+            owner: authority.owner,
+            actor: &authority.actor,
+            connections: &authority.connections,
+        },
+    )
+    .await?
+    .err()
+    .map(|denied| denied.reason))
 }
 
 /// The contract of one attempt of `work`, checked again against what is true now,
@@ -634,6 +722,14 @@ pub async fn narrow_to_contract(
             orbit_contracts::work_contract::NOT_RUN
         ))
     })?;
+    // Checked again at every use (ADR 0025): a run whose responsibility was retired,
+    // or whose owner may no longer have this agent work with these connections, is
+    // given nothing more.
+    if let Some(reason) = stop_reason(state, execution.org_id, &contract.authority).await? {
+        return Err(ApiError::forbidden(format!(
+            "the work this run belongs to may not go on: {reason}"
+        )));
+    }
     let for_this_agent = matches!(
         contract.authority.actor,
         Actor::Agent { id } if id == execution.agent_id
