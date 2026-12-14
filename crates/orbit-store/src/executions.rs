@@ -322,7 +322,9 @@ impl Store {
         Ok(sqlx::query_as::<_, ExecutionRecord>(
             r#"
             UPDATE executions
-            SET status = 'dispatched', worker_id = $2, started_at = COALESCE(started_at, now()), updated_at = now()
+            SET status = 'dispatched', worker_id = $2, started_at = COALESCE(started_at, now()), updated_at = now(),
+                -- What lets a run from a work contract out of the queue (migration 0111).
+                narrowing_claimed_at = clock_timestamp()
             WHERE id = $1 AND status = 'queued'
             RETURNING *
             "#,
@@ -991,7 +993,11 @@ impl Store {
             UPDATE executions
             SET status = 'dispatched', worker_id = $2, worker_token_id = $6,
                 worker_version = $8, worker_guarantees = $12,
-                started_at = COALESCE(started_at, now()), updated_at = now()
+                started_at = COALESCE(started_at, now()), updated_at = now(),
+                -- This API narrows a run to its work contract where it builds the
+                -- context. Only a claim that says so takes such a run out of the
+                -- queue (migration 0111); a release from before does not write this.
+                narrowing_claimed_at = clock_timestamp()
             WHERE id = (
                 SELECT executions.id FROM executions
                 JOIN agent_versions v ON v.id = executions.agent_version_id
