@@ -922,18 +922,20 @@ impl Store {
     /// Record the outcome a running step reported through the broker (#610). One
     /// statement decides: the first call is stored, and only while the step and its
     /// execution are running and nobody asked the execution to stop. Anything else
-    /// stores nothing.
+    /// stores nothing. `data` is the object the step hands on, stored with the label
+    /// or not at all.
     pub async fn report_team_step_outcome(
         &self,
         execution_id: Uuid,
         outcome: &str,
         call_id: &str,
+        data: Option<&serde_json::Value>,
     ) -> StoreResult<StepReportWrite> {
         let recorded = sqlx::query_scalar::<_, Uuid>(
             r#"
             UPDATE team_steps s
-            SET reported_outcome = $2, reported_call_id = $3, reported_at = now(),
-                updated_at = now()
+            SET reported_outcome = $2, reported_call_id = $3, reported_data = $4,
+                reported_at = now(), updated_at = now()
             FROM executions e
             WHERE s.execution_id = $1 AND e.id = s.execution_id
               AND s.status = 'running' AND s.reported_outcome IS NULL
@@ -944,24 +946,27 @@ impl Store {
         .bind(execution_id)
         .bind(outcome)
         .bind(call_id)
+        .bind(data)
         .fetch_optional(&self.pool)
         .await?;
         if recorded.is_some() {
             return Ok(StepReportWrite::Recorded);
         }
-        let stored = sqlx::query_as::<_, (Option<String>, Option<String>)>(
-            "SELECT reported_outcome, reported_call_id FROM team_steps WHERE execution_id = $1 ORDER BY step_index DESC LIMIT 1",
+        let stored = sqlx::query_as::<_, (Option<String>, Option<String>, Option<serde_json::Value>)>(
+            "SELECT reported_outcome, reported_call_id, reported_data FROM team_steps WHERE execution_id = $1 ORDER BY step_index DESC LIMIT 1",
         )
         .bind(execution_id)
         .fetch_optional(&self.pool)
         .await?;
         Ok(match stored {
             None => StepReportWrite::NotAStep,
-            Some((Some(stored), Some(id))) if id == call_id && stored == outcome => {
+            Some((Some(stored), Some(id), kept))
+                if id == call_id && stored == outcome && kept.as_ref() == data =>
+            {
                 StepReportWrite::Repeated
             }
-            Some((Some(stored), _)) => StepReportWrite::Already(stored),
-            Some((None, _)) => StepReportWrite::NotRunning,
+            Some((Some(stored), _, _)) => StepReportWrite::Already(stored),
+            Some((None, _, _)) => StepReportWrite::NotRunning,
         })
     }
 }
@@ -971,7 +976,7 @@ impl Store {
 pub enum StepReportWrite {
     /// Stored: the first report of this step.
     Recorded,
-    /// The same call was stored before (same call id, same label). Nothing changed.
+    /// The same call was stored before (same call id, label and data). Nothing changed.
     Repeated,
     /// Another call was stored before, with this label. Nothing changed.
     Already(String),

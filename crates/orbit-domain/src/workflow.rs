@@ -99,6 +99,13 @@ pub struct WorkflowNode {
     /// Empty when the step has no outcome lines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outcomes: Vec<String>,
+    /// The shape of a small object this step hands to the steps after it, reported
+    /// with its outcome through the `report_outcome` tool (#610). A closed subset of
+    /// JSON Schema: see [`crate::step_data`]. A step with a schema needs outcomes,
+    /// and counts as failed when it succeeds without reporting the object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub output_schema: Option<serde_json::Value>,
     /// How often this step may run in one run. Only matters inside a loop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runs: Option<u32>,
@@ -260,6 +267,17 @@ impl WorkflowDefinition {
                         path("outcomes"),
                         format!("outcome '{outcome}' is listed twice"),
                     ));
+                }
+            }
+            if let Some(schema) = &node.output_schema {
+                if node.outcomes.is_empty() {
+                    issues.push(ValidationIssue::new(
+                        path("outputSchema"),
+                        "a step that hands on data needs at least one outcome: the data is reported with it",
+                    ));
+                }
+                if let Err(reason) = crate::step_data::check_schema(schema) {
+                    issues.push(ValidationIssue::new(path("outputSchema"), reason));
                 }
             }
             if node
@@ -604,6 +622,14 @@ pub fn final_steps(workflow: &WorkflowDefinition, steps: &[WorkflowStepState]) -
     indexes
 }
 
+/// What a step that hands on data is told (#610): the object goes with the outcome
+/// through the tool, and the answer's line cannot carry it.
+pub fn data_directive(schema: &serde_json::Value) -> String {
+    format!(
+        "This step hands data to the steps after it. Report it with your outcome by calling the ORBIT tool `report_outcome` with `outcome` and `data`; the OUTCOME line cannot carry it, and without the data this step counts as failed. `data` is a JSON object of this shape:\n\n{schema}"
+    )
+}
+
 /// The instruction a step with outcomes gets, so the agent knows how to report one.
 pub fn outcome_directive(outcomes: &[String]) -> Option<String> {
     if outcomes.is_empty() {
@@ -701,6 +727,7 @@ mod tests {
             agent_id: Uuid::nil(),
             instructions: String::new(),
             outcomes: Vec::new(),
+            output_schema: None,
             max_runs: None,
             model: None,
             position: None,
@@ -1097,6 +1124,47 @@ mod tests {
             "OUTCOME: pass",
             "the single-label form is unchanged"
         );
+    }
+
+    #[test]
+    fn a_step_that_hands_on_data_declares_a_schema_of_the_subset_and_an_outcome() {
+        let mut workflow = WorkflowDefinition {
+            nodes: vec![node("review"), node("fix")],
+            edges: vec![ok("start", "review"), ok("review", "fix")],
+        };
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": { "verdict": { "type": "string", "enum": ["accept", "revise"] } },
+            "required": ["verdict"]
+        });
+        workflow.nodes[0].output_schema = Some(schema.clone());
+        let issues = workflow.validate();
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.path.ends_with("outputSchema")
+                    && issue.message.contains("needs at least one outcome")),
+            "{issues:?}"
+        );
+        workflow.nodes[0].outcomes = vec!["done".into()];
+        assert_eq!(workflow.validate(), Vec::new());
+        let text = serde_json::to_value(&workflow).unwrap();
+        assert_eq!(text["nodes"][0]["outputSchema"], schema);
+        assert!(text["nodes"][1].get("outputSchema").is_none());
+
+        workflow.nodes[0].output_schema = Some(serde_json::json!({
+            "type": "object",
+            "properties": { "verdict": { "type": "string", "pattern": "^(a+)+$" } }
+        }));
+        let issues = workflow.validate();
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.path.ends_with("outputSchema")
+                    && issue.message.contains("`pattern` is not supported")),
+            "{issues:?}"
+        );
+        assert!(data_directive(&schema).contains("\"verdict\""));
     }
 
     #[test]

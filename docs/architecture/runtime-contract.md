@@ -313,8 +313,20 @@ sends one report with a label the step declares, and an audit row.
 | Real | harness, model, MCP bridge (`orbit-worker mcp-broker`), broker |
 | Stand-in | the control plane (it records what the broker sends) |
 
-It does not show a whole team run settling from the report with a real harness; that
-path is tested with the mock harness and the API. Pi and Claude Code have not been run
+`opencode_hands_on_typed_data_through_this_broker_with_a_real_model` is the same run
+for a step that hands on data (ADR 0027). The step declares a schema with a string
+enum, a list of strings and a nested object; the tool's input carries it over the MCP
+bridge, and the report arrives with an object of that shape.
+
+| | |
+|---|---|
+| OpenCode | 2.4.2, `opencode run --standalone`, macOS arm64 |
+| Models | the same three, one run each: each sent `verdict`, `findings` (2 to 4 entries) and the nested `change` on the first call, with no call refused by the broker |
+| Real | harness, model, MCP bridge, broker (which checks the data) |
+| Stand-in | the control plane |
+
+Neither test shows a whole team run settling from the report with a real harness; that
+path is tested with the API and a scripted worker. Pi and Claude Code have not been run
 against the tool. The other OpenCode tests in this document were run with 2.3.0.
 
 ```bash
@@ -322,6 +334,10 @@ cargo build -p orbit-worker
 ORBIT_OPENCODE_E2E=1 ORBIT_OPENCODE_TEST_MODEL=<provider/model> \
 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker \
 cargo test -p orbit-worker opencode_reports_a_step_outcome -- --ignored --nocapture
+# with typed data:
+ORBIT_OPENCODE_E2E=1 ORBIT_OPENCODE_TEST_MODEL=<provider/model> \
+ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker \
+cargo test -p orbit-worker opencode_hands_on_typed_data -- --ignored --nocapture
 ```
 
 ### OpenCode instances

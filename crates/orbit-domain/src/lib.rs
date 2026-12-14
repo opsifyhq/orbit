@@ -22,6 +22,7 @@ pub mod recovery;
 pub mod required_tools;
 pub mod runtime;
 pub mod schedule;
+pub mod step_data;
 pub mod tool_policy;
 pub mod work;
 pub mod worker_resources;

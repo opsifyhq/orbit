@@ -273,7 +273,9 @@ export default function TeamRunPage() {
                               workflow ? agentName(step.agentId).name : null,
                               took ? `${step.finishedAt ? "Took" : "Running for"} ${took}` : null,
                               step.outcome && step.reportedVia === "tool"
-                                ? "Outcome reported with the tool"
+                                ? step.reportedData
+                                  ? "Outcome and data reported with the tool"
+                                  : "Outcome reported with the tool"
                                 : step.outcome && step.reportedVia === "text"
                                   ? "Outcome read from the answer"
                                   : !step.outcome && step.reportedOutcome

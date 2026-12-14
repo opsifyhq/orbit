@@ -44,7 +44,52 @@ pub(crate) fn step_goal(goal: &str, node: &WorkflowNode) -> String {
         out.push_str("\n\n");
         out.push_str(&directive);
     }
+    if let Some(schema) = &node.output_schema {
+        out.push_str("\n\n");
+        out.push_str(&orbit_domain::workflow::data_directive(schema));
+    }
     out
+}
+
+/// The object a settled step hands on (#610): what it reported through the broker,
+/// when that report routed it and the object is still what the run's schema for the
+/// step describes. `None` for every other step.
+fn handed_data(workflow: &WorkflowDefinition, step: &TeamStep) -> Option<Value> {
+    let schema = step
+        .node_id
+        .as_deref()
+        .and_then(|id| workflow.node(id))
+        .and_then(|node| node.output_schema.as_ref())?;
+    let by_tool = step.reported_via.as_deref()
+        == Some(orbit_contracts::step_result::ReportedVia::Tool.as_str());
+    step.reported_data
+        .as_ref()
+        .filter(|_| by_tool && step.status == "succeeded")
+        .filter(|data| orbit_domain::step_data::check_data(schema, data).is_ok())
+        .cloned()
+}
+
+/// One value for the data of several steps: the object itself when one step handed
+/// over, otherwise an object keyed by step name (`null` for a step without data).
+/// `None` when no step handed on data.
+fn combined_data(workflow: &WorkflowDefinition, steps: &[&TeamStep]) -> Option<Value> {
+    match steps {
+        [] => None,
+        [only] => handed_data(workflow, only),
+        many => {
+            let each: Vec<(String, Option<Value>)> = many
+                .iter()
+                .map(|step| (step.name.clone(), handed_data(workflow, step)))
+                .collect();
+            each.iter().any(|(_, data)| data.is_some()).then(|| {
+                Value::Object(
+                    each.into_iter()
+                        .map(|(name, data)| (name, data.unwrap_or(Value::Null)))
+                        .collect(),
+                )
+            })
+        }
+    }
 }
 
 fn states(steps: &[TeamStep]) -> Vec<WorkflowStepState> {
@@ -190,12 +235,11 @@ async fn settle(
         ) {
             continue;
         }
-        let declared = step
-            .node_id
-            .as_deref()
-            .and_then(|id| workflow.node(id))
+        let node = step.node_id.as_deref().and_then(|id| workflow.node(id));
+        let declared = node
             .map(|node| node.outcomes.as_slice())
             .unwrap_or_default();
+        let schema = node.and_then(|node| node.output_schema.as_ref());
         // The step as it is now that its execution has ended. `steps` was read before
         // the execution was, and a report is accepted until the execution ends, so one
         // may have been stored in between. None can be stored after this read.
@@ -213,6 +257,27 @@ async fn settle(
             ("succeeded", None, None)
         } else {
             match routed_outcome(step, answer_text(execution.output.as_ref()), declared) {
+                // A step that hands on data reports it with the outcome through the
+                // broker. One that named its outcome only in its answer has no data
+                // for the next step, and the next step is never handed nothing as if
+                // that were what the step said: the step counts as failed.
+                Some((_, via))
+                    if schema.is_some_and(|schema| {
+                        via != orbit_contracts::step_result::ReportedVia::Tool
+                            || !step.reported_data.as_ref().is_some_and(|data| {
+                                orbit_domain::step_data::check_data(schema, data).is_ok()
+                            })
+                    }) =>
+                {
+                    (
+                        "failed",
+                        None,
+                        Some(
+                            "the step finished without the data it hands on; it is reported with the outcome by calling the report_outcome tool"
+                                .to_string(),
+                        ),
+                    )
+                }
                 Some(outcome) => ("succeeded", Some(outcome), None),
                 // The step cannot be routed, so it counts as failed. A "failed" line
                 // from this step still handles it.
@@ -287,6 +352,7 @@ async fn start_activation(
         .filter_map(|index| steps.iter().find(|step| step.step_index == index))
         .collect();
     let previous = combined_output(workflow, &sources);
+    let previous_data = combined_data(workflow, &sources);
     let model_override = node
         .model
         .as_ref()
@@ -309,6 +375,7 @@ async fn start_activation(
                 node,
                 attempt: activation.attempt,
                 activated_by: serde_json::to_value(&activation.tokens).unwrap_or_default(),
+                previous_data,
             }),
         },
     )
@@ -489,6 +556,7 @@ mod tests {
             agent_id: uuid::Uuid::nil(),
             instructions: instructions.into(),
             outcomes: outcomes.iter().map(|o| o.to_string()).collect(),
+            output_schema: None,
             max_runs: None,
             model: None,
             position: None,

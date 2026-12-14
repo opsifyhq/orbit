@@ -4100,6 +4100,146 @@ async fn insert_step(
     (step, execution)
 }
 
+/// #610: the object a step hands on is stored with its label by the same statement, a
+/// repeated call must repeat it, and the store keeps only a small object beside a
+/// report.
+#[tokio::test]
+async fn the_data_of_a_step_report_is_stored_with_its_label_or_not_at_all() {
+    use orbit_store::agent_teams::StepReportWrite;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Step Data Agent"))
+        .await
+        .unwrap();
+    let team = store
+        .create_agent_team(
+            org,
+            "Step Data Team",
+            "",
+            &serde_json::json!({}),
+            Some(user),
+        )
+        .await
+        .unwrap();
+    let run = store
+        .create_team_run(org, team.id, &serde_json::json!({}), Some(user))
+        .await
+        .unwrap();
+    let running = |run: uuid::Uuid, key: &'static str| {
+        let (store, agent) = (store.clone(), agent.clone());
+        async move {
+            let (step, execution) =
+                insert_step(&store, org, user, &agent, version.id, run, key).await;
+            store
+                .claim_execution(execution.id, "worker-a")
+                .await
+                .unwrap()
+                .unwrap();
+            store
+                .mark_execution_running(execution.id, None)
+                .await
+                .unwrap()
+                .unwrap();
+            (step, execution)
+        }
+    };
+    let data = serde_json::json!({ "issue": 7, "files": ["a.rs"] });
+    let other = serde_json::json!({ "issue": 8 });
+
+    let (step, execution) = running(run.id, "data-1").await;
+    assert_eq!(
+        store
+            .report_team_step_outcome(execution.id, "pass", "c1", Some(&data))
+            .await
+            .unwrap(),
+        StepReportWrite::Recorded
+    );
+    // The same call again, whole: recognised. The same call id with other data, or
+    // without it, is not the same call: the first report stands.
+    assert_eq!(
+        store
+            .report_team_step_outcome(execution.id, "pass", "c1", Some(&data))
+            .await
+            .unwrap(),
+        StepReportWrite::Repeated
+    );
+    for changed in [Some(&other), None] {
+        assert_eq!(
+            store
+                .report_team_step_outcome(execution.id, "pass", "c1", changed)
+                .await
+                .unwrap(),
+            StepReportWrite::Already("pass".into())
+        );
+    }
+    let kept = store
+        .team_step_by_execution(execution.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.id, step.id);
+    assert_eq!(kept.reported_data, Some(data.clone()));
+    // Settling keeps it.
+    let settled = store
+        .finish_team_step_with_outcome(step.id, "succeeded", None, None, Some("pass"), Some("tool"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(settled.reported_data, Some(data.clone()));
+
+    // A report that is not stored stores no data either.
+    let stopped = store
+        .create_team_run(org, team.id, &serde_json::json!({}), Some(user))
+        .await
+        .unwrap();
+    let (step, execution) = running(stopped.id, "data-2").await;
+    sqlx::query("UPDATE executions SET cancel_requested = true WHERE id = $1")
+        .bind(execution.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .report_team_step_outcome(execution.id, "pass", "c1", Some(&data))
+            .await
+            .unwrap(),
+        StepReportWrite::NotRunning
+    );
+    let kept = store
+        .team_step_by_execution(execution.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((kept.reported_outcome, kept.reported_data), (None, None));
+
+    // The store's own backstop: data only beside a report, only an object, only small.
+    for (label, value) in [
+        (None, serde_json::json!({ "issue": 7 })),
+        (Some("pass"), serde_json::json!(["a"])),
+        (
+            Some("pass"),
+            serde_json::json!({ "notes": "n".repeat(20_000) }),
+        ),
+    ] {
+        let refused = sqlx::query(
+            "UPDATE team_steps SET reported_outcome = $2, reported_call_id = $2, reported_at = CASE WHEN $2::text IS NULL THEN NULL ELSE now() END, reported_data = $3 WHERE id = $1",
+        )
+        .bind(step.id)
+        .bind(label)
+        .bind(&value)
+        .execute(store.pool())
+        .await
+        .unwrap_err();
+        assert!(
+            refused.to_string().contains("team_steps_reported_data"),
+            "{label:?}: {refused}"
+        );
+    }
+}
+
 /// #610: the outcome a running step reports is stored once, by one statement, and only
 /// while the step and its execution are running and nobody asked for a stop.
 #[tokio::test]
@@ -4131,7 +4271,7 @@ async fn a_step_outcome_report_is_stored_once_and_only_while_running() {
         let store = store.clone();
         async move {
             store
-                .report_team_step_outcome(execution, outcome, call)
+                .report_team_step_outcome(execution, outcome, call, None)
                 .await
                 .unwrap()
         }

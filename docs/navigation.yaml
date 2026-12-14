@@ -230,3 +230,5 @@ sections:
         title: 0025 Owned responsibilities
       - path: decisions/0026-work-ledger.md
         title: 0026 One ledger for work
+      - path: decisions/0027-step-data-handoff.md
+        title: 0027 Typed data between workflow steps

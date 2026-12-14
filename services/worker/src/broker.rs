@@ -93,6 +93,9 @@ struct BrokerState {
     /// The outcome labels of the workflow step this execution is (#610). Not empty:
     /// the broker serves `report_outcome`.
     step_outcomes: Vec<String>,
+    /// The shape of the object the step hands on with its outcome, when it declares
+    /// one this build can check. The tool then takes `data` and requires it.
+    step_schema: Option<Value>,
 }
 
 enum ConnectorClient {
@@ -982,6 +985,8 @@ async fn start_with_http(
         cancel: runtime.cancel,
         attempt: runtime.attempt,
         rejected: Default::default(),
+        step_schema: orbit_contracts::step_result::step_output_schema(&execution.input)
+            .filter(|_| !step_outcomes.is_empty()),
         step_outcomes,
     });
 
@@ -1065,8 +1070,8 @@ async fn list_tools(
         use orbit_contracts::step_result::{tool_description, tool_input_schema, REPORT_TOOL};
         tools.push(json!({
             "name": REPORT_TOOL,
-            "description": tool_description(&state.step_outcomes),
-            "inputSchema": tool_input_schema(&state.step_outcomes),
+            "description": tool_description(&state.step_outcomes, state.step_schema.is_some()),
+            "inputSchema": tool_input_schema(&state.step_outcomes, state.step_schema.as_ref()),
         }));
     }
     (StatusCode::OK, Json(json!({ "tools": tools }))).into_response()
@@ -1952,7 +1957,7 @@ async fn report_refused(
         json!({
             "tool": tool,
             "error": message,
-            "arguments": truncate_json(arguments, 500),
+            "arguments": truncate_json(&without_data(arguments), 500),
         }),
     )
     .await;
@@ -1965,6 +1970,25 @@ async fn report_refused(
     mcp_text(json!({ "error": message }), true)
 }
 
+/// The arguments of a report as events keep them: the data a step hands on is in the
+/// step's record, and events and audit rows carry its size and digest, not its text.
+fn without_data(arguments: &Value) -> Value {
+    let mut kept = arguments.clone();
+    if let Some(data) = kept.get_mut("data") {
+        *data = data_summary(data);
+    }
+    kept
+}
+
+fn data_summary(data: &Value) -> Value {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(data).unwrap_or_default();
+    json!({
+        "bytes": bytes.len(),
+        "sha256": hex::encode(Sha256::digest(&bytes)),
+    })
+}
+
 /// How often a report whose answer did not arrive is sent again, with the same call
 /// id, before the agent is told to use its answer's line instead.
 const REPORT_ATTEMPTS: usize = 3;
@@ -1973,20 +1997,24 @@ const REPORT_ATTEMPTS: usize = 3;
 /// once, and again by the API against the run, which is what counts. A report that
 /// cannot be recorded is a tool error; the `OUTCOME:` line of the answer still works.
 async fn report_outcome(state: &BrokerState, arguments: &Value) -> axum::response::Response {
-    use orbit_contracts::step_result::{declared_label, StepOutcomeReport, REPORT_TOOL};
+    use orbit_contracts::step_result::{
+        checked_data, declared_label, StepOutcomeReport, REPORT_TOOL,
+    };
     let fields = arguments.as_object();
     let outcome = fields
-        .filter(|fields| fields.len() == 1)
+        .filter(|fields| fields.keys().all(|key| key == "outcome" || key == "data"))
         .and_then(|fields| fields.get("outcome"))
         .and_then(Value::as_str);
     let Some(outcome) = outcome else {
+        let takes = if state.step_schema.is_some() {
+            "pass `outcome` and `data` and nothing else; `outcome` is one of"
+        } else {
+            "pass exactly one argument, `outcome`, with one of"
+        };
         return report_refused(
             state,
             arguments,
-            format!(
-                "pass exactly one argument, `outcome`, with one of: {}",
-                state.step_outcomes.join(", ")
-            ),
+            format!("{takes}: {}", state.step_outcomes.join(", ")),
         )
         .await;
     };
@@ -1996,9 +2024,17 @@ async fn report_outcome(state: &BrokerState, arguments: &Value) -> axum::respons
             return report_refused(state, arguments, format!("'{outcome}' is {refusal}")).await
         }
     };
+    // The data is checked here so the agent can correct it at once, and again by the
+    // API against the run, which is what counts.
+    let data = match checked_data(state.step_schema.as_ref(), arguments.get("data")) {
+        Ok(data) => data,
+        Err(refusal) => return report_refused(state, arguments, refusal.to_string()).await,
+    };
+    let summary = data.as_ref().map(data_summary);
     let report = StepOutcomeReport {
         outcome: outcome.clone(),
         call_id: Uuid::now_v7().to_string(),
+        data,
     };
     let mut last = String::new();
     for attempt in 0..REPORT_ATTEMPTS {
@@ -2007,27 +2043,38 @@ async fn report_outcome(state: &BrokerState, arguments: &Value) -> axum::respons
         }
         match state.client.step_outcome(state.execution.id, &report).await {
             Ok(recorded) => {
+                // What events and audit rows say about the data: its size and digest.
+                let with_data = |mut fields: Value| {
+                    if let Some(summary) = &summary {
+                        fields["data"] = summary.clone();
+                    }
+                    fields
+                };
                 record_event(
                     state,
                     "tool_call",
                     LogLevel::Info,
                     &format!(
-                        "{REPORT_TOOL}: the step reported the outcome '{}'",
-                        recorded.outcome
+                        "{REPORT_TOOL}: the step reported the outcome '{}'{}",
+                        recorded.outcome,
+                        if summary.is_some() { " with data" } else { "" }
                     ),
-                    json!({ "tool": REPORT_TOOL, "outcome": recorded.outcome, "via": "tool" }),
+                    with_data(
+                        json!({ "tool": REPORT_TOOL, "outcome": recorded.outcome, "via": "tool" }),
+                    ),
                 )
                 .await;
                 record_audit(
                     state,
                     "tool.call.executed",
-                    json!({ "tool": REPORT_TOOL, "outcome": recorded.outcome }),
+                    with_data(json!({ "tool": REPORT_TOOL, "outcome": recorded.outcome })),
                 )
                 .await;
-                return mcp_text(
-                    json!({ "recorded": true, "outcome": recorded.outcome }),
-                    false,
-                );
+                let mut answer = json!({ "recorded": true, "outcome": recorded.outcome });
+                if summary.is_some() {
+                    answer["data"] = json!(true);
+                }
+                return mcp_text(answer, false);
             }
             Err(error) => match error.downcast_ref::<crate::retry::ApiStatusError>() {
                 // The API's answer: a refusal that sending again would not change.
@@ -2038,11 +2085,18 @@ async fn report_outcome(state: &BrokerState, arguments: &Value) -> axum::respons
             },
         }
     }
+    // The answer's line can stand in for the tool only where there is no data: a
+    // step that hands on data cannot finish without the tool.
+    let instead = if state.step_schema.is_some() {
+        "This step cannot hand on its data without this tool: say in your answer that the report failed.".to_string()
+    } else {
+        format!("End your answer with the line `OUTCOME: {outcome}` instead.")
+    };
     report_refused(
         state,
         arguments,
         format!(
-            "the outcome could not be recorded ({}). End your answer with the line `OUTCOME: {outcome}` instead.",
+            "the outcome could not be recorded ({}). {instead}",
             truncate(&last, 200)
         ),
     )
@@ -5429,9 +5483,59 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the OpenCode CLI, provider auth and ORBIT_HOOK_BIN; spends model credits"]
     async fn opencode_reports_a_step_outcome_through_this_broker_with_a_real_model() {
+        let Some((model, sent, refused)) = real_opencode_report(None).await else {
+            return;
+        };
+        assert!(sent[0].get("data").is_none(), "{sent:?}");
+        eprintln!(
+            "model {model}: report {}; {refused} refused call(s) before it",
+            sent[0]
+        );
+    }
+
+    /// The same run for a step that hands on data (#610): the tool's input carries
+    /// the step's nested schema over the MCP bridge, and the model's call arrives
+    /// with an object of that shape.
+    ///
+    ///   cargo test -p orbit-worker opencode_hands_on_typed_data -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "requires the OpenCode CLI, provider auth and ORBIT_HOOK_BIN; spends model credits"]
+    async fn opencode_hands_on_typed_data_through_this_broker_with_a_real_model() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "verdict": { "type": "string", "enum": ["accept", "revise"] },
+                "findings": { "type": "array", "items": { "type": "string", "maxLength": 300 }, "maxItems": 5 },
+                "change": {
+                    "type": "object",
+                    "properties": {
+                        "function": { "type": "string" },
+                        "lines": { "type": "integer", "minimum": 1 }
+                    },
+                    "required": ["function"]
+                }
+            },
+            "required": ["verdict", "findings", "change"]
+        });
+        let Some((model, sent, refused)) = real_opencode_report(Some(schema.clone())).await else {
+            return;
+        };
+        let data = &sent[0]["data"];
+        orbit_domain::step_data::check_data(&schema, data).expect("data of the declared shape");
+        assert!(data["change"]["function"].is_string(), "{data}");
+        eprintln!(
+            "model {model}: report {}; {refused} refused call(s) before it",
+            sent[0]
+        );
+    }
+
+    /// One real OpenCode run of a review step. Returns the model, the reports the
+    /// control plane was sent and how many calls the broker refused; `None` when the
+    /// run is not enabled.
+    async fn real_opencode_report(schema: Option<Value>) -> Option<(String, Vec<Value>, usize)> {
         if std::env::var("ORBIT_OPENCODE_E2E").ok().as_deref() != Some("1") {
             eprintln!("set ORBIT_OPENCODE_E2E=1 to run");
-            return;
+            return None;
         }
         let worker = std::env::var("ORBIT_HOOK_BIN").expect(
             "set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)",
@@ -5444,10 +5548,20 @@ mod tests {
         let (client, reports, audits) = audited_outcome_api(vec![recorded]).await;
         let task = "Review this change: `fn add(a: i32, b: i32) -> i32 { a - b }`. \
                     It is meant to add two numbers. Decide whether it passes review.";
-        let input = json!({
+        let mut input = json!({
             "task": task,
             "team": { "step": { "id": "review", "outcomes": ["pass", "fail"] } }
         });
+        if let Some(schema) = &schema {
+            // What the API adds for such a step: the shape, and the goal that says
+            // the data goes with the outcome through the tool.
+            input["team"]["step"]["outputSchema"] = schema.clone();
+            input["team"]["goal"] = json!(format!(
+                "Your step in this workflow: Review\n\n{}\n\n{}",
+                orbit_domain::workflow::outcome_directive(&["pass".into(), "fail".into()]).unwrap(),
+                orbit_domain::workflow::data_directive(schema)
+            ));
+        }
         let spec: AgentSpec = serde_json::from_value(json!({
             "instructions": { "system": "You review small code changes. Do not modify any files." },
             "autonomy": { "level": 1, "approvalMode": "auto" }
@@ -5533,11 +5647,152 @@ mod tests {
                 .any(|row| row["metadata"]["tool"] == "report_outcome"),
             "{audited:?}"
         );
-        eprintln!(
-            "model {model}: reported {label}; report {}; answer {:?}",
-            sent[0],
-            outcome.output.as_ref().map(|output| output.to_string())
+        let refused = audited
+            .iter()
+            .filter(|row| row["action"] == "tool.call.failed")
+            .count();
+        Some((model, sent, refused))
+    }
+
+    /// A step that hands on data: its schema is the tool's `data`, wrong data is
+    /// answered here with what is wrong, and events keep a digest, not the text.
+    #[tokio::test]
+    async fn a_step_that_hands_on_data_reports_it_with_the_outcome() {
+        let shape = json!({
+            "type": "object",
+            "properties": {
+                "verdict": { "type": "string", "enum": ["accept", "revise"] },
+                "findings": { "type": "array", "items": { "type": "string" }, "maxItems": 2 },
+                "change": {
+                    "type": "object",
+                    "properties": { "branch": { "type": "string" } },
+                    "required": ["branch"]
+                }
+            },
+            "required": ["verdict"]
+        });
+        let mut input = outcome_step();
+        input["team"]["step"]["outputSchema"] = shape.clone();
+        let recorded = (200, json!({ "outcome": "fail", "recorded": true }));
+        let (client, reports, audits) = audited_outcome_api(vec![recorded]).await;
+        let handle = step_broker(client, input.clone()).await.expect("broker");
+
+        let tools: Value = reqwest::Client::new()
+            .get(format!("{}/tools", handle.url))
+            .bearer_auth(&handle.token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let tool = &tools["tools"][0];
+        assert_eq!(tool["inputSchema"]["properties"]["data"], shape);
+        assert_eq!(tool["inputSchema"]["required"], json!(["outcome", "data"]));
+        assert!(tool["description"].as_str().unwrap().contains("`data`"));
+        assert!(crate::prompt::system_instructions("agent", &input, true)
+            .contains("only way to finish"));
+
+        // Wrong data never reaches the control plane, and the answer says what to fix.
+        for (arguments, says) in [
+            (json!({ "outcome": "fail" }), "pass `data` with the outcome"),
+            (
+                json!({ "outcome": "fail", "data": {} }),
+                "data.verdict is required",
+            ),
+            (
+                json!({ "outcome": "fail", "data": { "verdict": "reject" } }),
+                "data.verdict is one of: accept, revise",
+            ),
+            (
+                json!({ "outcome": "fail", "data": { "verdict": "revise", "findings": ["a", "b", "c"] } }),
+                "data.findings has at most 2 entries",
+            ),
+            (
+                json!({ "outcome": "fail", "data": { "verdict": "revise", "change": {} } }),
+                "data.change.branch is required",
+            ),
+            (
+                json!({ "outcome": "fail", "data": { "verdict": "revise", "token": "s3cret-value" } }),
+                "data.token is not declared",
+            ),
+            (
+                json!({ "outcome": "fail", "data": "revise" }),
+                "data is an object",
+            ),
+            (
+                json!({ "outcome": "fail", "data": { "verdict": "revise" }, "note": "x" }),
+                "pass `outcome` and `data` and nothing else",
+            ),
+        ] {
+            let answer = broker_call(&handle, "report_outcome", arguments.clone()).await;
+            assert_eq!(answer["isError"], true, "{arguments}");
+            let message = result_payload(&answer)["error"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            assert!(message.contains(says), "{arguments}: {message}");
+        }
+        assert!(reports.lock().unwrap().is_empty());
+
+        let data = json!({ "verdict": "revise", "findings": ["add wraps"], "change": { "branch": "fix/add" } });
+        let answer = broker_call(
+            &handle,
+            "report_outcome",
+            json!({ "outcome": "fail", "data": data }),
+        )
+        .await;
+        assert_eq!(answer["isError"], false, "{answer}");
+        assert_eq!(
+            result_payload(&answer),
+            json!({ "recorded": true, "outcome": "fail", "data": true })
         );
+        let sent = reports.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["data"], data);
+        assert_eq!(sent[0].as_object().unwrap().len(), 3);
+        // Audit rows carry the size and digest of the data, never its text.
+        let rows = audits.lock().unwrap().clone();
+        let last = rows.last().unwrap();
+        assert_eq!(last["action"], "tool.call.executed", "{last}");
+        assert_eq!(
+            last["metadata"]["data"]["bytes"],
+            serde_json::to_vec(&data).unwrap().len()
+        );
+        assert_eq!(
+            last["metadata"]["data"]["sha256"].as_str().unwrap().len(),
+            64
+        );
+        let all = serde_json::to_string(&rows).unwrap();
+        assert!(
+            !all.contains("add wraps") && !all.contains("s3cret-value"),
+            "{all}"
+        );
+
+        // A schema this build cannot check is not served: the tool takes no data, and
+        // the control plane, which holds the step to its schema, refuses the report.
+        let mut unknown = outcome_step();
+        unknown["team"]["step"]["outputSchema"] = json!({ "type": "object", "properties": { "a": { "type": "string", "format": "uri" } } });
+        let (client, _) = outcome_api(vec![(
+            422,
+            json!({ "error": { "code": "step_data_required", "message": "this step hands on data" } }),
+        )])
+        .await;
+        let handle = step_broker(client, unknown).await.expect("broker");
+        let tools: Value = reqwest::Client::new()
+            .get(format!("{}/tools", handle.url))
+            .bearer_auth(&handle.token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(tools["tools"][0]["inputSchema"]["properties"]
+            .get("data")
+            .is_none());
+        let answer = broker_call(&handle, "report_outcome", json!({ "outcome": "fail" })).await;
+        assert_eq!(answer["isError"], true, "{answer}");
     }
 
     #[tokio::test]

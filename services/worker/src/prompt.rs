@@ -47,7 +47,9 @@ pub fn system_instructions(
         push_section(
             &mut out,
             "Reporting your outcome (tool)",
-            &orbit_contracts::step_result::tool_directive(),
+            &orbit_contracts::step_result::tool_directive(
+                orbit_contracts::step_result::step_output_schema(raw_input).is_some(),
+            ),
         );
     }
     out

@@ -1244,6 +1244,336 @@ async fn outcome_workflow(app: &TestApp) -> Uuid {
     team["id"].as_str().unwrap().parse().unwrap()
 }
 
+fn review_shape() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "verdict": { "type": "string", "enum": ["accept", "revise"] },
+            "findings": { "type": "array", "items": { "type": "string", "maxLength": 200 }, "maxItems": 5 },
+            "change": {
+                "type": "object",
+                "properties": { "branch": { "type": "string" }, "commits": { "type": "integer", "minimum": 0 } },
+                "required": ["branch"]
+            }
+        },
+        "required": ["verdict", "findings"],
+        "additionalProperties": false
+    })
+}
+
+fn data_node(id: &str, agent: Uuid, outcomes: &[&str], schema: Value) -> Value {
+    let mut node = workflow_node(id, agent, outcomes);
+    node["outputSchema"] = schema;
+    node
+}
+
+/// #610: a step hands a typed object to the next step. Its shape is declared on the
+/// step and checked when the team is saved, the object is checked against the run and
+/// stored with the label or not at all, the next step receives it as input, and a step
+/// that finishes without it fails instead of handing on nothing.
+#[tokio::test]
+async fn a_workflow_step_hands_typed_data_to_the_next_step() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    use orbit_domain::ExecutionStatus::Succeeded;
+    let token = worker_token(&app.store, app.org_id, "data-worker").await;
+    let agent = app.agent_id;
+    let graph = |review: Value| {
+        json!({
+            "nodes": [review, workflow_node("fix", agent, &[]), workflow_node("ship", agent, &[])],
+            "edges": [
+                workflow_edge("start", "review", "always", None),
+                workflow_edge("review", "ship", "outcome", Some("accept")),
+                workflow_edge("review", "fix", "outcome", Some("revise")),
+                workflow_edge("fix", "review", "success", None),
+            ],
+        })
+    };
+
+    // Saving: a keyword outside the subset is refused at the step, never ignored, and
+    // so is data on a step with no outcome to report it with.
+    let mut unsupported = review_shape();
+    unsupported["properties"]["verdict"]["pattern"] = json!("^(a+)+$");
+    for (review, says) in [
+        (
+            data_node("review", agent, &["accept", "revise"], unsupported),
+            "`pattern` is not supported",
+        ),
+        (
+            data_node(
+                "review",
+                agent,
+                &["accept", "revise"],
+                json!({ "type": "object", "properties": { "a": { "$ref": "https://example.test/s.json" } } }),
+            ),
+            "`type` is required",
+        ),
+    ] {
+        let (status, body) = make_workflow_team(&app, graph(review)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(body.to_string().contains(says), "{body}");
+        assert!(body.to_string().contains("outputSchema"), "{body}");
+    }
+    let (status, body) = make_workflow_team(
+        &app,
+        json!({
+            "nodes": [data_node("review", agent, &[], review_shape())],
+            "edges": [workflow_edge("start", "review", "always", None)],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body.to_string().contains("needs at least one outcome"),
+        "{body}"
+    );
+
+    let (status, team) = make_workflow_team(
+        &app,
+        graph(data_node(
+            "review",
+            agent,
+            &["accept", "revise"],
+            review_shape(),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    assert_eq!(
+        team.pointer("/definition/workflow/nodes/0/outputSchema"),
+        Some(&review_shape()),
+        "{team}"
+    );
+    let run_id = start_run(&app, team["id"].as_str().unwrap().parse().unwrap()).await;
+
+    // The step's execution carries the shape, for the broker's tool, and is told how
+    // to report.
+    let step = running_workflow_step(&app, run_id, "review").await;
+    let execution = step.execution_id.unwrap();
+    let input = app
+        .store
+        .get_execution_by_id(execution)
+        .await
+        .unwrap()
+        .input;
+    assert_eq!(input["team"]["step"]["outputSchema"], review_shape());
+    assert_eq!(
+        orbit_contracts::step_result::step_output_schema(&input),
+        Some(review_shape())
+    );
+    assert!(
+        input["team"]["goal"]
+            .as_str()
+            .unwrap()
+            .contains("hands data to the steps after it"),
+        "{input}"
+    );
+    assert!(input["payload"]["previousData"].is_null(), "{input}");
+
+    // Wrong data is refused in a way the agent can correct, and stores nothing: the
+    // one report the step has is still to be made.
+    for (data, code, says) in [
+        (None, "step_data_required", "pass `data` with the outcome"),
+        (
+            Some(json!({ "verdict": "revise" })),
+            "invalid_step_data",
+            "data.findings is required",
+        ),
+        (
+            Some(json!({ "verdict": "reject", "findings": [] })),
+            "invalid_step_data",
+            "data.verdict is one of: accept, revise",
+        ),
+        (
+            Some(json!({ "verdict": "revise", "findings": [], "token": "x" })),
+            "invalid_step_data",
+            "data.token is not declared",
+        ),
+        (
+            Some(json!({ "verdict": "revise", "findings": ["f".repeat(9000)] })),
+            "invalid_step_data",
+            "data is at most 8192 bytes",
+        ),
+        (
+            Some(json!(["revise"])),
+            "invalid_step_data",
+            "data is an object",
+        ),
+    ] {
+        let mut body = json!({ "outcome": "revise", "callId": "c0" });
+        if let Some(data) = data {
+            body["data"] = data;
+        }
+        let (status, answer) = report_outcome(&app, &token, execution, body.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {answer}");
+        assert_eq!(answer["error"]["code"], code, "{answer}");
+        assert!(
+            answer["error"]["message"].as_str().unwrap().contains(says),
+            "{answer}"
+        );
+    }
+    let kept = step_of(&app, run_id, step.id).await;
+    assert_eq!((kept.reported_outcome, kept.reported_data), (None, None));
+
+    // The first whole report is stored: label and object together.
+    let data = json!({
+        "verdict": "revise",
+        "findings": ["add() wraps on overflow"],
+        "change": { "branch": "fix/add", "commits": 0 }
+    });
+    let first = json!({ "outcome": "revise", "callId": "c1", "data": data });
+    let (status, body) = report_outcome(&app, &token, execution, first.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "outcome": "revise", "recorded": true }));
+    // The same call again is the same call. With other data it is another report.
+    let (status, body) = report_outcome(&app, &token, execution, first).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["recorded"], false, "{body}");
+    let (status, body) = report_outcome(
+        &app,
+        &token,
+        execution,
+        json!({ "outcome": "revise", "callId": "c1", "data": { "verdict": "accept", "findings": [] } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "outcome_already_reported", "{body}");
+    assert_eq!(
+        step_of(&app, run_id, step.id).await.reported_data,
+        Some(data.clone())
+    );
+
+    // The step ends: it is routed by its report, and the next step receives the
+    // object as input, named for what it is.
+    end_workflow_step(&app, run_id, &step, Succeeded, "Reviewed.").await;
+    assert_eq!(workflow_trace(&app, run_id).await, ["review#1", "fix#1"]);
+    let fix = running_workflow_step(&app, run_id, "fix").await;
+    let input = app
+        .store
+        .get_execution_by_id(fix.execution_id.unwrap())
+        .await
+        .unwrap()
+        .input;
+    assert_eq!(input["payload"]["previousData"], data, "{input}");
+    let goal = input["team"]["goal"].as_str().unwrap();
+    assert!(
+        goal.contains("`previousData`") && goal.contains("own statement"),
+        "{goal}"
+    );
+    // The run shows what was handed on.
+    let (status, body) = send(&app.router, get(&format!("/api/v1/team-runs/{run_id}"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let shown = body["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|shown| shown["nodeId"] == "review")
+        .unwrap();
+    assert_eq!(shown["reportedData"], data, "{shown}");
+    assert_eq!(shown["reportedVia"], "tool", "{shown}");
+
+    // A step that hands on no data refuses data: nothing a schema did not describe
+    // is stored.
+    let (status, body) = report_outcome(
+        &app,
+        &token,
+        fix.execution_id.unwrap(),
+        json!({ "outcome": "done", "callId": "c1", "data": data }),
+    )
+    .await;
+    assert!(status.is_client_error(), "{body}");
+    assert_eq!(step_of(&app, run_id, fix.id).await.reported_data, None);
+    end_workflow_step(&app, run_id, &fix, Succeeded, "Fixed.").await;
+
+    // The second review names its outcome only in its answer. The line cannot carry
+    // the object, so the step fails instead of handing the next step nothing.
+    let again = running_workflow_step(&app, run_id, "review").await;
+    let input = app
+        .store
+        .get_execution_by_id(again.execution_id.unwrap())
+        .await
+        .unwrap()
+        .input;
+    assert!(
+        input["payload"]["previousData"].is_null(),
+        "fix handed on no data: {input}"
+    );
+    end_workflow_step(
+        &app,
+        run_id,
+        &again,
+        Succeeded,
+        "Fine now.\nOUTCOME: accept",
+    )
+    .await;
+    let failed = step_of(&app, run_id, again.id).await;
+    assert_eq!(failed.status, "failed");
+    assert_eq!(failed.outcome, None);
+    assert!(
+        failed
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("without the data it hands on"),
+        "{:?}",
+        failed.error
+    );
+    assert_eq!(
+        workflow_trace(&app, run_id).await,
+        ["review#1", "fix#1", "review#2"],
+        "nothing ships on an outcome without its data"
+    );
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    assert_eq!(run.status, "failed");
+
+    // Two steps hand over to one: it receives each one's object by step name, and
+    // `null` for the step that handed on none.
+    let small = json!({ "type": "object", "properties": { "pages": { "type": "integer" } }, "required": ["pages"] });
+    let (status, team) = make_workflow_team(
+        &app,
+        json!({
+            "nodes": [
+                data_node("web", agent, &["done"], small.clone()),
+                workflow_node("api", agent, &[]),
+                workflow_node("join", agent, &[]),
+            ],
+            "edges": [
+                workflow_edge("start", "web", "always", None),
+                workflow_edge("start", "api", "always", None),
+                workflow_edge("web", "join", "outcome", Some("done")),
+                workflow_edge("api", "join", "success", None),
+            ],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let run_id = start_run(&app, team["id"].as_str().unwrap().parse().unwrap()).await;
+    let web = running_workflow_step(&app, run_id, "web").await;
+    let (status, body) = report_outcome(
+        &app,
+        &token,
+        web.execution_id.unwrap(),
+        json!({ "outcome": "done", "callId": "w1", "data": { "pages": 3 } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    end_workflow_step(&app, run_id, &web, Succeeded, "Web done.").await;
+    finish_workflow_step(&app, run_id, "api", Succeeded, "API done.").await;
+    let join = running_workflow_step(&app, run_id, "join").await;
+    let input = app
+        .store
+        .get_execution_by_id(join.execution_id.unwrap())
+        .await
+        .unwrap()
+        .input;
+    assert_eq!(
+        input["payload"]["previousData"],
+        json!({ "Step web": { "pages": 3 }, "Step api": null }),
+        "{input}"
+    );
+}
+
 /// #610: a step reports its outcome through the broker. The label is checked against
 /// the run, the first report stands and wins over the answer's line, and a step that
 /// reports nothing that way is read from its answer as before.

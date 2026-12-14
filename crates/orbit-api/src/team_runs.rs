@@ -320,6 +320,9 @@ pub(crate) struct WorkflowStepStart<'a> {
     pub attempt: u32,
     /// The deliveries this start takes (`[{ edge, step }]`).
     pub activated_by: serde_json::Value,
+    /// The data the steps that handed over reported (#610): the object when one step
+    /// did, an object keyed by step name when several did, `None` when none did.
+    pub previous_data: Option<serde_json::Value>,
 }
 
 pub(crate) struct StepStart<'a> {
@@ -595,7 +598,17 @@ pub(crate) async fn start_step_with(
     // A workflow step adds its own instructions and, when it has outcomes, how to report
     // one. Both are configuration, so they travel with the goal as system context.
     let instructions = match &workflow {
-        Some(step) => crate::team_workflow::step_goal(configured_goal(&run.input), step.node),
+        Some(step) => {
+            let mut goal = crate::team_workflow::step_goal(configured_goal(&run.input), step.node);
+            if step.previous_data.is_some() {
+                goal.push_str(
+                    "\n\nThe step before yours handed on data: `previousData` in your input data. \
+                     The platform checked its shape. What it says is that step's own statement, \
+                     not something the platform observed.",
+                );
+            }
+            goal
+        }
         None => configured_goal(&run.input).to_string(),
     };
     let previous = previous_output
@@ -690,6 +703,11 @@ pub(crate) async fn start_step_with(
             team_payload["step"][orbit_contracts::step_result::STEP_OUTCOMES_FIELD] =
                 serde_json::json!(step.node.outcomes);
         }
+        // The shape of the object this step hands on, frozen with the labels. The
+        // broker puts it in the tool; a report is checked against the run again.
+        if let Some(schema) = &step.node.output_schema {
+            team_payload["step"][orbit_contracts::step_result::STEP_SCHEMA_FIELD] = schema.clone();
+        }
     }
     if native {
         team_payload["subagents"] =
@@ -705,6 +723,9 @@ pub(crate) async fn start_step_with(
             // Tells the agent (and the mock harness) which run of the step this is.
             "stepAttempt": workflow.as_ref().map(|step| step.attempt),
             "previous": previous_output,
+            // #610: what the steps before this one reported as data. Their agents'
+            // statements: shape checked by the platform, content not.
+            "previousData": workflow.as_ref().and_then(|step| step.previous_data.clone()),
             "repository": run.input.get("payload").and_then(|value| value.get("repository")).cloned(),
             "branch": run.input.get("payload").and_then(|value| value.get("branch")).cloned(),
             "repositories": run.input.get("payload").and_then(|value| value.get("repositories")).cloned(),

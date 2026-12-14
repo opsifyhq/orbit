@@ -23999,6 +23999,13 @@
             ],
             "format": "date-time"
           },
+          "reportedData": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The object the step reported with that label, for a step that declares an\n`outputSchema`. Its shape was checked when it was stored; what it says is the\nagent's statement."
+          },
           "reportedOutcome": {
             "type": [
               "string",
@@ -25897,6 +25904,13 @@
               "type": "string"
             },
             "description": "Outcome labels the agent chooses from when it finishes, such as `pass` and `fail`.\nEmpty when the step has no outcome lines."
+          },
+          "outputSchema": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The shape of a small object this step hands to the steps after it, reported\nwith its outcome through the `report_outcome` tool (#610). A closed subset of\nJSON Schema: see [`crate::step_data`]. A step with a schema needs outcomes,\nand counts as failed when it succeeds without reporting the object."
           },
           "position": {
             "oneOf": [
