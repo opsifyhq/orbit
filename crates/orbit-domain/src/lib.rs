@@ -56,6 +56,14 @@ pub use workflow::*;
 pub const AGENT_API_VERSION: &str = "orbit.io/v1";
 pub const AGENT_KIND: &str = "Agent";
 
+/// SHA-256 of `bytes`, in lowercase hex.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+
 /// Canonical JSON hash used for agent version checksums.
 pub fn canonical_checksum<T: serde::Serialize>(value: &T) -> String {
     let canonical = serde_json::to_vec(value).unwrap_or_default();

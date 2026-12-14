@@ -1,0 +1,14 @@
+{
+  "refusedAs": "artifact_malformed",
+  "kind": "report",
+  "version": 1,
+  "content": {
+    "title": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+    "sections": [
+      {
+        "heading": "h",
+        "body": "b"
+      }
+    ]
+  }
+}

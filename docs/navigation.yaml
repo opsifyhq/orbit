@@ -234,3 +234,5 @@ sections:
         title: 0027 Typed data between workflow steps
       - path: decisions/0028-completion-decisions.md
         title: 0028 Completion decisions
+      - path: decisions/0029-typed-artifacts.md
+        title: 0029 Typed artifacts

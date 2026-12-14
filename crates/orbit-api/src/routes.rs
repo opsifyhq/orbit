@@ -164,6 +164,18 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::executions::manifests),
         )
         .route(
+            "/api/v1/executions/{execution_id}/artifacts",
+            get(handlers::artifacts::list_execution_artifacts),
+        )
+        .route(
+            "/api/v1/artifacts/{artifact_id}",
+            get(handlers::artifacts::get_artifact),
+        )
+        .route(
+            "/api/v1/artifacts/{artifact_id}/revoke",
+            post(handlers::artifacts::revoke_artifact),
+        )
+        .route(
             "/api/v1/executions/{execution_id}/events",
             get(handlers::executions::list_execution_events),
         )
@@ -716,6 +728,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/worker/executions/{execution_id}/step-outcome",
             post(handlers::worker_api::step_outcome),
+        )
+        .route(
+            "/api/v1/worker/executions/{execution_id}/artifacts",
+            post(handlers::worker_api::store_artifact),
         )
         .route(
             "/api/v1/worker/executions/{execution_id}/review-evidence",

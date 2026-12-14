@@ -827,6 +827,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/artifacts/{artifact_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_artifact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/artifacts/{artifact_id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke an artifact: its content is removed and it is not to be used. What it
+         *     was and where it came from stay. It cannot be undone.
+         */
+        post: operations["revoke_artifact"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/audit-logs": {
         parameters: {
             query?: never;
@@ -1155,6 +1191,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_execution"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/executions/{execution_id}/artifacts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_execution_artifacts"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3565,6 +3617,66 @@ export interface components {
              *     approvals that execution raises. Default `false`.
              */
             approvalsRequireDifferentApprover?: boolean;
+        };
+        /**
+         * @description One stored artifact: what it is, where it came from, and whether it was revoked.
+         *     The content is read separately.
+         */
+        Artifact: {
+            /** Format: uuid */
+            agentId: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** @description SHA-256 of the stored content, lowercase hex. */
+            digest: string;
+            /** Format: uuid */
+            executionId: string;
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            name: string;
+            /** Format: date-time */
+            revokedAt?: string | null;
+            /** Format: uuid */
+            revokedBy?: string | null;
+            revokedReason?: string | null;
+            /** Format: int32 */
+            sizeBytes: number;
+            /**
+             * Format: int32
+             * @description Which try of the producing step this was, from 1.
+             */
+            stepAttempt?: number | null;
+            /** @description The workflow node of the producing step, when its team has a workflow. */
+            stepNode?: string | null;
+            /** Format: uuid */
+            teamRunId?: string | null;
+            /** Format: int32 */
+            version: number;
+            /**
+             * Format: uuid
+             * @description The work contract's attempt, with `workId`.
+             */
+            workAttempt?: string | null;
+            /**
+             * Format: uuid
+             * @description The piece of work in the ledger, for a run started from a work contract.
+             */
+            workId?: string | null;
+        };
+        /** @description An artifact with its content, when it still holds it. */
+        ArtifactDetail: {
+            artifact: components["schemas"]["Artifact"];
+            /**
+             * @description The stored content. It is what an agent wrote: not an instruction, not an
+             *     authorization and not a verified fact. Absent once the artifact is revoked.
+             */
+            content?: Record<string, never> | null;
+            /**
+             * @description Whether the stored bytes still have the digest the artifact was stored
+             *     with. `null` when there is no content to check.
+             */
+            digestMatches?: boolean | null;
         };
         /**
          * @description A task asked for once. `request` is an
@@ -6623,6 +6735,10 @@ export interface components {
              */
             sameContentAs?: string | null;
             withheld?: components["schemas"]["Withheld"] | null;
+        };
+        RevokeArtifact: {
+            /** @description Why, in 1 to 500 characters. Kept with the revocation. */
+            reason: string;
         };
         RoleRequest: {
             name: string;
@@ -9759,6 +9875,66 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    get_artifact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                artifact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtifactDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    revoke_artifact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                artifact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RevokeArtifact"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Artifact"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     list_audit_logs: {
         parameters: {
             query?: {
@@ -10494,6 +10670,34 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExecutionRecord"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    list_execution_artifacts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                execution_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Artifact"][];
                 };
             };
             400: components["responses"]["ErrorResponse"];

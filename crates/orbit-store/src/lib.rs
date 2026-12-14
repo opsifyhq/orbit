@@ -35,6 +35,7 @@ pub mod agent_runtimes;
 pub mod agent_teams;
 pub mod agents;
 pub mod approvals;
+pub mod artifacts;
 pub mod audit;
 pub mod bound_delivery;
 pub mod catalog;
@@ -72,6 +73,7 @@ pub mod worker_tokens;
 pub mod workers;
 
 pub use agents::{AgentListFilter, TeamFilter};
+pub use artifacts::{Artifact, ArtifactWrite, NewArtifact};
 pub use changes::{
     ChangeProposal, ChangeProposalFilter, ChangeReviewPolicy, NewChangeProposal, SkillChange,
     SkillVersion, SkillVersionSummary, CHANGE_REVIEW_MODES,

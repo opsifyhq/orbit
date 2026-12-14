@@ -16,5 +16,6 @@ tokio.workspace = true
 tokio-util.workspace = true
 uuid.workspace = true
 chrono.workspace = true
+thiserror.workspace = true
 utoipa.workspace = true
 serde_yaml.workspace = true

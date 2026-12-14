@@ -118,6 +118,11 @@ refuses calls between turns.
   events and audit rows carry its size and digest, not its text. A real OpenCode has
   reported through the tool, with and without data
   ([runtime contract](runtime-contract.md)); Pi and Claude Code have not.
+- A worker may store typed artifacts for a running execution with
+  `POST /api/v1/worker/executions/{id}/artifacts`
+  ([ADR 0029](../decisions/0029-typed-artifacts.md)). The API reads the producer
+  from the execution, not from the request. The broker has no tool for it yet, so
+  no harness reaches this route.
 - The harness reaches those tools over MCP. The harness spawns a stdio bridge,
   `orbit-worker mcp-broker` by default (`ORBIT_MCP_BROKER_BIN` overrides it), which
   forwards `tools/list` and `tools/call` to the broker with `ORBIT_BROKER_URL` and

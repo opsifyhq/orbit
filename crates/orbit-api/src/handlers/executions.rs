@@ -23,7 +23,7 @@ use crate::error::ApiError;
 use crate::handlers::{limit, parse_spec};
 use crate::state::AppState;
 
-async fn require_execution_view(
+pub(super) async fn require_execution_view(
     state: &AppState,
     auth: &AuthContext,
     execution_id: Uuid,
@@ -44,7 +44,7 @@ async fn require_execution_view(
 }
 
 /// Controlling an execution (cancel) needs use rights on its agent, not just view.
-async fn require_execution_use(
+pub(super) async fn require_execution_use(
     state: &AppState,
     auth: &AuthContext,
     execution_id: Uuid,

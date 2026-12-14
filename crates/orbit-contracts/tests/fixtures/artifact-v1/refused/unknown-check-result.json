@@ -1,0 +1,14 @@
+{
+  "refusedAs": "artifact_malformed",
+  "kind": "verification_result",
+  "version": 1,
+  "content": {
+    "subject": "s",
+    "checks": [
+      {
+        "name": "c",
+        "result": "verified"
+      }
+    ]
+  }
+}
