@@ -592,7 +592,7 @@ fn work_contract_of(
     Ok(Some(contract))
 }
 
-/// Start a team run for work (ADR 0026, "Work a team does"). The run carries the
+/// Start a team run for work (ADR 0026, "A team's run from a contract"). The run carries the
 /// contract; `Store::create_team_run_as` shuts it to replicas that would start its
 /// steps without the contract, and every step is written with it. `key` makes the
 /// start idempotent: asked again, the run that exists is returned and nothing is
@@ -607,6 +607,20 @@ pub async fn start_work_run(
     key: &str,
 ) -> Result<TeamRun, ApiError> {
     let definition = parse_definition(team)?;
+    // Refused before a run exists, so a refusal leaves no row. Step start checks
+    // the same again from the stored run (`work_contract_of`).
+    {
+        use orbit_contracts::work_contract::{Actor, NOT_RUN};
+        let not_run = |why: &str| ApiError::conflict(format!("{NOT_RUN}: {why}"));
+        if contract.tenant != team.org_id
+            || contract.authority.actor != (Actor::Team { id: team.id })
+        {
+            return Err(not_run("the contract names another organization or actor"));
+        }
+        if definition.mode == "native" {
+            return Err(not_run("a native team is not run from a work contract"));
+        }
+    }
     let input = serde_json::json!({
         "task": task,
         "instructions": definition.instructions,

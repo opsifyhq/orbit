@@ -2317,8 +2317,8 @@ async fn a_teams_work_run_is_started_only_for_its_own_team_and_key() {
     assert_eq!(runs_of_team(team).await.len(), 1);
     end(squatter.id).await;
 
-    // The contract names one team. Another team does not run it: the run is ended
-    // with the reason and no step exists.
+    // The contract names one team. Another team does not run it, and no run is
+    // made for the refusal.
     let refused = start(
         other,
         contract.clone(),
@@ -2330,15 +2330,7 @@ async fn a_teams_work_run_is_started_only_for_its_own_team_and_key() {
         refused.contains("another organization or actor"),
         "{refused}"
     );
-    let runs = runs_of_team(other).await;
-    assert_eq!(runs.len(), 1, "{runs:?}");
-    assert_ne!(runs[0].1, "running");
-    assert!(app
-        .store
-        .list_team_steps(runs[0].0)
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(runs_of_team(other).await.is_empty());
 
     // A native team's members run inside one harness, where nothing narrows them.
     let refused = start(
@@ -2349,15 +2341,7 @@ async fn a_teams_work_run_is_started_only_for_its_own_team_and_key() {
     .await
     .unwrap_err();
     assert!(refused.contains("native"), "{refused}");
-    let runs = runs_of_team(native).await;
-    assert_eq!(runs.len(), 1, "{runs:?}");
-    assert_ne!(runs[0].1, "running");
-    assert!(app
-        .store
-        .list_team_steps(runs[0].0)
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(runs_of_team(native).await.is_empty());
 
     // A run in progress that was not started as a work run, and so is open to
     // earlier replicas, is given a contract: it starts no further step.
