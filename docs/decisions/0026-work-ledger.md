@@ -362,8 +362,10 @@ earlier replica. It did not cover a released one; the trigger does (#739).
   there is no work for as long as a report run is the oldest it could take.
 - Rollback to 0.41.1 or earlier is not possible on this database without
   restoring it: those releases do not start against migrations they do not know.
-- A worker started for one execution (Jobs mode) whose claim is answered by an
-  earlier replica gets nothing and the execution stays queued.
+- A launch an earlier replica starts for such an execution (Jobs mode; in 0.41.1
+  the API claims the execution before it starts the worker) fails with "execution
+  was no longer queued for this launch", and the execution stays queued. Read in
+  the 0.41.1 source, not run against it.
 - **What is not covered: a later call answered by an earlier replica.** A worker
   that took the run from this release can, while a 0.41.1 replica is still
   answering, have a later call served by it. That replica narrows nothing: a

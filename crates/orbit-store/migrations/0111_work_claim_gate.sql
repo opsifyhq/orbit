@@ -14,7 +14,9 @@ ALTER TABLE executions ADD COLUMN narrowing_claimed_at timestamptz;
 CREATE FUNCTION executions_work_contract_gate() RETURNS trigger AS $$
 BEGIN
     IF OLD.status = 'queued'
-       AND NEW.status IN ('dispatched', 'running', 'awaiting_approval')
+       -- Staying queued or ending (cancelled, failed, timed out) is not being
+       -- served. Every other status is, including one a later release may add.
+       AND NEW.status NOT IN ('queued', 'succeeded', 'failed', 'timed_out', 'cancelled', 'rejected')
        AND jsonb_exists(OLD.input, 'workContract')
        AND (NEW.narrowing_claimed_at IS NULL
             OR NEW.narrowing_claimed_at IS NOT DISTINCT FROM OLD.narrowing_claimed_at)
