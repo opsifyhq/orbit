@@ -253,7 +253,12 @@ pub enum Event {
     LeaseLost {
         started: bool,
     },
-    Cancel,
+    /// `parked` is whether the work was last put down by an attempt that had
+    /// already started something: nobody is working on it, and what that attempt
+    /// changed outside is not settled.
+    Cancel {
+        parked: bool,
+    },
     /// The owner gives it to another owner.
     Handoff,
     Reconciled(Found),
@@ -271,7 +276,7 @@ impl Event {
             Self::Wait => "wait",
             Self::Due => "due",
             Self::LeaseLost { .. } => "lease_lost",
-            Self::Cancel => "cancel",
+            Self::Cancel { .. } => "cancel",
             Self::Handoff => "handoff",
             Self::Reconciled(_) => "reconciled",
             Self::Reopen => "reopen",
@@ -330,6 +335,10 @@ impl std::fmt::Display for Refused {
 /// - **Cancelling active work does not end it.** The request is recorded, and the
 ///   work settles when its attempt ends: completed if it succeeded all the same,
 ///   cancelled if it stopped or failed, uncertain if nobody knows.
+/// - **Cancelling parked work with an attempt behind it that had started
+///   something makes it uncertain**, not cancelled. Work nobody ever started
+///   anything for is cancelled at once.
+/// - **An attempt stopped without a cancel** returns the work to the queue.
 /// - **A lease lost before the attempt started** returns the work to the queue and
 ///   gives the attempt back. Lost after it started, the effect is unknown.
 /// - **Putting work down is not a failed attempt.** The attempt is given back, so
@@ -384,7 +393,15 @@ pub fn step(at: &Position, event: Event) -> Result<Next, Refused> {
         (Active, Event::AttemptEnded(end)) => match end {
             AttemptEnd::EffectUnknown => to(Uncertain, true),
             AttemptEnd::Succeeded => settle(Outcome::Completed, true),
-            AttemptEnd::Stopped => settle(Outcome::Cancelled, true),
+            AttemptEnd::Stopped if at.cancel_requested => settle(Outcome::Cancelled, true),
+            // Stopped without anybody cancelling the work, as when a worker drains:
+            // back in the queue, and the attempt is given back.
+            AttemptEnd::Stopped => Next {
+                state: Queued,
+                attempts: at.attempts.saturating_sub(1),
+                fence: true,
+                ..stay
+            },
             AttemptEnd::Failed { .. } if at.cancel_requested => settle(Outcome::Cancelled, true),
             AttemptEnd::Failed { retryable: true } if left => to(Waiting, true),
             AttemptEnd::Failed { .. } => settle(Outcome::Failed, true),
@@ -410,8 +427,17 @@ pub fn step(at: &Position, event: Event) -> Result<Next, Refused> {
 
         (Waiting, Event::Due) => to(Queued, false),
 
-        (Queued | Blocked | Waiting, Event::Cancel) => settle(Outcome::Cancelled, false),
-        (Active | Uncertain, Event::Cancel) => Next {
+        // Parked by an attempt that had started something: a cancel does not make
+        // what it changed go away. Somebody has to look.
+        (Queued | Blocked | Waiting, Event::Cancel { parked: true }) => Next {
+            state: Uncertain,
+            cancel_requested: true,
+            ..stay
+        },
+        (Queued | Blocked | Waiting, Event::Cancel { parked: false }) => {
+            settle(Outcome::Cancelled, false)
+        }
+        (Active | Uncertain, Event::Cancel { .. }) => Next {
             cancel_requested: true,
             ..stay
         },
@@ -497,7 +523,8 @@ mod tests {
             Event::Claim,
             Event::Wait,
             Event::Due,
-            Event::Cancel,
+            Event::Cancel { parked: false },
+            Event::Cancel { parked: true },
             Event::Handoff,
             Event::Reopen,
             Event::LeaseLost { started: true },
@@ -561,8 +588,13 @@ mod tests {
             (Queued, "block", Blocked),
             (Queued, "claim", Active),
             (Queued, "cancel", Settled),
+            // Parked by an attempt that had started something.
+            (Queued, "cancel", Uncertain),
             (Blocked, "unblock", Queued),
             (Blocked, "cancel", Settled),
+            (Blocked, "cancel", Uncertain),
+            // Stopped without a cancel: tried again.
+            (Active, "attempt_ended", Queued),
             (Active, "attempt_ended", Settled),
             (Active, "attempt_ended", Waiting),
             (Active, "attempt_ended", Uncertain),
@@ -577,6 +609,7 @@ mod tests {
             (Active, "cancel", Active),
             (Waiting, "due", Queued),
             (Waiting, "cancel", Settled),
+            (Waiting, "cancel", Uncertain),
             (Settled, "reopen", Queued),
             (Uncertain, "cancel", Uncertain),
             (Uncertain, "reconciled", Settled),
@@ -602,7 +635,12 @@ mod tests {
                     assert!(position.attempts < position.max_attempts, "{position:?}");
                 }
                 Settled => assert!(position.outcome.is_some(), "{position:?}"),
-                Active | Uncertain => assert!(position.attempts >= 1, "{position:?}"),
+                Active => assert!(position.attempts >= 1, "{position:?}"),
+                // Also with no attempt counted: put down, then cancelled.
+                Uncertain => assert!(
+                    step(position, Event::Reconciled(Found::Nothing)).is_ok(),
+                    "{position:?}"
+                ),
             }
             assert_eq!(position.outcome.is_some(), position.state == Settled);
         }
@@ -626,14 +664,14 @@ mod tests {
             }
         }
         // A cancel of uncertain work is recorded, and the work stays where it is.
-        let cancelled = step(&at(Uncertain), Event::Cancel).unwrap();
+        let cancelled = step(&at(Uncertain), Event::Cancel { parked: false }).unwrap();
         assert_eq!(cancelled.state, Uncertain);
         assert!(cancelled.cancel_requested);
         // Nothing but a finding moves it.
         for event in events() {
             let moved = step(&at(Uncertain), event);
             match event {
-                Event::Reconciled(_) | Event::Cancel => assert!(moved.is_ok()),
+                Event::Reconciled(_) | Event::Cancel { .. } => assert!(moved.is_ok()),
                 _ => assert!(moved.is_err(), "{event:?}"),
             }
         }
@@ -666,7 +704,7 @@ mod tests {
 
     #[test]
     fn cancelling_active_work_waits_for_its_attempt() {
-        let requested = step(&at(Active), Event::Cancel).unwrap();
+        let requested = step(&at(Active), Event::Cancel { parked: false }).unwrap();
         assert_eq!(requested.state, Active);
         assert!(requested.cancel_requested && !requested.fence);
         let active = Position {
@@ -680,6 +718,22 @@ mod tests {
             Some(Outcome::Completed)
         );
         assert_eq!(ended(AttemptEnd::Stopped).outcome, Some(Outcome::Cancelled));
+        // Stopped without a cancel, as when a worker drains: tried again, and the
+        // attempt is given back.
+        let drained = step(&at(Active), Event::AttemptEnded(AttemptEnd::Stopped)).unwrap();
+        assert_eq!(
+            (drained.state, drained.attempts, drained.fence),
+            (Queued, 0, true)
+        );
+        // Parked work with an attempt behind it that had started something: a cancel
+        // makes it uncertain, and only a finding that nothing was changed cancels it.
+        for state in [Queued, Blocked, Waiting] {
+            let parked = step(&at(state), Event::Cancel { parked: true }).unwrap();
+            assert_eq!((parked.state, parked.outcome), (Uncertain, None));
+            assert!(parked.cancel_requested);
+            let clean = step(&at(state), Event::Cancel { parked: false }).unwrap();
+            assert_eq!(clean.outcome, Some(Outcome::Cancelled));
+        }
         // A failure that would be retried is not: the work was cancelled.
         assert_eq!(
             ended(AttemptEnd::Failed { retryable: true }).outcome,

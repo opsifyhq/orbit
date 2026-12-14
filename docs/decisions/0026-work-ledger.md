@@ -49,6 +49,11 @@ current one.
 7. **Cancelling active work does not take it from its holder.** The request is
    recorded; the work settles when its attempt ends: completed if it succeeded all
    the same, cancelled if it stopped or failed, uncertain if nobody knows.
+   **Cancelling work nobody holds** settles it at once, unless it was last put
+   down by an attempt that had already started something: then it becomes
+   uncertain and keeps its claim on the resource until somebody verifies what was
+   changed. An attempt that is stopped without a cancel, as when a worker drains,
+   returns the work to the queue.
 8. **Ownership is fenced.** A claim, a handoff and a lost lease each move the
    work's generation. Every write of a holder carries the generation it was given
    and is refused when the work has moved on; the database refuses a generation
@@ -98,4 +103,7 @@ current one.
   not write them; it ends an occurrence as skipped without work. The occurrence is
   still recorded. Rolling back past migration 0106 needs a database restore.
 - The next change that runs work has one place to claim it from, and has to
-  write `started_at` before its first outside effect for rule 9 to hold.
+  write `started_at` before its first outside effect for rules 6, 7 and 9 to hold.
+- The holder's calls (renew, end, put down, hand off) are addressed by work id and
+  generation and take no organization. Whoever exposes them to workers has to
+  check the worker's organization first.

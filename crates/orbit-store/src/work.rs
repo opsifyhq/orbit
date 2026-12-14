@@ -617,8 +617,10 @@ impl Store {
         Ok(updated)
     }
 
-    /// Cancel. Work nobody holds settles at once. Active work keeps its holder and
-    /// settles when its attempt ends; uncertain work stays uncertain.
+    /// Cancel. Work nobody holds settles at once, unless it was put down by an
+    /// attempt that had started something: then it becomes uncertain. Active work
+    /// keeps its holder and settles when its attempt ends; uncertain work stays
+    /// uncertain.
     pub async fn cancel_work(
         &self,
         org_id: Uuid,
@@ -626,8 +628,30 @@ impl Store {
         reason: Option<&str>,
         actor: Option<&str>,
     ) -> StoreResult<WorkItem> {
-        self.by_operator(org_id, id, Event::Cancel, reason, actor)
-            .await
+        let mut tx = self.pool.begin().await?;
+        let item = locked(&mut tx, Some(org_id), id).await?;
+        // Was it last put down by an attempt that had started something?
+        let parked: bool = sqlx::query_scalar(
+            "SELECT COALESCE((SELECT result = 'put_down' AND started_at IS NOT NULL \
+                              FROM work_attempts WHERE work_id = $1 \
+                              ORDER BY seq DESC LIMIT 1), false)",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let updated = apply(
+            &mut tx,
+            &item,
+            Event::Cancel { parked },
+            Extra {
+                reason,
+                actor,
+                ..Extra::default()
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(updated)
     }
 
     pub async fn block_work(&self, org_id: Uuid, id: Uuid, reason: &str) -> StoreResult<WorkItem> {

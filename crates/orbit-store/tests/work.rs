@@ -674,6 +674,49 @@ async fn cancelling_retrying_and_reopening_follow_the_attempt() {
     assert_eq!(store.recover_work(Some(world.org)).await.unwrap(), (0, 0));
     assert!(world.claim("b", 60).await.is_none());
 
+    // Work that was put down by an attempt that had already started something, and
+    // is cancelled while nobody works on it: what that attempt changed is not known
+    // to be nothing, so the work is uncertain and keeps its claim on the resource.
+    let begun = world.queued(3).await;
+    let q = world.claim("q", 60).await.unwrap();
+    assert_eq!(q.item.id, begun.id);
+    store
+        .start_work_attempt(q.fence(), Started::default())
+        .await
+        .unwrap();
+    store
+        .wait_work(q.fence(), Utc::now() + Duration::hours(1), "approval")
+        .await
+        .unwrap();
+    let cancelled = store
+        .cancel_work(world.org, begun.id, Some("changed plans"), None)
+        .await
+        .unwrap();
+    assert_eq!(state(&cancelled), ("uncertain", None));
+    assert!(cancelled.cancel_requested);
+    assert!(world.claim("b", 60).await.is_none());
+    // Verified that nothing was changed: now it is cancelled.
+    let settled = store
+        .reconcile_work(world.org, begun.id, Found::Nothing, "no write found", None)
+        .await
+        .unwrap();
+    assert_eq!(state(&settled), ("settled", Some("cancelled")));
+    // An attempt stopped without anybody cancelling, as when a worker drains, puts
+    // the work back in the queue with its attempt given back.
+    let drained = world.queued(1).await;
+    let r = world.claim("r", 60).await.unwrap();
+    let back = store
+        .end_work_attempt(r.fence(), AttemptEnd::Stopped, None, None)
+        .await
+        .unwrap();
+    assert_eq!((back.state.as_str(), back.attempts), ("queued", 0));
+    let s = world.claim("s", 60).await.unwrap();
+    assert_eq!(s.item.id, drained.id);
+    store
+        .end_work_attempt(s.fence(), AttemptEnd::Succeeded, None, None)
+        .await
+        .unwrap();
+
     // Work nobody holds is cancelled at once; blocked work is not claimed.
     let idle = world.queued(3).await;
     let blocked = store
@@ -798,7 +841,7 @@ async fn cancelling_retrying_and_reopening_follow_the_attempt() {
         .list_work(world.org, None, Some("settled"), None, 50)
         .await
         .unwrap();
-    assert_eq!(listed.len(), 4);
+    assert_eq!(listed.len(), 6);
 }
 
 /// The migration adds tables and touches nothing that was there: queue items,
