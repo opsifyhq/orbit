@@ -325,10 +325,11 @@ test("a step that waits for a person holds its place on the run graph", () => {
 
 test("the shape of the data a step hands on survives an edit in the editor", () => {
   const outputSchema = { type: "object", properties: { pages: { type: "integer" } }, required: ["pages"] };
+  const artifacts = [{ name: "findings", kind: "finding_set" }];
   let workflow: Workflow = {
     nodes: [
-      { id: "web", name: "Web", agentId: "x", outcomes: ["done"], outputSchema },
-      { id: "join", name: "Join", agentId: "x" },
+      { id: "web", name: "Web", agentId: "x", outcomes: ["done"], outputSchema, artifacts },
+      { id: "join", name: "Join", agentId: "x", artifacts: [] },
     ],
     edges: [
       { id: "1", from: WORKFLOW_START, to: "web", when: "always" },
@@ -339,6 +340,9 @@ test("the shape of the data a step hands on survives an edit in the editor", () 
   const cleaned = JSON.parse(JSON.stringify(cleanWorkflow(workflow)));
   assert.deepEqual(cleaned.nodes[0].outputSchema, outputSchema);
   assert.equal("outputSchema" in cleaned.nodes[1], false);
+  // #740: the artifacts a step stores are kept the same way.
+  assert.deepEqual(cleaned.nodes[0].artifacts, artifacts);
+  assert.equal("artifacts" in cleaned.nodes[1], false);
 });
 
 test("a run is summarised per step and per line", () => {

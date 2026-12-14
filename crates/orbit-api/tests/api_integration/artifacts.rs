@@ -18,6 +18,27 @@ async fn store(app: &TestApp, token: &str, execution: Uuid, body: Value) -> (Sta
     .await
 }
 
+/// A workflow node that declares the artifacts it stores.
+fn declaring(id: &str, agent: Uuid, artifacts: Value) -> Value {
+    let mut node = workflow_node(id, agent, &[]);
+    node["artifacts"] = artifacts;
+    node
+}
+
+/// A run of `agent` that a worker holds and that is running.
+async fn running_execution(app: &TestApp, agent: Uuid) -> Uuid {
+    let execution = new_execution(app, agent).await;
+    app.store
+        .claim_execution(execution, "test-worker")
+        .await
+        .unwrap();
+    app.store
+        .mark_execution_running(execution, None)
+        .await
+        .unwrap();
+    execution
+}
+
 fn findings(title: &str) -> Value {
     json!({
         "name": "findings",
@@ -54,29 +75,8 @@ async fn a_step_stores_typed_artifacts_bound_to_what_produced_them() {
     let owner = owner_user(&app).await;
     let user = token_for(&app.store, app.org_id, owner.id, "artifacts").await;
     let agent = app.agent_id;
-    let (status, team) = make_workflow_team(
-        &app,
-        json!({
-            "nodes": [
-                workflow_node("plan", agent, &[]),
-                workflow_node("web", agent, &[]),
-                workflow_node("api", agent, &[]),
-                workflow_node("review", agent, &[]),
-            ],
-            "edges": [
-                workflow_edge("start", "plan", "always", None),
-                workflow_edge("plan", "web", "success", None),
-                workflow_edge("plan", "api", "success", None),
-                workflow_edge("web", "review", "success", None),
-                workflow_edge("api", "review", "success", None),
-            ],
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{team}");
-    let run_id = start_run(&app, team["id"].as_str().unwrap().parse().unwrap()).await;
-    let plan = running_workflow_step(&app, run_id, "plan").await;
-    let execution = plan.execution_id.unwrap();
+    // A run of one agent, not a step of a team.
+    let execution = running_execution(&app, agent).await;
 
     // Stored. Where it came from is read from the execution.
     let (status, body) = store(&app, &token, execution, findings("Certificate expires")).await;
@@ -100,9 +100,9 @@ async fn a_step_stores_typed_artifacts_bound_to_what_produced_them() {
     let artifact = &detail["artifact"];
     assert_eq!(artifact["executionId"], json!(execution));
     assert_eq!(artifact["agentId"], json!(agent));
-    assert_eq!(artifact["teamRunId"], json!(run_id));
-    assert_eq!(artifact["stepNode"], "plan");
-    assert_eq!(artifact["stepAttempt"], 1);
+    assert_eq!(artifact["teamRunId"], Value::Null);
+    assert_eq!(artifact["stepNode"], Value::Null);
+    assert_eq!(artifact["stepAttempt"], Value::Null);
     assert_eq!(artifact["workId"], Value::Null);
     assert_eq!(artifact["revokedAt"], Value::Null);
     assert_eq!(detail["digestMatches"], true);
@@ -231,16 +231,74 @@ async fn a_step_stores_typed_artifacts_bound_to_what_produced_them() {
     assert!(listed.iter().all(|a| a.get("content").is_none()));
 
     // An execution that ended stores nothing more.
-    end_workflow_step(&app, run_id, &plan, Succeeded, "the plan").await;
+    app.store
+        .finish_execution(
+            execution,
+            Succeeded,
+            Some(&json!({ "text": "done" })),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
     let mut body = findings("x");
     body["name"] = json!("late");
     let (status, body) = store(&app, &token, execution, body).await;
     assert_envelope(status, &body, StatusCode::CONFLICT, "artifact_not_running");
 
-    // Two steps of the same run in parallel: each has its own artifacts under the
-    // same name, bound to its own step. The bytes of one execution are bounded.
+    // The bytes of one execution are bounded as well.
+    let second = running_execution(&app, agent).await;
+    for n in 0..4 {
+        let (status, body) = store(&app, &token, second, large(&format!("big{n}"), 12)).await;
+        assert_eq!(status, StatusCode::OK, "{n}: {body}");
+    }
+    let (status, body) = store(&app, &token, second, large("big4", 12)).await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "artifact_limit");
+
+    // Two steps of the same run in parallel: each has its own artifact under the
+    // same name, bound to its own step. A step stores only what it declares.
+    let (status, team) = make_workflow_team(
+        &app,
+        json!({
+            "nodes": [
+                declaring("web", agent, json!([{ "name": "findings", "kind": "finding_set" }])),
+                declaring("api", agent, json!([{ "name": "findings", "kind": "finding_set" }])),
+            ],
+            "edges": [
+                workflow_edge("start", "web", "always", None),
+                workflow_edge("start", "api", "always", None),
+            ],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let run_id = start_run(&app, team["id"].as_str().unwrap().parse().unwrap()).await;
     let web = running_workflow_step(&app, run_id, "web").await;
     let api = running_workflow_step(&app, run_id, "api").await;
+    let mut undeclared = findings("x");
+    undeclared["name"] = json!("other");
+    let (status, body) = store(&app, &token, web.execution_id.unwrap(), undeclared).await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "artifact_not_declared",
+    );
+    let (status, body) = store(
+        &app,
+        &token,
+        web.execution_id.unwrap(),
+        json!({ "name": "findings", "kind": "inventory", "version": 1,
+                "content": { "items": [{ "kind": "k", "name": "n" }] } }),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "artifact_not_declared",
+    );
     let mut of = Vec::new();
     for step in [&web, &api] {
         let (status, body) = store(
@@ -261,20 +319,9 @@ async fn a_step_stores_typed_artifacts_bound_to_what_produced_them() {
         )
         .await;
         assert_eq!(detail["artifact"]["stepNode"], node, "{detail}");
+        assert_eq!(detail["artifact"]["stepAttempt"], 1, "{detail}");
         assert_eq!(detail["artifact"]["teamRunId"], json!(run_id));
     }
-    for n in 0..4 {
-        let (status, body) = store(
-            &app,
-            &token,
-            web.execution_id.unwrap(),
-            large(&format!("big{n}"), 12),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{n}: {body}");
-    }
-    let (status, body) = store(&app, &token, web.execution_id.unwrap(), large("big4", 12)).await;
-    assert_envelope(status, &body, StatusCode::CONFLICT, "artifact_limit");
 
     // A revoked name is not stored again, also not with the content it had.
     let (status, body) = send(
@@ -298,13 +345,17 @@ async fn a_step_stores_typed_artifacts_bound_to_what_produced_them() {
 
     // An execution that was asked to stop stores nothing more.
     sqlx::query("UPDATE executions SET cancel_requested = true WHERE id = $1")
-        .bind(api.execution_id.unwrap())
+        .bind(web.execution_id.unwrap())
         .execute(app.store.pool())
         .await
         .unwrap();
-    let mut body = findings("x");
-    body["name"] = json!("after-stop");
-    let (status, body) = store(&app, &token, api.execution_id.unwrap(), body).await;
+    let (status, body) = store(
+        &app,
+        &token,
+        web.execution_id.unwrap(),
+        findings("after the stop"),
+    )
+    .await;
     assert_envelope(status, &body, StatusCode::CONFLICT, "artifact_not_running");
 
     // Who may see an artifact is who may see its execution.
@@ -379,7 +430,7 @@ async fn a_step_stores_typed_artifacts_bound_to_what_produced_them() {
     assert_eq!(detail["content"], Value::Null);
     assert_eq!(detail["digestMatches"], Value::Null);
     assert_eq!(detail["artifact"]["digest"], reference["digest"]);
-    assert_eq!(detail["artifact"]["stepNode"], "plan");
+    assert_eq!(detail["artifact"]["executionId"], json!(execution));
 
     // A user with every permission who may not see the agent's runs is not told
     // that the artifact exists, on any route.
@@ -466,4 +517,438 @@ async fn a_step_stores_typed_artifacts_bound_to_what_produced_them() {
     .await
     .unwrap();
     assert_eq!(left, 0);
+}
+
+async fn read(app: &TestApp, token: &str, execution: Uuid, artifact: &str) -> (StatusCode, Value) {
+    send(
+        &app.router,
+        worker_request(
+            "GET",
+            &format!("/api/v1/worker/executions/{execution}/artifacts/{artifact}"),
+            token,
+            None,
+        ),
+    )
+    .await
+}
+
+fn inventory(name: &str) -> Value {
+    json!({
+        "name": "inventory",
+        "kind": "inventory",
+        "version": 1,
+        "content": { "items": [{ "kind": "deployment", "name": name }] },
+    })
+}
+
+/// `previousArtifacts` of a running step's execution, and the whole input as text.
+async fn handed_to(app: &TestApp, step: &orbit_store::TeamStep) -> (Value, String) {
+    let input: Value = sqlx::query_scalar("SELECT input FROM executions WHERE id = $1")
+        .bind(step.execution_id.unwrap())
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    // What the worker's broker reads from this input is what the API put there.
+    let read = orbit_contracts::artifact::previous_artifacts(&input);
+    let handed = input["payload"]["previousArtifacts"].clone();
+    let listed = match &handed {
+        Value::Array(list) => list.len(),
+        Value::Object(by_step) => by_step.values().map(|l| l.as_array().unwrap().len()).sum(),
+        _ => 0,
+    };
+    assert_eq!(read.len(), listed, "{handed}");
+    (handed, input.to_string())
+}
+
+/// #740: a step hands the next one references to what it stored, and the next step
+/// reads exactly those: not a sibling's, not another run's, not a step's further
+/// back, not a revoked one, and nothing once it was asked to stop.
+#[tokio::test]
+async fn a_step_is_handed_references_and_reads_only_what_was_handed_to_it() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    use orbit_domain::ExecutionStatus::{Failed, Succeeded};
+    let token = worker_token(&app.store, app.org_id, "handoff-worker").await;
+    let owner = owner_user(&app).await;
+    let user = token_for(&app.store, app.org_id, owner.id, "handoff").await;
+    let agent = app.agent_id;
+    let (status, team) = make_workflow_team(
+        &app,
+        json!({
+            "nodes": [
+                declaring("survey", agent, json!([{ "name": "inventory", "kind": "inventory" }])),
+                declaring("web", agent, json!([{ "name": "findings", "kind": "finding_set" }])),
+                workflow_node("api", agent, &[]),
+                workflow_node("review", agent, &[]),
+                workflow_node("cleanup", agent, &[]),
+            ],
+            "edges": [
+                workflow_edge("start", "survey", "always", None),
+                workflow_edge("survey", "web", "success", None),
+                workflow_edge("survey", "api", "success", None),
+                workflow_edge("survey", "cleanup", "failure", None),
+                workflow_edge("web", "review", "success", None),
+                workflow_edge("api", "review", "success", None),
+            ],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team: Uuid = team["id"].as_str().unwrap().parse().unwrap();
+    // A run of the agent that is not a step of anything, for a later check.
+    let plain = running_execution(&app, agent).await;
+
+    // A step that succeeds without the artifact it declares is not handed on: the
+    // steps after it do not start as if they had been given something.
+    let run = start_run(&app, team).await;
+    let survey = running_workflow_step(&app, run, "survey").await;
+    end_workflow_step(&app, run, &survey, Succeeded, "surveyed").await;
+    let steps = app.store.list_team_steps(run).await.unwrap();
+    let settled = steps.iter().find(|s| s.id == survey.id).unwrap();
+    assert_eq!(settled.status, "failed");
+    assert!(
+        settled
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("without the artifacts it hands on: 'inventory' (inventory)"),
+        "{:?}",
+        settled.error
+    );
+    assert!(
+        !steps
+            .iter()
+            .any(|s| matches!(s.node_id.as_deref(), Some("web") | Some("api"))),
+        "nothing follows a step without its artifacts"
+    );
+
+    // A step that stored its artifact and then failed hands on nothing either.
+    let run = start_run(&app, team).await;
+    let survey = running_workflow_step(&app, run, "survey").await;
+    let (status, body) = store(
+        &app,
+        &token,
+        survey.execution_id.unwrap(),
+        inventory("lost"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let of_failed = body["artifact"]["id"].as_str().unwrap().to_owned();
+    end_workflow_step(&app, run, &survey, Failed, "crashed").await;
+    let cleanup = running_workflow_step(&app, run, "cleanup").await;
+    assert_eq!(handed_to(&app, &cleanup).await.0, Value::Null);
+    let (status, body) = read(&app, &token, cleanup.execution_id.unwrap(), &of_failed).await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::NOT_FOUND,
+        "artifact_not_available",
+    );
+    let other_run = of_failed;
+
+    // Stored and succeeded: both next steps get the reference, and no content.
+    let run = start_run(&app, team).await;
+    let survey = running_workflow_step(&app, run, "survey").await;
+    let (status, body) = store(
+        &app,
+        &token,
+        survey.execution_id.unwrap(),
+        inventory("MARKER-shop-web"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let surveyed = body["artifact"].clone();
+    let surveyed_id = surveyed["id"].as_str().unwrap().to_owned();
+    end_workflow_step(&app, run, &survey, Succeeded, "surveyed").await;
+    let web = running_workflow_step(&app, run, "web").await;
+    let api = running_workflow_step(&app, run, "api").await;
+    let input: Value = sqlx::query_scalar("SELECT input FROM executions WHERE id = $1")
+        .bind(web.execution_id.unwrap())
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    let declared = orbit_contracts::artifact::step_artifacts(&input);
+    assert_eq!(declared.len(), 1, "{input}");
+    assert_eq!(
+        (declared[0].name.as_str(), declared[0].kind.as_str()),
+        ("findings", "finding_set")
+    );
+    for step in [&web, &api] {
+        let (handed, input) = handed_to(&app, step).await;
+        let mut expected = surveyed.clone();
+        expected["step"] = json!("Step survey");
+        assert_eq!(handed, json!([expected]), "{handed}");
+        assert!(!input.contains("MARKER"), "content travelled: {input}");
+    }
+
+    // The step reads what it was handed. The answer says first what the content is.
+    let (status, body) = read(&app, &token, web.execution_id.unwrap(), &surveyed_id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["notice"], orbit_contracts::artifact::CONTENT_NOTICE);
+    assert_eq!(body["artifact"]["step"], "Step survey");
+    assert_eq!(body["artifact"]["digest"], surveyed["digest"]);
+    assert_eq!(body["content"]["items"][0]["name"], "MARKER-shop-web");
+
+    // Not handed to it: an id nobody has, another run's artifact, and its own.
+    let (status, body) = store(
+        &app,
+        &token,
+        web.execution_id.unwrap(),
+        findings("From web"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let of_web = body["artifact"]["id"].as_str().unwrap().to_owned();
+    for artifact in [
+        Uuid::now_v7().to_string(),
+        other_run.clone(),
+        of_web.clone(),
+    ] {
+        let (status, body) = read(&app, &token, web.execution_id.unwrap(), &artifact).await;
+        assert_envelope(
+            status,
+            &body,
+            StatusCode::NOT_FOUND,
+            "artifact_not_available",
+        );
+    }
+    // A sibling branch's artifact is not the other branch's to read.
+    let (status, body) = read(&app, &token, api.execution_id.unwrap(), &of_web).await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::NOT_FOUND,
+        "artifact_not_available",
+    );
+    // Another organization's worker does not see the execution at all.
+    let other = orbit_domain::new_id();
+    sqlx::query("INSERT INTO organizations (id, name, slug) VALUES ($1, $2, $3)")
+        .bind(other)
+        .bind("Other")
+        .bind(format!("other-{other}"))
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    let foreign = worker_token(&app.store, other, "foreign-handoff").await;
+    let (status, body) = read(&app, &foreign, web.execution_id.unwrap(), &surveyed_id).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_ne!(body["error"]["code"], "artifact_not_available", "{body}");
+    // An execution that is not a step is handed nothing.
+    let (status, body) = read(&app, &token, plain, &surveyed_id).await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::NOT_FOUND,
+        "artifact_not_available",
+    );
+
+    // A join: the lists of both steps by name. One of them stored nothing.
+    end_workflow_step(&app, run, &web, Succeeded, "web done").await;
+    end_workflow_step(&app, run, &api, Succeeded, "api done").await;
+    let review = running_workflow_step(&app, run, "review").await;
+    let (handed, _) = handed_to(&app, &review).await;
+    assert_eq!(handed["Step api"], json!([]), "{handed}");
+    assert_eq!(handed["Step web"][0]["id"], json!(of_web), "{handed}");
+    assert_eq!(handed["Step web"][0]["step"], "Step web");
+    assert_eq!(handed.as_object().unwrap().len(), 2);
+    let reviewing = review.execution_id.unwrap();
+    let (status, body) = read(&app, &token, reviewing, &of_web).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // The survey is two steps back. It was not handed to the review.
+    let (status, body) = read(&app, &token, reviewing, &surveyed_id).await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::NOT_FOUND,
+        "artifact_not_available",
+    );
+
+    // Revoked after it was handed over: the reference is still in the input, and
+    // the read is refused.
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/artifacts/{of_web}/revoke"),
+            &user,
+            json!({ "reason": "names a host" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = read(&app, &token, reviewing, &of_web).await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::NOT_FOUND,
+        "artifact_not_available",
+    );
+
+    // Asked to stop: nothing more is read.
+    sqlx::query("UPDATE executions SET cancel_requested = true WHERE id = $1")
+        .bind(web.execution_id.unwrap())
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let (status, body) = read(&app, &token, web.execution_id.unwrap(), &surveyed_id).await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "artifact_not_running");
+
+    // A loop: the step that follows the second try is handed the second try's
+    // artifact, and the first try's is no longer its to read.
+    let mut check = declaring(
+        "check",
+        agent,
+        json!([{ "name": "result", "kind": "verification_result" }]),
+    );
+    check["outcomes"] = json!(["pass", "fail"]);
+    let (status, team) = make_workflow_team(
+        &app,
+        json!({
+            "nodes": [
+                check,
+                workflow_node("fix", agent, &[]),
+                workflow_node("done", agent, &[]),
+            ],
+            "edges": [
+                workflow_edge("start", "check", "always", None),
+                workflow_edge("check", "fix", "outcome", Some("fail")),
+                workflow_edge("fix", "check", "success", None),
+                workflow_edge("check", "done", "outcome", Some("pass")),
+            ],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let loop_team: Uuid = team["id"].as_str().unwrap().parse().unwrap();
+    let run = start_run(&app, loop_team).await;
+    let result = |verdict: &str| {
+        json!({
+            "name": "result",
+            "kind": "verification_result",
+            "version": 1,
+            "content": { "subject": "the change", "checks": [{ "name": "tests", "result": verdict }] },
+        })
+    };
+    let first = running_workflow_step(&app, run, "check").await;
+    let (status, body) = store(&app, &token, first.execution_id.unwrap(), result("failed")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let first_result = body["artifact"]["id"].as_str().unwrap().to_owned();
+    end_workflow_step(&app, run, &first, Succeeded, "OUTCOME: fail").await;
+    let fix = running_workflow_step(&app, run, "fix").await;
+    assert_eq!(handed_to(&app, &fix).await.0[0]["id"], json!(first_result));
+    end_workflow_step(&app, run, &fix, Succeeded, "fixed").await;
+    let second = running_workflow_step(&app, run, "check").await;
+    assert_eq!(second.attempt, 2);
+    // The second try's artifact is its own: another artifact under the same name.
+    let (status, body) = store(&app, &token, second.execution_id.unwrap(), result("passed")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let second_result = body["artifact"]["id"].as_str().unwrap().to_owned();
+    assert_ne!(first_result, second_result);
+    end_workflow_step(&app, run, &second, Succeeded, "OUTCOME: pass").await;
+    let done = running_workflow_step(&app, run, "done").await;
+    let (handed, _) = handed_to(&app, &done).await;
+    assert_eq!(handed.as_array().unwrap().len(), 1, "{handed}");
+    assert_eq!(handed[0]["id"], json!(second_result));
+    let (status, body) = read(&app, &token, done.execution_id.unwrap(), &second_result).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["content"]["checks"][0]["result"], "passed");
+    let (status, body) = read(&app, &token, done.execution_id.unwrap(), &first_result).await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::NOT_FOUND,
+        "artifact_not_available",
+    );
+
+    // A step that named its outcome and stored nothing waits for a person, who
+    // cannot choose the outcome for it: a choice carries no artifact.
+    let run = start_run(&app, loop_team).await;
+    let check = running_workflow_step(&app, run, "check").await;
+    end_workflow_step(&app, run, &check, Succeeded, "OUTCOME: pass").await;
+    let steps = app.store.list_team_steps(run).await.unwrap();
+    assert_eq!(steps.len(), 1, "nothing follows");
+    assert_eq!(steps[0].status, "needs_attention");
+    assert!(
+        steps[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("'result' (verification_result)"),
+        "{:?}",
+        steps[0].error
+    );
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/team-runs/{run}/steps/{}/outcome", check.id),
+            &user,
+            json!({ "outcome": "pass" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.to_string()
+            .contains("hands artifacts to the next step"),
+        "{body}"
+    );
+}
+
+/// #740: a team's definition declares artifacts by name and kind, and what is not
+/// one is refused when the team is saved.
+#[tokio::test]
+async fn a_team_declares_artifacts_by_name_and_kind() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let agent = app.agent_id;
+    for (artifacts, says) in [
+        (
+            json!([{ "name": "Findings", "kind": "finding_set" }]),
+            "artifact name",
+        ),
+        (
+            json!([{ "name": "f", "kind": "transcript" }]),
+            "is not an artifact kind",
+        ),
+        (
+            json!([{ "name": "f", "kind": "report" }, { "name": "f", "kind": "plan" }]),
+            "declared twice",
+        ),
+        (
+            json!((0..5)
+                .map(|n| json!({ "name": format!("a{n}"), "kind": "report" }))
+                .collect::<Vec<_>>()),
+            "at most 4",
+        ),
+    ] {
+        let (status, body) = make_workflow_team(
+            &app,
+            json!({
+                "nodes": [declaring("one", agent, artifacts.clone())],
+                "edges": [workflow_edge("start", "one", "always", None)],
+            }),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{artifacts}: {body}"
+        );
+        assert!(body.to_string().contains(says), "{artifacts}: {body}");
+    }
+    let (status, team) = make_workflow_team(
+        &app,
+        json!({
+            "nodes": [declaring("one", agent, json!([{ "name": "weekly", "kind": "report" }]))],
+            "edges": [workflow_edge("start", "one", "always", None)],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    assert_eq!(
+        team["definition"]["workflow"]["nodes"][0]["artifacts"],
+        json!([{ "name": "weekly", "kind": "report" }]),
+        "{team}"
+    );
 }

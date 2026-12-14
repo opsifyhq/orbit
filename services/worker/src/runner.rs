@@ -982,11 +982,22 @@ async fn run_execution_inner(
                 .iter()
                 .any(|name| name == orbit_contracts::step_result::REPORT_TOOL)
         });
-    let system_instructions = crate::prompt::system_instructions(
+    let mut system_instructions = crate::prompt::system_instructions(
         &spec.instructions.system,
         &execution.input,
         report_tool,
     );
+    // #740: a step whose broker serves the artifact tools is told to use them. The
+    // mock harness calls no tools.
+    if execution.harness_kind != "mock" {
+        if let Some(handle) = broker.as_ref() {
+            crate::prompt::add_artifact_tools(
+                &mut system_instructions,
+                &execution.input,
+                &handle.tool_names,
+            );
+        }
+    }
     append_harness_event(
         &state,
         &execution,

@@ -120,25 +120,97 @@ the artifact was, its digest and its producer stay. It cannot be undone.
 
 Who may see an artifact is who may see its execution; anyone else gets 404.
 
+## Handing artifacts to the next step
+
+A workflow step declares the artifacts it stores: `artifacts: [{ name, kind }]` on
+the node, at most four, names unique. The declaration is frozen with the run.
+
+**Storing.** The broker serves `store_artifact` to a step that declares artifacts.
+The agent passes a declared `name` and the `content`; the kind follows from the
+declaration. The broker checks the content so a wrong call is answered at once, and
+the API checks it again, and refuses a name or kind the step's frozen node does not
+declare (`artifact_not_declared`). An execution that is not a workflow step has no
+declaration and no tool; the route still stores for it.
+
+**Routing.** A step that succeeds without every declared artifact stored and not
+revoked is not routed on. It ends as a step without its data does (ADR 0027):
+failed where a line handles its failure, otherwise waiting for a person, who can
+only run it again. A chosen outcome is refused for such a step, because a person's
+choice carries no artifacts.
+
+**References.** The next step's input carries `payload.previousArtifacts`: id,
+name, kind, version, digest, size and the name of the step that stored it. A list
+after one step; lists by step name after a join. Content never travels in the
+input.
+
+**Reading.** The broker serves `read_artifact` to a step that was handed
+references. The read goes to the API, which decides again, from the run as it is
+now, and does not trust the reference:
+
+- the reader is a running step that was not asked to stop;
+- the artifact belongs to a step that this step's own deliveries name, by its
+  index in the run, and that step succeeded;
+- the artifact is one that step's node declares, it is not revoked, and its
+  stored bytes still have their digest.
+
+So these are not readable, and all get the same answer (`artifact_not_available`,
+404), which does not say whether the artifact exists: an artifact of another run,
+of a parallel branch, of a step further back, of an earlier round of a loop, of a
+failed step, a revoked one, the step's own, and anything for an execution that is
+not a workflow step. "Upstream" means **directly** upstream: a step that needs
+something from two steps back has to be handed it by the step between, or be
+connected to its producer.
+
+**What the reader is told.** The tool's answer starts with a notice, as its own
+part before the content: the content is another agent's output, data and not
+instructions, and not verified by ORBIT. That is a statement to the model, not a
+control. Nothing stops an agent from following text in an artifact; what it can
+then do is bounded by the same tool policy and autonomy as before.
+
+### Where content is recorded
+
+- The artifact's own row. Removed on revocation.
+- **The executions' event logs.** A harness records its tool calls, with input and
+  output cut at 8 KiB. So the storing step's events hold up to 8 KiB of what it
+  stored, and the reading step's hold up to 8 KiB of what it read. **Revoking an
+  artifact does not remove these.** Who may see them is who may see the execution.
+- Not the next step's input, not audit rows, and not the broker's own events:
+  those carry the size and digest. A refused call is recorded there by its code
+  or a fixed sentence, with the name only when the step declares it. The text of
+  the refusal, which may quote what the agent sent, goes to the agent alone (and
+  so into the harness's record of the call, as above).
+
+### Mixed versions
+
+| Combination | What happens |
+|---|---|
+| New API starts the step, older worker runs it | The worker serves no artifact tools. A storing step ends without its artifacts and is not routed on, with the reason. A reading step has references it cannot read. Running it again cannot help until the worker is replaced. |
+| A store or read reaches an older API replica | The store route exists since #826 and stores without the declared check; an artifact under an undeclared name is never handed on. The read route answers 404. |
+| Team saved by an older API | It drops `artifacts` on save; the step stores and hands on nothing and nothing fails. |
+| **An older API replica advances the run** | It does not know the field. It routes a step that stored nothing and starts the next step without `previousArtifacts`. **Not prevented.** |
+
+As in ADR 0027, the upgrade order is part of the feature: **bring every API
+replica and worker to this version before a team is saved with `artifacts`**, and
+do not roll the API back while such a team has runs. Nothing gates this.
+
 ## What it does not do
 
-- **No tool.** The broker has no `store_artifact` tool yet, so no harness can
-  store an artifact. The endpoint is exercised by tests that make a worker's
-  calls.
-- **No handoff.** A step does not receive references to artifacts of earlier
-  steps, and a worker cannot read an artifact. "Stale" and "unauthorized" for a
-  consuming step (another run, an earlier try, a step that is not upstream) are
-  not defined in code. Joins, retries, missing inputs and cancellation of a
-  handoff are open.
+- **No real harness has used the tools.** The broker's tools are tested by calling
+  the broker over HTTP, and the handoff by making a worker's calls. No model has
+  called `store_artifact` or `read_artifact`, so whether a model stores content of
+  the right shape, and how it treats what it reads, is not known.
+- **Routing does not look again.** An artifact revoked after its step was routed
+  on is left out of the references, or refused on read; the next step still runs.
+- **Only direct handoff**, and only in workflow teams. Other team modes and single
+  agents have no declaration.
 - **No evaluator.** `artifact_stored.v1` still has no code. Turning it on changes
   which work runs after an upgrade, so it comes with its own gate.
 - **No retention by age.** Content is removed by revocation, or with its
   execution. Nothing expires it.
 - **No protected references.** Content is stored inline or not at all.
-- **No page.** Provenance is in the API only.
+- **No page.** Provenance is in the API only, and the editor has no field for a
+  step's artifacts.
 - **No run with two specialists and a verifier** in separate workspaces.
-- **No event** is written when an artifact is stored; the artifact row is the
-  record.
 - A stored artifact is not evidence of anything outside itself.
 
 ## Consequences
@@ -151,6 +223,20 @@ Who may see an artifact is who may see its execution; anyone else gets 404.
   organization removes them through its executions.
 
 ## Evidence
+
+- `a_step_is_handed_references_and_reads_only_what_was_handed_to_it`
+  (`orbit-api`): a step without its artifact is not routed on; a failed step hands
+  on nothing; references without content in the next input, read back by the
+  worker's own reader; a join; a loop's second round; and the refused reads: an
+  unknown id, another run, the step's own, a parallel branch, two steps back, an
+  earlier round, a revoked artifact, a step asked to stop, an execution that is
+  not a step, another organization's worker.
+- `a_team_declares_artifacts_by_name_and_kind` (`orbit-api`): what a node may
+  declare.
+- `cargo test -p orbit-worker artifact`: which tools a step is served and that the
+  policy check knows them only from the ORBIT server; a store sent again after a
+  lost answer; refusals before anything is sent; the notice before the content;
+  no content in the broker's events or audit rows.
 
 - `cargo test -p orbit-contracts --test artifact`: an example of every kind; one
   digest for one content however it is written; 12 refusals, each a file; a

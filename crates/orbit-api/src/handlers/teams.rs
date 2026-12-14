@@ -1122,6 +1122,11 @@ pub async fn choose_step_outcome(
             "this step hands data to the next step and a chosen outcome has none; retry the step instead",
         ));
     }
+    if !node.artifacts.is_empty() {
+        return Err(ApiError::conflict(
+            "this step hands artifacts to the next step and a chosen outcome has none; retry the step instead",
+        ));
+    }
     let outcome = orbit_contracts::step_result::declared_label(&node.outcomes, &body.outcome)
         .map_err(|refusal| {
             ApiError::new(
@@ -1187,7 +1192,7 @@ pub async fn retry_step(
             "step '{}' reached its limit of {} runs in this run; {}cancel the run",
             node.name.trim(),
             node.max_runs(),
-            if node.output_schema.is_some() {
+            if node.output_schema.is_some() || !node.artifacts.is_empty() {
                 ""
             } else {
                 "choose its outcome or "

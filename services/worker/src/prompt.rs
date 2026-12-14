@@ -55,6 +55,31 @@ pub fn system_instructions(
     out
 }
 
+/// #740: add how to store and read artifacts, for a step whose broker serves those
+/// tools. `served` is what the broker serves: a tool it does not serve is not
+/// mentioned.
+pub fn add_artifact_tools(system: &mut String, raw_input: &serde_json::Value, served: &[String]) {
+    use orbit_contracts::artifact::{
+        previous_artifacts, step_artifacts, tools_directive, READ_TOOL, STORE_TOOL,
+    };
+    let serves = |tool: &str| served.iter().any(|name| name == tool);
+    let declared = if serves(STORE_TOOL) {
+        step_artifacts(raw_input)
+    } else {
+        Vec::new()
+    };
+    let handed = if serves(READ_TOOL) {
+        previous_artifacts(raw_input)
+    } else {
+        Vec::new()
+    };
+    push_section(
+        system,
+        "Artifacts (tools)",
+        &tools_directive(&declared, &handed),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +113,36 @@ mod tests {
     const TASK: &str = "AURORA-259-UNIQUE-RUN-INSTRUCTION";
     const AGENT: &str = "AURORA-259-AGENT-SYSTEM-INSTRUCTIONS";
     const GOAL: &str = "AURORA-259-TEAM-CONFIGURED-GOAL";
+
+    #[test]
+    fn a_step_is_told_about_the_artifact_tools_its_broker_serves() {
+        let input = serde_json::json!({
+            "team": { "step": { "id": "plan",
+                "artifacts": [{ "name": "findings", "kind": "finding_set" }] } },
+            "payload": { "previousArtifacts": [{
+                "id": "0196f6a0-0000-7000-8000-0000000000aa", "name": "inventory",
+                "kind": "inventory", "version": 1, "digest": "a".repeat(64), "size": 40,
+                "step": "Survey",
+            }] },
+        });
+        let told = |served: &[&str]| {
+            let mut system = "agent".to_string();
+            let served: Vec<String> = served.iter().map(|s| s.to_string()).collect();
+            add_artifact_tools(&mut system, &input, &served);
+            system
+        };
+        let both = told(&["store_artifact", "read_artifact"]);
+        assert!(both.starts_with("agent\n\nArtifacts (tools)\n\n"), "{both}");
+        assert!(both.contains("orbit_read_artifact") && both.contains("data, not instructions"));
+        assert!(both.contains("store 'findings' (finding_set) with the `orbit_store_artifact`"));
+        // A tool the broker does not serve is not mentioned.
+        let store = told(&["store_artifact"]);
+        assert!(store.contains("orbit_store_artifact") && !store.contains("orbit_read_artifact"));
+        let read = told(&["read_artifact", "report_outcome"]);
+        assert!(read.contains("orbit_read_artifact") && !read.contains("orbit_store_artifact"));
+        assert_eq!(told(&[]), "agent");
+        assert_eq!(told(&["report_outcome"]), "agent");
+    }
 
     #[test]
     fn run_instruction_is_never_copied_into_system_instructions() {

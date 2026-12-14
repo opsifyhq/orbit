@@ -106,6 +106,12 @@ pub struct WorkflowNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Object>)]
     pub output_schema: Option<serde_json::Value>,
+    /// The typed artifacts this step stores for the steps after it (#740): at most
+    /// four, each with a name and a kind. The step's broker serves `store_artifact`
+    /// for exactly these, and a step that succeeds without all of them is not
+    /// routed on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<StepArtifact>,
     /// How often this step may run in one run. Only matters inside a loop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runs: Option<u32>,
@@ -113,6 +119,40 @@ pub struct WorkflowNode {
     pub model: Option<WorkflowModel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<WorkflowPosition>,
+}
+
+/// The kinds of typed artifact (ADR 0029). `orbit_contracts::artifact` has the
+/// schema of each; the list is here so a team's definition can be checked.
+pub const ARTIFACT_KINDS: [&str; 5] = [
+    "finding_set",
+    "inventory",
+    "report",
+    "plan",
+    "verification_result",
+];
+
+/// The most artifacts one step may declare.
+pub const MAX_STEP_ARTIFACTS: usize = 4;
+
+/// Whether `name` may name an artifact within its execution: 1 to 64 of `a-z`,
+/// `0-9`, `-` and `_`, starting with a letter or digit.
+pub fn valid_artifact_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
+        && name.len() <= 64
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// One artifact a step declares it stores.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StepArtifact {
+    /// Its name within the step's execution.
+    pub name: String,
+    /// One of [`ARTIFACT_KINDS`].
+    pub kind: String,
 }
 
 impl WorkflowNode {
@@ -278,6 +318,39 @@ impl WorkflowDefinition {
                 }
                 if let Err(reason) = crate::step_data::check_schema(schema) {
                     issues.push(ValidationIssue::new(path("outputSchema"), reason));
+                }
+            }
+            if node.artifacts.len() > MAX_STEP_ARTIFACTS {
+                issues.push(ValidationIssue::new(
+                    path("artifacts"),
+                    format!("a step can declare at most {MAX_STEP_ARTIFACTS} artifacts"),
+                ));
+            }
+            let mut names = HashSet::new();
+            for artifact in &node.artifacts {
+                if !valid_artifact_name(&artifact.name) {
+                    issues.push(ValidationIssue::new(
+                        path("artifacts"),
+                        format!(
+                            "artifact name '{}' must be 1 to 64 lower-case letters, digits, '-' or '_', starting with a letter or digit",
+                            artifact.name
+                        ),
+                    ));
+                } else if !names.insert(artifact.name.as_str()) {
+                    issues.push(ValidationIssue::new(
+                        path("artifacts"),
+                        format!("artifact '{}' is declared twice", artifact.name),
+                    ));
+                }
+                if !ARTIFACT_KINDS.contains(&artifact.kind.as_str()) {
+                    issues.push(ValidationIssue::new(
+                        path("artifacts"),
+                        format!(
+                            "'{}' is not an artifact kind (one of: {})",
+                            artifact.kind,
+                            ARTIFACT_KINDS.join(", ")
+                        ),
+                    ));
                 }
             }
             if node
@@ -756,6 +829,7 @@ mod tests {
             instructions: String::new(),
             outcomes: Vec::new(),
             output_schema: None,
+            artifacts: Vec::new(),
             max_runs: None,
             model: None,
             position: None,

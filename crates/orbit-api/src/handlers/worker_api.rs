@@ -1581,6 +1581,35 @@ pub async fn store_artifact(
     }
     let admitted = admit(&body.kind, body.version, &body.content).map_err(artifact_refused)?;
     let step = state.store.team_step_by_execution(execution.id).await?;
+    // A step of a workflow stores what its node declares, as the run froze it, and
+    // nothing else: the name with the kind.
+    if let Some(node) = step.as_ref().and_then(|step| step.node_id.as_deref()) {
+        let run = state
+            .store
+            .get_team_run(
+                execution.org_id,
+                step.as_ref().map(|s| s.run_id).unwrap_or_default(),
+            )
+            .await?;
+        let declared = crate::team_runs::run_definition(&run)
+            .and_then(|definition| definition.workflow)
+            .and_then(|workflow| workflow.node(node).map(|node| node.artifacts.clone()))
+            .unwrap_or_default();
+        if !declared
+            .iter()
+            .any(|d| d.name == body.name && d.kind == admitted.kind.as_str())
+        {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "artifact_not_declared",
+                format!(
+                    "this step does not declare an artifact '{}' of kind {}",
+                    body.name,
+                    admitted.kind.as_str()
+                ),
+            ));
+        }
+    }
     // The contract's attempt is in the input of the run that was started from it:
     // for a step that is its team's run, which is the one the completion decision
     // reads (ADR 0028); otherwise the execution's own.
@@ -1682,6 +1711,74 @@ pub async fn store_artifact(
             size: stored.size_bytes,
         },
         recorded,
+    }))
+}
+
+/// #740 (ADR 0029): a running step reads an artifact that a step before it handed
+/// over. Which artifacts those are is worked out here, from the run, each time: the
+/// artifacts declared and stored by the succeeded steps that this step's own
+/// deliveries name. An artifact of another run, of a sibling branch, of an earlier
+/// try or of a step further back is not among them, and neither is one that was
+/// revoked or whose bytes no longer have their digest. Every such read gets the
+/// same answer, which does not say whether the artifact exists.
+pub async fn read_artifact(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path((execution_id, artifact_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<orbit_contracts::artifact::ArtifactRead>, ApiError> {
+    use orbit_contracts::artifact::{digest_of, ArtifactRead, CONTENT_NOTICE};
+    let execution = ensure_execution(&state, &auth, execution_id).await?;
+    let unavailable = || {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "artifact_not_available",
+            "no such artifact was handed to this step",
+        )
+    };
+    if execution.status != "running" || state.store.is_cancel_requested(execution.id).await? {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "artifact_not_running",
+            "only a running execution that was not asked to stop reads artifacts",
+        ));
+    }
+    let step = state
+        .store
+        .team_step_by_execution(execution.id)
+        .await?
+        .ok_or_else(unavailable)?;
+    let run = state
+        .store
+        .get_team_run(execution.org_id, step.run_id)
+        .await?;
+    let workflow = crate::team_runs::run_definition(&run)
+        .and_then(|definition| definition.workflow)
+        .ok_or_else(unavailable)?;
+    let steps = state.store.list_team_steps(run.id).await?;
+    let mut handed = None;
+    for source in crate::team_workflow::sources_of(&steps, &step) {
+        let found = crate::team_workflow::handed_artifacts(&state, &workflow, source)
+            .await
+            .map_err(|error| ApiError::internal(error.to_string()))?
+            .into_iter()
+            .find(|handed| handed.artifact.id == artifact_id);
+        if found.is_some() {
+            handed = found;
+            break;
+        }
+    }
+    let handed = handed.ok_or_else(unavailable)?;
+    let content = state
+        .store
+        .artifact_content(execution.org_id, artifact_id)
+        .await?
+        .filter(|content| digest_of(content) == handed.artifact.digest)
+        .and_then(|content| serde_json::from_str(&content).ok())
+        .ok_or_else(unavailable)?;
+    Ok(Json(ArtifactRead {
+        artifact: handed,
+        notice: CONTENT_NOTICE.to_owned(),
+        content,
     }))
 }
 

@@ -6873,6 +6873,13 @@ export interface components {
             intervalSeconds?: number | null;
             task?: string | null;
         };
+        /** @description One artifact a step declares it stores. */
+        StepArtifact: {
+            /** @description One of [`ARTIFACT_KINDS`]. */
+            kind: string;
+            /** @description Its name within the step's execution. */
+            name: string;
+        };
         SubagentVersion: {
             /** Format: uuid */
             agentId: string;
@@ -7969,6 +7976,13 @@ export interface components {
         WorkflowNode: {
             /** Format: uuid */
             agentId: string;
+            /**
+             * @description The typed artifacts this step stores for the steps after it (#740): at most
+             *     four, each with a name and a kind. The step's broker serves `store_artifact`
+             *     for exactly these, and a step that succeeds without all of them is not
+             *     routed on.
+             */
+            artifacts?: components["schemas"]["StepArtifact"][];
             /** @description Stable id inside the workflow (lower-case letters, digits, `-` and `_`). */
             id: string;
             /** @description What this step should do, added to the team goal for this step only. */

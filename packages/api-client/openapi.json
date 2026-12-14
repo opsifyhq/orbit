@@ -23354,6 +23354,25 @@
           }
         }
       },
+      "StepArtifact": {
+        "type": "object",
+        "description": "One artifact a step declares it stores.",
+        "required": [
+          "name",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "One of [`ARTIFACT_KINDS`]."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name within the step's execution."
+          }
+        },
+        "additionalProperties": false
+      },
       "SubagentVersion": {
         "type": "object",
         "required": [
@@ -26425,6 +26444,13 @@
           "agentId": {
             "type": "string",
             "format": "uuid"
+          },
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StepArtifact"
+            },
+            "description": "The typed artifacts this step stores for the steps after it (#740): at most\nfour, each with a name and a kind. The step's broker serves `store_artifact`\nfor exactly these, and a step that succeeds without all of them is not\nrouted on."
           },
           "id": {
             "type": "string",
