@@ -299,10 +299,6 @@ pub struct Trigger {
     pub config: serde_json::Value,
     pub last_fired_at: Option<DateTime<Utc>>,
     pub next_run_at: Option<DateTime<Utc>>,
-    /// The responsibility whose cadence this schedule carries (#738). Such a trigger
-    /// is paused, resumed and removed through its responsibility only.
-    #[sqlx(default)]
-    pub responsibility_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -318,11 +314,8 @@ pub struct Responsibility {
     pub state: String,
     pub current_version: i32,
     pub owner_user_id: Uuid,
-    /// The schedule that carries its cadence, when it has one.
-    pub trigger_id: Option<Uuid>,
     /// When the next occurrence is due. Absent while paused, when retired, and for a
     /// responsibility that does not occur on a schedule.
-    #[sqlx(default)]
     pub next_occurrence_at: Option<DateTime<Utc>>,
     pub created_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,

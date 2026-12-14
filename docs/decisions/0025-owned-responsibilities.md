@@ -31,11 +31,15 @@ does without a record of what the last one was asked.
    before an edit or the one after it, and keeps it.
 5. **Three states: active, paused, retired.** Retired is final; the database
    refuses to leave it. The name of a retired responsibility is free again.
-6. **The cadence is an ordinary schedule trigger that only the responsibility
-   changes.** Enabling, disabling or deleting that trigger through the trigger
-   API is refused with 409. The claim also takes a responsibility's schedule only
-   while the responsibility is active, whatever the trigger's switch says, so no
-   writer of that switch restarts a paused or retired duty.
+6. **The cadence belongs to the responsibility, not to a trigger.** The cron
+   expression, the next time it is due and its occurrences are columns and a
+   table of the responsibility itself, read by the same scheduler tick with the
+   same calendar rules as schedule triggers. Nothing of a responsibility is a row
+   in `triggers`: to every release before this one such a row is an ordinary
+   schedule, and an older replica still running beside a newer one during an
+   upgrade would start it as an ordinary run with everything its agent may do.
+   The database refuses a next time on a responsibility that is not active, so no
+   statement restarts a paused or retired duty.
 7. **What the owner may do is read when it matters, never copied.** The same
    check runs when a version is written, when a paused responsibility is resumed
    and for every occurrence: the owner exists, is active and holds
@@ -65,20 +69,25 @@ them. The third column is not implemented.
 | Agent not active | `actor_inactive`. A permanent delete of the agent or team is refused while a non-retired responsibility names it. | As above. |
 | Edit, same cadence | Keeps its version. A time that is due and not yet claimed is kept and occurs with the new version. | Keeps its version. |
 | Edit, other cadence | Keeps its version. The next time is computed from now with the new cadence. | Keeps its version. |
-| Edit to "by a source" | The schedule stops. | Keeps its version. |
+| Edit to "by a source" | No next time. | Keeps its version. |
 | Times missed while the scheduler was away | The oldest is handed to the dispatcher. Up to 100 later ones are recorded as `skipped`/`missed_tick` and none is run late. | — |
 | Daylight saving | A local time that does not exist occurs at the next time that does; a local time that happens twice occurs at the first. One occurrence a day either way. | — |
 | Storage fails during the check | The occurrence waits and is checked again. | — |
 
-An occurrence the dispatcher ends writes a `trigger.skipped` audit row with the
-reason. Occurrences ended by a pause or a retirement are counted in that action's
-`responsibility.paused` or `responsibility.retired` row; missed times are in the
-occurrence history only. Creating, versioning, pausing, resuming and retiring
-write `responsibility.*` rows.
+An occurrence the dispatcher ends writes a `responsibility.occurrence_skipped`
+audit row with the reason and the version. Occurrences ended by a pause or a
+retirement are counted in that action's `responsibility.paused` or
+`responsibility.retired` row; missed times are in the occurrence history only.
+Creating, versioning, pausing, resuming and retiring write `responsibility.*`
+rows.
 
-The schedule is not exported on its own, and an import never takes it as the
-trigger to update: copied without its responsibility it would be an ordinary
-schedule.
+## Upgrade
+
+Migration 0105 adds tables only. A replica of an earlier release that is still
+running during the upgrade does not read them and starts nothing for a
+responsibility; occurrences wait for a replica of this release. An earlier
+release does not start against a database that has 0105 (it refuses a migration
+it does not know), so going back needs the database restored.
 
 ## What is stored and what is enforced
 
@@ -119,11 +128,12 @@ system.
 - `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-store --test responsibilities`:
   eight edits of one version at once (one wins); an edit and a claim at once, in
   both orders; missed times; both daylight-saving days of 2026 in
-  Europe/Amsterdam; a process that stops holding an occurrence; every writer of
-  the schedule's switch against a paused and a retired responsibility.
+  Europe/Amsterdam; a process that stops holding an occurrence; direct SQL that
+  tries to make a paused and a retired responsibility due.
 - `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-api --test api_integration responsibilities::`:
   the API, and one occurrence for each thing an owner can lose.
 
-The first version of the edit-and-claim test deadlocked: an edit locked the
-responsibility and then its schedule, the claim the other way round. Every
-change now locks the schedule first.
+An earlier design kept the cadence in a schedule trigger. Its edit-and-claim test
+deadlocked (two rows locked in opposite orders), and review found the upgrade
+hazard of decision 6. Both went with the trigger: a change and a claim now lock
+one row.

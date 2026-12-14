@@ -434,13 +434,6 @@ pub(crate) async fn build_document(
         }
         PortableKind::Trigger => {
             let trigger = store.get_trigger(org_id, id).await?;
-            // Exported alone it would come back as an ordinary schedule, which runs
-            // the agent with everything it may do and under nobody's name (#738).
-            if trigger.responsibility_id.is_some() {
-                return Err(ApiError::conflict(
-                    "this schedule belongs to a responsibility and is not exported on its own",
-                ));
-            }
             let agent_id = trigger
                 .agent_id
                 .ok_or_else(|| ApiError::conflict("team triggers are exported with their team"))?;

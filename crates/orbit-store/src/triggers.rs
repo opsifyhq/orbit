@@ -8,10 +8,6 @@ use orbit_domain::{new_id, TriggerSpec};
 use crate::models::Trigger;
 use crate::{Store, StoreError, StoreResult};
 
-/// The most missed times of a responsibility that one claim records. A schedule that
-/// fell further behind records the oldest ones; the rest are not made up.
-pub const MAX_MISSED_TICKS: usize = 100;
-
 /// Next fire time for a schedule trigger config (`cron` + optional IANA `timezone`),
 /// strictly after `after`. `None` when the config is invalid or never fires again.
 pub fn schedule_next_run(
@@ -23,19 +19,6 @@ pub fn schedule_next_run(
     orbit_domain::next_occurrence(cron, timezone, after)
         .ok()
         .flatten()
-}
-
-/// The schedule of a responsibility (#738) is changed through the responsibility only:
-/// enabling it here would restart a paused or retired duty, and removing it would
-/// leave an active one that never occurs.
-fn refuse_responsibility_schedule(trigger: &Trigger) -> StoreResult<()> {
-    if trigger.responsibility_id.is_some() {
-        return Err(StoreError::Conflict(
-            "this schedule belongs to a responsibility; pause, resume or retire the responsibility instead"
-                .into(),
-        ));
-    }
-    Ok(())
 }
 
 /// Reconcile the spec-managed triggers for an agent with the ones declared in its spec.
@@ -426,7 +409,6 @@ impl Store {
         enabled: bool,
     ) -> StoreResult<Trigger> {
         let current = self.get_trigger(org_id, trigger_id).await?;
-        refuse_responsibility_schedule(&current)?;
         let next_run_at = if enabled && current.kind == "schedule" {
             schedule_next_run(&current.config, Utc::now())
         } else {
@@ -453,14 +435,11 @@ impl Store {
     }
 
     pub async fn delete_trigger(&self, org_id: Uuid, trigger_id: Uuid) -> StoreResult<()> {
-        refuse_responsibility_schedule(&self.get_trigger(org_id, trigger_id).await?)?;
-        let result = sqlx::query(
-            "DELETE FROM triggers WHERE org_id = $1 AND id = $2 AND responsibility_id IS NULL",
-        )
-        .bind(org_id)
-        .bind(trigger_id)
-        .execute(&self.pool)
-        .await?;
+        let result = sqlx::query("DELETE FROM triggers WHERE org_id = $1 AND id = $2")
+            .bind(org_id)
+            .bind(trigger_id)
+            .execute(&self.pool)
+            .await?;
         if result.rows_affected() == 0 {
             return Err(StoreError::NotFound("trigger".into()));
         }
@@ -481,12 +460,6 @@ impl Store {
             r#"
             SELECT * FROM triggers
             WHERE enabled AND kind = 'schedule' AND next_run_at IS NOT NULL AND next_run_at <= now()
-              -- The schedule of a responsibility is claimed only while it is active
-              -- (#738), whatever `enabled` says: no writer of that column can
-              -- restart a paused or retired duty.
-              AND (responsibility_id IS NULL OR EXISTS (
-                    SELECT 1 FROM responsibilities r
-                    WHERE r.id = triggers.responsibility_id AND r.state = 'active'))
             ORDER BY next_run_at ASC
             LIMIT $1
             FOR UPDATE SKIP LOCKED
@@ -503,68 +476,17 @@ impl Store {
             if next.is_none() {
                 tracing::warn!(trigger_id = %trigger.id, "schedule trigger has no next occurrence");
             }
-            // The version a responsibility's occurrence freezes is read under a lock
-            // that an edit waits for: the occurrence gets the version before the edit
-            // or the one after it, never a mixture.
-            let version: Option<i32> = match trigger.responsibility_id {
-                Some(id) => {
-                    let current: Option<i32> = sqlx::query_scalar(
-                        "SELECT current_version FROM responsibilities \
-                         WHERE id = $1 AND state = 'active' FOR SHARE",
-                    )
-                    .bind(id)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-                    // Paused or retired between the two statements: not claimed.
-                    let Some(current) = current else { continue };
-                    Some(current)
-                }
-                None => None,
-            };
             sqlx::query(
-                "INSERT INTO schedule_occurrences
-                    (org_id,trigger_id,scheduled_at,agent_id,team_id,
-                     responsibility_id,responsibility_version)
-                VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (trigger_id,scheduled_at) DO NOTHING",
+                "INSERT INTO schedule_occurrences(org_id,trigger_id,scheduled_at,agent_id,team_id)
+                VALUES ($1,$2,$3,$4,$5) ON CONFLICT (trigger_id,scheduled_at) DO NOTHING",
             )
             .bind(trigger.org_id)
             .bind(trigger.id)
             .bind(trigger.next_run_at)
             .bind(trigger.agent_id)
             .bind(trigger.agent_team_id)
-            .bind(trigger.responsibility_id)
-            .bind(version)
             .execute(&mut *tx)
             .await?;
-            // A responsibility accounts for the times it should have occurred and
-            // did not (the API was down, the scheduler was behind): each is recorded
-            // as missed, with the version that is current now, and none is run late.
-            // Plain triggers keep skipping them unrecorded, as before.
-            if let (Some(id), Some(due)) = (trigger.responsibility_id, trigger.next_run_at) {
-                let mut missed = due;
-                for _ in 0..MAX_MISSED_TICKS {
-                    match schedule_next_run(&trigger.config, missed) {
-                        Some(at) if at <= now => missed = at,
-                        _ => break,
-                    }
-                    sqlx::query(
-                        "INSERT INTO schedule_occurrences
-                            (org_id,trigger_id,scheduled_at,agent_id,team_id,
-                             responsibility_id,responsibility_version,outcome,reason,finished_at)
-                        VALUES ($1,$2,$3,$4,$5,$6,$7,'skipped','missed_tick',clock_timestamp())
-                        ON CONFLICT (trigger_id,scheduled_at) DO NOTHING",
-                    )
-                    .bind(trigger.org_id)
-                    .bind(trigger.id)
-                    .bind(missed)
-                    .bind(trigger.agent_id)
-                    .bind(trigger.agent_team_id)
-                    .bind(id)
-                    .bind(version)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-            }
             claimed.push(
                 sqlx::query_as::<_, Trigger>(
                     r#"
@@ -634,31 +556,26 @@ pub struct PendingFire {
     pub scheduled_at: DateTime<Utc>,
     pub agent_id: Option<Uuid>,
     pub team_id: Option<Uuid>,
-    /// The responsibility and the version this occurrence froze (#738).
-    pub responsibility: Option<(Uuid, i32)>,
 }
 
 impl Store {
     pub async fn next_pending_fire(&self, org: Option<Uuid>) -> StoreResult<Option<PendingFire>> {
         let mut tx = self.pool.begin().await?;
-        let row=sqlx::query_as::<_,(Uuid,Uuid,DateTime<Utc>,Option<Uuid>,Option<Uuid>,Option<Uuid>,Option<i32>)>(
-            "SELECT org_id,trigger_id,scheduled_at,agent_id,team_id,responsibility_id,responsibility_version FROM schedule_occurrences o
+        let row=sqlx::query_as::<_,(Uuid,Uuid,DateTime<Utc>,Option<Uuid>,Option<Uuid>)>(
+            "SELECT org_id,trigger_id,scheduled_at,agent_id,team_id FROM schedule_occurrences o
              WHERE outcome IS NULL AND ($1::uuid IS NULL OR org_id=$1)
              AND NOT EXISTS (SELECT 1 FROM schedule_occurrences earlier
                 WHERE earlier.trigger_id=o.trigger_id AND earlier.outcome IS NULL AND earlier.scheduled_at<o.scheduled_at)
              ORDER BY scheduled_at,trigger_id LIMIT 1 FOR UPDATE OF o SKIP LOCKED")
              .bind(org).fetch_optional(&mut *tx).await?;
         Ok(row.map(
-            |(org_id, trigger_id, scheduled_at, agent_id, team_id, responsibility, version)| {
-                PendingFire {
-                    tx,
-                    org_id,
-                    trigger_id,
-                    scheduled_at,
-                    agent_id,
-                    team_id,
-                    responsibility: responsibility.zip(version),
-                }
+            |(org_id, trigger_id, scheduled_at, agent_id, team_id)| PendingFire {
+                tx,
+                org_id,
+                trigger_id,
+                scheduled_at,
+                agent_id,
+                team_id,
             },
         ))
     }

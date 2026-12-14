@@ -3,7 +3,7 @@
 //! boundaries, and a retired duty that nothing restarts. Skipped unless
 //! `ORBIT_TEST_DATABASE_URL` is set.
 //!
-//! `claim_due_triggers` claims for every organization of the database, so another
+//! `claim_due_responsibilities` claims for every organization of the database, so another
 //! test may claim a schedule of this file first. The assertions therefore read the
 //! occurrences that exist, never what one call returned.
 
@@ -16,8 +16,10 @@ use orbit_domain::{
     HarnessSpec, Instructions, MemorySpec, ModelSpec, ResourceLimits, UserRole,
 };
 use orbit_security::SecretCipher;
-use orbit_store::responsibilities::{NewResponsibilityVersion, ResponsibilityChange};
-use orbit_store::triggers::{schedule_next_run, FireOutcome, MAX_MISSED_TICKS};
+use orbit_store::responsibilities::{
+    NewResponsibilityVersion, ResponsibilityChange, MAX_MISSED_TICKS,
+};
+use orbit_store::triggers::schedule_next_run;
 use orbit_store::{Responsibility, ResponsibilityOccurrence, Store, StoreError};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -173,7 +175,7 @@ impl World {
     /// Make the schedule due at `at`, as if the scheduler had not run since.
     async fn due_at(&self, duty: &Responsibility, at: DateTime<Utc>) {
         let moved =
-            sqlx::query("UPDATE triggers SET next_run_at = $2 WHERE responsibility_id = $1")
+            sqlx::query("UPDATE responsibilities SET next_occurrence_at = $2 WHERE id = $1")
                 .bind(duty.id)
                 .bind(at)
                 .execute(self.store.pool())
@@ -188,10 +190,10 @@ impl World {
     /// schedule, as the scheduler does until its next tick.
     async fn claim(&self) {
         for _ in 0..500 {
-            self.store.claim_due_triggers(1000).await.unwrap();
+            self.store.claim_due_responsibilities(1000).await.unwrap();
             let due: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM triggers t JOIN responsibilities r ON r.id = t.responsibility_id \
-                 WHERE t.org_id = $1 AND r.state = 'active' AND t.enabled AND t.next_run_at <= now()",
+                "SELECT count(*) FROM responsibilities \
+                 WHERE org_id = $1 AND next_occurrence_at <= now()",
             )
             .bind(self.org)
             .fetch_one(self.store.pool())
@@ -216,12 +218,16 @@ impl World {
         all
     }
 
+    /// Whether it runs on a cadence now, and when it is next due.
     async fn schedule(&self, duty: &Responsibility) -> (bool, Option<DateTime<Utc>>) {
-        sqlx::query_as("SELECT enabled, next_run_at FROM triggers WHERE responsibility_id = $1")
-            .bind(duty.id)
-            .fetch_one(self.store.pool())
-            .await
-            .unwrap()
+        sqlx::query_as(
+            "SELECT state = 'active' AND cadence IS NOT NULL, next_occurrence_at \
+             FROM responsibilities WHERE id = $1",
+        )
+        .bind(duty.id)
+        .fetch_one(self.store.pool())
+        .await
+        .unwrap()
     }
 
     async fn change(&self, duty: &Responsibility, change: ResponsibilityChange) -> (String, u64) {
@@ -298,28 +304,23 @@ async fn an_occurrence_keeps_the_version_it_froze_through_edits_and_a_restart() 
     // connection, and the next process finds the same occurrence and version.
     let pending = world
         .store
-        .next_pending_fire(Some(world.org))
+        .next_pending_occurrence(Some(world.org))
         .await
         .unwrap()
         .expect("the occurrence waits");
-    assert_eq!(pending.responsibility, Some((duty.id, 1)));
+    assert_eq!((pending.responsibility_id, pending.version), (duty.id, 1));
     assert_eq!(pending.scheduled_at, first);
     drop(pending);
     let again = world
         .store
-        .next_pending_fire(Some(world.org))
+        .next_pending_occurrence(Some(world.org))
         .await
         .unwrap()
         .expect("still waiting after the restart");
-    assert_eq!(again.responsibility, Some((duty.id, 1)));
+    assert_eq!((again.responsibility_id, again.version), (duty.id, 1));
     world
         .store
-        .finish_fire(
-            world.org,
-            again.trigger_id,
-            Some(again),
-            Some(&FireOutcome::Skipped("work_contracts_not_run")),
-        )
+        .finish_occurrence(again, "work_contracts_not_run")
         .await
         .unwrap();
     let ended = &world.occurrences(&duty).await[0];
@@ -333,7 +334,7 @@ async fn an_occurrence_keeps_the_version_it_froze_through_edits_and_a_restart() 
     );
     assert!(world
         .store
-        .next_pending_fire(Some(world.org))
+        .next_pending_occurrence(Some(world.org))
         .await
         .unwrap()
         .is_none());
@@ -362,9 +363,9 @@ async fn an_occurrence_keeps_the_version_it_froze_through_edits_and_a_restart() 
         .execute(world.store.pool())
         .await;
     assert!(lowered.is_err(), "the current version went back");
-    // An occurrence names a responsibility and its version together or not at all.
+    // An occurrence names a version that exists.
     let half = sqlx::query(
-        "UPDATE schedule_occurrences SET responsibility_version = NULL WHERE responsibility_id = $1",
+        "UPDATE responsibility_occurrences SET version = 99 WHERE responsibility_id = $1",
     )
     .bind(duty.id)
     .execute(world.store.pool())
@@ -418,7 +419,7 @@ async fn edits_at_once_write_one_version_and_a_claim_never_sees_half_an_edit() {
         let note = format!("round-{round}");
         // Whichever is polled first sends its statement first; both orders are tried.
         let edit = world.edit(&duty, current, &note, Some("0 * * * *"));
-        let claim = world.store.claim_due_triggers(1000);
+        let claim = world.store.claim_due_responsibilities(1000);
         let edited = if round % 2 == 0 {
             tokio::join!(edit, claim).0
         } else {
@@ -501,7 +502,7 @@ async fn times_that_were_missed_are_recorded_and_none_is_run_late() {
     // Only one is ever handed to the dispatcher.
     let pending = world
         .store
-        .next_pending_fire(Some(world.org))
+        .next_pending_occurrence(Some(world.org))
         .await
         .unwrap()
         .unwrap();
@@ -671,25 +672,19 @@ async fn nothing_restarts_a_paused_or_retired_responsibility() {
         ("paused".into(), 0)
     );
 
-    // Every writer of the schedule's switch, tried in turn. None restarts it.
-    let trigger_id = duty.trigger_id.unwrap();
-    conflict(
-        world
-            .store
-            .set_trigger_enabled(world.org, trigger_id, true)
-            .await,
-    );
-    conflict(world.store.delete_trigger(world.org, trigger_id).await);
+    // Nothing makes it due while it is not active: the database refuses the
+    // statement, whoever writes it, and a claim finds nothing.
     let force = || async {
-        sqlx::query(
-            "UPDATE triggers SET enabled = true, next_run_at = now() - interval '1 minute' \
-             WHERE responsibility_id = $1",
-        )
-        .bind(duty.id)
-        .execute(world.store.pool())
-        .await
-        .unwrap();
-        world.store.repair_stuck_schedule_triggers().await.unwrap();
+        for statement in [
+            "UPDATE responsibilities SET next_occurrence_at = now() - interval '1 minute' WHERE id = $1",
+            "UPDATE responsibilities SET next_occurrence_at = now() + interval '1 hour' WHERE id = $1",
+        ] {
+            let forced = sqlx::query(statement)
+                .bind(duty.id)
+                .execute(world.store.pool())
+                .await;
+            assert!(forced.is_err(), "{statement}");
+        }
         world.claim().await;
         world.occurrences(&duty).await.len()
     };

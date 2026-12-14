@@ -19012,14 +19012,6 @@
                   "type": "string",
                   "description": "`active`, `paused` or `retired`. Retired is final."
                 },
-                "triggerId": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "uuid",
-                  "description": "The schedule that carries its cadence, when it has one."
-                },
                 "updatedAt": {
                   "type": "string",
                   "format": "date-time"
@@ -19582,14 +19574,6 @@
                     "null"
                   ],
                   "format": "uuid"
-                },
-                "responsibilityId": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "uuid",
-                  "description": "The responsibility whose cadence this schedule carries (#738). Such a trigger\nis paused, resumed and removed through its responsibility only."
                 },
                 "updatedAt": {
                   "type": "string",
@@ -21417,14 +21401,6 @@
           "state": {
             "type": "string",
             "description": "`active`, `paused` or `retired`. Retired is final."
-          },
-          "triggerId": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "uuid",
-            "description": "The schedule that carries its cadence, when it has one."
           },
           "updatedAt": {
             "type": "string",
@@ -23617,14 +23593,6 @@
               "null"
             ],
             "format": "uuid"
-          },
-          "responsibilityId": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "uuid",
-            "description": "The responsibility whose cadence this schedule carries (#738). Such a trigger\nis paused, resumed and removed through its responsibility only."
           },
           "updatedAt": {
             "type": "string",

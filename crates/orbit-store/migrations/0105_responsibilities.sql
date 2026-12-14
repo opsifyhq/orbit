@@ -14,14 +14,25 @@ CREATE TABLE responsibilities (
     -- The owner of the current version. No foreign key: the history of a duty
     -- outlives the account that answered for it.
     owner_user_id   uuid NOT NULL,
-    -- The schedule that carries its cadence, when it has one.
-    trigger_id      uuid,
+    -- The cadence of the current version (`{"cron", "timezone"}`), when it has one,
+    -- and the next time it is due. Kept here and not in `triggers`: a row there is
+    -- an ordinary schedule to every release before this one, and such a release,
+    -- still running beside this one during an upgrade, would start it as an
+    -- ordinary run with everything its agent may do.
+    cadence         jsonb,
+    next_occurrence_at timestamptz,
     created_by      uuid,
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now(),
     retired_at      timestamptz,
-    CHECK ((state = 'retired') = (retired_at IS NOT NULL))
+    CHECK ((state = 'retired') = (retired_at IS NOT NULL)),
+    -- Only an active responsibility with a cadence has a next time. No statement,
+    -- present or future, can make a paused or retired one due.
+    CONSTRAINT responsibilities_due_only_when_active
+        CHECK (next_occurrence_at IS NULL OR (state = 'active' AND cadence IS NOT NULL))
 );
+CREATE INDEX responsibilities_due_idx
+    ON responsibilities (next_occurrence_at) WHERE next_occurrence_at IS NOT NULL;
 -- A name is unique among the duties that are not retired.
 CREATE UNIQUE INDEX responsibilities_name_idx
     ON responsibilities (org_id, lower(name)) WHERE state <> 'retired';
@@ -70,19 +81,22 @@ CREATE TRIGGER responsibilities_guard_trg
     BEFORE UPDATE ON responsibilities
     FOR EACH ROW EXECUTE FUNCTION responsibilities_guard();
 
--- The schedule of a responsibility is an ordinary schedule trigger that names it.
--- The scheduler claims it only while the responsibility is active.
-ALTER TABLE triggers
-    ADD COLUMN responsibility_id uuid REFERENCES responsibilities(id) ON DELETE CASCADE;
-CREATE UNIQUE INDEX triggers_responsibility_idx
-    ON triggers (responsibility_id) WHERE responsibility_id IS NOT NULL;
-
--- The version an occurrence froze, written when the occurrence is claimed.
-ALTER TABLE schedule_occurrences
-    ADD COLUMN responsibility_id uuid,
-    ADD COLUMN responsibility_version integer,
-    ADD CONSTRAINT schedule_occurrences_responsibility_whole
-        CHECK ((responsibility_id IS NULL) = (responsibility_version IS NULL));
-CREATE INDEX schedule_occurrences_responsibility_idx
-    ON schedule_occurrences (responsibility_id, scheduled_at DESC)
-    WHERE responsibility_id IS NOT NULL;
+-- One row per time a responsibility was due, with the version that was current
+-- when the time was claimed. `outcome IS NULL` waits for the dispatcher.
+CREATE TABLE responsibility_occurrences (
+    responsibility_id uuid NOT NULL,
+    scheduled_at      timestamptz NOT NULL,
+    org_id            uuid NOT NULL,
+    version           integer NOT NULL,
+    outcome           text CHECK (outcome IN ('started', 'skipped', 'failed')),
+    reason            text,
+    run_id            uuid,
+    created_at        timestamptz NOT NULL DEFAULT now(),
+    finished_at       timestamptz,
+    PRIMARY KEY (responsibility_id, scheduled_at),
+    FOREIGN KEY (responsibility_id, version)
+        REFERENCES responsibility_versions (responsibility_id, version) ON DELETE CASCADE,
+    CHECK ((outcome IS NULL) = (finished_at IS NULL))
+);
+CREATE INDEX responsibility_occurrences_waiting_idx
+    ON responsibility_occurrences (scheduled_at) WHERE outcome IS NULL;

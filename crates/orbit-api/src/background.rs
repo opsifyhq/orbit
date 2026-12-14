@@ -407,7 +407,61 @@ const TRIGGER_CLAIM_SIZE: i64 = 10;
 /// Each batch advances `next_run_at` before it fires, so nothing is fired twice.
 const MAX_TRIGGER_BATCHES_PER_TICK: usize = 10;
 
+/// How many responsibilities one tick claims, and how many occurrences it ends.
+const RESPONSIBILITY_BATCH: i64 = 100;
+
+/// Claim the responsibilities that are due and decide every occurrence that waits
+/// (#738). Draining also on a tick with no new claim picks up what a replica that
+/// stopped left behind. `org` limits the drain to one organization.
+pub async fn responsibility_tick(state: &AppState, org: Option<Uuid>) -> anyhow::Result<()> {
+    state
+        .store
+        .claim_due_responsibilities(RESPONSIBILITY_BATCH)
+        .await?;
+    for _ in 0..RESPONSIBILITY_BATCH {
+        if state.shutdown.is_cancelled() {
+            break;
+        }
+        let Some(pending) = state.store.next_pending_occurrence(org).await? else {
+            break;
+        };
+        dispatch_occurrence(state, pending).await?;
+    }
+    Ok(())
+}
+
+/// Decide one occurrence of a responsibility and record what became of it.
+///
+/// Nothing is started: see `responsibilities::occurrence_gate`. When storage is away
+/// the occurrence is left as it is and decided on a later tick.
+pub async fn dispatch_occurrence(
+    state: &AppState,
+    pending: orbit_store::responsibilities::PendingOccurrence,
+) -> anyhow::Result<&'static str> {
+    let (responsibility, version) = (pending.responsibility_id, pending.version);
+    let reason = match crate::responsibilities::occurrence_gate(
+        state,
+        pending.org_id,
+        responsibility,
+        version,
+    )
+    .await
+    {
+        Ok(reason) => reason,
+        Err(error) if error.is_transient() => return Err(error.into()),
+        Err(error) => {
+            tracing::warn!(%responsibility, version, %error, "responsibility check failed");
+            "responsibility_check_failed"
+        }
+    };
+    state.store.finish_occurrence(pending, reason).await?;
+    Ok(reason)
+}
+
 async fn scheduler_tick(state: &AppState) -> anyhow::Result<()> {
+    if let Err(error) = responsibility_tick(state, None).await {
+        tracing::warn!(%error, "responsibility tick failed");
+    }
     match state.store.repair_stuck_schedule_triggers().await {
         Ok(0) => {}
         Ok(count) => tracing::warn!(count, "repaired schedule triggers with no next run"),
@@ -487,29 +541,6 @@ pub async fn dispatch_pending(
 }
 
 async fn resume_fire(state: &AppState, p: &PendingFire) -> anyhow::Result<FireOutcome> {
-    // An occurrence of a responsibility (#738) never becomes an ordinary scheduled
-    // run: that run would have everything its agent may do, not what the frozen
-    // version permits. It is ended with the reason the checks give.
-    if let Some((responsibility, version)) = p.responsibility {
-        return match crate::responsibilities::occurrence_gate(
-            state,
-            p.org_id,
-            responsibility,
-            version,
-        )
-        .await
-        {
-            Ok(reason) => Ok(FireOutcome::Skipped(reason)),
-            // Storage is away: the occurrence waits and is checked again.
-            Err(error) if error.is_transient() => Err(error.into()),
-            // Not a failure of the schedule, so it does not count towards switching
-            // the schedule off; the occurrence ends with what is known.
-            Err(error) => {
-                tracing::warn!(%responsibility, version, %error, "responsibility check failed");
-                Ok(FireOutcome::Skipped("responsibility_check_failed"))
-            }
-        };
-    }
     let key = fire_key(p.trigger_id, p.scheduled_at);
     // Reconcile before quota and contention checks. The already-created run
     // can itself be the reason those checks would now refuse the occurrence.
@@ -557,10 +588,6 @@ fn fire_key(id: Uuid, scheduled: chrono::DateTime<Utc>) -> String {
 }
 
 async fn fire_trigger_inner(state: &AppState, trigger: Trigger) -> anyhow::Result<FireOutcome> {
-    // The schedule of a responsibility is fired through its occurrences only.
-    if trigger.responsibility_id.is_some() {
-        return Ok(FireOutcome::Skipped(crate::responsibilities::NOT_RUN));
-    }
     if let Some(team_id) = trigger.agent_team_id {
         return fire_team_trigger(state, trigger, team_id).await;
     }

@@ -5350,11 +5350,6 @@ export interface components {
                 retiredAt?: string | null;
                 /** @description `active`, `paused` or `retired`. Retired is final. */
                 state: string;
-                /**
-                 * Format: uuid
-                 * @description The schedule that carries its cadence, when it has one.
-                 */
-                triggerId?: string | null;
                 /** Format: date-time */
                 updatedAt: string;
             }[];
@@ -5568,12 +5563,6 @@ export interface components {
                 ownerTeamId?: string | null;
                 /** Format: uuid */
                 ownerUserId?: string | null;
-                /**
-                 * Format: uuid
-                 * @description The responsibility whose cadence this schedule carries (#738). Such a trigger
-                 *     is paused, resumed and removed through its responsibility only.
-                 */
-                responsibilityId?: string | null;
                 /** Format: date-time */
                 updatedAt: string;
                 visibility: string;
@@ -6223,11 +6212,6 @@ export interface components {
             retiredAt?: string | null;
             /** @description `active`, `paused` or `retired`. Retired is final. */
             state: string;
-            /**
-             * Format: uuid
-             * @description The schedule that carries its cadence, when it has one.
-             */
-            triggerId?: string | null;
             /** Format: date-time */
             updatedAt: string;
         };
@@ -7067,12 +7051,6 @@ export interface components {
             ownerTeamId?: string | null;
             /** Format: uuid */
             ownerUserId?: string | null;
-            /**
-             * Format: uuid
-             * @description The responsibility whose cadence this schedule carries (#738). Such a trigger
-             *     is paused, resumed and removed through its responsibility only.
-             */
-            responsibilityId?: string | null;
             /** Format: date-time */
             updatedAt: string;
             visibility: string;

@@ -3,7 +3,7 @@
 //! that only the responsibility itself can start or stop.
 
 use super::*;
-use orbit_api::background::{dispatch_pending, FireOutcome};
+use orbit_api::background::dispatch_occurrence;
 
 /// A responsibility that reports every hour through `agent`.
 /// `tell` is who hears of repeated failures.
@@ -49,7 +49,7 @@ fn id_of(body: &Value) -> Uuid {
 /// hold the schedule for a moment, and a claim skips what is locked.
 async fn occur(app: &TestApp, id: Uuid) {
     let moved = sqlx::query(
-        "UPDATE triggers SET next_run_at = now() - interval '30 seconds' WHERE responsibility_id = $1",
+        "UPDATE responsibilities SET next_occurrence_at = now() - interval '30 seconds' WHERE id = $1",
     )
     .bind(id)
     .execute(app.store.pool())
@@ -57,9 +57,9 @@ async fn occur(app: &TestApp, id: Uuid) {
     .unwrap();
     assert_eq!(moved.rows_affected(), 1);
     for _ in 0..500 {
-        app.store.claim_due_triggers(1000).await.unwrap();
+        app.store.claim_due_responsibilities(1000).await.unwrap();
         let waiting: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM schedule_occurrences WHERE responsibility_id = $1 AND outcome IS NULL",
+            "SELECT count(*) FROM responsibility_occurrences WHERE responsibility_id = $1 AND outcome IS NULL",
         )
         .bind(id)
         .fetch_one(app.store.pool())
@@ -78,15 +78,12 @@ async fn occurrence(app: &TestApp, id: Uuid) -> &'static str {
     occur(app, id).await;
     let pending = app
         .store
-        .next_pending_fire(Some(app.org_id))
+        .next_pending_occurrence(Some(app.org_id))
         .await
         .unwrap()
         .expect("an occurrence waits");
-    assert_eq!(pending.responsibility.map(|(duty, _)| duty), Some(id));
-    match dispatch_pending(&app.state, pending).await.unwrap() {
-        FireOutcome::Skipped(reason) => reason,
-        FireOutcome::Started(run) => panic!("an occurrence of a responsibility started run {run}"),
-    }
+    assert_eq!(pending.responsibility_id, id);
+    dispatch_occurrence(&app.state, pending).await.unwrap()
 }
 
 async fn history(app: &TestApp, token: &str, id: Uuid) -> Vec<Value> {
@@ -254,37 +251,17 @@ async fn a_responsibility_is_versioned_paused_and_retired_over_http() {
     let (status, _) = send(&app.router, auth_get(&format!("{versions}/3"), &token)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    // Its schedule is an ordinary trigger that only the responsibility changes.
-    let trigger = second["responsibility"]["triggerId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let (_, triggers) = send(&app.router, auth_get("/api/v1/triggers", &token)).await;
-    let listed = triggers["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["id"] == json!(trigger))
-        .expect("the schedule is listed");
-    assert_eq!(listed["responsibilityId"], json!(id));
-    let path = format!("/api/v1/triggers/{trigger}");
+    // Its cadence is its own: no trigger of the organization carries it, so nothing
+    // that starts, stops, copies or deletes a trigger touches it.
+    let (_, before) = send(&app.router, auth_get("/api/v1/triggers", &token)).await;
     let (status, body) = act(&app, &token, id, "pause").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["responsibility"]["state"], "paused");
     assert!(body["responsibility"]["nextOccurrenceAt"].is_null());
-    for request in [
-        auth_patch(&path, &token, json!({ "enabled": true })),
-        auth_delete(&path, &token),
-    ] {
-        let (status, body) = send(&app.router, request).await;
-        assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
-        assert!(
-            body["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("responsibility"),
-            "{body}"
-        );
+    let (_, after) = send(&app.router, auth_get("/api/v1/triggers", &token)).await;
+    assert_eq!(before["items"], after["items"]);
+    for trigger in after["items"].as_array().unwrap() {
+        assert_ne!(trigger["config"]["cron"], "0 6 * * *", "{trigger}");
     }
     let (_, body) = act(&app, &token, id, "resume").await;
     assert_eq!(body["responsibility"]["state"], "active");
@@ -437,8 +414,7 @@ async fn what_the_owner_may_do_is_checked_when_written_and_for_every_occurrence(
         ("active", 1)
     );
 
-    // An admin edits it without naming an owner: Bob stays the owner. Its schedule
-    // is not exported as a trigger of its own.
+    // An admin edits it without naming an owner: Bob stays the owner.
     let (status, edited) = send(
         &app.router,
         auth_post(
@@ -451,20 +427,6 @@ async fn what_the_owner_may_do_is_checked_when_written_and_for_every_occurrence(
     assert_eq!(status, StatusCode::OK, "{edited}");
     assert_eq!(edited["responsibility"]["ownerUserId"], json!(bob.id));
     assert_eq!(edited["current"]["spec"]["owner"], json!(bob.id));
-    let schedule = edited["responsibility"]["triggerId"].as_str().unwrap();
-    let (status, body) = send(
-        &app.router,
-        auth_get(&format!("/api/v1/export/triggers/{schedule}"), &admin_token),
-    )
-    .await;
-    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
-    assert!(
-        body["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("responsibility"),
-        "{body}"
-    );
 
     // Every check passes: the occurrence is recorded with its version and nothing
     // runs, because this release runs no work contract.
@@ -516,7 +478,15 @@ async fn what_the_owner_may_do_is_checked_when_written_and_for_every_occurrence(
         .set_agent_status(org, app.agent_id, orbit_domain::AgentStatus::Active)
         .await
         .unwrap();
-    assert_eq!(occurrence(&app, id).await, "work_contracts_not_run");
+    // This one through the scheduler's own tick.
+    occur(&app, id).await;
+    orbit_api::background::responsibility_tick(&app.state, Some(org))
+        .await
+        .unwrap();
+    assert_eq!(
+        history(&app, &token, id).await[0]["reason"],
+        "work_contracts_not_run"
+    );
 
     // The connection it names cannot be deleted from under it. (Deleting an agent
     // over HTTP archives it, which the check above answers; the permanent delete
@@ -535,12 +505,16 @@ async fn what_the_owner_may_do_is_checked_when_written_and_for_every_occurrence(
     // Paused while the dispatcher holds an occurrence: the occurrence is ended by
     // the dispatcher, with the reason, and not started.
     occur(&app, id).await;
-    let held = store.next_pending_fire(Some(org)).await.unwrap().unwrap();
+    let held = store
+        .next_pending_occurrence(Some(org))
+        .await
+        .unwrap()
+        .unwrap();
     let (status, _) = act(&app, &token, id, "pause").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        dispatch_pending(&app.state, held).await.unwrap(),
-        FireOutcome::Skipped("responsibility_paused")
+        dispatch_occurrence(&app.state, held).await.unwrap(),
+        "responsibility_paused"
     );
     let (status, _) = act(&app, &token, id, "resume").await;
     assert_eq!(status, StatusCode::OK);
@@ -548,7 +522,11 @@ async fn what_the_owner_may_do_is_checked_when_written_and_for_every_occurrence(
     occur(&app, id).await;
     let (status, _) = act(&app, &token, id, "retire").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(store.next_pending_fire(Some(org)).await.unwrap().is_none());
+    assert!(store
+        .next_pending_occurrence(Some(org))
+        .await
+        .unwrap()
+        .is_none());
 
     // The history says what happened to each, newest first, all with version 2.
     let occurrences = history(&app, &token, id).await;
@@ -575,14 +553,11 @@ async fn what_the_owner_may_do_is_checked_when_written_and_for_every_occurrence(
         assert_eq!(occurrence["outcome"], "skipped");
         assert!(occurrence["runId"].is_null());
     }
-    // Nothing ran, and the schedule was never switched off as failing.
+    // Nothing ran, and each occurrence the dispatcher ended is in the audit log.
     assert_eq!(execution_count(store.pool(), app.agent_id).await, runs);
-    let failures: i32 = sqlx::query_scalar(
-        "SELECT consecutive_failures FROM triggers WHERE responsibility_id = $1",
-    )
-    .bind(id)
-    .fetch_one(store.pool())
-    .await
-    .unwrap();
-    assert_eq!(failures, 0);
+    let (audited, _) = store
+        .list_audit_logs(org, 50, None, Some("responsibility.occurrence_skipped"))
+        .await
+        .unwrap();
+    assert_eq!(audited.len(), 8);
 }

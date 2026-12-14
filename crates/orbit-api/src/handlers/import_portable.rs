@@ -1024,12 +1024,7 @@ async fn existing_id(
                 .list_triggers(org_id, Some(agent_id), None)
                 .await?
                 .into_iter()
-                // The schedule of a responsibility is never an import's target.
-                .find(|trigger| {
-                    trigger.responsibility_id.is_none()
-                        && trigger.kind == request.kind
-                        && trigger.config == request.config
-                })
+                .find(|trigger| trigger.kind == request.kind && trigger.config == request.config)
                 .map(|trigger| trigger.id)
         }
     })

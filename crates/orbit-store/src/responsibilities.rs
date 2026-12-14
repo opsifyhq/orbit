@@ -1,14 +1,18 @@
 //! Owned responsibilities and their versions (#738, ADR 0025).
 //!
 //! A responsibility has a state and a current version. A version is a row that is
-//! never changed. Its cadence is an ordinary schedule trigger that names the
-//! responsibility: the scheduler claims it only while the responsibility is active,
-//! and writes the current version into the occurrence in the same transaction.
+//! never changed. Its cadence and the next time it is due are columns of the
+//! responsibility itself, and its occurrences have a table of their own: nothing
+//! of a responsibility is a row in `triggers`, where a release before this one
+//! would take it for an ordinary schedule and start an ordinary run.
+//!
+//! The claim writes the current version into the occurrence in the transaction that
+//! advances the next time.
 //!
 //! What the specification means is `orbit_contracts::responsibility`; this module
 //! stores it as the API validated it.
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
@@ -18,6 +22,20 @@ use orbit_domain::new_id;
 use crate::models::{Responsibility, ResponsibilityOccurrence, ResponsibilityVersion};
 use crate::triggers::schedule_next_run;
 use crate::{Store, StoreError, StoreResult};
+
+/// The most missed times one claim records for one responsibility. Beyond it the
+/// next time is computed from now and the rest are not made up.
+pub const MAX_MISSED_TICKS: usize = 100;
+
+/// One occurrence that waits, with the transaction that holds it. Dropped without
+/// [`Store::finish_occurrence`], it waits again.
+pub struct PendingOccurrence {
+    tx: Transaction<'static, Postgres>,
+    pub org_id: Uuid,
+    pub responsibility_id: Uuid,
+    pub version: i32,
+    pub scheduled_at: DateTime<Utc>,
+}
 
 /// One version as the API validated it.
 #[derive(Debug, Clone)]
@@ -49,19 +67,6 @@ pub enum ResponsibilityChange {
     Retire,
 }
 
-/// A responsibility with the time its next occurrence is due. A macro and not a
-/// constant: sqlx takes literal SQL only.
-macro_rules! select {
-    ($rest:literal) => {
-        concat!(
-            "SELECT r.*, t.next_run_at AS next_occurrence_at \
-             FROM responsibilities r \
-             LEFT JOIN triggers t ON t.id = r.trigger_id AND t.enabled ",
-            $rest
-        )
-    };
-}
-
 fn name_taken(error: sqlx::Error) -> StoreError {
     if error
         .as_database_error()
@@ -73,22 +78,11 @@ fn name_taken(error: sqlx::Error) -> StoreError {
     }
 }
 
-/// Lock a responsibility for a change, its schedule first.
-///
-/// The scheduler's claim locks a schedule and then reads its responsibility. Every
-/// change here takes the two in the same order, so a claim and a change that meet
-/// wait for each other and never deadlock. A claim skips a schedule that is locked
-/// and finds it again on its next tick.
 async fn locked(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
     id: Uuid,
 ) -> StoreResult<Responsibility> {
-    sqlx::query("SELECT id FROM triggers WHERE org_id = $1 AND responsibility_id = $2 FOR UPDATE")
-        .bind(org_id)
-        .bind(id)
-        .execute(&mut **tx)
-        .await?;
     sqlx::query_as::<_, Responsibility>(
         "SELECT * FROM responsibilities WHERE org_id = $1 AND id = $2 FOR UPDATE",
     )
@@ -126,21 +120,20 @@ async fn insert_version(
 /// End every occurrence that still waits. Called when a responsibility stops, so that
 /// nothing claimed before the stop starts after it.
 ///
-/// An occurrence the dispatcher holds at this moment is left to it: waiting for its
-/// lock here, while holding the schedule's, could deadlock with a dispatcher that
-/// records a failure on the schedule. The dispatcher ends that occurrence itself.
+/// An occurrence the dispatcher holds at this moment is left to it: the dispatcher
+/// reads the state again and ends that occurrence itself.
 async fn end_waiting(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
     reason: &str,
 ) -> StoreResult<u64> {
     Ok(sqlx::query(
-        "UPDATE schedule_occurrences o \
+        "UPDATE responsibility_occurrences o \
          SET outcome = 'skipped', reason = $2, finished_at = clock_timestamp() \
-         FROM (SELECT trigger_id, scheduled_at FROM schedule_occurrences \
+         FROM (SELECT scheduled_at FROM responsibility_occurrences \
                WHERE responsibility_id = $1 AND outcome IS NULL \
                FOR UPDATE SKIP LOCKED) waiting \
-         WHERE o.trigger_id = waiting.trigger_id AND o.scheduled_at = waiting.scheduled_at",
+         WHERE o.responsibility_id = $1 AND o.scheduled_at = waiting.scheduled_at",
     )
     .bind(id)
     .bind(reason)
@@ -157,62 +150,47 @@ impl Store {
         new: &NewResponsibilityVersion<'_>,
     ) -> StoreResult<Responsibility> {
         let id = new_id();
+        let cadence = new.schedule();
+        let next = cadence
+            .as_ref()
+            .and_then(|config| schedule_next_run(config, Utc::now()));
         let mut tx = self.pool.begin().await?;
         sqlx::query(
-            "INSERT INTO responsibilities (id, org_id, name, owner_user_id, created_by) \
-             VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO responsibilities \
+                 (id, org_id, name, owner_user_id, created_by, cadence, next_occurrence_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(id)
         .bind(org_id)
         .bind(new.name)
         .bind(new.owner_user_id)
         .bind(created_by)
+        .bind(&cadence)
+        .bind(next)
         .execute(&mut *tx)
         .await
         .map_err(name_taken)?;
         insert_version(&mut tx, org_id, id, 1, created_by, new).await?;
-        if let Some(config) = new.schedule() {
-            let trigger_id = new_id();
-            sqlx::query(
-                "INSERT INTO triggers \
-                     (id, org_id, agent_id, agent_team_id, kind, enabled, config, next_run_at, \
-                      responsibility_id, owner_user_id) \
-                 VALUES ($1, $2, $3, $4, 'schedule', true, $5, $6, $7, $8)",
-            )
-            .bind(trigger_id)
-            .bind(org_id)
-            .bind(new.agent_id)
-            .bind(new.agent_team_id)
-            .bind(&config)
-            .bind(schedule_next_run(&config, Utc::now()))
-            .bind(id)
-            .bind(new.owner_user_id)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query("UPDATE responsibilities SET trigger_id = $2 WHERE id = $1")
-                .bind(id)
-                .bind(trigger_id)
-                .execute(&mut *tx)
-                .await?;
-        }
         tx.commit().await?;
         self.get_responsibility(org_id, id).await
     }
 
     pub async fn get_responsibility(&self, org_id: Uuid, id: Uuid) -> StoreResult<Responsibility> {
-        sqlx::query_as::<_, Responsibility>(select!("WHERE r.org_id = $1 AND r.id = $2"))
-            .bind(org_id)
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or_else(|| StoreError::NotFound("responsibility".into()))
+        sqlx::query_as::<_, Responsibility>(
+            "SELECT * FROM responsibilities WHERE org_id = $1 AND id = $2",
+        )
+        .bind(org_id)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| StoreError::NotFound("responsibility".into()))
     }
 
     /// Newest first. Retired ones are part of the list: they are history.
     pub async fn list_responsibilities(&self, org_id: Uuid) -> StoreResult<Vec<Responsibility>> {
-        Ok(sqlx::query_as::<_, Responsibility>(select!(
-            "WHERE r.org_id = $1 ORDER BY r.created_at DESC, r.id DESC"
-        ))
+        Ok(sqlx::query_as::<_, Responsibility>(
+            "SELECT * FROM responsibilities WHERE org_id = $1 ORDER BY created_at DESC, id DESC",
+        )
         .bind(org_id)
         .fetch_all(&self.pool)
         .await?)
@@ -258,8 +236,7 @@ impl Store {
     /// no longer the current one, nothing is written and the edit is a conflict, so
     /// two edits at once never produce a version that neither editor saw.
     ///
-    /// Occurrences that were claimed keep the version they froze. The schedule is
-    /// replaced and its next time is computed from now.
+    /// Occurrences that were claimed keep the version they froze.
     pub async fn add_responsibility_version(
         &self,
         org_id: Uuid,
@@ -283,66 +260,29 @@ impl Store {
         }
         let version = current.current_version + 1;
         insert_version(&mut tx, org_id, id, version, created_by, new).await?;
-        let active = current.state == "active";
-        let trigger_id = match (current.trigger_id, new.schedule()) {
-            (Some(trigger_id), Some(config)) => {
-                let next = active
-                    .then(|| schedule_next_run(&config, Utc::now()))
-                    .flatten();
-                // An edit that leaves the cadence alone leaves the next time alone
-                // too: a time that is due and not yet claimed is not lost to an edit
-                // of the goal. It then occurs with the new version.
-                let updated = sqlx::query(
-                    "UPDATE triggers SET agent_id = $2, agent_team_id = $3, config = $4, \
-                         enabled = $5, owner_user_id = $7, \
-                         next_run_at = CASE WHEN $5 AND enabled AND config = $4 \
-                                             AND next_run_at IS NOT NULL \
-                                            THEN next_run_at ELSE $6 END, \
-                         consecutive_failures = 0, updated_at = now() \
-                     WHERE id = $1 AND responsibility_id = $8",
-                )
-                .bind(trigger_id)
-                .bind(new.agent_id)
-                .bind(new.agent_team_id)
-                .bind(&config)
-                .bind(active)
-                .bind(next)
-                .bind(new.owner_user_id)
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-                if updated.rows_affected() == 0 {
-                    // Its schedule went with the agent or team it named.
-                    Some(insert_schedule(&mut tx, org_id, id, new, &config, active).await?)
-                } else {
-                    Some(trigger_id)
-                }
-            }
-            (Some(trigger_id), None) => {
-                sqlx::query(
-                    "UPDATE triggers SET enabled = false, next_run_at = NULL, updated_at = now() \
-                     WHERE id = $1 AND responsibility_id = $2",
-                )
-                .bind(trigger_id)
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-                Some(trigger_id)
-            }
-            (None, Some(config)) => {
-                Some(insert_schedule(&mut tx, org_id, id, new, &config, active).await?)
-            }
-            (None, None) => None,
-        };
+        // An edit that leaves the cadence alone leaves the next time alone too: a
+        // time that is due and not yet claimed is not lost to an edit of the goal. It
+        // then occurs with the new version. Another cadence starts from now. A paused
+        // responsibility has no next time until it is resumed.
+        let cadence = new.schedule();
+        let next = cadence
+            .as_ref()
+            .and_then(|config| schedule_next_run(config, Utc::now()));
         sqlx::query(
             "UPDATE responsibilities SET name = $2, owner_user_id = $3, current_version = $4, \
-                 trigger_id = $5, updated_at = now() WHERE id = $1",
+                 cadence = $5, \
+                 next_occurrence_at = CASE \
+                     WHEN state <> 'active' OR $5::jsonb IS NULL THEN NULL \
+                     WHEN cadence = $5 AND next_occurrence_at IS NOT NULL THEN next_occurrence_at \
+                     ELSE $6 END, \
+                 updated_at = now() WHERE id = $1",
         )
         .bind(id)
         .bind(new.name)
         .bind(new.owner_user_id)
         .bind(version)
-        .bind(trigger_id)
+        .bind(&cadence)
+        .bind(next)
         .execute(&mut *tx)
         .await
         .map_err(name_taken)?;
@@ -382,60 +322,41 @@ impl Store {
             }
             (ResponsibilityChange::Pause, _) => {
                 sqlx::query(
-                    "UPDATE responsibilities SET state = 'paused', updated_at = now() WHERE id = $1",
-                )
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-                stop_schedule(&mut tx, id).await?;
-                ended = end_waiting(&mut tx, id, "responsibility_paused").await?;
-            }
-            (ResponsibilityChange::Retire, _) => {
-                sqlx::query(
-                    "UPDATE responsibilities SET state = 'retired', retired_at = now(), \
+                    "UPDATE responsibilities SET state = 'paused', next_occurrence_at = NULL, \
                          updated_at = now() WHERE id = $1",
                 )
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
-                stop_schedule(&mut tx, id).await?;
-                ended = end_waiting(&mut tx, id, "responsibility_retired").await?;
+                ended = end_waiting(&mut tx, id, "responsibility_paused").await?;
             }
-            (ResponsibilityChange::Resume, _) => {
+            (ResponsibilityChange::Retire, _) => {
                 sqlx::query(
-                    "UPDATE responsibilities SET state = 'active', updated_at = now() WHERE id = $1",
+                    "UPDATE responsibilities SET state = 'retired', retired_at = now(), \
+                         next_occurrence_at = NULL, updated_at = now() WHERE id = $1",
                 )
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
-                let config: Option<Value> = sqlx::query_scalar(
-                    "SELECT config FROM triggers WHERE responsibility_id = $1 FOR UPDATE",
+                ended = end_waiting(&mut tx, id, "responsibility_retired").await?;
+            }
+            (ResponsibilityChange::Resume, _) => {
+                let cadence: Option<Value> =
+                    sqlx::query_scalar("SELECT cadence FROM responsibilities WHERE id = $1")
+                        .bind(id)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                let next = cadence
+                    .as_ref()
+                    .and_then(|config| schedule_next_run(config, Utc::now()));
+                sqlx::query(
+                    "UPDATE responsibilities SET state = 'active', next_occurrence_at = $2, \
+                         updated_at = now() WHERE id = $1",
                 )
                 .bind(id)
-                .fetch_optional(&mut *tx)
+                .bind(next)
+                .execute(&mut *tx)
                 .await?;
-                // Only a responsibility whose current version has a cadence runs on
-                // its schedule again.
-                let cadence: bool = sqlx::query_scalar(
-                    "SELECT v.spec -> 'occurs' ->> 'by' = 'cadence' \
-                     FROM responsibility_versions v \
-                     WHERE v.responsibility_id = $1 AND v.version = $2",
-                )
-                .bind(id)
-                .bind(current.current_version)
-                .fetch_one(&mut *tx)
-                .await?;
-                if let Some(config) = config.filter(|_| cadence) {
-                    sqlx::query(
-                        "UPDATE triggers SET enabled = true, next_run_at = $2, \
-                             consecutive_failures = 0, updated_at = now() \
-                         WHERE responsibility_id = $1",
-                    )
-                    .bind(id)
-                    .bind(schedule_next_run(&config, Utc::now()))
-                    .execute(&mut *tx)
-                    .await?;
-                }
             }
         }
         tx.commit().await?;
@@ -450,9 +371,8 @@ impl Store {
         limit: i64,
     ) -> StoreResult<Vec<ResponsibilityOccurrence>> {
         Ok(sqlx::query_as::<_, ResponsibilityOccurrence>(
-            "SELECT responsibility_id, responsibility_version AS version, scheduled_at, \
-                    outcome, reason, run_id, finished_at \
-             FROM schedule_occurrences \
+            "SELECT responsibility_id, version, scheduled_at, outcome, reason, run_id, finished_at \
+             FROM responsibility_occurrences \
              WHERE org_id = $1 AND responsibility_id = $2 \
              ORDER BY scheduled_at DESC LIMIT $3",
         )
@@ -462,53 +382,138 @@ impl Store {
         .fetch_all(&self.pool)
         .await?)
     }
-}
 
-async fn insert_schedule(
-    tx: &mut Transaction<'_, Postgres>,
-    org_id: Uuid,
-    id: Uuid,
-    new: &NewResponsibilityVersion<'_>,
-    config: &Value,
-    active: bool,
-) -> StoreResult<Uuid> {
-    // One schedule per responsibility: a disabled leftover is replaced.
-    sqlx::query("DELETE FROM triggers WHERE responsibility_id = $1")
-        .bind(id)
-        .execute(&mut **tx)
+    /// Claim the responsibilities that are due: write an occurrence with the version
+    /// that is current now and advance the next time, in one transaction. Returns how
+    /// many were claimed.
+    ///
+    /// The row lock is the one an edit takes, so an occurrence names the version
+    /// before an edit or the one after it. A responsibility another transaction holds
+    /// is skipped and found on the next tick. Safe on every replica.
+    ///
+    /// Times that should have occurred and did not (the API was down, the scheduler
+    /// was behind) are recorded as `skipped`/`missed_tick` and none is run late.
+    pub async fn claim_due_responsibilities(&self, limit: i64) -> StoreResult<u64> {
+        let mut tx = self.pool.begin().await?;
+        let due: Vec<(Uuid, Uuid, i32, Value, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT id, org_id, current_version, cadence, next_occurrence_at \
+             FROM responsibilities \
+             WHERE state = 'active' AND next_occurrence_at <= now() \
+             ORDER BY next_occurrence_at LIMIT $1 FOR UPDATE SKIP LOCKED",
+        )
+        .bind(limit)
+        .fetch_all(&mut *tx)
         .await?;
-    let trigger_id = new_id();
-    sqlx::query(
-        "INSERT INTO triggers \
-             (id, org_id, agent_id, agent_team_id, kind, enabled, config, next_run_at, \
-              responsibility_id, owner_user_id) \
-         VALUES ($1, $2, $3, $4, 'schedule', $5, $6, $7, $8, $9)",
-    )
-    .bind(trigger_id)
-    .bind(org_id)
-    .bind(new.agent_id)
-    .bind(new.agent_team_id)
-    .bind(active)
-    .bind(config)
-    .bind(
-        active
-            .then(|| schedule_next_run(config, Utc::now()))
-            .flatten(),
-    )
-    .bind(id)
-    .bind(new.owner_user_id)
-    .execute(&mut **tx)
-    .await?;
-    Ok(trigger_id)
-}
+        let now = Utc::now();
+        let claimed = due.len() as u64;
+        for (id, org_id, version, cadence, at) in due {
+            sqlx::query(
+                "INSERT INTO responsibility_occurrences \
+                     (responsibility_id, scheduled_at, org_id, version) \
+                 VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+            )
+            .bind(id)
+            .bind(at)
+            .bind(org_id)
+            .bind(version)
+            .execute(&mut *tx)
+            .await?;
+            let mut missed = at;
+            for _ in 0..MAX_MISSED_TICKS {
+                match schedule_next_run(&cadence, missed) {
+                    Some(next) if next <= now => missed = next,
+                    _ => break,
+                }
+                sqlx::query(
+                    "INSERT INTO responsibility_occurrences \
+                         (responsibility_id, scheduled_at, org_id, version, outcome, reason, \
+                          finished_at) \
+                     VALUES ($1, $2, $3, $4, 'skipped', 'missed_tick', clock_timestamp()) \
+                     ON CONFLICT DO NOTHING",
+                )
+                .bind(id)
+                .bind(missed)
+                .bind(org_id)
+                .bind(version)
+                .execute(&mut *tx)
+                .await?;
+            }
+            let next = schedule_next_run(&cadence, now);
+            if next.is_none() {
+                tracing::warn!(responsibility_id = %id, "responsibility has no next occurrence");
+            }
+            sqlx::query(
+                "UPDATE responsibilities SET next_occurrence_at = $2, updated_at = now() \
+                 WHERE id = $1",
+            )
+            .bind(id)
+            .bind(next)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(claimed)
+    }
 
-async fn stop_schedule(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> StoreResult<()> {
-    sqlx::query(
-        "UPDATE triggers SET enabled = false, next_run_at = NULL, updated_at = now() \
-         WHERE responsibility_id = $1",
-    )
-    .bind(id)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
+    /// The oldest occurrence that waits and that no other dispatcher holds, locked
+    /// until it is finished or dropped. `org` limits it to one organization (tests
+    /// that share a database).
+    pub async fn next_pending_occurrence(
+        &self,
+        org: Option<Uuid>,
+    ) -> StoreResult<Option<PendingOccurrence>> {
+        let mut tx = self.pool.begin().await?;
+        let row: Option<(Uuid, Uuid, i32, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT org_id, responsibility_id, version, scheduled_at \
+             FROM responsibility_occurrences \
+             WHERE outcome IS NULL AND ($1::uuid IS NULL OR org_id = $1) \
+             ORDER BY scheduled_at LIMIT 1 FOR UPDATE SKIP LOCKED",
+        )
+        .bind(org)
+        .fetch_optional(&mut *tx)
+        .await?;
+        Ok(row.map(
+            |(org_id, responsibility_id, version, scheduled_at)| PendingOccurrence {
+                tx,
+                org_id,
+                responsibility_id,
+                version,
+                scheduled_at,
+            },
+        ))
+    }
+
+    /// End an occurrence as skipped, with the reason, and say so in the audit log.
+    pub async fn finish_occurrence(
+        &self,
+        pending: PendingOccurrence,
+        reason: &str,
+    ) -> StoreResult<()> {
+        let mut tx = pending.tx;
+        sqlx::query(
+            "UPDATE responsibility_occurrences \
+             SET outcome = 'skipped', reason = $3, finished_at = clock_timestamp() \
+             WHERE responsibility_id = $1 AND scheduled_at = $2 AND outcome IS NULL",
+        )
+        .bind(pending.responsibility_id)
+        .bind(pending.scheduled_at)
+        .bind(reason)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO audit_logs (org_id, actor_type, action, target_type, target_id, metadata) \
+             VALUES ($1, 'system', 'responsibility.occurrence_skipped', 'responsibility', $2, $3)",
+        )
+        .bind(pending.org_id)
+        .bind(pending.responsibility_id)
+        .bind(json!({
+            "reason": reason,
+            "scheduledAt": pending.scheduled_at,
+            "version": pending.version,
+        }))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
 }
