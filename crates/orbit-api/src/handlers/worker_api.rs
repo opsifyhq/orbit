@@ -1440,9 +1440,11 @@ pub async fn review_evidence(
 fn report_refused(refusal: orbit_contracts::step_result::ReportRefusal) -> ApiError {
     use orbit_contracts::step_result::ReportRefusal;
     let status = match refusal {
-        ReportRefusal::UnknownOutcome { .. } | ReportRefusal::InvalidCallId => {
-            StatusCode::UNPROCESSABLE_ENTITY
-        }
+        ReportRefusal::UnknownOutcome { .. }
+        | ReportRefusal::InvalidCallId
+        | ReportRefusal::DataRequired
+        | ReportRefusal::DataNotDeclared
+        | ReportRefusal::InvalidData { .. } => StatusCode::UNPROCESSABLE_ENTITY,
         _ => StatusCode::CONFLICT,
     };
     ApiError::new(status, refusal.code(), refusal.to_string())
@@ -1453,6 +1455,11 @@ fn report_refused(refusal: orbit_contracts::step_result::ReportRefusal) -> ApiEr
 /// anything the worker sends, and the first report stands. It routes the workflow;
 /// it is not evidence of anything outside it. The broker records the call as an
 /// event of the execution.
+///
+/// A step that declares an `outputSchema` reports one object with the label. It is
+/// checked against that schema, again as the run froze it, and stored with the label
+/// by the same statement: a report whose data is refused stores nothing, so it does
+/// not use up the one report a step has.
 pub async fn step_outcome(
     State(state): State<AppState>,
     auth: WorkerAuth,
@@ -1462,7 +1469,7 @@ pub async fn step_outcome(
     >,
 ) -> Result<Json<orbit_contracts::step_result::StepOutcomeRecorded>, ApiError> {
     use orbit_contracts::step_result::{
-        declared_label, valid_call_id, ReportRefusal, StepOutcomeRecorded,
+        checked_data, declared_label, valid_call_id, ReportRefusal, StepOutcomeRecorded,
     };
     use orbit_store::agent_teams::StepReportWrite;
     let execution = ensure_execution(&state, &auth, execution_id).await?;
@@ -1474,15 +1481,20 @@ pub async fn step_outcome(
         .ok_or_else(|| report_refused(ReportRefusal::NotAStep))?;
     // The labels of the step as the run froze them at its start.
     let run = state.store.get_team_run(auth.org_id, step.run_id).await?;
-    let declared = crate::team_runs::run_definition(&run)
+    let (declared, schema) = crate::team_runs::run_definition(&run)
         .and_then(|definition| definition.workflow)
         .zip(step.node_id.as_deref())
-        .and_then(|(workflow, node)| workflow.node(node).map(|node| node.outcomes.clone()))
+        .and_then(|(workflow, node)| {
+            workflow
+                .node(node)
+                .map(|node| (node.outcomes.clone(), node.output_schema.clone()))
+        })
         .ok_or_else(|| report_refused(ReportRefusal::NotAStep))?;
     let outcome = declared_label(&declared, &report.outcome).map_err(report_refused)?;
+    let data = checked_data(schema.as_ref(), report.data.as_ref()).map_err(report_refused)?;
     let written = state
         .store
-        .report_team_step_outcome(execution.id, &outcome, &report.call_id)
+        .report_team_step_outcome(execution.id, &outcome, &report.call_id, data.as_ref())
         .await?;
     let recorded = match written {
         StepReportWrite::Recorded => true,

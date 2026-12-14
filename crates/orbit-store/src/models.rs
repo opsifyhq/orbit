@@ -744,6 +744,11 @@ pub struct TeamStep {
     /// stays when the step's execution failed afterwards; `outcome` is then `null`.
     pub reported_outcome: Option<String>,
     pub reported_at: Option<DateTime<Utc>>,
+    /// The object the step reported with that label, for a step that declares an
+    /// `outputSchema`. Its shape was checked when it was stored; what it says is the
+    /// agent's statement.
+    #[schema(value_type = Option<Object>)]
+    pub reported_data: Option<serde_json::Value>,
     /// Workflow runs: the lines that started this step, as
     /// `[{ "edge": lineId, "step": sourceStepIndex | null }]`.
     #[schema(value_type = Vec<TeamStepActivation>)]
