@@ -9533,6 +9533,148 @@
         }
       }
     },
+    "/api/v1/team-runs/{run_id}/steps/{step_id}/outcome": {
+      "post": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "#610: choose the outcome of a workflow step that finished without reporting one.\nThe label must be one the step declares in the run as it was frozen. The choice\nroutes the workflow like a report does and is recorded as the caller's\n(`reportedVia: operator`, audit action `team_run.step.outcome_chosen`). It is not\nevidence of anything outside the workflow. A step that hands on data cannot be\nsettled this way: a chosen outcome has no data, so such a step is retried.",
+        "operationId": "choose_step_outcome",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "step_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChooseStepOutcomeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamRunDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/team-runs/{run_id}/steps/{step_id}/retry": {
+      "post": {
+        "tags": [
+          "agent-teams"
+        ],
+        "summary": "#610: run a workflow step that needs attention again. The parked step becomes\nhistory (`retried`) and the run starts the same workflow step once more through\nits ordinary rules: permissions, autonomy and limits are checked as for any step,\nand the new run counts against the step's limit. The agent does its work again,\nso anything it already changed outside ORBIT may be changed twice: that is the\ncaller's decision, recorded as `team_run.step.retried`.",
+        "operationId": "retry_step",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "step_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryStepRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamRunDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/teams": {
       "get": {
         "tags": [
@@ -14617,6 +14759,27 @@
             "description": "The tool the check starts, by the slug workers report. Absent for a check\nthis ORBIT version does not know."
           }
         }
+      },
+      "ChooseStepOutcomeRequest": {
+        "type": "object",
+        "description": "A person's decision on a workflow step that needs attention.",
+        "required": [
+          "outcome"
+        ],
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "description": "One of the outcomes the step declares."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why, for the audit log. At most 500 characters."
+          }
+        },
+        "additionalProperties": false
       },
       "ClaimAction": {
         "type": "string",
@@ -22271,6 +22434,19 @@
           }
         }
       },
+      "RetryStepRequest": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why, for the audit log. At most 500 characters."
+          }
+        },
+        "additionalProperties": false
+      },
       "ReviewCheck": {
         "type": "object",
         "description": "One required check and what is known about it for the reviewed revision.",
@@ -24018,7 +24194,7 @@
               "string",
               "null"
             ],
-            "description": "How `outcome` was obtained: `tool` (the step called `report_outcome`) or `text`\n(the `OUTCOME:` line of its answer). `null` without an outcome and for steps\nsettled before this was recorded."
+            "description": "How `outcome` was obtained: `tool` (the step called `report_outcome`), `text`\n(the `OUTCOME:` line of its answer) or `operator` (a person chose it for a step\nthat needed attention). `null` without an outcome and for steps settled before\nthis was recorded."
           },
           "runId": {
             "type": "string",

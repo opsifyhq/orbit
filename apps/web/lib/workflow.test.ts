@@ -311,6 +311,18 @@ test("what is sent to the API has no empty extras", () => {
   });
 });
 
+test("a step that waits for a person holds its place on the run graph", () => {
+  const steps = [
+    { stepIndex: 0, nodeId: "test", status: "retried", activatedBy: [{ edge: "l1", step: null }] },
+    { stepIndex: 1, nodeId: "test", status: "needs_attention", activatedBy: [{ edge: "l1", step: null }] },
+  ];
+  const state = nodeRunStates(steps).get("test")!;
+  assert.equal(state.status, "running");
+  assert.equal(state.runs, 2);
+  assert.equal(state.stepIndex, 1);
+  assert.deepEqual([...liveEdges(steps)], ["l1"]);
+});
+
 test("the shape of the data a step hands on survives an edit in the editor", () => {
   const outputSchema = { type: "object", properties: { pages: { type: "integer" } }, required: ["pages"] };
   let workflow: Workflow = {
