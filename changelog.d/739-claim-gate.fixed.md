@@ -4,7 +4,10 @@
   with report runs relied on one. No release contained report runs. The limit is
   now in the database (migration `0111`): only a claim that writes
   `executions.narrowing_claimed_at` takes such a run out of the queue, and an
-  earlier release leaves it queued. Until every API replica is upgraded, do not
-  create responsibilities: a later call of a run already taken can still be
-  answered by an earlier replica, which narrows nothing. See ADR 0026, "What the
+  earlier release leaves it queued. A run this release claimed is also refused
+  on every execution route of an earlier replica (migration `0112`): for such a
+  run `executions.worker_token_id` holds a value no token has, and the claiming
+  token is kept in `contract_worker_token_id`. During a rolling upgrade from
+  0.41.1 a report run may pause or fail and retry; it is not served without the
+  narrowing. See ADR 0026, "What the
   run is given".
