@@ -163,6 +163,39 @@ field for it yet):
   and does not redact it: do not ask for secrets in it. See
   [ADR 0027](../decisions/0027-step-data-handoff.md).
 
+### Artifacts between steps
+
+A step can also store **typed artifacts** for the steps after it: larger than the
+object above (up to 256 KiB each), of a fixed kind, and kept with a record of which
+step made them. Declare them on the step, through the API (the editor keeps them but
+has no field for them yet):
+
+```json
+{ "id": "survey", "name": "Survey", "agentId": "…",
+  "artifacts": [{ "name": "inventory", "kind": "inventory" }] }
+```
+
+- The kinds are `finding_set`, `inventory`, `report`, `plan` and
+  `verification_result`. A step declares at most four, each under its own name.
+- The agent stores one by calling the ORBIT tool `store_artifact` with the name and
+  the content. ORBIT checks the content against the kind and refuses what does not
+  fit, with a reason the agent can act on.
+- The next step gets **references**, not content: `previousArtifacts` in its input
+  lists id, name, kind, size and digest. After a join that is one list per step, by
+  step name. It reads one by calling `read_artifact` with the id.
+- A step reads only what the steps directly before it handed over, in this run and
+  this try. Not a parallel branch's artifact, not one from further back, not one
+  from an earlier loop round, and not one that was revoked.
+- What a step reads is another agent's output. The tool says so before the
+  content, and ORBIT does not check that the content is true or safe to act on.
+- A step that finishes without the artifacts it declares is not routed on, like a
+  step without its data: it fails where a line handles its failure and otherwise
+  needs attention, where it can only be run again. That includes the mock harness
+  and any harness that is not served the ORBIT tools.
+
+See [ADR 0029](../decisions/0029-typed-artifacts.md) for what is and is not
+guaranteed, and for the order to upgrade in.
+
 Parallel steps are separate executions on separate workers, so they do not share files.
 Let them push to branches, and let the joining step combine the branches.
 

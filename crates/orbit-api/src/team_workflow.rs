@@ -92,6 +92,126 @@ fn combined_data(workflow: &WorkflowDefinition, steps: &[&TeamStep]) -> Option<V
     }
 }
 
+/// The artifacts a step hands on (#740): what its execution stored under a name
+/// and kind its node declares, and that is not revoked. Empty for a step that did
+/// not succeed.
+pub(crate) async fn handed_artifacts(
+    state: &AppState,
+    workflow: &WorkflowDefinition,
+    step: &TeamStep,
+) -> anyhow::Result<Vec<orbit_contracts::artifact::HandedArtifact>> {
+    use orbit_contracts::artifact::{ArtifactKind, ArtifactRef, HandedArtifact};
+    let declared = step
+        .node_id
+        .as_deref()
+        .and_then(|id| workflow.node(id))
+        .map(|node| node.artifacts.as_slice())
+        .unwrap_or_default();
+    let Some(execution) = step
+        .execution_id
+        .filter(|_| step.status == "succeeded" && !declared.is_empty())
+    else {
+        return Ok(Vec::new());
+    };
+    let stored = state
+        .store
+        .list_execution_artifacts(step.org_id, execution)
+        .await?;
+    Ok(stored
+        .into_iter()
+        .filter(|artifact| artifact.revoked_at.is_none())
+        .filter(|artifact| {
+            declared
+                .iter()
+                .any(|d| d.name == artifact.name && d.kind == artifact.kind)
+        })
+        .filter_map(|artifact| {
+            Some(HandedArtifact {
+                artifact: ArtifactRef {
+                    id: artifact.id,
+                    name: artifact.name,
+                    kind: ArtifactKind::parse(&artifact.kind)?,
+                    version: u16::try_from(artifact.version).ok()?,
+                    digest: artifact.digest,
+                    size: artifact.size_bytes,
+                },
+                step: step.name.clone(),
+            })
+        })
+        .collect())
+}
+
+/// The steps that handed over to `step`: the ones its own deliveries name, by
+/// their index in the run. An earlier try of the same workflow step, a sibling
+/// branch and a step further back are not among them.
+pub(crate) fn sources_of<'a>(steps: &'a [TeamStep], step: &TeamStep) -> Vec<&'a TeamStep> {
+    let tokens: Vec<orbit_domain::workflow::WorkflowToken> =
+        serde_json::from_value(step.activated_by.clone()).unwrap_or_default();
+    tokens
+        .iter()
+        .filter_map(|token| token.step)
+        .filter_map(|index| steps.iter().find(|other| other.step_index == index))
+        .collect()
+}
+
+/// One value for the artifacts of several steps: a list after one step, lists by
+/// step name after several. `None` when no step handed on an artifact.
+async fn combined_artifacts(
+    state: &AppState,
+    workflow: &WorkflowDefinition,
+    steps: &[&TeamStep],
+) -> anyhow::Result<Option<Value>> {
+    let mut each = Vec::with_capacity(steps.len());
+    for step in steps {
+        each.push((
+            step.name.clone(),
+            handed_artifacts(state, workflow, step).await?,
+        ));
+    }
+    if each.iter().all(|(_, handed)| handed.is_empty()) {
+        return Ok(None);
+    }
+    Ok(Some(match each.as_slice() {
+        [(_, only)] => serde_json::to_value(only)?,
+        _ => Value::Object(
+            each.into_iter()
+                .map(|(name, handed)| Ok((name, serde_json::to_value(handed)?)))
+                .collect::<anyhow::Result<_>>()?,
+        ),
+    }))
+}
+
+/// The declared artifacts a succeeded step did not store, or that were revoked.
+async fn missing_artifacts(
+    state: &AppState,
+    workflow: &WorkflowDefinition,
+    step: &TeamStep,
+    execution: uuid::Uuid,
+) -> anyhow::Result<Vec<String>> {
+    let Some(node) = step.node_id.as_deref().and_then(|id| workflow.node(id)) else {
+        return Ok(Vec::new());
+    };
+    if node.artifacts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let stored = state
+        .store
+        .list_execution_artifacts(step.org_id, execution)
+        .await?;
+    Ok(node
+        .artifacts
+        .iter()
+        .filter(|declared| {
+            !stored.iter().any(|artifact| {
+                artifact.revoked_at.is_none()
+                    && artifact.name == declared.name
+                    && artifact.kind == declared.kind
+            })
+        })
+        .map(|declared| format!("'{}' ({})", declared.name, declared.kind))
+        .collect())
+}
+
 fn states(steps: &[TeamStep]) -> Vec<WorkflowStepState> {
     steps
         .iter()
@@ -319,6 +439,27 @@ async fn settle(
                 ),
             }
         };
+        // A step that declares artifacts hands them on (#740). One that succeeded
+        // without them, or whose artifact was revoked, has nothing for the next
+        // step, and the next step is not started as if it had: the step is not
+        // routed on, exactly as a step without its data is not.
+        let (status, outcome, error) = if status == "succeeded" {
+            let missing = missing_artifacts(state, workflow, step, execution_id).await?;
+            if missing.is_empty() {
+                (status, outcome, error)
+            } else {
+                (
+                    unrouted(workflow, step),
+                    None,
+                    Some(format!(
+                        "the step finished without the artifacts it hands on: {}; they are stored by calling the store_artifact tool",
+                        missing.join(", ")
+                    )),
+                )
+            }
+        } else {
+            (status, outcome, error)
+        };
         let (outcome, via) = match outcome {
             Some((outcome, via)) => (Some(outcome), Some(via.as_str())),
             None => (None, None),
@@ -381,6 +522,9 @@ async fn start_activation(
         .collect();
     let previous = combined_output(workflow, &sources);
     let previous_data = combined_data(workflow, &sources);
+    let previous_artifacts = combined_artifacts(state, workflow, &sources)
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?;
     let model_override = node
         .model
         .as_ref()
@@ -404,6 +548,7 @@ async fn start_activation(
                 attempt: activation.attempt,
                 activated_by: serde_json::to_value(&activation.tokens).unwrap_or_default(),
                 previous_data,
+                previous_artifacts,
             }),
         },
     )
@@ -589,6 +734,7 @@ mod tests {
             instructions: instructions.into(),
             outcomes: outcomes.iter().map(|o| o.to_string()).collect(),
             output_schema: None,
+            artifacts: Vec::new(),
             max_runs: None,
             model: None,
             position: None,

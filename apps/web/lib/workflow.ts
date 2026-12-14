@@ -31,6 +31,11 @@ export interface WorkflowNode {
    * API; the editor has no field for it and keeps what is there.
    */
   outputSchema?: Record<string, unknown> | null;
+  /**
+   * The typed artifacts this step stores for the next steps (#740). Set through the
+   * API; the editor has no field for them and keeps what is there.
+   */
+  artifacts?: { name: string; kind: string }[];
   maxRuns?: number | null;
   model?: WorkflowModel | null;
   position?: { x: number; y: number } | null;
@@ -765,6 +770,7 @@ export function cleanWorkflow(workflow: Workflow): Workflow {
         instructions: node.instructions?.trim() || undefined,
         outcomes: node.outcomes?.length ? node.outcomes : undefined,
         outputSchema: node.outputSchema ?? undefined,
+        artifacts: node.artifacts?.length ? node.artifacts : undefined,
         maxRuns: node.maxRuns ?? undefined,
         model: provider || model ? { ...node.model, provider, model } : undefined,
         position: node.position ? { x: Math.round(node.position.x), y: Math.round(node.position.y) } : undefined,

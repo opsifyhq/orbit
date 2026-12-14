@@ -294,9 +294,10 @@ export default function TeamRunPage() {
                   const took = duration(step.startedAt, step.finishedAt);
                   const node = workflow?.nodes.find((candidate) => candidate.id === step.nodeId);
                   const waits = step.status === "needs_attention" && detail.status === "running";
-                  // A chosen outcome carries no data, so a step that hands on data
-                  // can only be run again.
-                  const choices = waits && !node?.outputSchema ? (node?.outcomes ?? []) : [];
+                  // A chosen outcome carries no data and no artifacts, so a step that
+                  // hands on either can only be run again.
+                  const choices =
+                    waits && !node?.outputSchema && !node?.artifacts?.length ? (node?.outcomes ?? []) : [];
                   return (
                     <li
                       key={step.id}

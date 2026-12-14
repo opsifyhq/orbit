@@ -412,6 +412,33 @@ impl WorkerClient {
         .await
     }
 
+    /// #740: store one of a step's declared artifacts. The same name and content
+    /// again is answered as the first call was, so a lost answer is safe to resend.
+    pub async fn store_artifact(
+        &self,
+        execution_id: Uuid,
+        artifact: &orbit_contracts::artifact::StoreArtifact,
+    ) -> anyhow::Result<orbit_contracts::artifact::ArtifactStored> {
+        self.post_json(
+            &format!("/api/v1/worker/executions/{execution_id}/artifacts"),
+            artifact,
+        )
+        .await
+    }
+
+    /// #740: read an artifact a step before this one handed over. The API decides
+    /// again whether this execution may read it.
+    pub async fn read_artifact(
+        &self,
+        execution_id: Uuid,
+        artifact_id: Uuid,
+    ) -> anyhow::Result<orbit_contracts::artifact::ArtifactRead> {
+        self.get_json(&format!(
+            "/api/v1/worker/executions/{execution_id}/artifacts/{artifact_id}"
+        ))
+        .await
+    }
+
     /// Post an event with an id the API uses to recognise a retry of the same post, so an
     /// event whose response was lost is not stored twice (#433). Pass the same `event_id`
     /// to every attempt of one event.

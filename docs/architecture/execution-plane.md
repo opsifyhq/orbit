@@ -118,6 +118,10 @@ refuses calls between turns.
   events and audit rows carry its size and digest, not its text. A real OpenCode has
   reported through the tool, with and without data
   ([runtime contract](runtime-contract.md)); Pi and Claude Code have not.
+- A workflow step that declares artifacts, or was handed some, gets the broker
+  tools `store_artifact` and `read_artifact`. A read goes to
+  `GET /api/v1/worker/executions/{id}/artifacts/{artifactId}`, where the API works
+  out again whether this step was handed that artifact.
 - A worker may store typed artifacts for a running execution with
   `POST /api/v1/worker/executions/{id}/artifacts`
   ([ADR 0029](../decisions/0029-typed-artifacts.md)). The API reads the producer

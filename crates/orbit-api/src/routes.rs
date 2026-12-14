@@ -734,6 +734,10 @@ pub fn build_router(state: AppState) -> Router {
             post(handlers::worker_api::store_artifact),
         )
         .route(
+            "/api/v1/worker/executions/{execution_id}/artifacts/{artifact_id}",
+            get(handlers::worker_api::read_artifact),
+        )
+        .route(
             "/api/v1/worker/executions/{execution_id}/review-evidence",
             post(handlers::worker_api::review_evidence),
         )
