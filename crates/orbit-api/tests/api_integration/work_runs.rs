@@ -1719,3 +1719,134 @@ async fn work_a_team_queue_runs_is_shown_and_steered_only_in_its_queue() {
     assert!(sees(hers).await, "the team's owner sees it");
     assert!(record().await.is_some(), "and an owner of the organization");
 }
+
+/// #739: a team is deleted while one of its queue items is held. The item goes with
+/// the team; its record stays uncertain, because what the item's run changed outside
+/// is still not known. The queue that would have resolved it is gone, so it is said
+/// here what was found, once. It cannot be cancelled or tried again: nothing would
+/// run it. And who answers for a record follows the team while the team is there.
+#[tokio::test]
+async fn a_queue_record_whose_team_is_deleted_is_closed_by_saying_what_was_found() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let owner = owner_user(&app).await;
+    let owner = token_for(&app.store, app.org_id, owner.id, "queue-owner").await;
+    let team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let item = queue_item(&app, team, "acme/app#77", 3).await;
+    let pass = || async {
+        orbit_api::work_runs::follow_queues_with(&app.state, true)
+            .await
+            .unwrap();
+    };
+    let record = || async {
+        let (status, listed) = send(&app.router, get("/api/v1/work?limit=500")).await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        let found: Vec<Value> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|work| work["queueItemId"] == json!(item))
+            .cloned()
+            .collect();
+        assert_eq!(found.len(), 1, "one record for the item: {listed}");
+        found[0].clone()
+    };
+    pass().await;
+    let id = record().await["id"].as_str().unwrap().to_owned();
+
+    // The team gets another owner while its item waits: the record's answer follows.
+    let carol = operator(
+        &app,
+        &format!("queue-carol-{}@example.test", Uuid::now_v7()),
+    )
+    .await;
+    make_private(&app.store, app.org_id, "agent_teams", team, carol.id).await;
+    pass().await;
+    assert_eq!(
+        record().await["state"],
+        "blocked",
+        "still one record, still waiting"
+    );
+    let hers = token_for(&app.store, app.org_id, carol.id, "carol").await;
+    let (status, body) = send(&app.router, auth_get(&format!("/api/v1/work/{id}"), &hers)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the new owner answers for it: {body}"
+    );
+
+    // Its run failed after a write nobody confirmed: held in the queue, uncertain here.
+    sqlx::query(
+        "UPDATE team_queue_items SET status = 'failed', recovery_hold = 'write_unconfirmed', \
+         updated_at = now() WHERE id = $1",
+    )
+    .bind(item)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    pass().await;
+    assert_eq!(record().await["state"], "uncertain");
+    let act = |action: &'static str, body: Value| {
+        let (app, id) = (&app, id.clone());
+        async move {
+            send(
+                &app.router,
+                post(&format!("/api/v1/work/{id}/{action}"), body),
+            )
+            .await
+        }
+    };
+    let found = json!({"found": "failed", "reason": "the branch was pushed, no pull request"});
+    let (status, body) = act("reconcile", found.clone()).await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "the queue still decides: {body}"
+    );
+
+    // The team is deleted, its queue with it.
+    let (status, body) = send(
+        &app.router,
+        auth_delete(&format!("/api/v1/agent-teams/{team}"), &owner),
+    )
+    .await;
+    assert!(status.is_success(), "{status}: {body}");
+    assert!(app
+        .store
+        .get_team_queue_item(app.org_id, item)
+        .await
+        .is_err());
+    pass().await;
+    let left = record().await;
+    assert_eq!(
+        left["state"], "uncertain",
+        "not settled by the deletion: {left}"
+    );
+
+    for action in ["cancel", "reopen"] {
+        let (status, body) = act(action, json!({})).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{action}: {body}");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("is gone"),
+            "{body}"
+        );
+    }
+    let (status, body) = act("reconcile", found.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["work"]["state"], "settled", "{body}");
+    assert_eq!(body["work"]["outcome"], "failed", "{body}");
+    let (status, body) = act("reconcile", found).await;
+    assert_eq!(status, StatusCode::CONFLICT, "said once: {body}");
+    // The pass leaves what was said.
+    pass().await;
+    let after = record().await;
+    assert_eq!(
+        (&after["state"], &after["outcome"]),
+        (&json!("settled"), &json!("failed"))
+    );
+}
