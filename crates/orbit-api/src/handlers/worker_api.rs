@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use orbit_contracts::{
-    subjects, ModelEndpoint, ModelProtocol, ModelSelection, OrbitEvent, ProviderCompat,
-    ProviderKind, SecretLease,
+    subjects, DecisionFallback, DecisionOutcome, ModelEndpoint, ModelProtocol, ModelSelection,
+    OrbitEvent, ProviderCompat, ProviderKind, SecretLease,
 };
 use orbit_domain::{
     AgentSpec, CapabilityEffect, ExecutionEventKind, ExecutionStatus, GrantedCapability, LogLevel,
@@ -2220,6 +2220,324 @@ pub async fn connection(
         connector,
         credential,
     }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionCheckRequest {
+    pub tool: String,
+    #[serde(default)]
+    pub capability: Option<String>,
+    #[serde(default)]
+    pub effect: Option<String>,
+    #[serde(default)]
+    pub connection: Option<String>,
+    #[serde(default)]
+    pub arguments: serde_json::Value,
+    #[serde(default)]
+    pub cwd: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionCheckResponse {
+    pub decision: DecisionOutcome,
+    pub source: String,
+    pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub risk: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_request_id: Option<String>,
+    pub tokens: i64,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_decision_response(
+    state: &AppState,
+    auth: &WorkerAuth,
+    execution: &ExecutionRecord,
+    outcome: DecisionOutcome,
+    source: &str,
+    reason: String,
+    risk: Option<String>,
+    model: Option<String>,
+    provider_request_id: Option<String>,
+    tokens: i64,
+    latency_ms: u64,
+    provider_id: Option<Uuid>,
+    protocol: &str,
+) -> Result<DecisionCheckResponse, ApiError> {
+    let event = crate::decision::record_decision(
+        &state.store,
+        auth.org_id,
+        execution.id,
+        outcome,
+        source,
+        &reason,
+        risk.as_deref(),
+        tokens,
+        latency_ms,
+        provider_id,
+        protocol,
+        provider_request_id.as_deref(),
+        model.as_deref(),
+    )
+    .await?;
+    publish_event(state, execution, &event).await;
+    let _ = state
+        .store
+        .append_audit_log(
+            auth.org_id,
+            "worker",
+            None,
+            None,
+            "auto_mode.decision",
+            Some("execution"),
+            Some(execution.id),
+            serde_json::json!({
+                "decision": outcome.as_str(),
+                "source": source,
+                "reason": reason,
+                "risk": risk,
+                "model": model,
+                "tokens": tokens,
+                "latencyMs": latency_ms,
+                "providerId": provider_id,
+                "protocol": protocol,
+            }),
+            Some(&crate::request_id::current()),
+            None,
+        )
+        .await;
+    Ok(DecisionCheckResponse {
+        decision: outcome,
+        source: source.to_string(),
+        reason,
+        risk,
+        model,
+        provider_request_id,
+        tokens,
+    })
+}
+
+/// Layer 5 decision endpoint (#19). Called by the worker only for tool calls that landed
+/// in the deterministic default-ask band. The model cannot override earlier denies or
+/// explicit `require_approval` rules because the worker never sends those calls here.
+pub async fn decision(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(execution_id): Path<Uuid>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<DecisionCheckRequest>,
+) -> Result<Json<DecisionCheckResponse>, ApiError> {
+    let execution = ensure_execution(&state, &auth, execution_id).await?;
+    let settings = crate::decision::load_auto_mode_settings(&state.store).await?;
+    let protocol = crate::decision::protocol_label(settings.protocol);
+    if !settings.enabled {
+        return Ok(Json(DecisionCheckResponse {
+            decision: DecisionOutcome::Ask,
+            source: "disabled".into(),
+            reason: "auto mode is disabled".into(),
+            risk: None,
+            model: None,
+            provider_request_id: None,
+            tokens: 0,
+        }));
+    }
+
+    let fallback = settings.fallback;
+    let fallback_outcome = match fallback {
+        DecisionFallback::Deny => DecisionOutcome::Deny,
+        DecisionFallback::Ask => DecisionOutcome::Ask,
+    };
+    let (calls, tokens_used) = state
+        .store
+        .decision_budget_used(auth.org_id, execution_id)
+        .await
+        .unwrap_or((0, 0));
+    if calls >= i64::from(settings.max_calls_per_execution)
+        || tokens_used >= i64::from(settings.max_tokens_per_execution)
+    {
+        let reason = format!(
+            "auto mode budget exhausted (calls {calls}/{}, tokens {tokens_used}/{})",
+            settings.max_calls_per_execution, settings.max_tokens_per_execution
+        );
+        return Ok(Json(
+            record_decision_response(
+                &state,
+                &auth,
+                &execution,
+                fallback_outcome,
+                "budget",
+                reason,
+                None,
+                None,
+                None,
+                0,
+                0,
+                settings.provider_id,
+                protocol,
+            )
+            .await?,
+        ));
+    }
+
+    let model = settings.model.clone().unwrap_or_default();
+    let Some(provider_id) = settings.provider_id else {
+        return Ok(Json(
+            record_decision_response(
+                &state,
+                &auth,
+                &execution,
+                fallback_outcome,
+                "fallback",
+                "auto mode has no provider configured".into(),
+                None,
+                Some(model),
+                None,
+                0,
+                0,
+                None,
+                protocol,
+            )
+            .await?,
+        ));
+    };
+    let provider = match state.store.get_provider(auth.org_id, provider_id).await {
+        Ok(provider) => provider,
+        Err(_) => {
+            return Ok(Json(
+                record_decision_response(
+                    &state,
+                    &auth,
+                    &execution,
+                    fallback_outcome,
+                    "fallback",
+                    "auto mode provider no longer exists".into(),
+                    None,
+                    Some(model),
+                    None,
+                    0,
+                    0,
+                    Some(provider_id),
+                    protocol,
+                )
+                .await?,
+            ))
+        }
+    };
+    if !provider.enabled
+        || ProviderKind::parse(&provider.kind) != Some(ProviderKind::OpenAiCompatible)
+    {
+        return Ok(Json(
+            record_decision_response(
+                &state,
+                &auth,
+                &execution,
+                fallback_outcome,
+                "fallback",
+                "auto mode provider is disabled or not OpenAI-compatible".into(),
+                None,
+                Some(model),
+                None,
+                0,
+                0,
+                Some(provider_id),
+                protocol,
+            )
+            .await?,
+        ));
+    }
+    let credential = match &provider.secret_ref {
+        Some(reference) => state
+            .store
+            .get_secret_value(reference)
+            .await?
+            .map(|value| value.expose().to_string()),
+        None => None,
+    };
+    let base_url = provider
+        .config
+        .get("baseUrl")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let headers = provider
+        .config
+        .get("headers")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let task = execution
+        .input
+        .get("task")
+        .or_else(|| execution.input.get("prompt"))
+        .or_else(|| execution.input.get("message"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let agent_name = state
+        .store
+        .get_agent(auth.org_id, execution.agent_id)
+        .await
+        .ok()
+        .map(|agent| agent.name);
+    let call = crate::decision::DecisionCall {
+        execution_id,
+        agent_name: agent_name.as_deref(),
+        task,
+        tool: &body.tool,
+        capability: body.capability.as_deref(),
+        effect: body.effect.as_deref(),
+        connection: body.connection.as_deref(),
+        arguments: &body.arguments,
+        cwd: body.cwd.as_deref(),
+        base_url,
+        credential: credential.as_deref(),
+        headers: &headers,
+        protocol: settings.protocol,
+        model: &model,
+        timeout: std::time::Duration::from_secs(u64::from(settings.timeout_seconds)),
+        max_output_tokens: settings.max_output_tokens,
+        policy: &state.outbound,
+    };
+    let started = std::time::Instant::now();
+    match crate::decision::request_decision(&call).await {
+        Ok(result) => Ok(Json(
+            record_decision_response(
+                &state,
+                &auth,
+                &execution,
+                result.outcome,
+                "model",
+                result.reason,
+                Some(result.risk),
+                Some(model),
+                result.provider_request_id,
+                result.tokens,
+                result.latency_ms,
+                Some(provider_id),
+                protocol,
+            )
+            .await?,
+        )),
+        Err(error) => Ok(Json(
+            record_decision_response(
+                &state,
+                &auth,
+                &execution,
+                fallback_outcome,
+                "fallback",
+                format!("auto mode model call failed: {error}"),
+                None,
+                Some(model),
+                None,
+                0,
+                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                Some(provider_id),
+                protocol,
+            )
+            .await?,
+        )),
+    }
 }
 
 async fn ensure_execution(

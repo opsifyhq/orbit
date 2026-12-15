@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use orbit_contracts::{ModelEndpoint, ModelSelection, ResolvedModel, SecretLease};
+use orbit_contracts::{DecisionOutcome, ModelEndpoint, ModelSelection, ResolvedModel, SecretLease};
 use orbit_domain::{AgentSpec, GrantedCapability};
 use orbit_store::{Approval, Connection, ConnectorRecord, ExecutionRecord, Skill};
 
@@ -173,6 +173,29 @@ pub struct ClaimRequest<'a> {
     pub tools: &'a [String],
     /// What this worker guarantees per code host (ADR 0020, #703).
     pub guarantees: &'a orbit_domain::guarantees::WorkerGuarantees,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionCheckRequest {
+    pub tool: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capability: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effect: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
+    pub arguments: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionCheckResponse {
+    pub decision: DecisionOutcome,
+    #[serde(default)]
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -530,6 +553,28 @@ impl WorkerClient {
             upload,
         )
         .await
+    }
+
+    /// Layer 5 decision check for a tool call in the deterministic default-ask band.
+    pub async fn decision(
+        &self,
+        execution_id: Uuid,
+        request: &DecisionCheckRequest,
+    ) -> anyhow::Result<DecisionCheckResponse> {
+        let response = self
+            .http
+            .post(self.url(&format!(
+                "/api/v1/worker/executions/{execution_id}/decision"
+            )))
+            .bearer_auth(&self.token)
+            .timeout(Duration::from_secs(135))
+            .json(&sanitize_nul(serde_json::to_value(request)?))
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(Self::error(response).await);
+        }
+        Ok(response.json().await?)
     }
 
     pub async fn create_approval(

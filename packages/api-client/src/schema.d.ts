@@ -1903,6 +1903,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/auto-mode": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_auto_mode"];
+        put: operations["update_auto_mode"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/change-review": {
         parameters: {
             query?: never;
@@ -3714,6 +3730,22 @@ export interface components {
             targetId?: string | null;
             targetType?: string | null;
         };
+        AutoModeSettings: {
+            enabled?: boolean;
+            fallback?: components["schemas"]["DecisionFallback"];
+            /** Format: int32 */
+            maxCallsPerExecution?: number;
+            /** Format: int32 */
+            maxOutputTokens?: number;
+            /** Format: int32 */
+            maxTokensPerExecution?: number;
+            model?: string | null;
+            protocol?: components["schemas"]["DecisionProtocol"];
+            /** Format: uuid */
+            providerId?: string | null;
+            /** Format: int32 */
+            timeoutSeconds?: number;
+        };
         /**
          * @description The part of an autonomy spec that decides what may run without a human: the level and
          *     the approval mode. Ordered by strictness through [`AutonomyPolicy::is_at_least_as_strict_as`].
@@ -4341,6 +4373,12 @@ export interface components {
             /** @description Shown with the decision. */
             note?: string | null;
         };
+        /** @enum {string} */
+        DecisionFallback: "ask" | "deny";
+        /** @enum {string} */
+        DecisionOutcome: "allow" | "deny" | "ask";
+        /** @enum {string} */
+        DecisionProtocol: "openai_compatible" | "system_one";
         /**
          * @description The delivery result of one attempt, separate from how its execution ended.
          * @enum {string}
@@ -7506,6 +7544,10 @@ export interface components {
             expectedVersion?: number | null;
             labels?: unknown;
             name?: string | null;
+        };
+        UpdateAutoModeRequest: {
+            /** @description Partial or full auto-mode settings. Absent fields keep their stored value. */
+            settings: components["schemas"]["AutoModeSettings"];
         };
         UpdateChangeReviewRequest: {
             mode: string;
@@ -12304,6 +12346,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApprovalsSettings"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_auto_mode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoModeSettings"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    update_auto_mode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAutoModeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoModeSettings"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

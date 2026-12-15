@@ -67,6 +67,24 @@ decision is the default. Native harness tools therefore run unattended at L4/Aut
 require approval at L3/Auto and are denied for writes at L1/L2. Add an explicit
 `require_approval` rule to make a native tool ask again at L4.
 
+## Auto mode (Layer 5 decision model)
+
+Auto mode is optional and configured by an owner/admin under **Settings → Platform →
+Auto mode** (`GET/PUT /api/v1/settings/auto-mode`). It runs a decision model in the control
+plane for tool calls that reached the **default-ask band**: the deterministic platform and
+tool-policy evaluation returned `require_approval` with no matching rule. Calls denied by
+autonomy, capability grants or an explicit rule, and calls with an explicit
+`require_approval` rule, never reach the model. The model can answer `allow`, `deny` or
+`ask`; it cannot weaken a platform deny or explicit rule.
+
+Two protocols are supported against an OpenAI-compatible provider record: OpenAI-compatible
+chat completions and System One's native `/systemone` state/questions API. Provider
+credentials stay in the control plane; the worker only calls
+`POST /api/v1/worker/executions/{id}/decision`. A timeout, transport failure or invalid
+model answer uses the configured fail-closed fallback (`ask` by default, or `deny`). Per-run
+call/token budgets also fall back when exhausted. Each decision is appended as an execution
+event and audit entry, with the model request id when the provider returns one.
+
 ## Enforcement
 
 The worker broker evaluates rules for connector tools and exposes `POST /policy` for

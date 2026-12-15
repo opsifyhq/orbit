@@ -187,6 +187,31 @@ export function describeEvent(event: ExecutionEventRecord): EventView {
     return { label: "Agent", tone: "agent", title: event.message, prose: true };
   }
 
+  if (event.kind === "log" && d.source === "auto_mode") {
+    const outcome = typeof d.outcome === "string" ? d.outcome : "ask";
+    const decisionSource = typeof d.decisionSource === "string" ? d.decisionSource : "unknown";
+    const reason = typeof d.reason === "string" ? d.reason : event.message;
+    const model = typeof d.model === "string" && d.model ? d.model : null;
+    const risk = typeof d.risk === "string" && d.risk ? d.risk : null;
+    const tokens = typeof d.tokens === "number" && d.tokens > 0 ? `${d.tokens} tokens` : null;
+    const latency = typeof d.latencyMs === "number" && d.latencyMs > 0 ? `${d.latencyMs} ms` : null;
+    const sourceLabel =
+      decisionSource === "model" ? "decision model" : decisionSource === "budget" ? "budget limit" : "fallback";
+    const details = [reason, model ? `model ${model}` : null, risk ? `risk ${risk}` : null, tokens, latency, sourceLabel]
+      .filter(Boolean)
+      .join(" · ");
+    return {
+      label: "Auto mode",
+      tone: outcome === "allow" ? "success" : outcome === "deny" ? "danger" : "warning",
+      title: event.message,
+      detail: oneLine(details, 300),
+      badge: {
+        text: outcome === "allow" ? "Allowed" : outcome === "deny" ? "Denied" : "Review",
+        tone: outcome === "allow" ? "success" : outcome === "deny" ? "danger" : "warning",
+      },
+    };
+  }
+
   if (event.kind === "tool_call") {
     // Approval lifecycle, reported by the platform about a connector action.
     const approval = event.message.match(/^approval (requested|approved|rejected|expired) for (\S+)/);
@@ -327,7 +352,9 @@ export function isKeyEvent(event: ExecutionEventRecord): boolean {
     }
     return true;
   }
-  if (event.kind === "log") return event.level === "warn" || event.level === "error";
+  if (event.kind === "log") {
+    return data(event).source === "auto_mode" || event.level === "warn" || event.level === "error";
+  }
   return false;
 }
 

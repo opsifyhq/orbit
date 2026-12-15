@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use orbit_contracts::x_posts_create_input_schema;
+use orbit_contracts::{x_posts_create_input_schema, DecisionOutcome};
 use orbit_domain::{
     evaluate_capability, evaluate_tool_call, AgentSpec, ApprovalMode, AutonomyLevel,
     CapabilityEffect, GrantedCapability, LogLevel, PolicyDecision, ToolCall, ToolPolicyOutcome,
@@ -1168,13 +1168,37 @@ async fn call_tool(
         arguments: call.arguments.clone(),
         cwd: None,
     };
-    let policy = orbit_contracts::connector_decision(
+    let mut policy = orbit_contracts::connector_decision(
         state.autonomy,
         state.approval_mode,
         &grants,
         &state.tool_policies,
         &tool_call,
     );
+    if policy.decision == PolicyDecision::RequireApproval && policy.rule_id.is_none() {
+        let (decision, reason) = auto_mode_review(
+            &state,
+            &call.name,
+            &call.arguments,
+            Some(&tool.capability),
+            Some(tool.effect),
+            Some(&connection.name),
+            None,
+        )
+        .await;
+        match decision {
+            DecisionOutcome::Allow => policy.decision = PolicyDecision::Allow,
+            DecisionOutcome::Deny => {
+                record_denied(&state, &tool.capability, &reason).await;
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "error": format!("auto mode denied capability '{}': {reason}", tool.capability) })),
+                )
+                    .into_response();
+            }
+            DecisionOutcome::Ask => {}
+        }
+    }
     let decision = policy.decision;
 
     let mut approval_id: Option<Uuid> = None;
@@ -1904,7 +1928,7 @@ async fn policy_check(
         )
         .await;
     }
-    let (call, outcome) = evaluate_native_call(
+    let (call, mut outcome) = evaluate_native_call(
         state.autonomy,
         state.approval_mode,
         &state.tool_policies,
@@ -1934,6 +1958,35 @@ async fn policy_check(
             }),
         )
         .await;
+    }
+    if outcome.decision == PolicyDecision::RequireApproval && outcome.rule_id.is_none() {
+        let (decision, reason) = auto_mode_review(
+            &state,
+            &call.tool,
+            &call.arguments,
+            None,
+            Some(effect),
+            None,
+            call.cwd.as_deref(),
+        )
+        .await;
+        match decision {
+            DecisionOutcome::Allow => {
+                outcome.decision = PolicyDecision::Allow;
+                outcome.rule_name = Some("auto_mode".into());
+                outcome.reason = Some(reason);
+            }
+            DecisionOutcome::Deny => {
+                record_denied(&state, &call.tool, &reason).await;
+                outcome.decision = PolicyDecision::Deny;
+                outcome.reason = Some(reason);
+            }
+            DecisionOutcome::Ask => {
+                if outcome.reason.is_none() {
+                    outcome.reason = Some(format!("auto mode requested review: {reason}"));
+                }
+            }
+        }
     }
     let respond = |status: StatusCode, outcome: &ToolPolicyOutcome| {
         let mut body = serde_json::to_value(outcome).unwrap_or_else(|_| json!({}));
@@ -2440,6 +2493,35 @@ async fn tool_error(
     )
     .await;
     mcp_text(json!({ "error": message }), true)
+}
+
+/// Ask the control plane's Layer 5 auto-mode classifier about a call that the
+/// deterministic policy left in the default-ask band. Transport failure is fail-closed
+/// to `ask`, so the human approval flow still works when the API is unreachable.
+async fn auto_mode_review(
+    state: &BrokerState,
+    tool: &str,
+    arguments: &Value,
+    capability: Option<&str>,
+    effect: Option<CapabilityEffect>,
+    connection: Option<&str>,
+    cwd: Option<&str>,
+) -> (DecisionOutcome, String) {
+    let request = crate::client::DecisionCheckRequest {
+        tool: tool.to_string(),
+        capability: capability.map(str::to_string),
+        effect: effect.map(|value| value.as_str().to_string()),
+        connection: connection.map(str::to_string),
+        arguments: arguments.clone(),
+        cwd: cwd.map(str::to_string),
+    };
+    match state.client.decision(state.execution.id, &request).await {
+        Ok(response) => (response.decision, response.reason),
+        Err(error) => (
+            DecisionOutcome::Ask,
+            format!("auto mode unavailable; falling back to human approval: {error}"),
+        ),
+    }
 }
 
 async fn request_approval(

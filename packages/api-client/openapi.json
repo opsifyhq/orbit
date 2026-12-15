@@ -7977,6 +7977,94 @@
         }
       }
     },
+    "/api/v1/settings/auto-mode": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "operationId": "get_auto_mode",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoModeSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "operationId": "update_auto_mode",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAutoModeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoModeSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/settings/change-review": {
       "get": {
         "tags": [
@@ -14543,6 +14631,53 @@
           }
         }
       },
+      "AutoModeSettings": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "fallback": {
+            "$ref": "#/components/schemas/DecisionFallback"
+          },
+          "maxCallsPerExecution": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "maxOutputTokens": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "maxTokensPerExecution": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/DecisionProtocol"
+          },
+          "providerId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "timeoutSeconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "AutonomyPolicy": {
         "type": "object",
         "description": "The part of an autonomy spec that decides what may run without a human: the level and\nthe approval mode. Ordered by strictness through [`AutonomyPolicy::is_at_least_as_strict_as`].",
@@ -16277,6 +16412,28 @@
             "description": "Shown with the decision."
           }
         }
+      },
+      "DecisionFallback": {
+        "type": "string",
+        "enum": [
+          "ask",
+          "deny"
+        ]
+      },
+      "DecisionOutcome": {
+        "type": "string",
+        "enum": [
+          "allow",
+          "deny",
+          "ask"
+        ]
+      },
+      "DecisionProtocol": {
+        "type": "string",
+        "enum": [
+          "openai_compatible",
+          "system_one"
+        ]
       },
       "Delivery": {
         "type": "string",
@@ -25014,6 +25171,18 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "UpdateAutoModeRequest": {
+        "type": "object",
+        "required": [
+          "settings"
+        ],
+        "properties": {
+          "settings": {
+            "$ref": "#/components/schemas/AutoModeSettings",
+            "description": "Partial or full auto-mode settings. Absent fields keep their stored value."
           }
         }
       },

@@ -5,6 +5,7 @@ pub mod agents;
 pub mod approvals;
 pub mod artifacts;
 pub mod auth_oidc;
+pub mod auto_mode;
 pub mod bulk_lifecycle;
 pub mod catalog;
 pub mod changes;
