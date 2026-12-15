@@ -472,6 +472,13 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
   the team-run rerun endpoint and missing API routes are documented, and a new
   [Harnesses](docs/guide/harnesses.md) page joins the handbook.
 
+### Changed
+
+- Release tags temporarily no longer wait for a committed live GitHub evidence record,
+  so a release can ship while the dedicated fresh/upgrade installations are unavailable.
+  The evidence validator and live evidence procedure remain, and the gate should be
+  re-enabled once both journeys are available.
+
 ### Fixed
 
 - Claude Code runs get the agent's instructions. They were written to `CLAUDE.md` in the
