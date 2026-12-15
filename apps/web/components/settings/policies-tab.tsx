@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { ChangeReviewSettings } from "@/components/changes/change-review-settings";
+import { AutoModeSection } from "@/components/settings/auto-mode-section";
 import { LearnMore } from "@/components/settings/shared";
 import { Card } from "@/components/ui/card";
 import { Field } from "@/components/ui/field";
@@ -18,6 +19,7 @@ export function PoliciesTab() {
   return (
     <div className="space-y-8">
       <DefaultHarnessSection />
+      <AutoModeSection />
       <ChangeReviewSettings />
     </div>
   );

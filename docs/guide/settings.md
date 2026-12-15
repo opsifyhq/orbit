@@ -50,6 +50,10 @@ built-in roles; the group mappings themselves are edited under
   available harnesses (scaffolded and planned ones cannot be chosen), and saves as soon as
   you choose. It is shown only with `settings:write`. The setting is
   `GET/PUT /api/v1/settings/harness`.
+- **Auto mode**: optional control-plane Layer 5 decision model for tool calls in the
+  default-ask band. Choose the protocol (OpenAI-compatible or System One), provider, model,
+  fallback (`ask` or `deny`), timeout, output-token limit and per-execution call/token
+  budgets. See [Tool policies](tool-policies.md#auto-mode-layer-5-decision-model).
 - **Change review**: whether changes to agent configurations and skills must be proposed
   and approved ("Nothing (off)", "Changes made with API tokens", "All changes"), and
   whether a different person must approve. Everyone can read it; owners change it. See
@@ -104,7 +108,7 @@ signed-in user:
 - `GET /api/v1/me`, `GET /api/v1/organizations/current`
 - `GET/POST /api/v1/api-tokens`, `DELETE /api/v1/api-tokens/{id}`
 - `GET/PUT /api/v1/settings/oidc`, `/settings/access`, `/settings/harness`,
-  `/settings/approvals`
+  `/settings/approvals`, `/settings/auto-mode`
 - People and roles (see [People](people.md)): `GET/POST /api/v1/users`,
   `PATCH /api/v1/users/{id}`, `POST /api/v1/users/{id}/deactivate|reactivate`,
   `GET/POST /api/v1/roles`, `PATCH/DELETE /api/v1/roles/{id}`

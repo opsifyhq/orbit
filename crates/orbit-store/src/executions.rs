@@ -649,6 +649,30 @@ impl Store {
         Ok((record, true))
     }
 
+    /// Calls and token usage consumed by the Layer 5 auto-mode classifier for an execution.
+    pub async fn decision_budget_used(
+        &self,
+        org_id: Uuid,
+        execution_id: Uuid,
+    ) -> StoreResult<(i64, i64)> {
+        let row: (i64, i64) = sqlx::query_as(
+            r#"
+            SELECT
+                COUNT(*)::bigint,
+                COALESCE(SUM(COALESCE((data->>'tokens')::bigint, 0)), 0)::bigint
+            FROM execution_events
+            WHERE org_id = $1 AND execution_id = $2
+              AND data->>'source' = 'auto_mode'
+              AND data->>'decisionSource' IN ('model', 'fallback')
+            "#,
+        )
+        .bind(org_id)
+        .bind(execution_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(row)
+    }
+
     pub async fn list_execution_events(
         &self,
         org_id: Uuid,

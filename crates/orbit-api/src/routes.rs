@@ -567,6 +567,10 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::settings::get_access).put(handlers::settings::update_access),
         )
         .route(
+            "/api/v1/settings/auto-mode",
+            get(handlers::auto_mode::get_auto_mode).put(handlers::auto_mode::update_auto_mode),
+        )
+        .route(
             "/api/v1/settings/oidc",
             get(handlers::settings::get_oidc).put(handlers::settings::update_oidc),
         )
@@ -775,6 +779,10 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::worker_api::await_approval),
         )
         .route("/api/v1/worker/audit", post(handlers::worker_api::audit))
+        .route(
+            "/api/v1/worker/executions/{execution_id}/decision",
+            post(handlers::worker_api::decision),
+        )
         .route(
             "/api/v1/worker/runtimes/{runtime_id}/instance/lease",
             post(handlers::worker_api::acquire_instance),

@@ -8,6 +8,7 @@ pub mod binding;
 pub mod checks;
 pub mod completion;
 pub mod connector;
+pub mod decision;
 pub mod delivery;
 pub mod events;
 pub mod harness;
@@ -29,6 +30,7 @@ pub mod work_decision;
 pub mod worker;
 
 pub use connector::*;
+pub use decision::*;
 pub use events::*;
 pub use harness::*;
 pub use output::*;

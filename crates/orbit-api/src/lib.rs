@@ -12,6 +12,7 @@ pub mod broker_only;
 pub mod changes;
 pub mod config;
 pub mod connectors;
+pub mod decision;
 pub mod delivery_result;
 pub mod dispatcher;
 pub mod docs;

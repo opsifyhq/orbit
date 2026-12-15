@@ -8,6 +8,14 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+### Added
+
+- Control-plane auto mode (Layer 5 decision model) for tool calls in the deterministic
+  default-ask band. Supports OpenAI-compatible and native System One protocols, with
+  fail-closed fallback, per-execution call/token budgets, execution-event and audit
+  provenance, settings API/UI, and a worker decision endpoint; provider credentials stay in
+  the control plane.
+
 ## [0.41.1] - 2026-12-11
 
 ### Fixed

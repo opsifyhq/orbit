@@ -36,3 +36,23 @@ test("broker events list the tools that were made available", () => {
   assert.equal(view.title, "2 connector tools made available to the agent");
   assert.equal(view.detail, "exchange_mail_search, exchange_mail_mark_read");
 });
+
+test("auto mode events show classifier rationale without exposing arguments", () => {
+  const view = describeEvent({
+    ...status("Auto mode allowed a tool call", {
+      source: "auto_mode",
+      outcome: "allow",
+      decisionSource: "model",
+      reason: "read-only command",
+      risk: "low",
+      tokens: 42,
+      model: "reviewer",
+    }),
+    kind: "log",
+  });
+  assert.equal(view.label, "Auto mode");
+  assert.equal(view.title, "Auto mode allowed a tool call");
+  assert.match(view.detail ?? "", /read-only command/);
+  assert.match(view.detail ?? "", /model reviewer/);
+  assert.equal(view.badge?.text, "Allowed");
+});
