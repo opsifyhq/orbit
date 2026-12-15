@@ -8,6 +8,8 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-15
+
 ### Added
 
 - Control-plane auto mode (Layer 5 decision model) for tool calls in the deterministic
@@ -15,6 +17,657 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
   fail-closed fallback, per-execution call/token budgets, execution-event and audit
   provenance, settings API/UI, and a worker decision endpoint; provider credentials stay in
   the control plane.
+- The Claude Code harness is available. It is tested against Claude Code 2.1.337: the
+  pinned CLI, the real policy hook and MCP bridge and the worker's real broker run with
+  a scripted model (allow, deny, approvals, hook failures, hostile workspace files,
+  subagents, ORBIT tools and session resume; no credentials, part of CI), and a run
+  against a real model was recorded on macOS arm64. Claude Code uses its own
+  credentials: give the worker profile an environment mapping that sets
+  `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` from a stored secret. Platform
+  providers are not supported. The version is pinned in
+  `versions.json` (#41). See
+  [the runtime contract](docs/architecture/runtime-contract.md) and
+  [Testing](docs/development/testing.md).
+- A continuous runtime can be restarted in place (`POST /api/v1/agents/{id}/runtime/restart`,
+  **Restart** on the agent page): the run in progress is cancelled, the count of failed
+  runs and the backoff are cleared, the next run starts at once, and a worker that keeps
+  a harness instance for the runtime replaces it. Every runtime response now carries
+  `phase` (`starting`, `running`, `degraded`, `stopping`, `stopped`) and `phaseReason`,
+  which the agent page shows. Failover of a runtime's instance between two workers is
+  tested against the real lease (#88). See
+  [the domain model](docs/architecture/domain-model.md#agentruntime) and
+  [the runtime contract](docs/architecture/runtime-contract.md#failover).
+- One worker at a time holds a continuous runtime's long-running harness instance: a
+  lease with a fencing token in the control plane, renewed by the worker, so several
+  workers can set `ORBIT_WORKER_INSTANCES=true`. A stopped runtime's instance ends
+  within one renewal, and the runtime API and the agent page show which worker holds
+  it (#88). See [the runtime contract](docs/architecture/runtime-contract.md#the-instance-lease).
+- An intake contract for sources of work that are not polled by a model: state and
+  event records, opaque positions, fenced readers and acknowledgement only after
+  admission ([ADR 0024](docs/decisions/0024-intake-contract.md), #568). It comes with a
+  reference admission and a test suite for adapters. Nothing reads a source through
+  it yet.
+- A workflow step can hand one small typed object to the next step (#610). Declare
+  its shape on the step as `outputSchema` (a closed subset of JSON Schema, checked
+  when the team is saved); the step reports the object with its outcome through
+  `report_outcome`, ORBIT checks it and stores it with the label or not at all, and
+  the next step receives it as `previousData`. A step that finishes without its
+  object is not routed on: it fails, or waits for a person where no line handles
+  its failure. Set through the API: the web editor keeps the schema and has no
+  field for it yet. Migration `0108` adds `team_steps.reported_data`. Upgrade every
+  API replica before saving a team with `outputSchema`: an older replica that
+  advances the run does not know the field and would start the next step without
+  the data. See ADR 0027.
+- The worker's tool broker serves a workflow step with outcomes the tool
+  `report_outcome`, as another way to report than the `OUTCOME:` line of its answer
+  (#610). Tested against the broker and the API; not yet run with a real harness. The tool offers exactly the step's outcomes, the
+  first report stands and it wins over the line; the line still works, and a step shows
+  how its outcome was obtained (`reportedVia`). A report only chooses the next step and
+  is never evidence of a delivery. **Upgrade:** any order. A worker serves the tool only
+  when the API sent the step's outcomes, so the tool appears once both run this release.
+- Agent and team run dialogs preview GitHub broker permissions, repository scope and direct CLI credential exposure.
+- Execution details now include immutable dispatch manifests with version identifiers, skill and policy digests and CLI credential exposure flags.
+- Start the private Compose stack and verify a mock run with one local command.
+- Read a GitHub issue from Start work with an Observe agent and a mock worker, without a model key.
+- Document tested GitHub configurations and require fresh-install and upgrade evidence for release tags.
+- GitHub work sources can record a versioned completion policy on queue runs. This records intent only. Existing success and issue label behavior is unchanged.
+- GitHub queue runs can record worker check receipts against the exact commit, including an optional baseline and separate final results.
+- Team runs with a tested pull request policy now store a verification of the delivered pull request against GitHub: issue link, base, head commit and pull request count. Read it at `GET /api/v1/team-runs/{id}/delivery`. The result is recorded only. Upgrade the API before the workers.
+- Approvals show the diff, the required checks for the proposed commit and the resolved target of a GitHub change, so a reviewer can decide in the web app without a checkout. Decisions take an optional note, and a decision that lost a race reports who decided.
+- **Task measures**: `GET /api/v1/task-measures` reports, per delegated task and per
+  window, whether the change was accepted by a person, merged, declined, abandoned or
+  unresolved, with attempts, retries, decisions, waiting time, interventions, rework,
+  tokens and cost, segmented by code host instance. A reviewer records a verdict with
+  `POST /api/v1/agent-teams/{teamId}/queue/{itemId}/verdict`; operators state their own
+  versioned prices with `/api/v1/model-prices`. Unknown values stay `null`, and a cost
+  with unpriced or subscription usage is marked as a lower bound. See
+  `docs/architecture/task-measures.md` (#670).
+- Added a versioned repository benchmark with 32 scored tasks (30 historical changes and two where the right result is to stop without a change), a matched manual comparison, offline scoring and separate stop and diagnosis controls.
+- The benchmark maps each task to a connected GitHub.com or disconnected GitLab-on-Kubernetes profile, with per-profile prerequisites and change linkage, and mirrors the five repeat tasks on the other profile without counting them twice.
+- A separate operational suite of 20 cases (namespace diagnosis, reviewed remediation, image drift and incident-to-change handoff) is frozen with human baselines, rubrics, event traces and limits, and scored apart from the repository tasks.
+- Shared contracts for verified delivery on GitHub and GitLab (ADR 0020): work is
+  identified by tenant, code host instance, stable repository id and issue, apart from the
+  connection used; an attempt has a version 2 binding whose digest evidence carries; and
+  each guarantee of the delivery chain is named, with one rule that refuses work before
+  dispatch when the code host adapter or the worker does not guarantee what the goal
+  needs. GitHub version 1 records are read unchanged and keep their status. Nothing is
+  wired into dispatch yet, so behaviour does not change.
+- A GitLab work source accepts a completion policy (read-only or tested change), set over
+  the API. When a queue item starts, ORBIT reads the project from GitLab and freezes the
+  project id and path, the issue, the goal, the connection and the attempt for that run
+  (a version 2 delivery binding, ADR 0020). The start is refused, with the reason on the
+  item, when the project cannot be resolved, lies outside the source or the connection's
+  allowlist, or the item or its payload names another project.
+- A new delivery result, `unverified`: the run finished and ORBIT cannot verify its
+  delivery on that code host yet. Every finished GitLab policy run gets it today, with
+  the missing guarantees listed. Such a run is never retried automatically; its issue
+  gets the failed label and its queue item is closed for a person to look at. The team
+  history, the queue and the run page show it as "Not verified", in GitLab's words, next
+  to the status of the run. Checked against a GitLab stand-in only, not a live GitLab.
+- Worker check receipts for GitLab policy runs. With a tested-change goal the worker runs
+  the policy's fixed checks in its checkout of the project and reports each result bound
+  to the attempt, the GitLab instance, the project id, the commit and the tree (a version
+  2 receipt, ADR 0020). A receipt of another project, issue, run or rerun proves nothing,
+  also when the commit is the same. The receipts are returned in the run's delivery
+  evidence (`checkReceipts`) as local worker checks; the web app does not show them yet. They do not make a run verified yet: the delivered commit is not
+  read from GitLab so far, and ORBIT never reads GitLab pipelines or commit statuses.
+  Checked with real Git repositories, PostgreSQL, the worker binary and a GitLab stand-in,
+  not against a live GitLab.
+- Review of GitLab commits, pushes and merge requests as exact objects. When policy
+  requires approval for `repo.commit`, `repo.push` or `merge_requests.create` on a GitLab
+  connection, the reviewer sees the project by path, numeric id and instance, the branches
+  and the diff, confirms the exact commit or tree, and the approval is used once (a
+  version 2 proposal, ADR 0020). For a run from a GitLab queue the proposal is also bound
+  to that attempt. A merge request is created by project id and read back; a source or
+  target branch that moved leaves the approval unused. Approving opens a merge request and
+  never merges it. Checked with real Git repositories, PostgreSQL, the worker binary, a
+  browser at 1280 and 360 pixels and a GitLab stand-in, not against a live GitLab.
+- Write receipts and delivery verification for GitLab (#698). Every GitLab push and merge
+  request, reviewed or allowed by policy, is recorded with the project's numeric id, branch
+  and commit before it is sent, and confirmed once from what the instance answers by id. A
+  lost answer leaves the write unconfirmed and nothing is retried. When a run under a
+  completion policy ends, ORBIT reads the project, branch, merge requests and closing
+  issues from the bound instance with `GET` requests by project id and compares them with
+  the receipts; `GET /api/v1/team-runs/{id}/delivery` and `POST …/delivery/verify` now
+  answer for GitLab runs. The delivery result shows each requirement and stays
+  `unverified`: this was checked with real Git repositories, PostgreSQL, the worker binary
+  and a GitLab stand-in, not against a live GitLab. See
+  [ADR 0019](docs/decisions/0019-github-completion.md#write-receipts-and-reading-the-delivery-back-698).
+  **Upgrade:** upgrade the API and the workers together. A worker with this change refuses
+  its GitLab pushes and merge requests when the API cannot record them; an older worker
+  writes without receipts and an approved write is then reported as unconfirmed.
+- Recovery for GitLab queue items. A GitLab run with a completion policy holds its
+  item from its first recorded push or merge request, and Run, Retry, Requeue, Run
+  again and the dispatcher are refused until the attempt is resolved. The recovery
+  view shows what GitLab holds, read by project id, in GitLab's words (#702).
+- **Close the attempt**: a person with manage access to the team records that they
+  dealt with what an attempt left on GitHub or GitLab. ORBIT verifies nothing and
+  writes nothing, and the item does not start again unless the code host later
+  shows that nothing of the attempt is there. API: `kind: "closed"` on
+  `POST …/recovery/resolve`; new holds `operator_closed` and `write_unrecorded`;
+  `RecoveryView.unrecordedWrites` (#702).
+- **Readiness** for a team with a GitHub or GitLab work source: before work starts,
+  the team page says which instance the connection names, what the code host lets
+  the credential do, which tool each required check needs, which worker may take the
+  work and what to change when one may not. API:
+  `GET /api/v1/agent-teams/{id}/readiness` (#703).
+- Workers report where a code-host credential is within their agent's reach (a token
+  variable, a netrc file, stored Git credentials, an SSH key, a `gh` or `glab` login),
+  by name or path, and declare per code host whether they keep it out of reach.
+  Workers shows both. API: `guarantees` and `isolation` on a worker,
+  `requiredGuarantees` and `workerGuarantees` on an execution (#703).
+- **Read a GitLab issue** on Start work: one read of an issue on the instance a GitLab
+  connection points at, with an Observe agent and a mock worker.
+  `POST /api/v1/github-preview` takes `codeHost: "gitlab"` (#703).
+- `cargo` is a tool workers report and agents and skills can require (#703).
+- **Provider conformance**: one scenario table runs against stand-ins of GitHub and
+  GitLab with the same code (`scripts/review/conformance.cjs`, part of the Review
+  journey) and one rule table runs over every code host
+  (`crates/orbit-domain/tests/provider_conformance.rs`). The same evidence gets the
+  same decision on both; a GitLab result stays capped at `unverified` until a live
+  instance is exercised. See `docs/development/provider-conformance.md` (#704).
+- The export boundary of the disconnected Kubernetes profile is adopted: raw logs, prompts, source, credentials, the site's layout and incident records stay inside, and only a redacted summary of a test may leave, after the owner of the site approved it. `node scripts/offline-bom.mjs summary <file>` checks a summary against the boundary and refuses what does not belong in it (#705). Nothing has been observed on a site yet. See [Disconnected Kubernetes profile](docs/development/disconnected-kubernetes.md).
+- An inventory and a reference profile for running ORBIT on a Kubernetes cluster with no
+  route to the internet: every image, pinned component, build input and network
+  dependency, each classed as bundled, internal, disabled or blocking with an owner and a
+  test, plus example chart values with placeholder hosts. The profile is defined and
+  rendered in CI; it has not been run on a disconnected cluster, and the rows marked blocking
+  must be closed first (#705). See
+  [Disconnected Kubernetes profile](docs/development/disconnected-kubernetes.md).
+- **Offline bundle**: `scripts/offline-bundle.mjs` exports the images, chart, inventory, SBOM,
+  provenance and checksums of the disconnected profile. It also verifies them with no network
+  and imports them into a site registry, refusing a changed file, an image whose content is not
+  its digest or platform, the tags `latest`, `dev`, `edge` and `main`, and an image outside
+  the bundle. The chart can pin every
+  image by digest (`<component>.digest`, `images.requireDigest`). With
+  `images.allowedPrefixes`, the launcher's admission policy refuses worker images from anywhere
+  else. The NATS pod now takes `imagePullSecrets`. When `ORBIT_IMAGE_TAG` is unset, the API
+  falls back to its own release version instead of `latest` (#706).
+- Disconnected network policy (#707):
+  - **Allowlist mode:** `outbound.mode: allowlist` (`ORBIT_OUTBOUND_MODE`) lets ORBIT's
+    requests reach only the hosts in `outbound.allowedHosts`, in the API and in every
+    worker.
+  - **Save-time refusals:** connections and providers that would use a host off the
+    list, their public default included, are refused when saved.
+  - **Git:** clones and pushes are checked first, and git follows no redirect.
+  - **Launcher:** it hands the policy to every worker it starts, and a worker profile
+    cannot override it.
+  - **Chart:** it refuses allowlist mode without NetworkPolicy, with an empty list, or
+    with a worker rule for every address. `networkPolicy.dns.to` limits DNS to named
+    resolvers, and `networkPolicy.launcher` and `networkPolicy.web` add egress policies.
+  - **Open mode:** this remains the default and is unchanged.
+- Pi on internal inference (#708):
+  - **Offline switches:** Pi runs set `PI_SKIP_VERSION_CHECK=1` and `PI_TELEMETRY=0` as
+    well as `PI_OFFLINE=1`, after the operator's environment, so a profile or agent cannot
+    turn them off.
+  - **Model limits:** for a platform provider, Pi's model file carries the provider's
+    context and output limits.
+  - **Helpers:** the Pi Dockerfile installs `fd-find`. Without it, Pi's `find` tool downloads
+    `fd` from GitHub on first use, or fails in offline mode.
+  - **Local check:** `scripts/review/offline-pi/run.sh` runs the real Pi from a worker
+    image on a network with no route out and records every lookup and connection. The
+    disconnected Kubernetes page gives the result for Pi 1.5.2.
+- A work contract for work that is not a change in a repository: reports,
+  investigations and approved recoveries, with typed goals, platform evaluators and
+  declared support ([ADR 0023](docs/decisions/0023-work-contracts.md), #737). Nothing
+  runs one yet. A run that carries one starts no step, is not run again and
+  completes nothing; it is not read as a run without a policy. **Upgrade:** every API replica and worker must run this release or a later
+  one before a release that writes work contracts is installed.
+- Owned responsibilities: a named duty with an owner, the agent or team that acts,
+  scoped resources, a goal, permitted actions, a cadence, budgets, escalation and
+  retention, under `/api/v1/responsibilities`
+  ([ADR 0025](docs/decisions/0025-owned-responsibilities.md), #738). Versions are
+  never changed, each occurrence keeps the version it froze, and what the owner may
+  do is checked again for every occurrence. Occurrences are recorded and **not run**
+  in this release; budgets, escalation and retention are stored and not enforced.
+- A task can be asked for once, without a standing responsibility (#739):
+  `POST /api/v1/work` with a key and a task request. The request is frozen with the
+  work, the same key and request is the same work, and what the requester may do is
+  checked again when an attempt starts. `GET /api/v1/work` and `/api/v1/work/{id}`
+  show work whatever started it, with `cancel`, `reconcile` and `reopen` beside
+  them. This build takes one kind of task: a report by one agent whose evidence is
+  a delivered output. Migration 0107 adds two nullable columns to `work_items`.
+- Items of a team's queue have a record in the work ledger (#739). `GET
+  /api/v1/work` lists them beside other work, with their attempts (the team runs)
+  and transitions; the record follows the queue within five seconds. The queue
+  runs its items exactly as before and none of its rows change. Cancel, reconcile
+  and reopen under `/api/v1/work` are refused for such a record (409): steer the
+  item in its queue. Items that ended more than an hour before the upgrade get no
+  record. Migration `0110` adds `work_items.queue_item_id` and three partial
+  indexes on `team_queue_items`; no column or row of that table changes.
+  Upgrade every API replica before steering work under `/api/v1/work`: an older
+  replica does not refuse those controls for queue work. See ADR 0026.
+- A responsibility's report now runs (#739, [ADR 0026](docs/decisions/0026-work-ledger.md)):
+  a report on a cadence, done by one agent, whose only evidence is
+  `output_delivered.v1`, is queued in the work ledger, started as an ordinary
+  execution and completed only when the control plane delivered its output and the
+  receiver answered. The run is given only the connections and read capabilities
+  its contract names, at an autonomy level that denies writes; this is applied by
+  the API for every worker version. It does not limit the harness's own tools on
+  the worker. All other work, including a team's and a report that requires
+  `artifact_stored.v1`, is still admitted and refused with
+  `work_contracts_not_run`. Idempotency keys starting with `work:` are now
+  reserved.
+  An API replica from before this release does not serve these runs: they carry
+  a requirement only this release's API credits and wait in the queue during a
+  rolling upgrade or after a rollback.
+- Work whose actor is a team runs (#739). A responsibility or a one-off request
+  that names a team starts one run of that team for each attempt; every step is
+  held to the work contract, and the work is completed when an output of the team
+  delivered the successful run. The team needs an enabled output of its own for
+  `succeeded` runs, or the work is refused before anything runs. While the team
+  runs something else its work waits. `minutesPerAttempt` covers the whole run,
+  including a step that waits for a person. Migration `0114` makes the database
+  refuse a team run that carries a work contract unless it is shut to earlier
+  releases, and any step of such a run without the contract.
+  Only a pipeline team is run; a native team and a team with a workflow are
+  refused at start. On upgrade, existing responsibilities whose actor is a team
+  stop being skipped and start running on their next occurrence: give the team
+  an output first, or each occurrence fails with that reason.
+- Work of a responsibility can be cancelled, reconciled and reopened over HTTP
+  (#739): `POST /api/v1/responsibilities/{id}/work/{workId}/cancel`,
+  `/reconcile` and `/reopen`, for whoever may change the responsibility. Cancelling
+  work under attempt stops its run. Uncertain work is released only by a
+  reconciliation with a stated reason, and not while its last run is still going.
+  Reopened work starts a new run.
+- One ledger for work ([ADR 0026](docs/decisions/0026-work-ledger.md), #739): an
+  occurrence of a responsibility that passes its checks is admitted as work, once
+  for each tenant, source, resource and occurrence, and shown with its transitions
+  under `/api/v1/responsibilities/{id}/work`. The work is closed as refused with
+  `work_contracts_not_run`: it is **not run** in this release. Claims, leases,
+  handoff, retry, cancellation and reconciling uncertain attempts are in the store
+  and tested, and nothing calls them yet. Manual runs, schedules and GitHub and
+  GitLab queue items are unchanged.
+- A workflow step can declare typed artifacts (`artifacts: [{ name, kind }]`),
+  store them with the `store_artifact` tool and hand references to the next steps,
+  which read them with `read_artifact` (#740, ADR 0029). A step reads only what the
+  steps directly before it handed over, and a step that finishes without its
+  declared artifacts is not routed on. **Upgrade:** bring every API replica and
+  worker to this version before saving a team that declares artifacts.
+- A running execution can store typed artifacts: finding sets, inventories,
+  reports, plans and verification results (#740, ADR 0029). The control plane
+  binds each to the execution, agent, team step and work that produced it, keeps
+  a SHA-256 of the stored bytes, and never changes it. New: the worker route
+  `POST /api/v1/worker/executions/{id}/artifacts`, `GET
+  /api/v1/executions/{id}/artifacts`, `GET /api/v1/artifacts/{id}` and `POST
+  /api/v1/artifacts/{id}/revoke`. Migration `0116`. No harness tool stores
+  artifacts yet, and steps do not receive them.
+- Whether an attempt of work met its contract is now a stored decision (#741,
+  ADR 0028). For a delivered report, by an agent or a team, the control plane
+  decides from its own delivery records, keeps the decision with the facts it
+  read and the ones it set aside, and never changes it. `GET /api/v1/work/{id}`
+  and a responsibility's work return `decisions`. Migration `0115` adds
+  `work_decisions`. Work settled before the upgrade has no decision.
+- **Access → People** lists everyone in the organization with their role, access teams,
+  status and seat usage. Owners and Admins can **Add person** before their first sign-in
+  (`POST /api/v1/users`; with OIDC the first sign-in links by verified email) and
+  **Deactivate** or **Reactivate** people (`POST /api/v1/users/{id}/deactivate|reactivate`)
+  without deleting anything they own. Each person has a page with their org role, team roles
+  and their teams' resources. `GET /api/v1/team-memberships` returns the memberships the
+  caller may see. See [People](docs/guide/people.md).
+- **Access → Roles** explains the built-in roles and holds custom roles, and
+  **Access → Policy** edits strict team isolation and the sign-in group mappings (IdP group
+  to org role or access team), which were API-only.
+- **Your account** (`/account`, from the user menu) holds your account details, your API
+  tokens and sign out.
+- OpenCode can run as a long-running harness instance: with `ORBIT_WORKER_INSTANCES=true`
+  a continuous runtime's runs become turns on one `opencode serve` process and session
+  instead of one process per run. Tested against OpenCode 2.3.0 with a scripted model
+  (#88). See [the runtime contract](docs/architecture/runtime-contract.md#opencode-instances).
+  **Upgrade:** a worker that already sets `ORBIT_WORKER_INSTANCES=true` now runs its
+  OpenCode runtimes this way, without falling back to a process per run. The harness
+  settings `extraArgs`, `standalone` and `debugLogs` are not used on an instance, and
+  harness-managed providers have not been tested on one; unset the variable to keep
+  the previous behaviour.
+
+### Changed
+
+- Rust toolchain 1.100.1, and `gh` 2.107.0 and `glab` 1.138.0 in the OpenCode and Pi
+  worker images (#546).
+- A workflow step that finishes without an outcome no longer fails the run where no
+  line handles its failure (#610). The step shows **Needs attention** and the run
+  waits up to 24 hours for a person to choose the outcome or run the step again
+  (`POST /api/v1/team-runs/{id}/steps/{stepId}/outcome` and `/retry`, both audited).
+  After that it fails as before. Steps with a "when it fails" or "always" line are
+  unchanged. While a run waits, a schedule of the same team skips its ticks.
+  Migration `0109` allows `reported_via = operator`. Upgrade every API replica
+  together: an older one reads the new step states as failed.
+- GitHub commit, push and PR approvals now require confirmation of the reviewed Git object and can be consumed only once.
+- GitHub team runs with a completion policy now get a delivery result (`completed`, `incomplete`, `partial`, `validation_failed`, `rejected`, `cancelled`, `uncertain`, `pending`) with a reason, per-requirement evidence and a next action, in the run's `delivery` field, in team history and on the queue item. The done label and the completion comment are written only for `completed`; a run that succeeded without the required checks, issue link, commit or pull request now closes its item as failed. Only work that attempted no write is retried automatically. The run's own status is unchanged. Teams without a completion policy behave as before. Applies migration `0093`.
+- For GitHub team runs with a completion policy, the completion comment and the labels are now synchronized as separate recorded operations. The queue item closes on the delivery result and no longer waits for GitHub. A lost answer or a failed label update no longer posts the comment twice, labels a person added are never overwritten, and an issue that could not be updated stays visible as `failed` or `needs_review` with a reason instead of closing silently after an hour. `GET /api/v1/team-runs/{id}/issue-sync` shows each operation and `POST /api/v1/team-runs/{id}/issue-sync/retry` writes only what is outstanding, without starting a run. Queue items gain `syncState`. Applies migration `0094`.
+- A GitHub queue item whose run wrote to GitHub under a completion policy and did not complete is now held: Run, Retry, Requeue, the dispatcher and Run again are refused, in the database and with a 409 that says why, until an operator resolves that attempt. The queue's new **Recover** view shows what ORBIT recorded beside what GitHub holds (branch head, open and closed pull requests, the comparison, the issue update) and offers only the actions that apply. Accepting the existing pull request or confirming that nothing exists reads GitHub inside the call, needs a reason and is recorded once per attempt with the actor and what was found. `GET /api/v1/agent-teams/{team_id}/queue/{item_id}/recovery`, `POST …/recovery/refresh`, `POST …/recovery/resolve` and `POST /api/v1/team-runs/{run_id}/recovery/resolve` are new; queue items gain `recoveryHold`, `heldRunId` and `resolution`. Retries and requeues that were allowed right after such a failure now answer 409 first. Applies migration `0095`.
+- One evaluator decides the delivery result for GitHub and GitLab policy runs. GitHub runs
+  keep their version 1 snapshots, results and status. API clients that match on the
+  delivery result should expect the new value `unverified`.
+- Rollout: set a completion policy on a GitLab work source only after every API replica
+  runs this release. An older replica takes such a run for one without a policy and may
+  close its item as succeeded with the done label. For the same reason, finish or cancel
+  GitLab policy items before rolling the API back past this release.
+- Upgrade note: workers from before this release run no checks for a GitLab policy run
+  (they do not know the new check plan). Upgrade the API first, then the workers. The
+  migration adds nullable columns to `execution_checks`; existing rows are not rewritten.
+- A GitLab `repo.commit`, `repo.push` or `merge_requests.create` approval without a review
+  proposal is refused. Workers from before this release cannot ask for these approvals, so
+  upgrade workers with or before the API. Such approvals that were pending before the
+  upgrade can only be rejected. Calls that policy allows without approval are unchanged.
+- A GitLab merge request that policy allows without approval is now created by project id
+  for the commits the worker read first, and read back, like a reviewed one. A GitLab push
+  without approval is confirmed by reading the branch by project id (#698).
+- A GitLab policy run that wrote something without a confirmed result now ends
+  `uncertain` instead of `unverified` (#698).
+- After a GitLab push or merge request that failed or was not confirmed, the same run
+  cannot push or open a merge request again, with or without a completion policy, as for
+  GitHub writes. Inspect the project and run the work again (#698).
+- A GitLab policy run whose delivery cannot be read yet shows the result `pending` until
+  GitLab answers or the bounded re-reads run out; the issue gets no label before that. A
+  GitLab connection without a credential is never read (#698).
+- A GitLab work source with a `boardId` is refused while it is enabled, and a team stored
+  with one is no longer polled. The issue list was never narrowed to the board, so such
+  a team claimed issues outside it (#699). GitLab project and group sources now have
+  the same dispatcher tests as GitHub, against a stand-in for the GitLab API; see
+  [GitLab work sources](docs/guide/agent-teams.md#gitlab-work-sources).
+  **Upgrade:** open each team that has a GitLab work source with a board, remove the
+  board in Team Studio and select its issues with labels. Until then the team page
+  shows why the source is not polled.
+- A cancelled queue item keeps its issue while its last attempt's write to the code host is not resolved: no other team queues or claims that issue, and the item shows why (`releaseState: kept`). The issue is free again once the attempt is reconciled or the code host shows that it left nothing; an operator's closure does not free it (#700).
+- An issue of a GitLab instance that two connections reach through different addresses now has one owner. ORBIT names the instance by the address GitLab reports in the issue's own link, and the poll through the second address claims nothing and says why. A GitLab issue that comes without that link is no longer claimed. Two GitLab instances that report the same address count as one: give each its own external address. Items already queued at upgrade are not covered until they end (#700).
+- An issue whose repository cannot be named by a stable id is not claimed. On GitHub
+  the dispatcher reads the repository once per poll before the first claim, so the
+  work source's credential must be able to read the repository itself (#700).
+- An issue that is listed with the claim label already on it, and that no team of the
+  organization holds, is skipped and named in the team's poll note. Another
+  organization or ORBIT installation may be working on it; remove the label on the
+  issue if nobody is (#700).
+- **Upgrade:** migration 0098 adds the owner key and release state to queue items.
+  Items stored before the upgrade have no owner key and keep the earlier rule, one
+  owner per connection and issue; items claimed before the upgrade keep their claim
+  label when they are cancelled, as before. Replace all API replicas in one rollout:
+  an older replica stores items without an owner key and writes GitHub labels as a
+  list (#700).
+- A GitLab run with a completion policy brings its issue up to date through recorded
+  operations, as GitHub runs do: the queue item closes on the delivery result, and
+  the labels follow with their own state, retries and "Update issue" repair on the
+  run page. Before, the issue was updated in one pass with nothing recorded (#701).
+- The completion comment on a source issue is recognised by its author as well as
+  its marker. A comment that repeats the marker under another account is no longer
+  taken for ORBIT's own; the operation waits with `hold` and a reason, and no second
+  comment is posted. `IssueSync` has a new `hold` field (#701).
+- Upgrade: replace all API replicas in one rollout. An older replica ends a GitLab
+  issue operation as failed (#701).
+- Every GitLab policy run that wrote now ends held, because no GitLab delivery is
+  verified yet. No merge request is accepted as a delivery; resolve the attempt as
+  absent or close it. The migration holds such items that ended before it (#702).
+- A held item whose connection was removed can be closed instead of staying held
+  without any action (#702).
+- Upgrade: replace all API replicas in one rollout. An older replica does not hold
+  GitLab runs and can lift a closure when it applies a run's outcome (#702).
+- **Upgrade order: the API first, then the workers.** A worker's isolation declaration is now version 2, which includes the keychain test. The API credits only that version, because an older worker declares the same guarantees without having run the test. After the API is upgraded, workers of an older build get no work under a completion policy: those runs stay queued, nothing fails, and the first worker of the new build takes them. The queued run and the team's Readiness card say that the worker must be replaced. Work without a completion policy is not affected (#703).
+- A worker now tests whether the operating system's keychain can be reached from the environment its harness gets, and takes no work under a completion policy when it can, or when that could not be ruled out. `gh`, `glab` and Git's keychain helpers keep logins there. A worker started from a person's desktop session on macOS, any worker on Windows outside a container, and a Linux worker with a Secret Service on its session bus are affected; readiness shows the reason. Workers in containers and under a dedicated home are not (#703).
+- Work under a completion policy, on GitHub and GitLab and for read-only policies
+  too, is now taken only by a worker that keeps the code host's credential out of the
+  agent's reach. An older worker, a worker whose home holds a code-host login or SSH
+  key, a worker with `ORBIT_WORKER_INSTANCES`, and a worker whose profile sets `allowGh` or `allowGlab` (for that code host)
+  no longer take it: the run stays queued and says why. Work without a completion
+  policy, and runs queued before the upgrade, are dispatched as before (#703).
+- A run under a read-only completion policy is offered no write to its code host by
+  the broker, whatever the agent and the connection allow (#703).
+- A run under a completion policy is refused when a team environment mapping sets a
+  token variable of its code host (`GH_TOKEN`, `GITHUB_TOKEN`, `GITLAB_TOKEN` and
+  their variants), or when any variable carries the credential of a connection of
+  that code host. The message names the variable (#703).
+- A GitLab completion policy is not started on a connection without a `baseUrl`. Set
+  the API URL of your instance (for gitlab.com: `https://gitlab.com/api/v4`) (#703).
+- Upgrade: the API first, then the workers. Until an upgraded worker with nothing in
+  reach is online, work under a completion policy waits (#703).
+- Fixed checks run offline (#709):
+  - **Environment:** a check gets the worker's `PATH`, its Rust toolchain store, an
+    empty `HOME` and offline settings for cargo, rustup, npm, yarn, pip and uv. It gets
+    nothing else.
+  - **Toolchain probe:** the toolchain is probed in the exported tree first. Under rustup,
+    a toolchain that would have to be installed now reports `Missing` and is never
+    downloaded. Before, rustup could fetch it into the check's empty `HOME`.
+  - **Toolchain store:** checks use the worker's `RUSTUP_HOME`, or its own `~/.rustup`.
+  - **Web:** a `Missing` check now says the worker may have no toolchain for it.
+- Retiring a responsibility now stops its running work (#738): the work is
+  cancelled with the reason and its run is asked to stop. The same happens when the
+  owner is disabled, loses the permission or a connection, or the agent is no
+  longer active, and such a run is refused its context, credentials and Git
+  proposals at once. Pausing a responsibility lets running work finish and starts
+  nothing new.
+- `POST /api/v1/agent-teams/{id}/runs` refuses an idempotency key that starts with
+  `work:` (422). Keys of that form name the run of a piece of work in the ledger.
+- Groundwork for work a team does from a responsibility (#739): a team run that
+  carries a work contract is shut to API replicas from before this release, every
+  step carries the contract and is narrowed to it, and the team's shared
+  connections and environment mappings stop at the contract. Nothing starts such
+  a run yet: a team's work is still admitted and refused. Migration `0113` adds
+  `team_runs.work_advance_claimed_at`. See ADR 0026, "A team's run from a
+  contract".
+- Access teams moved from `/teams` to **Access → Access teams** (`/access/teams`); the old
+  addresses redirect. Team roles are labelled Manager (`lead`), Contributor (`member`) and
+  Read-only (`viewer`) so they no longer share names with organization roles; the API values
+  are unchanged. Members' team roles can be changed in place, **Add resources** makes the
+  team the owner of chosen resources, and members synced from IdP groups are marked. See
+  [Access teams](docs/guide/access-teams.md).
+- **Settings** is installation-only: Sign-in (formerly Single sign-on), Policies (default
+  harness, change review), License and installation (formerly Platform) and Audit log.
+  `#account` and `#tokens` now open `/account`, `#members` opens `/access`. See
+  [Settings](docs/guide/settings.md).
+- Access-team changes are audited as `access_team.created`, `access_team.updated`,
+  `access_team.deleted` and `access_team.member_changed` instead of `team.*`, which Agent
+  Teams also use; older entries keep `team.*`. The audit log has an **Access teams** filter.
+  **Upgrade:** update audit queries or alerts that match `team.*` for access teams.
+- New permission `members:write` (add, deactivate, reactivate people and change their
+  role), held by Owners and Admins. It used to need `settings:write`, so Admins could not
+  manage people. **Upgrade:** migration 0083 adds `members:write` to every custom role and
+  API token that holds `settings:write`.
+- Agent Studio offers two approval modes: "Follow the autonomy level" (`auto`) and "Ask for
+  approval for every write and side effect" (`always`). `writes` is still accepted and
+  behaves like `always`. See [agents](docs/guide/agents.md#autonomy).
+- The sidebar and list call them **Connections** (formerly Connectors).
+- Team runs accept `harness`, like executions (`harnessOverride` stays as an alias), and
+  `GET /api/v1/agent-teams/{team_id}/runs` lists one team's runs.
+- Harness health on the Harnesses page comes from live worker heartbeats.
+- Docs: Claude Code is described as scaffolded, the default harness as installation-wide,
+  the team-run rerun endpoint and missing API routes are documented, and a new
+  [Harnesses](docs/guide/harnesses.md) page joins the handbook.
+
+### Fixed
+
+- Claude Code runs get the agent's instructions. They were written to `CLAUDE.md` in the
+  workspace, which Claude Code 2.1.337 does not send to the model in a headless run; they
+  are now the system prompt, and a resumed run gets the instructions of that run. The
+  workspace's own `CLAUDE.md` is no longer changed (#41).
+- A tool call a person approved runs in Claude Code. The policy hook treated the
+  broker's answer for an approved call as a denial (#41).
+- Claude Code's subagent dispatch (`Agent`) and tool search (`ToolSearch`, which loads
+  ORBIT's tools) are reads for the tool policy, so agents at autonomy levels 1 and 2 can
+  use subagents and read-only ORBIT tools. A run that cannot resume its session now
+  reports Claude Code's reason (#41).
+- Claude Code runs report the input tokens the model read. Cached input, which is almost
+  all of a Claude Code prompt, was left out (#41).
+- Local Compose publishes the web app and API on IPv4 loopback only. Rebuild the launcher
+  and recreate Docker workers to use the project's dedicated worker network.
+- Agent Studio no longer offers a per-run output token budget. No harness enforced it.
+  Existing agents with `spec.resources.maxOutputTokens` remain readable, but new runs
+  are blocked until you explicitly remove the cap and save a new version. Provider
+  response settings are unchanged.
+- Agents requesting unsupported egress restrictions now fail validation and preflight. Existing versions remain readable. Verify worker isolation before removing legacy restrictions.
+- Scheduled start metrics now distinguish skipped ticks and failures. Skips preserve failure streaks and include a reason in the audit log.
+- Claimed schedules survive API restarts. Recovery reconciles existing executions and team runs before processing the rest of the batch.
+- Restore Claude Code broker startup, honor persisted approval deadlines and retain cancellation when a late harness failure arrives.
+- Reconnect pending approvals and require operator review after interrupted GitHub pushes and PR creation.
+- GitHub queue runs that stop after a refused write without a confirmed PR now record the action and fail without retrying or posting a completion comment.
+- Allow repo.commit to stage source edits when generated harness files are ignored by Git.
+- GitHub issue completion comments include verified pull request links from broker confirmations, even when the agent omits them.
+- Archived agents no longer block connection cleanup once dependent runs finish. Removing a connection preserves shared credentials and historical versions.
+- A work source poll now reads past records it cannot queue, such as pull requests carrying the label or issues already queued, instead of stopping at the first `maxItems` records. Issues are queued oldest first, and each poll is limited to 5 pages.
+- A queue item taken from a work source starts only after its claim at the source is confirmed. An interrupted claim is checked against the issue at the next poll instead of starting unclaimed or being dropped, and two teams on one connection can no longer both take the same issue. Items that cannot be settled show why in the queue, with **Check again**, **Confirm claim** and **Cancel item**.
+- The worker accepts GitLab projects in subgroups (`group/subgroup/project`). It refused
+  them before with "repository must be owner/repo". Checkout was exercised end to end;
+  push uses the same name rule and was not exercised.
+- The worker's Git remote for a self-managed GitLab or GitHub Enterprise connection without
+  `cloneBaseUrl` is now the host of the connection's `baseUrl`. It was the public host.
+- Two agent teams created in the same millisecond no longer share a dispatcher lock.
+  Before, the poll of one was skipped whenever the other was being polled (#699).
+  **Upgrade:** while old and new API replicas run side by side, they do not exclude
+  each other for the same team. Items stay unique per team and issue, and a claim is
+  still confirmed before anything starts; a label may be written twice with the same
+  result. Replace all replicas in one rollout.
+- A GitLab group work source skips an issue record that does not name its project and
+  says so in the poll note. Before, such a record was queued under a key shared by
+  every project of the group (#699).
+- An issue has one owner in an organization, whatever connection or credential reaches
+  it. Before, two teams that reached the same repository through different connections
+  could both claim the same issue. Ownership is recorded under the repository's stable
+  id (GitLab's project id, GitHub's repository id), so a renamed repository and a
+  project addressed by number are the same repository (#700).
+- GitHub labels are added and removed by name. Claims and the outcome labels of runs
+  without a delivery policy wrote the whole label list before, which could drop a
+  label somebody added in the same moment (#700).
+- Cancelling a queue item that has not run takes its claim label off the issue when
+  the claim was confirmed. No other label changes. When the label cannot be removed,
+  it stays, and the item says why (`releaseState`, `releaseError`) (#700).
+- A GitHub claim that stopped between its two requests is finished from a fresh read
+  and never repeated. Its item is kept while the claim label is on the issue (#700).
+- The queue no longer shows a source issue as "pending" after its comment and its
+  labels were both written. When the two updates of one run ended in the same moment,
+  the state shown on the queue item was derived before the other update was visible
+  and stayed `pending` although both were synchronized (#701).
+- An issue operation that was just planned or retried could be taken by the scheduled
+  pass of another API replica before the caller attempted it, so the caller reported
+  it as still pending. A new plan and an operator's retry are now the caller's for
+  the first minute (#701).
+- An operator's closure of a held queue item is no longer replaced by the hold when the outcome pass applies the run's result at the same moment. The item kept its earlier hold with no resolution, and could not be closed again.
+- The recovery view no longer shows "None at the last read" or "Not on GitHub" for a
+  branch and its pull requests when the last read of the code host failed. It says
+  that they are not known (#702).
+- Pi with a platform provider now always uses the provider's model. A model named in the
+  agent's Pi settings used to replace the model id sent to the provider's endpoint (#708).
+- A key set in the operator's environment no longer reaches Pi when the platform provider
+  has none (#708).
+- When an ORBIT model provider has no API key, a Pi run now says to set the provider's key
+  (any value works for an endpoint that does not check one). It no longer tells the
+  operator to give the worker Pi credentials (#708).
+- A run from a work contract could be claimed, without being narrowed to the
+  contract, by an API replica of release 0.41.1 or earlier during a rolling
+  upgrade: those releases read no requirement on an execution, and the gate added
+  with report runs relied on one. No release contained report runs. The limit is
+  now in the database (migration `0111`): only a claim that writes
+  `executions.narrowing_claimed_at` takes such a run out of the queue, and an
+  earlier release leaves it queued. A run this release claimed is also refused
+  on every execution route of an earlier replica (migration `0112`): for such a
+  run `executions.worker_token_id` holds a value no token has, and the claiming
+  token is kept in `contract_worker_token_id`. During a rolling upgrade from
+  0.41.1 a report run whose calls reach the earlier replica can fail and use up
+  the occurrence's attempts; it is not served without the narrowing. The worker
+  now sends a `running` or `complete` report again after a 404. See ADR 0026, "What the
+  run is given".
+- A work record left `uncertain` by a team queue item that no longer exists (the
+  item was removed, or its team deleted, while it was held) can be closed:
+  `POST /api/v1/work/{id}/reconcile` is accepted for it. Before, every control was
+  refused and the record stayed uncertain for good (#739).
+- A delivery that is given up because its last send never reported back no longer
+  keeps the answer of an earlier send (#741). Its `response_status` is cleared, and
+  the completion decision records it as uncertain, not as a refusal.
+- Every user now joins the organization's Default access team when created (owners and
+  admins as lead, others as member), so a new operator or viewer sees Default-owned
+  resources under strict team isolation. **Upgrade:** migration 0082 adds users who are in
+  no access team at all; someone already placed in another team is left alone. See [access teams](docs/guide/access-teams.md).
+- A harness-managed provider can be named in `spec.model.provider` by its ORBIT name or by
+  the harness's own provider id; the harness receives its own id, the provider's default
+  model when the agent sets none, and its credential. A disabled one is refused. See
+  [providers](docs/guide/providers.md#harness-managed-providers-in-an-agent).
+- The run prompt leaves out the "Input data" block when a run has no payload, so models
+  follow the run instruction instead of answering that the input is empty.
+- A request body that does not decode is a 422 whose `details` name the field
+  (`spec.connectors[0]`) and serde's reason, instead of a bare "invalid fields".
+- Compose: worker profiles launched from the local stack use the locally built `:dev`
+  images instead of pulling published ones ([local setup](docs/development/local.md)).
+- Members with `agents:write` who may use an agent or skill can propose a change to it;
+  deciding still needs manage access and `approvals:decide`.
+- Approvals show who decided them (`decidedByEmail`).
+- Web app: list toolbars and segmented filters wrap or scroll instead of clipping on narrow
+  screens, role menus keep a fixed order and the SSO default role never offers Owner, and
+  assorted wording and layout fixes across lists, run pages and Studio forms.
+- Two first sign-ins of the same OIDC identity at the same moment (two tabs, or two
+  API replicas) both succeed as the same user. Before, the slower one could be refused
+  with "this email is already linked to another sign-in identity".
+- Work source polls (#699 follow-up):
+  - A poll asked for now waits while another poll holds the team's lock, instead of
+    returning without polling.
+  - Holding the lock, a poll reads the team again and decides from that row, so a
+    scheduled pass no longer polls a team another poll has just finished, or scans from a
+    stale page.
+- The worker profile editor closes after Save or Cancel even when the section in the
+  address bar was changed by hand while it was open. Before, the profile was saved but
+  the editor stayed open on another section.
+
+### Security
+
+- The Claude Code policy hook can no longer be switched off from the workspace. The
+  adapter wrote the hook to the workspace's `.claude/settings.json`; on Claude Code
+  2.1.337 a `.claude/settings.local.json` with `disableAllHooks` turned it off, a
+  workspace `.mcp.json` had its commands started and a workspace hook ran its command.
+  The hook, the ORBIT MCP bridge and the instructions are now passed on the command
+  line, and Claude Code reads no settings file and no other MCP configuration. The
+  broker token is no longer written to a workspace file (#41).
+- Claude Code's own permission mode never approves a tool call. `acceptEdits`, `auto`
+  and `dontAsk` run as `default`, so ORBIT's policy hook decides every call from the
+  agent's autonomy level, approval mode and tool policies; `plan` still makes Claude
+  Code refuse writes itself. `extraArgs` accepts only flags that cannot change where
+  settings, hooks or permissions come from (#41).
+- The Claude Code policy hook blocks the tool when it fails. A broker that could not be
+  reached, a missing broker URL or token, or unreadable hook input made the hook exit
+  with a plain error, which Claude Code does not treat as a block; it now exits with the
+  blocking code, its timeout outlasts an approval, and the hook entry sets
+  `onFailure: "block"` for a hook that cannot start, crashes or times out. The adapter
+  refuses a Claude Code CLI older than 2.1.337, the version it was tested with (a CLI
+  before 2.1.295 ignores that setting) (#41).
+- The worker profile's web search and web fetch switches apply to Claude Code: a tool
+  that is off does not exist for the run or its subagents (#41).
+- In a Claude Code run, a tool ORBIT does not know by name needs an approval even at
+  autonomy level 4 with approval mode `auto`, until an allow tool policy names it (a
+  rule without a tool name, such as "allow everything", does not count). A tool
+  that a newer Claude Code version adds therefore does not run unasked (#41). See
+  [Tool policies](docs/guide/tool-policies.md).
+- The session a Claude Code run resumes can no longer be read as a command-line flag.
+  The value, which a caller can set with `sessionRef` on a new execution, was passed as
+  an argument of its own after `--resume`; the CLI reads one that starts with `-` as a
+  flag, which could add a second `--settings`. It is now one argument and must be a
+  session id (#41).
+- Native OpenCode subagents repeat the worker profile's Web Search and WebFetch denials
+  in their own permission rules, so a subagent's `*` allow cannot re-open a web tool
+  the profile forbids (#451).
+- `Debug` output no longer contains a literal environment-mapping value or the worker
+  token (`EnvMapping`, `WorkerConfig`), like the other secret-carrying worker types (#451).
+- `ecdsa` is updated to 0.17.1 (RUSTSEC-2026-0675: P-521 prehash signing reused its
+  nonce). ORBIT reaches the crate through `jsonwebtoken`, and nothing in its code
+  names P-521 or ES512. The update is in `Cargo.lock` only.
+- OpenCode: a `fetch` made by code that the `execute` tool runs is now decided by the
+  tool broker like the `webfetch` tool, and anything but `GET` or `HEAD` is refused. On
+  a worker that allows web fetch such a request used to go out without a policy check,
+  with any method, also for an agent at autonomy level 1 or 2. Workers that do not
+  allow web fetch were not affected: OpenCode refuses the request there. See
+  [the runtime contract](docs/architecture/runtime-contract.md#tool-policy-layer).
+  **Upgrade:** on a worker that allows web fetch, an OpenCode agent whose code used
+  `fetch` to send data (`POST`, `PUT`, `PATCH`, `DELETE`) now gets an error for that
+  call at every autonomy level; reads need the same autonomy or approval as the
+  `webfetch` tool.
+- OpenCode: an execution no longer goes on when OpenCode did not load ORBIT's policy
+  plugin. OpenCode skips a plugin that fails to load and says nothing, so the agent's
+  tools ran without any policy check and the execution could still succeed. A
+  long-running instance now asks OpenCode before its first prompt and before every
+  turn; an on-demand execution starts OpenCode once before the run to see that the
+  plugin loads. When the plugin does not load, the execution fails before a model is
+  asked. A plugin that loads then but is missing in the on-demand run itself is only
+  reported: that run is stopped and fails, after tool calls may have run. See
+  [the runtime contract](docs/architecture/runtime-contract.md#tool-policy-layer) for
+  what this does not cover.
+  **Upgrade:** every on-demand OpenCode execution starts OpenCode one more time (0.4 to
+  0.5 s with OpenCode 2.3.0). A worker whose OpenCode build does not load the plugin now
+  fails its OpenCode executions with a `protocol` error instead of running them
+  unchecked.
 
 ## [0.41.1] - 2026-12-11
 
