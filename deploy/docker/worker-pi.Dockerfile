@@ -2,7 +2,7 @@
 # Pi-enabled execution worker. Pi is a Node package; the Rust worker binaries come from
 # the base worker image. Auth is mounted externally (PI_CODING_AGENT_DIR).
 ARG WORKER_BASE=orbit-worker:latest
-FROM node:26.14-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS node
+FROM node:26.15-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS node
 FROM ${WORKER_BASE}
 
 USER root
