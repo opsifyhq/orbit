@@ -2,7 +2,9 @@
 
 **Release verification is pending.** The [baseline runbook and results](../development/github-smoke.md)
 record one live approved change and one refused push on 12 December 2026.
-The release candidate still needs both live installation checks below.
+The release candidate still needs both live installation checks below. The tag CI
+gate for this evidence is temporarily disabled; the evidence remains a required
+manual check before relying on this journey for a production sign-off.
 
 ## What has been tested
 
@@ -89,6 +91,7 @@ Fill `upgrade` with the same fields and its own report link. Separate GitHub
 comment anchors on one issue are acceptable. Commit the tested revision in
 the release branch's history. A squash that drops it invalidates the record.
 Run `python3 scripts/check-github-release.py vX.Y.Z` from the committed tree
-with full history and tags. Tag CI checks the record before downstream image,
-binary and chart publication. The check validates the revision, version and
-attestations offline. A human must verify the linked evidence.
+with full history and tags. The check validates the revision, version and
+attestations offline; a human must still verify the linked evidence. The tag CI
+gate that enforced this record is temporarily disabled (see `.github/workflows/ci.yml`),
+so re-enable it before making the live evidence mandatory for releases again.
