@@ -142,7 +142,17 @@ impl PiSettings {
         if autonomy <= AutonomyLevel::RECOMMEND {
             // Read-only tools only; no shell, edit or write at L1/L2.
             args.push("--tools".to_string());
-            args.push("read,grep,find,ls,codemode".to_string());
+            // Pi 1.5.2 registers unmatched MCP tools but excludes direct ones
+            // from model requests. Only name the worker-injected server.
+            let mut tools = String::from("read,grep,find,ls,codemode");
+            if self
+                .orbit_mcp
+                .as_ref()
+                .is_some_and(|bridge| !bridge.command.is_empty())
+            {
+                tools.push_str(",mcp__orbit__*");
+            }
+            args.push(tools);
         }
         for skill in &self.skills {
             args.push("--skill".to_string());
@@ -464,7 +474,7 @@ fn write_pi_mcp_config(workspace: &Path, bridge: &PiMcpBridge) -> std::io::Resul
                 "args": bridge.command.iter().skip(1).cloned().collect::<Vec<_>>(),
                 "env": environment,
                 "exposure": "direct",
-                "description": "ORBIT policy-enforcing GitHub tools"
+                "description": "ORBIT policy-enforcing connector tools"
             }
         }
     });
@@ -1067,6 +1077,22 @@ mod tests {
             .windows(2)
             .any(|w| w[0] == "--thinking" && w[1] == "low"));
         assert!(!args.contains(&"--no-session".to_string()));
+    }
+
+    #[test]
+    fn pi_low_autonomy_declares_only_orbit_direct_mcp_tools_with_a_bridge() {
+        let settings = PiSettings {
+            orbit_mcp: Some(PiMcpBridge {
+                command: vec!["orbit-worker".into(), "mcp-broker".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        for level in [AutonomyLevel::OBSERVE, AutonomyLevel::RECOMMEND] {
+            let args = settings.cli_args("task", level, None, None, "", Path::new("sessions"));
+            let tools = args.windows(2).find(|w| w[0] == "--tools").unwrap();
+            assert_eq!(tools[1], "read,grep,find,ls,codemode,mcp__orbit__*");
+        }
     }
 
     #[test]
