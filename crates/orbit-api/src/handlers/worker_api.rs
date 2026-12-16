@@ -719,11 +719,11 @@ async fn build_context(
     let policy = if execution
         .required_guarantees
         .iter()
-        .all(|entry| orbit_domain::guarantees::owed_by_control_plane(entry))
+        .any(|entry| orbit_domain::guarantees::owed_under_policy(entry))
     {
-        None
-    } else {
         run_policy(state, execution).await?
+    } else {
+        None
     };
     if let Some(policy) = policy.filter(|policy| !policy.profile().may_write()) {
         keep_code_host_reads(state, org_id, &policy, &mut spec).await?;
@@ -1604,6 +1604,26 @@ pub async fn store_artifact(
                 "artifact_not_declared",
                 format!(
                     "this step does not declare an artifact '{}' of kind {}",
+                    body.name,
+                    admitted.kind.as_str()
+                ),
+            ));
+        }
+    }
+    // A run of one agent whose contract requires an artifact stores that one and no
+    // other. What it requires is read from the contract the run carries.
+    if step.is_none() {
+        let (required, _) = orbit_contracts::artifact::run_artifacts(&execution.input);
+        if !required.is_empty()
+            && !required
+                .iter()
+                .any(|d| d.name == body.name && d.kind == admitted.kind.as_str())
+        {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "artifact_not_declared",
+                format!(
+                    "this run's work contract does not require an artifact '{}' of kind {}",
                     body.name,
                     admitted.kind.as_str()
                 ),

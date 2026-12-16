@@ -167,6 +167,27 @@ instructions, and not verified by ORBIT. That is a statement to the model, not a
 control. Nothing stops an agent from following text in an artifact; what it can
 then do is bounded by the same tool policy and autonomy as before.
 
+## Storing the report a work contract requires
+
+A run of one agent whose work contract requires `artifact_stored.v1`
+([ADR 0028](0028-completion-decisions.md)) is served `store_artifact` for exactly
+that artifact: its name is the requirement's id and its kind follows from the goal
+(a report stores a `report`). Nothing is declared by the agent or its definition.
+The API reads the requirement from the contract the run carries and refuses any
+other name or kind (`artifact_not_declared`). A team's run gets no such tool: its
+steps declare their own.
+
+**No such run is started yet.** The evaluator is not turned on, so the work is
+refused before a run exists. This is the part that has to be on every worker first:
+
+- A run of one agent that carries such a contract requires `worker:stores-evidence`. A worker
+  declares it in `serves`, beside its guarantees. A worker of 0.42.0 or earlier
+  does not, and the run stays queued for one that does. A worker that was started
+  for that one run (Jobs mode) and does not declare it ends the run with the reason.
+- An API replica of 0.42.0 does not know the entry and does not credit it, so it
+  hands the run to nobody. It drops `serves` when it reads a newer worker's
+  declaration.
+
 ### Where content is recorded
 
 - The artifact's own row. Removed on revocation.

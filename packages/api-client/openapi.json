@@ -21447,7 +21447,7 @@
                     "object",
                     "null"
                   ],
-                  "description": "What the worker declared it guarantees per code host (ADR 0020, #703):\n`{\"version\": 2, \"codeHosts\": {\"github\": [\"check_receipts\", …]}}`. Absent for a\nworker that declared nothing; such a worker takes no work under a completion\npolicy. A team's readiness shows what is credited of it."
+                  "description": "What the worker declared it guarantees per code host (ADR 0020, #703):\n`{\"version\": 2, \"codeHosts\": {\"github\": [\"check_receipts\", …]}}`. Absent for a\nworker that declared nothing; such a worker takes no work under a completion\npolicy. A team's readiness shows what is credited of it. `serves` beside it\nlists what else the worker can do for a run (`stores-evidence`, #740)."
                 },
                 "harnesses": {
                   "type": "array",
@@ -26436,7 +26436,7 @@
               "object",
               "null"
             ],
-            "description": "What the worker declared it guarantees per code host (ADR 0020, #703):\n`{\"version\": 2, \"codeHosts\": {\"github\": [\"check_receipts\", …]}}`. Absent for a\nworker that declared nothing; such a worker takes no work under a completion\npolicy. A team's readiness shows what is credited of it."
+            "description": "What the worker declared it guarantees per code host (ADR 0020, #703):\n`{\"version\": 2, \"codeHosts\": {\"github\": [\"check_receipts\", …]}}`. Absent for a\nworker that declared nothing; such a worker takes no work under a completion\npolicy. A team's readiness shows what is credited of it. `serves` beside it\nlists what else the worker can do for a run (`stores-evidence`, #740)."
           },
           "harnesses": {
             "type": "array",

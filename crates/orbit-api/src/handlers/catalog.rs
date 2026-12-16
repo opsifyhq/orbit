@@ -1121,7 +1121,8 @@ pub struct WorkerView {
     /// What the worker declared it guarantees per code host (ADR 0020, #703):
     /// `{"version": 2, "codeHosts": {"github": ["check_receipts", …]}}`. Absent for a
     /// worker that declared nothing; such a worker takes no work under a completion
-    /// policy. A team's readiness shows what is credited of it.
+    /// policy. A team's readiness shows what is credited of it. `serves` beside it
+    /// lists what else the worker can do for a run (`stores-evidence`, #740).
     #[schema(value_type = Option<Object>)]
     pub guarantees: Option<serde_json::Value>,
     /// Where the worker found a code-host credential within its harness's reach.
