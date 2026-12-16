@@ -2316,8 +2316,23 @@ mod tests {
                 reason: reason.into(),
             })
         };
+        // Exactly what a batch may store, and one record that stores nothing.
+        let mut at_limit: Vec<Record> = (0..MAX_BATCH_BYTES / MAX_RECORD_BYTES)
+            .map(|n| {
+                state(
+                    &format!("k{n}"),
+                    "1",
+                    json!("x".repeat(MAX_RECORD_BYTES - 2)),
+                )
+            })
+            .collect();
+        at_limit.push(state("large", "1", json!(huge)));
+        let mut over_limit = at_limit.clone();
+        over_limit.push(state("one more", "1", json!(1)));
         for (batch, stored) in [
             (batch.clone(), true),
+            (with(&|b| b.records = at_limit.clone()), true),
+            (with(&|b| b.records = over_limit.clone()), false),
             (with(&|b| b.scope = picture(&huge)), false),
             (
                 with(&|b| b.checkpoint = Some(Position(huge.clone()))),

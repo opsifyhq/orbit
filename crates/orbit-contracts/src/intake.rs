@@ -611,8 +611,8 @@ impl Batch {
             }
             None => return Err(BatchRefusal::Malformed("no contract version".into())),
         }
-        serde_json::from_value(value.clone())
-            .map_err(|error| BatchRefusal::Malformed(error.to_string()))
+        // Without a copy of the whole value: a batch may be megabytes.
+        Self::deserialize(value).map_err(|error| BatchRefusal::Malformed(error.to_string()))
     }
 
     /// Why the batch as a whole cannot be admitted for a source with `descriptor`
@@ -698,8 +698,12 @@ impl Batch {
         let stored: usize = self
             .records
             .iter()
-            .filter(|record| payload_fits(record.payload()))
-            .filter_map(|record| serde_json::to_vec(record.payload()).ok())
+            .enumerate()
+            // A payload that was left out is over the limit, and not the null in its place.
+            .filter(|(place, record)| {
+                !self.omitted.contains(place) && payload_fits(record.payload())
+            })
+            .filter_map(|(_, record)| serde_json::to_vec(record.payload()).ok())
             .map(|bytes| bytes.len())
             .sum();
         if stored > MAX_BATCH_BYTES {

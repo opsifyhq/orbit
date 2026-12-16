@@ -820,7 +820,7 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::worker_intake::checkpoint),
         )
         .route(
-            crate::error::INTAKE_BATCHES_PATH,
+            "/api/v1/worker/intake/batches",
             post(handlers::worker_intake::admit).layer(DefaultBodyLimit::max(
                 crate::error::body_limit(&state, crate::error::INTAKE_BATCHES_PATH),
             )),

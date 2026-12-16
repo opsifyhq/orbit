@@ -477,15 +477,20 @@ mod tests {
             "{}/api/v1/worker/intake/sources/{source}/renew",
             api.urls[0]
         );
-        let status = reqwest::Client::new()
+        let refused = reqwest::Client::new()
             .post(path)
             .bearer_auth(token)
             .json(&json!({ "generation": 1, "more": "x".repeat(3 * 1024 * 1024) }))
             .send()
             .await
-            .unwrap()
-            .status();
-        assert_eq!(status.as_u16(), 413);
+            .unwrap();
+        assert_eq!(refused.status().as_u16(), 413);
+        // Before it is read: the limit that is named is the installation's.
+        let refused: Value = refused.json().await.unwrap();
+        assert_eq!(
+            refused["error"]["message"],
+            "request body must be at most 2097152 bytes"
+        );
     }
 
     /// Two replicas are handed a batch for the same place at the same moment.
