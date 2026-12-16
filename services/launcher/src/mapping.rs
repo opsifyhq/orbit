@@ -732,8 +732,8 @@ mod tests {
     }
 
     /// A Job pod for launch `LAUNCH`, created at `CREATED`, waiting with `message`.
-    const LAUNCH: &str = "01a28009-a3be-7786-8de5-5cd10af44d57";
-    const CREATED: &str = "2026-12-16T18:00:00Z";
+    const LAUNCH: &str = "0f0f0f0f-1111-7222-8333-444444444444";
+    const CREATED: &str = "2026-01-01T00:00:00Z";
     fn waiting_for_secret(message: &str) -> [Value; 2] {
         let mut pod = pod(json!({
             "restartCount": 0,
@@ -750,7 +750,7 @@ mod tests {
             .with_timezone(&Utc)
             + chrono::Duration::seconds(seconds_after_creation)
     }
-    const OWN: &str = r#"secret "orbit-worker-01a28009a3be77868de55cd10af44d57-env" not found"#;
+    const OWN: &str = r#"secret "orbit-worker-0f0f0f0f111172228333444444444444-env" not found"#;
 
     #[test]
     fn a_pod_waiting_for_its_own_env_secret_is_starting() {
@@ -780,8 +780,8 @@ mod tests {
             // Another launch's Secret, a foreign Secret, a missing key, a ConfigMap.
             r#"secret "orbit-worker-ffffffffffffffffffffffffffffffff-env" not found"#,
             r#"secret "orbit-secrets" not found"#,
-            r#"couldn't find key ORBIT_WORKER_TOKEN in Secret orbit/orbit-worker-01a28009a3be77868de55cd10af44d57-env"#,
-            r#"configmap "orbit-worker-01a28009a3be77868de55cd10af44d57-env" not found"#,
+            r#"couldn't find key ORBIT_WORKER_TOKEN in Secret orbit/orbit-worker-0f0f0f0f111172228333444444444444-env"#,
+            r#"configmap "orbit-worker-0f0f0f0f111172228333444444444444-env" not found"#,
         ] {
             let mapped = map_kubernetes_at(&waiting_for_secret(message), at(3));
             assert_eq!(mapped.status, "failed", "{message}");
