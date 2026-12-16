@@ -1244,15 +1244,14 @@ async fn call_tool(
         {
             Ok(approval) => {
                 if let Some(p) = proposal {
-                    if github_proposal::consume(&state, tool, &call.arguments, &approval, &p)
-                        .await
-                        .is_err()
+                    if let Err(error) =
+                        github_proposal::consume(&state, tool, &call.arguments, &approval, &p).await
                     {
                         return tool_error(
                             &state,
                             tool,
                             &call.arguments,
-                            "Approval stale, unavailable or already used. Request a fresh review.",
+                            gitlab_proposal::refusal_message(&error).unwrap_or("Approval stale, unavailable or already used. Request a fresh review."),
                         )
                         .await;
                     }
@@ -5370,7 +5369,7 @@ mod tests {
         assert!(stale["content"][0]["text"]
             .as_str()
             .unwrap()
-            .contains("stale"));
+            .contains("reviewed GitLab branch moved"));
         assert_eq!((asked(), spent()), (4, 3));
         assert_eq!(gitlab.merge_requests.lock().unwrap().len(), 2);
         let moved_base = gitlab.head("main").unwrap();
