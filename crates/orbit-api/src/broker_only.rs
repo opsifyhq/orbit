@@ -157,18 +157,29 @@ pub fn guarantee_names(entries: &[String]) -> String {
 /// The refusal for a worker that was started for one execution and does not cover
 /// what the execution's policy asks. Nothing has run and nothing was handed out.
 pub fn launch_refusal(missing: &[String]) -> String {
-    if missing == [orbit_domain::guarantees::WORKER_STORES_EVIDENCE] {
-        return "The worker started for this run cannot store the artifact its work \
-                contract requires. Nothing was run. Use a worker image of this ORBIT \
-                version."
-            .to_owned();
+    use orbit_domain::guarantees::WORKER_STORES_EVIDENCE;
+    let (evidence, guarantees): (Vec<String>, Vec<String>) = missing
+        .iter()
+        .cloned()
+        .partition(|entry| entry == WORKER_STORES_EVIDENCE);
+    let no_store = "cannot store the artifact its work contract requires";
+    if guarantees.is_empty() && !evidence.is_empty() {
+        return format!(
+            "The worker started for this run {no_store}. Nothing was run. Use a worker \
+             image of this ORBIT version."
+        );
     }
+    let also = if evidence.is_empty() {
+        String::new()
+    } else {
+        format!(" It also {no_store}.")
+    };
     format!(
-        "The worker started for this run does not guarantee {}. Nothing was run. \
+        "The worker started for this run does not guarantee {}.{also} Nothing was run. \
          Use a worker image of this ORBIT version whose home directory holds no \
          code-host login, and a worker profile that does not hand the GitHub or \
          GitLab CLI a token; Workers shows what each worker declared.",
-        guarantee_names(missing)
+        guarantee_names(&guarantees)
     )
 }
 
@@ -245,6 +256,20 @@ mod tests {
         assert!(!orbit_domain::guarantees::owed_by_control_plane(
             "github:broker_only_writes"
         ));
+    }
+    /// #740: what a worker does not serve is not named as a code-host guarantee.
+    #[test]
+    fn the_refusal_says_which_of_the_two_a_worker_lacks() {
+        let evidence = orbit_domain::guarantees::WORKER_STORES_EVIDENCE.to_owned();
+        let only = launch_refusal(std::slice::from_ref(&evidence));
+        assert!(only.contains("cannot store the artifact"), "{only}");
+        assert!(!only.contains("does not guarantee"), "{only}");
+        let both = launch_refusal(&["github:broker_only_writes".to_owned(), evidence]);
+        assert!(
+            both.contains("does not guarantee broker_only_writes. It also cannot store"),
+            "{both}"
+        );
+        assert!(!both.contains("stores-evidence"), "{both}");
     }
     use CodeHostKind::*;
 

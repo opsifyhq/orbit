@@ -14564,7 +14564,11 @@ fn claim_declaring(token: &str, worker: &str, guarantees: Option<Value>) -> Requ
 
 /// The context of an execution as a worker started for it fetches it, declaring
 /// `guarantees` in the header, or nothing.
-fn context_declaring(token: &str, execution: Uuid, guarantees: Option<Value>) -> Request<Body> {
+pub(super) fn context_declaring(
+    token: &str,
+    execution: Uuid,
+    guarantees: Option<Value>,
+) -> Request<Body> {
     let mut builder = Request::builder()
         .method("GET")
         .uri(format!("/api/v1/worker/executions/{execution}/context"))
@@ -14579,7 +14583,11 @@ fn context_declaring(token: &str, execution: Uuid, guarantees: Option<Value>) ->
 }
 
 /// A worker token of a profile, and the token's id.
-async fn profile_worker_token(app: &TestApp, profile: Option<Uuid>, name: &str) -> (String, Uuid) {
+pub(super) async fn profile_worker_token(
+    app: &TestApp,
+    profile: Option<Uuid>,
+    name: &str,
+) -> (String, Uuid) {
     let issued = orbit_security::issue_worker_token();
     let record = app
         .store

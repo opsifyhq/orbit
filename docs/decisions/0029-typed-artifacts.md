@@ -180,7 +180,7 @@ steps declare their own.
 **No such run is started yet.** The evaluator is not turned on, so the work is
 refused before a run exists. This is the part that has to be on every worker first:
 
-- A run that carries such a contract requires `worker:stores-evidence`. A worker
+- A run of one agent that carries such a contract requires `worker:stores-evidence`. A worker
   declares it in `serves`, beside its guarantees. A worker of 0.42.0 or earlier
   does not, and the run stays queued for one that does. A worker that was started
   for that one run (Jobs mode) and does not declare it ends the run with the reason.

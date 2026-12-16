@@ -3960,28 +3960,28 @@ async fn an_artifact_of_contract_work_is_bound_to_the_work_and_its_attempt() {
         .get_execution(app.org_id, execution)
         .await
         .unwrap();
-    let queued = app
-        .store
-        .create_execution(orbit_store::executions::NewExecution {
-            org_id: app.org_id,
-            agent_id: record.agent_id,
-            agent_version_id: record.agent_version_id,
-            agent_name: &record.agent_name,
-            harness_kind: orbit_domain::HarnessKind::Mock,
-            trigger_source: orbit_domain::TriggerSource::Manual,
-            placement: "auto",
-            trigger_id: None,
-            input: record.input.clone(),
-            session_ref: None,
-            skills: &[],
-            timeout_seconds: 60,
-            requested_by: None,
-            idempotency_key: None,
-            team_run_id: None,
-            team_step_index: None,
-        })
-        .await
-        .unwrap();
+    let queue = |team_run_id: Option<Uuid>| {
+        app.store
+            .create_execution(orbit_store::executions::NewExecution {
+                org_id: app.org_id,
+                agent_id: record.agent_id,
+                agent_version_id: record.agent_version_id,
+                agent_name: &record.agent_name,
+                harness_kind: orbit_domain::HarnessKind::Mock,
+                trigger_source: orbit_domain::TriggerSource::Manual,
+                placement: "auto",
+                trigger_id: None,
+                input: record.input.clone(),
+                session_ref: None,
+                skills: &[],
+                timeout_seconds: 60,
+                requested_by: None,
+                idempotency_key: None,
+                team_run_id,
+                team_step_index: None,
+            })
+    };
+    let queued = queue(None).await.unwrap();
     assert!(
         queued
             .required_guarantees
@@ -4031,6 +4031,29 @@ async fn an_artifact_of_contract_work_is_bound_to_the_work_and_its_attempt() {
         "{body}"
     );
     assert_eq!(state_of(queued.id).await, "failed");
+    // A worker started for that one run sends no claim. It declares when it fetches
+    // the context, and an older one ends the run with the reason.
+    let (launched, launched_id) =
+        super::queue_delivery::profile_worker_token(&app, None, "launched-reports").await;
+    let alone = queue(None).await.unwrap();
+    app.store
+        .claim_execution_for_launch(alone.id, "launched-reports", launched_id)
+        .await
+        .unwrap()
+        .expect("the run is launched");
+    let (status, body) = send(
+        &app.router,
+        super::queue_delivery::context_declaring(&launched, alone.id, Some(older)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("cannot store the artifact its work contract requires")
+            && message.contains("Nothing was run"),
+        "{message}"
+    );
+    assert_eq!(state_of(alone.id).await, "failed");
 
     // Storing the artifact completes nothing: the work is still running.
     assert_eq!(only_work(&app, &duty).await["state"], "active");
@@ -4045,6 +4068,16 @@ async fn an_artifact_of_contract_work_is_bound_to_the_work_and_its_attempt() {
     let work = only_work(&app, &duty).await["id"].clone();
     tick(&app.state).await.unwrap();
     let run = team_runs_of(&app, team.team).await[0].0;
+    // A team's step declares its own artifacts and is served no tool for the
+    // contract's, so it does not wait for a worker that has one.
+    let extra = queue(Some(run)).await.unwrap();
+    end_execution(app.store.pool(), extra.id, "failed").await;
+    let of_team = extra.required_guarantees;
+    assert!(
+        of_team.contains(&orbit_domain::guarantees::CONTROL_PLANE_NARROWS_TEAM.to_owned())
+            && !of_team.contains(&orbit_domain::guarantees::WORKER_STORES_EVIDENCE.to_owned()),
+        "{of_team:?}"
+    );
     let step: Uuid = sqlx::query_scalar(
         "SELECT execution_id FROM team_steps WHERE run_id = $1 AND execution_id IS NOT NULL",
     )

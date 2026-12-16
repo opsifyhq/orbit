@@ -895,7 +895,10 @@ mod tests {
     fn a_worker_says_whether_it_can_store_a_runs_evidence() {
         let entry = WORKER_STORES_EVIDENCE.to_owned();
         let current = WorkerGuarantees::of_this_build([]);
-        assert_eq!(WorkerGuarantees::entries(Some(&current)), [entry.clone()]);
+        assert_eq!(
+            WorkerGuarantees::entries(Some(&current)),
+            [WORKER_STORES_EVIDENCE]
+        );
         let older: WorkerGuarantees = serde_json::from_value(serde_json::json!({
             "version": WORKER_GUARANTEES_VERSION, "codeHosts": {},
         }))

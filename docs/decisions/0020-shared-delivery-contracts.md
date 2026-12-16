@@ -156,7 +156,11 @@ version 2, as a new versioned type. The version 1 types are not edited.
   version 1 was the inventory of the worker's home, version 2 (#703) adds the
   keychain test. Only the exact version is credited. A name this build does not know is
   dropped; an unknown code host is kept and never looked up. A worker cannot
-  declare an adapter guarantee.
+  declare an adapter guarantee. Beside `codeHosts` a worker may send `serves`
+  (`["stores-evidence"]`, [ADR 0029](0029-typed-artifacts.md)): what it can do for a
+  run that is not a guarantee for a code host. Adding it did not raise the version,
+  because the guarantees mean what they did and a raise would pause all work under a
+  completion policy until every worker is replaced.
 - `negotiate` returns the missing guarantees with the party that owes each.
   When only the worker is short, another worker may do and the work waits, as
   work that needs a tool waits for a worker that has it (ADR 0018). When the
