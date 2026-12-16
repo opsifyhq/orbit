@@ -684,8 +684,8 @@ async fn run_execution_inner(
                     &execution,
                     ExecutionEventKind::Status,
                     LogLevel::Info,
-                    &note,
-                    serde_json::json!({ "connector": "github", "capability": "repo.checkout" }),
+                    &note.message,
+                    note.event_data(),
                 )
                 .await;
             }

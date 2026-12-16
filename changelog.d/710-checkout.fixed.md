@@ -1,0 +1,1 @@
+- Repository checkout events now identify the connector used for each clone, including GitLab in mixed workspaces.
