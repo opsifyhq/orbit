@@ -12,6 +12,11 @@ chart). The API mints a scoped worker token per launch, hands it to the launcher
 revokes it when the launch stops. Operators do not issue worker tokens for platform
 workers; tokens exist for custom/external workers only.
 
+Each launcher process runs at most two `kubectl` children at once. Launch,
+status, stop and log requests share this limit. A burst can increase queue
+time, so check both launch latency and launcher memory under the expected
+load. Running worker Jobs do not occupy these slots.
+
 ## How authentication works
 
 ### 1. In-cluster service account (Helm chart, recommended)
