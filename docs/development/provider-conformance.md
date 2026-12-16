@@ -96,8 +96,8 @@ delivery result of the row.
 | `label-lost` | sync, write boundary | The outcome label is applied and its answer is lost: the update stays open, and one repair settles it without a second label. GitHub changes labels one at a time, so the in-progress label is still there and the repair removes it; GitLab's one update had changed both, and its repair only reads | Pass (`rejected`) | Pass (`rejected`) |
 | `claim-refused` | claims, write boundary | The code host refuses the claim label: nothing is claimed or started, and the next poll claims once | Pass | Pass |
 | `claim` | claims | A poll claims an offered issue once, a later poll claims nothing again, and cancelling gives the claim up | Pass | Pass |
-| `run-again` | recovery | A person runs a completed run again: the new attempt asks for its own review, and rejected it writes nothing and leaves the completed work as it was | Pass (`rejected`) | Skipped: No GitLab run completes while its result is capped. |
-| `run-again-unreviewed` | recovery | A person runs a completed run again on a team that approves its own writes: the new attempt sends one push, which changes nothing, and the issue and the item stay completed | Pass (`uncertain`) | Skipped: No GitLab run completes while its result is capped. |
+| `run-again` | recovery | Refuse a direct rerun on a reviewed team | Pass (409, completed) | Pass (409, held) |
+| `run-again-unreviewed` | recovery | Refuse a direct rerun on an automatic team | Pass (409, completed) | Pass (409, held) |
 | `twin-claim` | identity, claims | An issue one team owns is not claimed through a second connection to the same instance, and is claimed on a second instance under the same path, id and number | Pass | Pass |
 | `twin` | identity | Work on a second instance under the same repository path and issue number writes only there | Pass (`completed`) | Pass (`unverified`) |
 | `web` | web | The run page of the delivered change at 1280 and 360 px speaks of its own code host only and does not scroll sideways | Pass | Pass |
@@ -178,8 +178,8 @@ Each case names where it is tracked, or says that it is not.
 | --- | --- | --- |
 | A GitLab result that is `completed` | Not produced. GitLab's adapter declares nothing until a run against a live instance shows what the stand-ins assume | #762 |
 | The completion note on GitLab (`note-lost`) | Skipped in the suite: no completion note is written while the result is capped. That ORBIT's own note is recognised and not posted twice is in `gitlab_issue_sync_is_reconciled_per_operation` | #762 |
-| Running a completed run again on GitLab (`run-again`, `run-again-unreviewed`) | Skipped: no GitLab run completes while its result is capped | #762 |
-| A renamed or transferred repository | In the suite for a rename during a run (`renamed`): the stand-in reports another name under the same id and keeps answering at the address ORBIT was given, as a code host's redirects do. GitHub's delivery binding is version 1 and names its repository by path, so the pull request reported under the new name is not confirmed and the item is held for a person. On GitLab the approved push is not made and nothing is written; the error does not say why (#792). That a claim's ownership key names the repository's id and no path is in `one_owner_across_connections` and the domain table. A transfer to another owner, a rename between two runs, and what a real code host redirects are not covered | #762 for project identity on a live instance, #679 for a release |
+| Rerunning GitLab work | Both rows exercise held attempts. Exercise completed deliveries once qualified. | #762 |
+| A renamed or transferred repository | In the suite for a rename during a run (`renamed`): the stand-in reports another name under the same id and keeps answering at the address ORBIT was given, as a code host's redirects do. GitHub's delivery binding is version 1 and names its repository by path, so the pull request reported under the new name is not confirmed and the item is held for a person. On GitLab the approved push is not made and nothing is written; the error identifies the changed project (#792). That a claim's ownership key names the repository's id and no path is in `one_owner_across_connections` and the domain table. A transfer to another owner, a rename between two runs, and what a real code host redirects are not covered | #762 for project identity on a live instance, #679 for a release |
 | A fork as the source of a change request | Not modelled: both stand-ins serve one repository. Not supported until a live run shows it | #762 records the supported project settings |
 | Races beyond two starts of one item | In the API tests (competing pollers, interrupted claims) | #674 |
 | The count of push requests in `push-lost` | Not asserted. ORBIT recorded one push, which the row asserts. The stand-in received the request twice on macOS: Git's HTTP transport sends again when the connection drops. What Git does with the second one is not asserted; the row asserts that the branch is on the code host, that no change request is made and that nothing completes | #762 and #674 count the remote effects independently |
@@ -190,31 +190,14 @@ Each case names where it is tracked, or says that it is not.
 | Web flows per row | The suite opens the run page of the delivered change at both widths. The other web flows are in the journeys named above; a page per row of this table is not planned | Not tracked: no gap is known |
 | A fault at each write boundary | Each kind of write and what the suite injects. **Push**: refused, dropped before it is stored (`push-unsent`), stored with the answer lost. **Change request**: refused, dropped, stored with the answer lost, stored with a garbled answer. **Outcome label**: refused (`sync-fault`), stored with the answer lost (`label-lost`). **Claim label**: refused (`claim-refused`); interrupted before and after the write in `interrupted_source_claims` (API tests, both code hosts). **Completion note**: stored with the answer lost, GitHub only (`note-lost`). Not injected: a dropped label or note request, a refused note, and any fault at the release of a claim | #674 |
 
-One thing the suite found and did not change (#791): a completed run is not held, so
-`POST /api/v1/team-runs/{id}/rerun` starts a second run for its queue item, while
-the queue's own run, retry and requeue refuse a finished item.
+Both rerun rows require HTTP 409, an unchanged item status, one run and no
+additional writes (#791). Another delivery requires a new work item with fresh
+approvals and evidence. See [agent teams](../architecture/agent-teams.md).
 
-- With a team whose writes a person reviews, the new attempt asks for its own
-  review and writes nothing before it. Rejected, it leaves everything as it was
-  (`run-again`).
-- With a team that approves its own writes, the new attempt writes. In the suite
-  it sends one push; the scripted agent commits again for a branch that exists,
-  so the branch does not move, and no second change request is made. The new run
-  ends `uncertain`. The issue keeps its done label and one note, and the item
-  stays succeeded and is not held (`run-again-unreviewed`). An agent that picked
-  another branch name could open a second change request; the suite does not
-  show that.
-
-Whether a finished item should be startable this way is a product decision. The
-code path is the same for both code hosts; it is shown on GitHub only, because
-no GitLab run completes.
-
-A second thing the suite found and did not change: when GitLab refuses the
-credential before an approved push, the run's error reads "Approval stale,
-unavailable or already used. Request a fresh review." It does not say that the
-code host refused the credential, and a fresh review would be refused the same way
-(#792). The same message is all a person gets when a project was renamed while a
-push waited for its review (`renamed`).
+The credential and rename rows check the broker error on both providers
+(#792). GitLab revalidates the target before spending an approval. A refused
+credential calls for a connection check, and a changed project calls for a new
+review of the correct target. GitHub may have attempted a write already.
 
 Version limits:
 
