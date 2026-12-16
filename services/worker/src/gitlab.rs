@@ -188,6 +188,28 @@ fn query_string(args: &Value, defaults: &[(&str, &str)]) -> String {
         .join("&")
 }
 
+/// Keep the HTTP status for approval revalidation. Never retain the URL or body.
+#[derive(Debug)]
+pub(crate) enum ReviewError {
+    Refused(reqwest::StatusCode),
+    Other(String),
+}
+
+impl std::fmt::Display for ReviewError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(status) => write!(f, "GitLab API returned {status}"),
+            Self::Other(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<String> for ReviewError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
 /// One request to the instance, with the connection's token. The body of a refusal
 /// is not passed on: it can quote the request.
 async fn call(
@@ -196,7 +218,7 @@ async fn call(
     method: reqwest::Method,
     url: String,
     body: Option<&Value>,
-) -> Result<Value, String> {
+) -> Result<Value, ReviewError> {
     let mut request = client
         .request(method, url)
         .header("PRIVATE-TOKEN", config.token("review")?);
@@ -209,12 +231,12 @@ async fn call(
         .map_err(|_| "GitLab request failed".to_string())?;
     let status = response.status();
     if !status.is_success() {
-        return Err(format!("GitLab API returned {status}"));
+        return Err(ReviewError::Refused(status));
     }
     response
         .json()
         .await
-        .map_err(|_| "unreadable GitLab response".to_string())
+        .map_err(|_| ReviewError::Other("unreadable GitLab response".into()))
 }
 
 /// The project a path or id names on this instance: its id and its canonical path.
@@ -222,7 +244,7 @@ pub(crate) async fn resolve_project(
     client: &reqwest::Client,
     config: &GitLabClientConfig,
     reference: &str,
-) -> Result<(u64, String), String> {
+) -> Result<(u64, String), ReviewError> {
     let url = format!("{}/projects/{}", config.base_url, encode(reference));
     let project = call(client, config, reqwest::Method::GET, url, None).await?;
     match (
@@ -230,7 +252,9 @@ pub(crate) async fn resolve_project(
         project["path_with_namespace"].as_str(),
     ) {
         (Some(id), Some(path)) if id > 0 && !path.is_empty() => Ok((id, path.to_owned())),
-        _ => Err("GitLab did not identify the project".into()),
+        _ => Err(ReviewError::Other(
+            "GitLab did not identify the project".into(),
+        )),
     }
 }
 
@@ -240,7 +264,7 @@ pub(crate) async fn branch_head(
     config: &GitLabClientConfig,
     project: u64,
     branch: &str,
-) -> Result<String, String> {
+) -> Result<String, ReviewError> {
     let url = format!(
         "{}/projects/{project}/repository/branches/{}",
         config.base_url,
@@ -251,7 +275,9 @@ pub(crate) async fn branch_head(
         (Some(name), Some(id)) if name == branch && orbit_contracts::proposal::valid_oid(id) => {
             Ok(id.to_owned())
         }
-        _ => Err("GitLab did not identify the branch".into()),
+        _ => Err(ReviewError::Other(
+            "GitLab did not identify the branch".into(),
+        )),
     }
 }
 
@@ -356,7 +382,8 @@ pub(crate) async fn exact_merge_request(
         format!("{base}/projects/{id}/merge_requests"),
         Some(&payload),
     )
-    .await?;
+    .await
+    .map_err(|error| error.to_string())?;
     let reference = match mr["iid"].as_u64() {
         Some(iid) => format!("!{iid}"),
         None => "the merge request".to_owned(),

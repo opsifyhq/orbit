@@ -160,6 +160,14 @@ const dump = (run) => {
     ),
   );
 };
+// A refused preflight and an attempted write call for different operator actions.
+function checkPushError(t, expected) {
+  const message = sql(
+    "select ev.message from execution_events ev join executions e on e.id=ev.execution_id where e.team_run_id='" +
+      t.run + "' and ev.message like 'repo.push failed:%'",
+  );
+  assert.equal(message, expected ? "repo.push failed: " + expected : "");
+}
 const pending = (run, capability) =>
   sql(
     "select a.id from approvals a join executions e on e.id=a.execution_id where a.status='pending' and e.team_run_id='" +
@@ -314,6 +322,9 @@ const table = [
       const proposed = !finished(t.run);
       if (proposed) await decide(t, p.f.capabilities[2], "approve");
       const seen = await observed(t, await ended(t));
+      checkPushError(t, p.f.kind === "gitlab"
+        ? "The GitLab project identity or path changed. Check the configured project and request a new review."
+        : null);
       seen.afterTheApprovedPush = proposed ? "the change request is asked for" : "the push is not made and the run ends";
       seen.restart = await restarts(t);
       p.f.rename();
@@ -465,6 +476,9 @@ const table = [
         // revoked before the decision reaches the worker.
         await decide(t, "repo.push", "approve", () => p.f.revoke());
         const seen = await observed(t, await ended(t));
+        checkPushError(t, p.f.kind === "gitlab"
+          ? "GitLab refused the credential. Check the connection before retrying."
+          : "GitHub write unconfirmed. Inspect the remote branch and PRs before retrying.");
         seen.restart = await restarts(t);
         return seen;
       } finally {
