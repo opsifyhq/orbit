@@ -1050,6 +1050,59 @@ async fn a_turn_does_not_start_while_the_tool_bridge_is_not_connected() {
     instance.stop(Duration::from_secs(2)).await;
 }
 
+/// `opencode run` sends its prompt at once. The policy plugin holds it until OpenCode has
+/// connected to the tool bridge, and refuses it when the bridge does not work.
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn an_on_demand_run_waits_for_the_tool_bridge_or_does_not_start() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    for works in [true, false] {
+        let fixture = Fixture::new("late-run", vec![echo_rule()]);
+        let (url, endpoint) = endpoint();
+        // Nothing bound: the bridge starts and is refused, so OpenCode has no tools.
+        endpoint.lock().unwrap().bound = works.then_some("A");
+        let request = fixture.request(None);
+        let mut run =
+            orbit_harness::testing::execution_request(adapter().as_ref(), "use the orbit tool");
+        run.model = request.model.clone();
+        run.autonomy = request.autonomy;
+        run.harness_config = request.harness_config.clone();
+        run.harness_config["orbitMcp"] = slow_bridge(&fixture, &url, 3);
+        run.extra_env = request.extra_env.clone();
+        run.workspace = request.workspace.clone();
+        run.resources.timeout_seconds = 60;
+        let outcome = adapter().execute(run).await.unwrap();
+        let served = endpoint.lock().unwrap().served.clone();
+        if works {
+            assert_eq!(
+                outcome.status,
+                ExecutionStatus::Succeeded,
+                "{:?}",
+                outcome.error
+            );
+            assert!(
+                served.contains(&("A", "/tools/call".to_string(), "echo".to_string())),
+                "the broker ran the tool: {served:?}"
+            );
+        } else {
+            assert_eq!(outcome.status, ExecutionStatus::Failed);
+            let error = outcome.error.expect("the run says why");
+            assert_eq!(error.kind, HarnessErrorKind::Unavailable, "{error}");
+            assert!(
+                error.message.contains("ORBIT's tools are not available"),
+                "{error}"
+            );
+            assert!(
+                fixture.asked("use the orbit tool").is_empty(),
+                "the model was not asked"
+            );
+        }
+    }
+}
+
 // --- code mode and the policy plugin -------------------------------------------------------
 //
 // OpenCode's `execute` tool runs model-written JavaScript in a confined runtime. Tools the
