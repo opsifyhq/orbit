@@ -10,11 +10,21 @@
 //!   are reported as `failed` with a message instead of staying `starting`. When the
 //!   container never ran (no `lastState`), the cause is `worker_did_not_start`, which keeps
 //!   the run's retry; only a container that ran and then stopped ends work without retry.
+//! - The one exception: `CreateContainerConfigError` for the launch's own
+//!   `orbit-worker-<launch>-env` Secret, within `ENV_SECRET_GRACE_SECONDS` of the pod's
+//!   creation. The launcher creates that Secret just after the workload (it carries the
+//!   workload's owner reference), and the kubelet retries until it exists.
 //! - In a Deployment, a terminal pod (evicted or otherwise `Failed`) does not decide the
 //!   status while a replacement pod is still live.
 
+use chrono::{DateTime, Utc};
 use orbit_contracts::{WorkerTermination, WorkerTerminationReason};
 use serde_json::Value;
+
+/// How long a pod may wait for its own env Secret before the wait counts as a failure.
+/// The launcher creates the Secret right after the workload and deletes the workload when
+/// that fails, so a longer wait means something else is wrong.
+pub const ENV_SECRET_GRACE_SECONDS: i64 = 120;
 
 /// Result of mapping workload state to an ORBIT launch status.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,7 +193,22 @@ fn container_termination(pod: &Value, status: &Value, terminated: &Value) -> Wor
 
 /// Map the current state of one pod's containers. `restart_always` is true for Deployment
 /// pods, where a terminated container is about to be restarted.
-fn map_pod(pod: &Value, restart_always: bool) -> Mapped {
+/// The pod is waiting for the launch's own env Secret, which the launcher creates just
+/// after the workload, and it has not waited longer than the grace period.
+fn awaiting_own_env_secret(pod: &Value, waiting: &Value, now: DateTime<Utc>) -> bool {
+    let Some(launch) = str_at(pod, "/metadata/labels/orbit.launch-id") else {
+        return false;
+    };
+    let secret = format!("orbit-worker-{}-env", launch.replace('-', ""));
+    let missing = str_at(waiting, "/message")
+        .is_some_and(|message| message == format!("secret \"{secret}\" not found"));
+    let age = str_at(pod, "/metadata/creationTimestamp")
+        .and_then(|created| DateTime::parse_from_rfc3339(created).ok())
+        .map(|created| now.signed_duration_since(created).num_seconds());
+    missing && age.is_some_and(|age| age < ENV_SECRET_GRACE_SECONDS)
+}
+
+fn map_pod(pod: &Value, restart_always: bool, now: DateTime<Utc>) -> Mapped {
     let statuses = container_statuses(pod);
     // Pod-level eviction/node loss can arrive with no usable container state at all.
     if is_evicted(pod, None) {
@@ -228,6 +253,11 @@ fn map_pod(pod: &Value, restart_always: bool) -> Mapped {
         }
         if let Some(waiting) = status.pointer("/state/waiting") {
             let reason = str_at(waiting, "/reason").unwrap_or("");
+            if reason == "CreateContainerConfigError" && awaiting_own_env_secret(pod, waiting, now)
+            {
+                starting = true;
+                continue;
+            }
             if FATAL_WAITING.contains(&reason) {
                 let mut message = format!(
                     "worker container is {reason} (restarts: {})",
@@ -320,7 +350,7 @@ fn job_count(job: &Value, field: &str) -> i64 {
         .unwrap_or(0)
 }
 
-fn map_job(job: &Value, pods: &[&Value]) -> Mapped {
+fn map_job(job: &Value, pods: &[&Value], now: DateTime<Utc>) -> Mapped {
     if job_condition(job, "Complete").is_some() || job_count(job, "succeeded") > 0 {
         return Mapped::new("stopped", None);
     }
@@ -377,7 +407,7 @@ fn map_job(job: &Value, pods: &[&Value]) -> Mapped {
     // Still running or starting: a stuck pod (image pull, crash) is a failure.
     let mut best = Mapped::new("starting", None);
     for pod in pods {
-        let mapped = map_pod(pod, false);
+        let mapped = map_pod(pod, false, now);
         match mapped.status {
             "failed" => return mapped,
             "running" | "stopped" => best = mapped,
@@ -396,11 +426,16 @@ fn map_job(job: &Value, pods: &[&Value]) -> Mapped {
 /// expired). The API persists a terminal status before that happens and only refreshes
 /// non-terminal launches, so `stopped` for "gone" never overwrites a stored `failed`.
 pub fn map_kubernetes(items: &[Value]) -> Mapped {
+    map_kubernetes_at(items, Utc::now())
+}
+
+/// `map_kubernetes` at a given time, so the grace period can be tested.
+pub fn map_kubernetes_at(items: &[Value], now: DateTime<Utc>) -> Mapped {
     let has_deployment = items.iter().any(|i| kind(i) == "Deployment");
     let job = items.iter().find(|i| kind(i) == "Job");
     let pods: Vec<&Value> = items.iter().filter(|i| kind(i) == "Pod").collect();
     if let Some(job) = job {
-        return map_job(job, &pods);
+        return map_job(job, &pods, now);
     }
     if has_deployment {
         // Ignore pods that are being replaced.
@@ -417,7 +452,7 @@ pub fn map_kubernetes(items: &[Value]) -> Mapped {
             .into_iter()
             .filter(|pod| !replacement_live || !is_terminal_pod(pod))
         {
-            let mapped = map_pod(pod, true);
+            let mapped = map_pod(pod, true, now);
             match mapped.status {
                 "failed" => return mapped,
                 "running" => best = mapped,
@@ -432,7 +467,7 @@ pub fn map_kubernetes(items: &[Value]) -> Mapped {
         return match str_at(pod, "/status/phase") {
             Some("Succeeded") => Mapped::new("stopped", None),
             Some("Failed") => {
-                let mapped = map_pod(pod, false);
+                let mapped = map_pod(pod, false, now);
                 if mapped.status == "failed" {
                     return mapped;
                 }
@@ -456,7 +491,7 @@ pub fn map_kubernetes(items: &[Value]) -> Mapped {
                     ),
                 )
             }
-            _ => map_pod(pod, false),
+            _ => map_pod(pod, false, now),
         };
     }
     Mapped::new("stopped", None)
@@ -694,6 +729,73 @@ mod tests {
             assert!(!termination.reason.ends_without_retry(), "{reason}");
             assert_eq!(termination.detail.as_deref(), Some(reason));
         }
+    }
+
+    /// A Job pod for launch `LAUNCH`, created at `CREATED`, waiting with `message`.
+    const LAUNCH: &str = "01a28009-a3be-7786-8de5-5cd10af44d57";
+    const CREATED: &str = "2026-12-16T18:00:00Z";
+    fn waiting_for_secret(message: &str) -> [Value; 2] {
+        let mut pod = pod(json!({
+            "restartCount": 0,
+            "state": { "waiting": { "reason": "CreateContainerConfigError", "message": message } }
+        }));
+        pod["metadata"]["labels"] = json!({ "orbit.launch-id": LAUNCH });
+        pod["metadata"]["creationTimestamp"] = json!(CREATED);
+        pod["status"]["phase"] = json!("Pending");
+        [job(json!({ "active": 1 })), pod]
+    }
+    fn at(seconds_after_creation: i64) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(CREATED)
+            .unwrap()
+            .with_timezone(&Utc)
+            + chrono::Duration::seconds(seconds_after_creation)
+    }
+    const OWN: &str = r#"secret "orbit-worker-01a28009a3be77868de55cd10af44d57-env" not found"#;
+
+    #[test]
+    fn a_pod_waiting_for_its_own_env_secret_is_starting() {
+        // The launcher creates the Secret right after the Job; the kubelet retries.
+        let mapped = map_kubernetes_at(&waiting_for_secret(OWN), at(3));
+        assert_eq!(mapped.status, "starting");
+        assert!(mapped.termination.is_none());
+        let mapped = map_kubernetes_at(&waiting_for_secret(OWN), at(ENV_SECRET_GRACE_SECONDS - 1));
+        assert_eq!(mapped.status, "starting");
+    }
+
+    #[test]
+    fn waiting_for_the_own_env_secret_past_the_grace_period_did_not_start() {
+        let mapped = map_kubernetes_at(&waiting_for_secret(OWN), at(ENV_SECRET_GRACE_SECONDS));
+        assert_eq!(mapped.status, "failed");
+        let termination = mapped.termination.unwrap();
+        assert_eq!(
+            termination.reason,
+            WorkerTerminationReason::WorkerDidNotStart
+        );
+        assert!(mapped.error.unwrap().contains(OWN));
+    }
+
+    #[test]
+    fn other_config_errors_still_fail_at_once() {
+        for message in [
+            // Another launch's Secret, a foreign Secret, a missing key, a ConfigMap.
+            r#"secret "orbit-worker-ffffffffffffffffffffffffffffffff-env" not found"#,
+            r#"secret "orbit-secrets" not found"#,
+            r#"couldn't find key ORBIT_WORKER_TOKEN in Secret orbit/orbit-worker-01a28009a3be77868de55cd10af44d57-env"#,
+            r#"configmap "orbit-worker-01a28009a3be77868de55cd10af44d57-env" not found"#,
+        ] {
+            let mapped = map_kubernetes_at(&waiting_for_secret(message), at(3));
+            assert_eq!(mapped.status, "failed", "{message}");
+        }
+        // Without the launch label or a creation time there is nothing to tie it to.
+        let mut items = waiting_for_secret(OWN);
+        items[1]["metadata"]["labels"] = json!({});
+        assert_eq!(map_kubernetes_at(&items, at(3)).status, "failed");
+        let mut items = waiting_for_secret(OWN);
+        items[1]["metadata"]
+            .as_object_mut()
+            .unwrap()
+            .remove("creationTimestamp");
+        assert_eq!(map_kubernetes_at(&items, at(3)).status, "failed");
     }
 
     #[test]

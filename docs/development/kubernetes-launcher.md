@@ -179,6 +179,7 @@ Status is mapped by pure functions in `services/launcher/src/mapping.rs` from
 | Deployment pod running after an earlier OOM restart | `running` | hint: OOMKilled earlier, restart count | none (still live) |
 | CrashLoopBackOff, or any waiting error below after the container already ran | `failed` | reason, restart count, last termination | from `lastState.terminated`, else `worker_exited` |
 | ImagePullBackOff, ErrImagePull, InvalidImageName, CreateContainerConfigError, CreateContainerError, RunContainerError with no `lastState` (the container never ran) | `failed` | reason, restart count, waiting message | `worker_did_not_start` |
+| CreateContainerConfigError for the launch's own missing `orbit-worker-<launch>-env` Secret, less than 120 s after the pod was created | `starting` | none | none |
 | Deployment with a terminal pod (for example evicted, phase `Failed`) and a live replacement pod | from the replacement (`running` / `starting`) | none | none |
 | ContainerCreating / pending / not ready | `starting` | none | none |
 | Job `Complete` | `stopped` | none | none |
