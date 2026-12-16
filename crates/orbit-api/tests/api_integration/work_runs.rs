@@ -4417,3 +4417,71 @@ async fn a_stored_report_is_run_only_when_turned_on_and_is_completed_by_its_arti
     assert_eq!(status, StatusCode::OK, "{body}");
     drain(&app).await;
 }
+
+/// #740: a dispatcher that died between creating a run and recording it leaves a run
+/// the ledger does not name yet. A report that run stores meanwhile is bound to no
+/// work. Once the run is recorded, its report still counts for the work it was for.
+#[tokio::test]
+async fn a_report_stored_before_the_ledger_recorded_its_run_completes_the_work() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let _changing = WORK_SETTINGS_LOCK.write().await;
+    let owner = owner_user(&app).await;
+    let token = token_for(&app.store, app.org_id, owner.id, "stored early").await;
+    let (status, body) = set_stored_reports(&app, &token, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let agent = agent(&app, owner.id, json!([]), 2).await;
+    let spec = with(
+        delivered("Stored early", agent, &[], owner.id),
+        "/evidence",
+        json!([{ "id": "report", "evaluator": "artifact_stored.v1" }]),
+    );
+    let (status, body) = create(&app, &token, spec).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let duty = Duty {
+        token: token.clone(),
+        id: id_of(&body),
+        agent,
+    };
+    assert_eq!(occurrence(&app, duty.id).await, "work_admitted");
+    tick(&app.state).await.unwrap();
+    let work_id: Uuid = only_work(&app, &duty).await["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    sqlx::query(
+        "UPDATE work_attempts SET execution_id = NULL, started_at = NULL \
+         WHERE work_id = $1 AND result IS NULL",
+    )
+    .bind(work_id)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+
+    let execution = store_and_finish(&app, agent, Some("report")).await;
+    let bound: (Option<Uuid>, Option<Uuid>) =
+        sqlx::query_as("SELECT work_id, work_attempt FROM artifacts WHERE execution_id = $1")
+            .bind(execution)
+            .fetch_one(app.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(bound, (None, None), "the case this test is about");
+
+    sqlx::query("UPDATE work_items SET lease_until = now() - interval '1 second' WHERE id = $1")
+        .bind(work_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    // One pass finds the run again and records it, the next one decides.
+    tick(&app.state).await.unwrap();
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(runs_of(&app, agent).await.len(), 1);
+    assert_eq!(body["work"]["outcome"], "completed", "{body}");
+
+    let (status, body) = set_stored_reports(&app, &token, false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

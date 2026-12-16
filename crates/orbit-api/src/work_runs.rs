@@ -802,10 +802,10 @@ async fn settle(
 
 /// What the run stored, as facts. Organization, work, attempt and run are the
 /// artifact's own, written by the control plane when it was stored, so one that is
-/// bound to something else is set aside by the decision. One that names no work was
-/// stored before the ledger had recorded its run: the work then follows from the run,
-/// as it does for a delivery. Its content is read to
-/// compare it with its digest and is not part of the fact.
+/// bound to something else is set aside by the decision. One that names no work and no
+/// attempt (the database has both or neither) was stored before the ledger had recorded
+/// its run: both then follow from the run, as they do for a delivery. Its content is
+/// read to compare it with its digest and is not part of the fact.
 async fn stored_facts(
     state: &AppState,
     contract: &WorkContract,
@@ -845,10 +845,14 @@ async fn stored_facts(
                 _ => ArtifactCondition::Damaged,
             }
         };
+        let (work, attempt) = artifact
+            .work_id
+            .zip(artifact.work_attempt)
+            .unwrap_or((work, contract.attempt));
         facts.push(Fact {
             tenant: artifact.org_id,
-            work: artifact.work_id.unwrap_or(work),
-            attempt: artifact.work_attempt.unwrap_or_default(),
+            work,
+            attempt,
             run: RunRef::Execution {
                 id: artifact.execution_id,
             },
