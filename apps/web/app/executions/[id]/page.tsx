@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import { executionTask, executionTitle } from "@/components/executions/execution-row";
 import { RunAgentDialog } from "@/components/agents/run-agent-dialog";
 import { ExecutionTimeline } from "@/components/executions/execution-timeline";
+import { StoredArtifacts } from "@/components/executions/stored-artifacts";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -287,6 +288,7 @@ function ExecutionDetail() {
     />
   );
 
+  const artifacts = <StoredArtifacts executionId={execution.id} active={active} />;
   // A run that ends without a result (timeout, cancel) still said something on the way.
   const partial = !execution.output && !active ? lastSaid : null;
   const output = (
@@ -506,10 +508,12 @@ function ExecutionDetail() {
             <>
               {timeline}
               {output}
+              {artifacts}
             </>
           ) : (
             <>
               {output}
+              {artifacts}
               {timeline}
             </>
           )}

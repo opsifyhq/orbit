@@ -193,6 +193,9 @@ has no field for them yet):
   needs attention, where it can only be run again. That includes the mock harness
   and any harness that is not served the ORBIT tools.
 
+To read what a step stored, open its execution: see
+[Executions](executions.md#follow-and-read-one-execution).
+
 See [ADR 0029](../decisions/0029-typed-artifacts.md) for what is and is not
 guaranteed, and for the order to upgrade in.
 

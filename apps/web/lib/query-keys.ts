@@ -12,6 +12,7 @@ export const queryKeys = {
   executions: (params?: Record<string, unknown>) => ["executions", params ?? {}] as const,
   execution: (id: string) => ["execution", id] as const,
   executionEvents: (id: string) => ["execution", id, "events"] as const,
+  executionArtifacts: (id: string) => ["execution", id, "artifacts"] as const,
   harnesses: ["harnesses"] as const,
   providers: ["providers"] as const,
   connectors: ["connectors"] as const,
