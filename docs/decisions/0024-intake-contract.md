@@ -87,6 +87,44 @@ promised about effects outside ORBIT. An execution that a record leads to can st
 write twice; that is governed by the delivery contracts (ADR 0020) and work
 contracts (ADR 0023).
 
+## Storage in PostgreSQL
+
+`orbit_store::intake` is the admission of this contract on PostgreSQL (#743, migration
+`0119`). It is reached by nothing yet: no route, no reader, no page.
+
+- **One transaction that locks the source's row first.** A takeover, another reader and
+  a delivery wait for it or come before it. The lease check, the records, the openings,
+  the rejections, the gap, the delivery id and the checkpoint are stored together or not
+  at all.
+- **The lease is fenced, not timed.** Every grant, and giving a lease back, moves the
+  generation. A lease that lapsed and was granted to nobody else is still its holder's:
+  its batches are admitted and it can renew. Only the next grant ends it. A generation
+  that nobody holds admits nothing.
+- **An opening is not work.** A record that needs attention opens a row in
+  `intake_openings`, at most one open row per key. It starts nothing and is not in the
+  work ledger ([ADR 0026](0026-work-ledger.md)): #744 decides between the two what is
+  skipped, grouped or routed. The occurrence is a count per key and not the revision,
+  because a thing that a picture found gone may come back at the revision it had.
+- **What a source sent is kept as it came.** Payloads, positions, revisions and subjects
+  are `json` and not `jsonb`, which refuses text that is valid JSON (an escaped NUL). A
+  record that the contract accepts and the database does not would stop its source for
+  ever.
+- **An id has no control characters.** This was so for keys and holds for delivery and
+  snapshot ids as well: such a batch is refused.
+- **A failure of storage says only that.** The reader or the sender is told to try
+  again; the database's words go to the log.
+
+| Table | Holds |
+|---|---|
+| `intake_sources` | The descriptor, the lease, the checkpoint and the picture in progress |
+| `intake_records` | One row per key |
+| `intake_openings` | Occurrences of a key that needed attention, open or closed |
+| `intake_deliveries` | The ids of deliveries that were admitted |
+| `intake_gaps` | What could not be resumed from, and why |
+| `intake_rejections` | Records that could not be stored, and why |
+
+Nothing is removed from these tables except with the organization. Retention is #747.
+
 ## Compatibility requirements
 
 Each row is a descriptor in `intake::testing::shapes`, checked in as a fixture and
@@ -132,10 +170,11 @@ ADR 0022 listed parts of the code that are present and inert.
 
 ## Evidence
 
-Controlled tests in memory. No database, no network, no real system.
+Controlled tests. No network and no real system.
 
-- `ReferenceAdmission` is the meaning of "admitted" as code. #743 replaces it with
-  PostgreSQL and must answer the same.
+In memory:
+
+- `ReferenceAdmission` is the meaning of "admitted" as code.
 - `assert_source_contract` runs a reader through: an undisturbed read; every second
   acknowledgement lost; a stop before admission; a stop between admission and the
   acknowledgement; storage down; a lease taken before the read and between read and
@@ -153,9 +192,25 @@ Controlled tests in memory. No database, no network, no real system.
   one, and no acknowledgement after fenced, behind or refused. One rule-break was not caught and is not a rule: a queue
   reader that goes on past messages it has not acknowledged stores the same.
 
+Against PostgreSQL (`crates/orbit-store/tests/intake.rs`):
+
+- `assert_source_contract_with` runs the suite above with the database in place of the
+  reference.
+- 900 batches from a fixed seed, for five kinds of source, go to both: the same answer
+  to each and the same content after each. They include takeovers, repeats, batches from
+  the wrong place, pictures in parts, deliveries while one is drawn, payloads over the
+  limit and text with a NUL.
+- Two connection pools hand over for one place at the same moment: one batch is stored.
+  A batch that meets a takeover in progress waits and is fenced. A failure in the last
+  statement leaves nothing, and the same batch is stored afterwards.
+
+The PoC of ADR 0022 (`observation_poc.rs`) stays as the evidence for that decision. Its
+tables are not these.
+
 ## Not decided here
 
-- Tables, the worker API route and real leases: #743.
+- The worker API route, pause, resume, quarantine, operator replay, rotation of a
+  credential and a changed source: #743.
 - When work closes and what it is (#739). The reference admission closes work only
   when a test says so.
 - Filters, correlation, rate limits and ordering per subject: #744.
@@ -169,7 +224,9 @@ Controlled tests in memory. No database, no network, no real system.
 - An adapter is two functions, `read` and `acknowledge`, and a descriptor. It cannot
   acknowledge early by mistake.
 - A source whose other side has only tokens depends on its lease for order. Losing
-  the fencing would let an old state replace a new one, so #743 must make the lease
-  check and the write one transaction.
-- Nothing in this release reads a source through this contract. The module is a
-  target contract until #743, #745 and #746 land.
+  the fencing would let an old state replace a new one, so the lease check and the
+  write are one transaction.
+- Batches of one source are admitted one after the other, deliveries included. Sources
+  do not wait for each other.
+- Nothing in this release reads a source through this contract. It is stored here and
+  used once #745 and #746 land.

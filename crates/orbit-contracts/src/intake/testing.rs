@@ -1,7 +1,8 @@
 //! A reference admission in memory, fake other sides, and the suite a reader passes.
 //!
 //! [`ReferenceAdmission`] is the contract's meaning of "admitted", written down as
-//! code: #743 replaces it with PostgreSQL and must answer every batch the same way.
+//! code. The store's PostgreSQL admission answers every batch the same way; both run
+//! the suite through [`AdmissionUnderTest`].
 //! The fakes are shaped like the systems the contract has to fit (a log, a queue, a
 //! resource API, a poll) and use no client library. [`assert_source_contract`] runs
 //! one reader through every stop a process can make; #745 and #746 run it against
@@ -171,16 +172,7 @@ fn store(picture: &mut Picture, record: Record, stored: &mut Stored) {
             payload,
         } => {
             let known = picture.states.get(&key).is_some_and(|row| {
-                match (&row.revision, &revision) {
-                    // An older number never replaces a newer one. An equal one says
-                    // nothing new, unless it brings back a thing that a finished
-                    // picture found gone: that removal changed no revision.
-                    (Revision::Ordered { value: have }, Revision::Ordered { value: new }) => {
-                        new < have || (new == have && (row.present || !present))
-                    }
-                    // Tokens only say "the same".
-                    _ => row.revision == revision && row.present == present,
-                }
+                state_is_known((&row.revision, row.present), (&revision, present))
             });
             if known {
                 stored.unchanged += 1;
@@ -211,7 +203,11 @@ impl Admission for ReferenceAdmission {
         Ok(inner
             .sources
             .get(&lease.source)
-            .filter(|entry| entry.tenant == lease.tenant && entry.generation == lease.generation)
+            .filter(|entry| {
+                entry.generation > 0
+                    && entry.tenant == lease.tenant
+                    && entry.generation == lease.generation
+            })
             .map(|entry| entry.picture.checkpoint.clone()))
     }
 
@@ -227,7 +223,8 @@ impl Admission for ReferenceAdmission {
         let digest = canonical_checksum(&batch);
         match &batch.order {
             Order::Reader { generation, after } => {
-                if *generation != entry.generation {
+                // Generation 0 was never granted to anybody.
+                if entry.generation == 0 || *generation != entry.generation {
                     return Ok(Admitted::Fenced {
                         generation: entry.generation,
                     });
@@ -964,11 +961,65 @@ impl<R: SourceReader> SourceReader for Lossy<R> {
     }
 }
 
+/// An admission the suite can set up and look into.
+#[async_trait]
+pub trait AdmissionUnderTest: Admission {
+    /// An organization that sources can belong to.
+    async fn tenant(&self) -> Uuid;
+    async fn add_source(&self, tenant: Uuid, descriptor: &SourceDescriptor) -> Uuid;
+    /// Take the source's lease from whoever holds it.
+    async fn take_lease(&self, source: Uuid) -> Lease;
+    async fn picture(&self, source: Uuid) -> Picture;
+}
+
+#[async_trait]
+impl AdmissionUnderTest for ReferenceAdmission {
+    async fn tenant(&self) -> Uuid {
+        Uuid::now_v7()
+    }
+    async fn add_source(&self, tenant: Uuid, descriptor: &SourceDescriptor) -> Uuid {
+        ReferenceAdmission::add_source(self, tenant, descriptor.clone())
+            .expect("a consistent descriptor")
+    }
+    async fn take_lease(&self, source: Uuid) -> Lease {
+        ReferenceAdmission::take_lease(self, source)
+    }
+    async fn picture(&self, source: Uuid) -> Picture {
+        ReferenceAdmission::picture(self, source)
+    }
+}
+
+/// Storage that is down: no call arrives.
+struct Down;
+
+#[async_trait]
+impl Admission for Down {
+    async fn checkpoint(&self, _: &Lease) -> Result<Option<Checkpoint>, Unavailable> {
+        Err(Unavailable("storage is down".into()))
+    }
+    async fn admit(&self, _: Batch) -> Result<Admitted, Unavailable> {
+        Err(Unavailable("storage is down".into()))
+    }
+}
+
+/// Storage that goes down once the reader was told where to read from.
+struct DownForBatches<'a, A>(&'a A);
+
+#[async_trait]
+impl<A: Admission> Admission for DownForBatches<'_, A> {
+    async fn checkpoint(&self, lease: &Lease) -> Result<Option<Checkpoint>, Unavailable> {
+        self.0.checkpoint(lease).await
+    }
+    async fn admit(&self, batch: Batch) -> Result<Admitted, Unavailable> {
+        Down.admit(batch).await
+    }
+}
+
 /// An admission that answers a reader with what was true a moment ago: the lease is
 /// taken right after it was confirmed, or the checkpoint it hands out is not the
 /// latest. What a reader does with the answer to `admit` is only seen this way.
-struct Outdated<'a> {
-    inner: &'a ReferenceAdmission,
+struct Outdated<'a, A> {
+    inner: &'a A,
     /// Take the source's lease once the reader was told that it holds it.
     take: Mutex<Option<Uuid>>,
     /// Hand out this checkpoint instead of the stored one.
@@ -976,11 +1027,12 @@ struct Outdated<'a> {
 }
 
 #[async_trait]
-impl Admission for Outdated<'_> {
+impl<A: AdmissionUnderTest> Admission for Outdated<'_, A> {
     async fn checkpoint(&self, lease: &Lease) -> Result<Option<Checkpoint>, Unavailable> {
         let answer = self.inner.checkpoint(lease).await?;
-        if let Some(source) = self.take.lock().unwrap().take() {
-            self.inner.take_lease(source);
+        let taken = self.take.lock().unwrap().take();
+        if let Some(source) = taken {
+            self.inner.take_lease(source).await;
         }
         Ok(answer.map(|stored| self.checkpoint.clone().unwrap_or(stored)))
     }
@@ -991,9 +1043,9 @@ impl Admission for Outdated<'_> {
 }
 
 /// Turn until the reader has nothing more. Panics when it does not end.
-pub async fn drain<R: SourceReader>(
+pub async fn drain<R: SourceReader, A: Admission>(
     reader: &mut R,
-    admission: &ReferenceAdmission,
+    admission: &A,
     lease: &Lease,
     limit: usize,
 ) -> Vec<Turn> {
@@ -1022,7 +1074,8 @@ fn content(picture: &Picture) -> (BTreeMap<String, StateRow>, BTreeMap<String, V
 }
 
 /// The suite a reader passes. `make` gives a fresh other side with the same content
-/// each time; every case reads it through one stop a process can make, and what is
+/// each time, and more than two batches of it at `limit` where it is told what is safe;
+/// every case reads it through one stop a process can make, and what is
 /// stored must be what an undisturbed read stores: nothing lost, nothing doubled.
 ///
 /// The cases: an undisturbed read; every second acknowledgement lost; a stop after
@@ -1031,49 +1084,58 @@ fn content(picture: &Picture) -> (BTreeMap<String, StateRow>, BTreeMap<String, V
 /// before it read and between its read and its batch; a reader that works from a
 /// checkpoint that is no longer the latest.
 pub async fn assert_source_contract<S: OtherSide>(make: impl Fn() -> S, limit: usize) {
-    let tenant = Uuid::now_v7();
+    assert_source_contract_with(&ReferenceAdmission::new(), make, limit).await;
+}
+
+/// The suite against another admission than the reference. Every case has a source of
+/// its own, so one admission, and one database, serves them all.
+pub async fn assert_source_contract_with<S: OtherSide, A: AdmissionUnderTest>(
+    admission: &A,
+    make: impl Fn() -> S,
+    limit: usize,
+) {
+    let tenant = admission.tenant().await;
     let descriptor = make().connect().descriptor();
     descriptor
         .validate()
         .unwrap_or_else(|error| panic!("{}: {error}", descriptor.kind));
     let kind = descriptor.kind.clone();
-    let start = || {
-        let admission = ReferenceAdmission::new();
-        let source = admission
-            .add_source(tenant, descriptor.clone())
-            .expect("validated above");
-        let lease = admission.take_lease(source);
-        (admission, source, lease)
+    let start = || async {
+        let source = admission.add_source(tenant, &descriptor).await;
+        let lease = admission.take_lease(source).await;
+        (source, lease)
     };
+    // Every admitted batch of a reader counts the checkpoint one up.
+    let batches = |picture: &Picture| picture.checkpoint.sequence;
 
     // Undisturbed. Everything else is compared with this.
     let side = make();
-    let (admission, source, lease) = start();
+    let (source, lease) = start().await;
     let mut reader = side.connect();
-    let turns = drain(&mut reader, &admission, &lease, limit).await;
+    let turns = drain(&mut reader, admission, &lease, limit).await;
     assert!(!turns.is_empty(), "{kind}: the other side is empty");
-    let expected = content(&admission.picture(source));
+    let expected = content(&admission.picture(source).await);
     assert!(
-        admission.picture(source).rejected.is_empty(),
+        admission.picture(source).await.rejected.is_empty(),
         "{kind}: the reader hands over records its own descriptor refuses"
     );
     // Reading again from where it stopped finds nothing and stores nothing.
-    let batches = admission.admitted();
+    let before = admission.picture(source).await;
     assert_eq!(
-        turn(&mut reader, &admission, &lease, limit).await,
+        turn(&mut reader, admission, &lease, limit).await,
         Ok(Turn::Idle),
         "{kind}"
     );
-    assert_eq!(admission.admitted(), batches, "{kind}");
+    assert_eq!(admission.picture(source).await, before, "{kind}");
     let told = side.acknowledged();
 
     // Every second acknowledgement is lost.
     let side = make();
-    let (admission, source, lease) = start();
+    let (source, lease) = start().await;
     let mut reader = Lossy::new(side.connect(), 2);
-    drain(&mut reader, &admission, &lease, limit).await;
+    drain(&mut reader, admission, &lease, limit).await;
     assert_eq!(
-        content(&admission.picture(source)),
+        content(&admission.picture(source).await),
         expected,
         "{kind}: a lost acknowledgement lost or doubled a record"
     );
@@ -1081,7 +1143,7 @@ pub async fn assert_source_contract<S: OtherSide>(make: impl Fn() -> S, limit: u
     // A stop after reading and before admission: nothing is stored, nothing is
     // acknowledged, and the next process reads it again.
     let side = make();
-    let (admission, source, lease) = start();
+    let (source, lease) = start().await;
     let mut reader = side.connect();
     assert!(
         !matches!(reader.read(None, limit).await, Ok(Read::Idle)),
@@ -1093,9 +1155,9 @@ pub async fn assert_source_contract<S: OtherSide>(make: impl Fn() -> S, limit: u
         0,
         "{kind}: reading told the other side that something is safe"
     );
-    drain(&mut side.connect(), &admission, &lease, limit).await;
+    drain(&mut side.connect(), admission, &lease, limit).await;
     assert_eq!(
-        content(&admission.picture(source)),
+        content(&admission.picture(source).await),
         expected,
         "{kind}: a stop before admission lost or doubled a record"
     );
@@ -1103,15 +1165,15 @@ pub async fn assert_source_contract<S: OtherSide>(make: impl Fn() -> S, limit: u
     // A stop after admission and before the acknowledgement: stored once, and the
     // next process is not held up by what comes again.
     let side = make();
-    let (admission, source, lease) = start();
+    let (source, lease) = start().await;
     let mut reader = Lossy::new(side.connect(), 1);
-    let first = turn(&mut reader, &admission, &lease, limit).await;
+    let first = turn(&mut reader, admission, &lease, limit).await;
     assert!(matches!(first, Ok(Turn::Admitted(_))), "{kind}: {first:?}");
     assert_eq!((reader.asked, reader.passed_on), (1, 0), "{kind}");
     drop(reader);
-    drain(&mut side.connect(), &admission, &lease, limit).await;
+    drain(&mut side.connect(), admission, &lease, limit).await;
     assert_eq!(
-        content(&admission.picture(source)),
+        content(&admission.picture(source).await),
         expected,
         "{kind}: a stop before the acknowledgement lost or doubled a record"
     );
@@ -1119,7 +1181,7 @@ pub async fn assert_source_contract<S: OtherSide>(make: impl Fn() -> S, limit: u
 
     // Storage is down for one turn: an error, nothing acknowledged, nothing lost.
     let side = make();
-    let (admission, source, lease) = start();
+    let (source, lease) = start().await;
     let mut reader = Lossy::new(side.connect(), 0);
     // The checkpoint is read, the batch is not stored.
     let batch_lost = {
@@ -1133,8 +1195,7 @@ pub async fn assert_source_contract<S: OtherSide>(make: impl Fn() -> S, limit: u
         else {
             panic!("{kind}: nothing to read");
         };
-        admission.fail_next(1);
-        admission
+        DownForBatches(admission)
             .admit(Batch {
                 contract: INTAKE_CONTRACT_VERSION,
                 tenant,
@@ -1151,20 +1212,24 @@ pub async fn assert_source_contract<S: OtherSide>(make: impl Fn() -> S, limit: u
             .await
     };
     assert!(batch_lost.is_err(), "{kind}");
-    admission.fail_next(1);
-    assert!(
-        matches!(
-            turn(&mut reader, &admission, &lease, limit).await,
-            Err(TurnError::Admission(_))
-        ),
-        "{kind}"
-    );
+    for down in [
+        turn(&mut reader, &Down, &lease, limit).await,
+        turn(
+            &mut side.connect(),
+            &DownForBatches(admission),
+            &lease,
+            limit,
+        )
+        .await,
+    ] {
+        assert!(matches!(down, Err(TurnError::Admission(_))), "{kind}");
+    }
     assert_eq!(reader.asked, 0, "{kind}: acknowledged without an answer");
-    assert_eq!(admission.admitted(), 0, "{kind}");
+    assert_eq!(batches(&admission.picture(source).await), 0, "{kind}");
     drop(reader);
-    drain(&mut side.connect(), &admission, &lease, limit).await;
+    drain(&mut side.connect(), admission, &lease, limit).await;
     assert_eq!(
-        content(&admission.picture(source)),
+        content(&admission.picture(source).await),
         expected,
         "{kind}: an outage of storage lost or doubled a record"
     );
@@ -1172,11 +1237,11 @@ pub async fn assert_source_contract<S: OtherSide>(make: impl Fn() -> S, limit: u
     // A reader whose lease was taken: it stores nothing and acknowledges nothing,
     // whether it notices before reading or only when it hands over.
     let side = make();
-    let (admission, source, old) = start();
+    let (source, old) = start().await;
     let mut stale = Lossy::new(side.connect(), 0);
     let stored = admission.checkpoint(&old).await.unwrap().unwrap();
     let read = stale.read(stored.position.as_ref(), limit).await.unwrap();
-    let new = admission.take_lease(source);
+    let new = admission.take_lease(source).await;
     if let Read::Records {
         records,
         checkpoint,
@@ -1209,17 +1274,25 @@ pub async fn assert_source_contract<S: OtherSide>(make: impl Fn() -> S, limit: u
         assert!(!answer.durable(), "{kind}");
     }
     assert_eq!(
-        turn(&mut stale, &admission, &old, limit).await,
+        turn(&mut stale, admission, &old, limit).await,
         Ok(Turn::Fenced),
         "{kind}"
     );
     assert_eq!(stale.asked, 0, "{kind}: a fenced reader acknowledged");
-    assert_eq!(admission.admitted(), 0, "{kind}: a fenced reader stored");
-    assert_eq!(admission.picture(source), Picture::default(), "{kind}");
-    drop(stale);
-    drain(&mut side.connect(), &admission, &new, limit).await;
     assert_eq!(
-        content(&admission.picture(source)),
+        batches(&admission.picture(source).await),
+        0,
+        "{kind}: a fenced reader stored"
+    );
+    assert_eq!(
+        admission.picture(source).await,
+        Picture::default(),
+        "{kind}"
+    );
+    drop(stale);
+    drain(&mut side.connect(), admission, &new, limit).await;
+    assert_eq!(
+        content(&admission.picture(source).await),
         expected,
         "{kind}: a takeover lost or doubled a record"
     );
@@ -1227,10 +1300,10 @@ pub async fn assert_source_contract<S: OtherSide>(make: impl Fn() -> S, limit: u
     // The lease is taken after the reader was told that it holds it: the batch is
     // answered "fenced", and the reader acknowledges nothing.
     let side = make();
-    let (admission, source, old) = start();
+    let (source, old) = start().await;
     let mut stale = Lossy::new(side.connect(), 0);
     let moment = Outdated {
-        inner: &admission,
+        inner: admission,
         take: Mutex::new(Some(source)),
         checkpoint: None,
     };
@@ -1243,27 +1316,27 @@ pub async fn assert_source_contract<S: OtherSide>(make: impl Fn() -> S, limit: u
         stale.asked, 0,
         "{kind}: acknowledged a batch that was fenced"
     );
-    assert_eq!(admission.admitted(), 0, "{kind}");
+    assert_eq!(batches(&admission.picture(source).await), 0, "{kind}");
     assert_eq!(side.acknowledged(), 0, "{kind}");
 
     // A reader that works from a checkpoint that is no longer the latest: its batch
     // is not stored and not acknowledged. Needs a source of more than one batch.
     if turns.len() >= 2 {
         let side = make();
-        let (admission, source, lease) = start();
+        let (source, lease) = start().await;
         let mut reader = side.connect();
         for _ in 0..2 {
-            let stored = turn(&mut reader, &admission, &lease, limit).await;
+            let stored = turn(&mut reader, admission, &lease, limit).await;
             assert!(
                 matches!(stored, Ok(Turn::Admitted(_))),
                 "{kind}: {stored:?}"
             );
         }
         drop(reader);
-        let before = (admission.picture(source), side.acknowledged());
+        let before = (admission.picture(source).await, side.acknowledged());
         let mut late = Lossy::new(side.connect(), 0);
         let moment = Outdated {
-            inner: &admission,
+            inner: admission,
             take: Mutex::new(None),
             checkpoint: Some(Checkpoint::default()),
         };
@@ -1277,14 +1350,14 @@ pub async fn assert_source_contract<S: OtherSide>(make: impl Fn() -> S, limit: u
             "{kind}: acknowledged a batch that was not stored"
         );
         assert_eq!(
-            (admission.picture(source), side.acknowledged()),
+            (admission.picture(source).await, side.acknowledged()),
             before,
             "{kind}"
         );
         drop(late);
-        drain(&mut side.connect(), &admission, &lease, limit).await;
+        drain(&mut side.connect(), admission, &lease, limit).await;
         assert_eq!(
-            content(&admission.picture(source)),
+            content(&admission.picture(source).await),
             expected,
             "{kind}: a reader behind the checkpoint lost or doubled a record"
         );
@@ -1576,6 +1649,33 @@ mod tests {
             admission.admit(picture).await.unwrap(),
             Admitted::Refused(BatchRefusal::NotDeclared { .. })
         ));
+    }
+
+    /// What identifies a delivery or a picture can be stored by anything.
+    #[test]
+    fn an_id_has_no_control_characters() {
+        let tenant = Uuid::now_v7();
+        let mut batch = delivery(tenant, Uuid::now_v7(), "d\u{0}1", &["a"]);
+        let malformed = |batch: &Batch, shape: &SourceDescriptor| {
+            matches!(
+                batch.refusal(tenant, shape),
+                Some(BatchRefusal::Malformed(_))
+            )
+        };
+        assert!(malformed(&batch, &shapes::webhook()));
+        batch.order = Order::Delivery { id: "d-1".into() };
+        assert_eq!(batch.refusal(tenant, &shapes::webhook()), None);
+        batch.order = Order::Reader {
+            generation: 1,
+            after: 0,
+        };
+        for (id, refused) in [("p\u{0}1", true), ("p-1", false)] {
+            batch.scope = Scope::Snapshot {
+                id: id.into(),
+                last: true,
+            };
+            assert_eq!(malformed(&batch, &shapes::kubernetes()), refused);
+        }
     }
 
     /// What has no size of its own is bounded as well.

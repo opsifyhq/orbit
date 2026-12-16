@@ -25,8 +25,8 @@
 //! instruction, and it is size-limited here. A record carries no credential: the
 //! reader holds the connection's secret, and nothing in a batch may repeat it.
 //!
-//! The traits are a target contract. This release has no table, no route and no
-//! adapter behind them: #743 stores, #745 reads Kubernetes, #746 receives webhooks.
+//! The store implements [`Admission`] on PostgreSQL (#743). The rest is a target contract:
+//! this release has no route and no adapter. #745 reads Kubernetes, #746 receives webhooks.
 //! [`testing`] has a reference admission in memory and the suite an adapter must pass.
 
 use async_trait::async_trait;
@@ -173,6 +173,14 @@ fn is_slug(value: &str, max: usize) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-' | '_'))
 }
 
+/// What identifies something for good: not empty, bounded, and nothing a database or a
+/// log line cannot hold.
+fn is_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= MAX_KEY_CHARS
+        && !value.chars().any(char::is_control)
+}
+
 impl SourceDescriptor {
     /// Read a descriptor. The version is looked at first, so a descriptor of a later
     /// version is refused as that and not as malformed.
@@ -301,6 +309,24 @@ pub enum Revision {
     Opaque { value: String },
 }
 
+/// Whether a state that arrives says nothing that the stored one of the same key does
+/// not say: it is not stored and changes nothing.
+///
+/// An older number never replaces a newer one. An equal one says nothing new, unless it
+/// brings back a thing that a finished picture found gone: that removal changed no
+/// revision. Tokens only say "the same".
+pub fn state_is_known(
+    (stored, stored_present): (&Revision, bool),
+    (new, new_present): (&Revision, bool),
+) -> bool {
+    match (stored, new) {
+        (Revision::Ordered { value: have }, Revision::Ordered { value: new }) => {
+            new < have || (new == have && (stored_present || !new_present))
+        }
+        _ => stored == new && stored_present == new_present,
+    }
+}
+
 fn present() -> bool {
     true
 }
@@ -362,10 +388,7 @@ impl Record {
     /// Why this record cannot be stored for a source with `descriptor`, if it cannot.
     pub fn refusal(&self, descriptor: &SourceDescriptor) -> Option<RecordRefusal> {
         let key = self.key();
-        if key.is_empty()
-            || key.chars().count() > MAX_KEY_CHARS
-            || key.chars().any(char::is_control)
-        {
+        if !is_id(key) {
             return Some(RecordRefusal::InvalidKey);
         }
         if self.kind() != descriptor.records {
@@ -564,9 +587,9 @@ impl Batch {
         }
         match &self.order {
             Order::Delivery { id } => {
-                if id.is_empty() || id.chars().count() > MAX_KEY_CHARS {
+                if !is_id(id) {
                     return Some(BatchRefusal::Malformed(
-                        "the delivery id is empty or too long".into(),
+                        "the delivery id is empty, too long or has control characters".into(),
                     ));
                 }
                 if !descriptor.has(IntakeMode::Push) {
@@ -599,9 +622,9 @@ impl Batch {
             if !descriptor.has(IntakeMode::ScheduledRead) {
                 return not_declared("the source is not read as a picture of the present");
             }
-            if id.is_empty() || id.chars().count() > MAX_KEY_CHARS {
+            if !is_id(id) {
                 return Some(BatchRefusal::Malformed(
-                    "the snapshot id is empty or too long".into(),
+                    "the snapshot id is empty, too long or has control characters".into(),
                 ));
             }
         }
