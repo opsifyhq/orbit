@@ -418,7 +418,7 @@ mod tests {
     #[test]
     fn accepts_custom_endpoint() {
         let config = serde_json::json!({
-            "baseUrl": "http://vllm.local:8000/v1",
+            "baseUrl": "http://inference.example.test:8000/v1",
             "model": "qwen3-coder",
             "contextWindow": 32768,
             "compat": { "tools": false }

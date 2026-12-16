@@ -88,6 +88,9 @@ jobs:
           cache-targets: "true"
           cache-all-crates: "true"
 
+      - name: Check test inputs for machine-specific paths and endpoints
+        run: bash scripts/check-test-inputs.sh
+
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
 
@@ -116,6 +119,9 @@ jobs:
         env:
           ORBIT_TEST_DATABASE_URL: postgres://orbit:orbit@localhost:5432/orbit
         run: cargo test --workspace
+
+      - name: Portable Rust tests (loopback only, no database or live configuration)
+        run: bash scripts/ci-loopback.sh bash scripts/check-portable-tests.sh
 
       # Production uses the NATS event bus, so its integration tests run against a real
       # JetStream server. They are #[ignore]d for local runs without one. A service
@@ -242,6 +248,10 @@ jobs:
 
       - name: Unit tests
         run: pnpm --filter @orbit/web test
+
+      - name: Portable web tests (loopback only, no live configuration)
+        working-directory: apps/web
+        run: bash ../../scripts/ci-loopback.sh node --run test
 
       # The other half of the API drift gate: a Rust test keeps openapi.json in step with
       # the code, this keeps the generated TypeScript in step with openapi.json.

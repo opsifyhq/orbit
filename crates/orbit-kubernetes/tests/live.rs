@@ -1,13 +1,17 @@
-//! Opt-in live cluster check. Run with:
-//!   ORBIT_TEST_KUBECONFIG="$(kubectl config view --raw --minify)" \
-//!     cargo test -p orbit-kubernetes --test live -- --ignored
+//! Opt-in live cluster checks. See docs/development/testing.md for the
+//! read-only command and the separate disposable namespace exercise.
+
+fn required(name: &str) -> String {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| panic!("set {name} before selecting this live test"))
+}
 
 #[tokio::test]
 #[ignore = "needs ORBIT_TEST_KUBECONFIG pointing at a reachable cluster"]
 async fn client_certificate_kubeconfig_lists_namespaces() {
-    let Some(raw) = std::env::var("ORBIT_TEST_KUBECONFIG").ok() else {
-        return;
-    };
+    let raw = required("ORBIT_TEST_KUBECONFIG");
     let config = serde_json::json!({ "authMode": "kubeconfig" });
     let client = orbit_kubernetes::KubernetesClientConfig::from_connection(&config, Some(raw))
         .expect("kubeconfig parses");
@@ -24,12 +28,8 @@ async fn client_certificate_kubeconfig_lists_namespaces() {
 #[tokio::test]
 #[ignore = "needs ORBIT_TEST_KUBECONFIG and ORBIT_TEST_KUBECTL_CONTEXT"]
 async fn namespace_scan_finds_failed_pod_warning_event_and_logs() {
-    let (Some(raw), Some(context)) = (
-        std::env::var("ORBIT_TEST_KUBECONFIG").ok(),
-        std::env::var("ORBIT_TEST_KUBECTL_CONTEXT").ok(),
-    ) else {
-        return;
-    };
+    let raw = required("ORBIT_TEST_KUBECONFIG");
+    let context = required("ORBIT_TEST_KUBECTL_CONTEXT");
     let namespace = format!("orbit-e2e-{}", std::process::id());
     let kubectl = |args: &[&str]| {
         let status = std::process::Command::new("kubectl")

@@ -330,7 +330,7 @@ mod tests {
     #[ignore = "posts a real tweet; requires ORBIT_X_LIVE=1 and a user-context token"]
     async fn live_post_requires_user_context_token() {
         if std::env::var("ORBIT_X_LIVE").ok().as_deref() != Some("1") {
-            return;
+            panic!("set ORBIT_X_LIVE=1 to run");
         }
         let Ok(token) = std::env::var("ORBIT_X_USER_TOKEN") else {
             panic!("set ORBIT_X_USER_TOKEN to a user-context access token with tweet.write");

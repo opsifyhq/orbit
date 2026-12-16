@@ -106,7 +106,7 @@ test("auth secret names are DNS labels", () => {
 });
 
 test("images are repositories without a tag", () => {
-  for (const ok of ["", "ghcr.io/acme/worker", "registry.local:5000/orbit/orbit-worker", "worker", "orbit.local/orbit-worker"]) {
+  for (const ok of ["", "ghcr.io/acme/worker", "registry.example.test:5000/orbit/orbit-worker", "worker", "orbit.example.test/orbit-worker"]) {
     assert.equal(imageIssue(ok), null, ok);
   }
   for (const bad of ["ghcr.io/acme/worker:1.0", "acme/worker@sha256:abc", "https://ghcr.io/acme", "Acme/Worker", "a b"]) {

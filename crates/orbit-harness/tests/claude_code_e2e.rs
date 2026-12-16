@@ -28,12 +28,11 @@ use orbit_contracts::{ExecutionRequest, HarnessAdapter, HarnessConfig, HarnessEv
 use orbit_domain::{ExecutionStatus, HarnessKind};
 use orbit_harness::HarnessRegistry;
 
-fn enabled() -> bool {
-    if std::env::var("ORBIT_CLAUDE_E2E").ok().as_deref() == Some("1") {
-        return true;
-    }
-    eprintln!("set ORBIT_CLAUDE_E2E=1 to run");
-    false
+fn require_live_setup() {
+    assert!(
+        std::env::var("ORBIT_CLAUDE_E2E").as_deref() == Ok("1"),
+        "set ORBIT_CLAUDE_E2E=1 to run"
+    );
 }
 
 fn settings() -> serde_json::Value {
@@ -131,9 +130,7 @@ fn policy_broker() -> (String, Arc<Mutex<Vec<String>>>) {
 #[tokio::test]
 #[ignore = "requires the Claude Code CLI + credentials"]
 async fn claude_code_executes_a_task_and_streams_events() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let adapter = HarnessRegistry::builtin()
         .require(HarnessKind::ClaudeCode)
         .unwrap();
@@ -233,9 +230,7 @@ async fn claude_code_executes_a_task_and_streams_events() {
 #[tokio::test]
 #[ignore = "requires the Claude Code CLI + credentials + ORBIT_HOOK_BIN"]
 async fn claude_code_native_tools_obey_the_policy_hook() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let hook = std::env::var("ORBIT_HOOK_BIN")
         .expect("set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)");
     assert!(

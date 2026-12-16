@@ -4,6 +4,28 @@ This page explains how ORBIT is tested, how to run each layer and which checks C
 enforces. A change is ready when the layers it touches pass locally and the CI gates at
 the end of this page would pass.
 
+## Portability and evidence
+
+| Scope | Requirements | What a pass establishes |
+|---|---|---|
+| Default tests | Installed dependencies, temporary files and loopback fixtures | Deterministic behavior without developer services |
+| Integration | Disposable PostgreSQL, JetStream or pinned CLIs with scripted providers as specified below | Behavior against those dependencies |
+| Live | Explicit selection, authorized target and scoped credentials | Observations for the tested revision and configuration |
+| Qualification | Authorized site, exact artifacts and independently observed controls | Only the deployment conditions actually exercised |
+
+CI builds dependencies first, runs the database suite with PostgreSQL, then
+repeats the Rust workspace tests offline with no database configured. The
+second pass and web unit tests run in fresh Linux network namespaces with only
+loopback enabled, temporary home directories and an explicit environment.
+Cargo and Rust toolchain caches remain available. Database-backed cases can
+return early in the second pass. Only the PostgreSQL run counts for those cases.
+This checks for service dependencies during tests. Installation, builds and
+the separately provisioned integration jobs have different requirements.
+
+For a regression, assert the expected outcome independently of the process exit
+code. Use synthetic values and reserved example domains in fixtures. Never
+publish hostnames, file paths, raw logs or identifiers from private deployments.
+
 ## Test layers
 
 | Layer | Command | What it covers |
@@ -144,7 +166,7 @@ executions list total and the retention job's archive step.
 
 ## Opt-in suites
 
-Some tests are marked `#[ignore]` because they need something that CI does not have.
+Tests marked `#[ignore]` require separate setup. CI selects some with disposable services or scripted models.
 Never add `-- --include-ignored` to a general `cargo test` run.
 
 | Suite | Needs | Command |
@@ -155,12 +177,17 @@ Never add `-- --include-ignored` to a general `cargo test` run.
 | Real Pi (`crates/orbit-harness/tests/pi_e2e.rs`) | Pi CLI and provider credentials. Set `ORBIT_PI_E2E=1`; `ORBIT_PI_TEST_MODEL` overrides the model | `cargo test -p orbit-harness --test pi_e2e -- --ignored --nocapture` |
 | Claude Code policy, real CLI with a scripted model (`crates/orbit-harness/tests/claude_code_cli.rs` and `claude_code_obeys_this_broker_at_every_autonomy_level` in `services/worker/src/broker.rs`) | Claude Code CLI (the version pinned in `versions.json`; `ORBIT_CLAUDE_BINARY` overrides `claude` on `PATH`) and a built `orbit-worker`. No credentials. Set `ORBIT_CLAUDE_CLI_E2E=1`. CI runs these | `cargo build -p orbit-worker && export ORBIT_CLAUDE_CLI_E2E=1 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker && cargo test -p orbit-harness --test claude_code_cli -- --ignored && cargo test -p orbit-worker claude_code_obeys_this_broker -- --ignored` |
 | Claude Code with a real model (`crates/orbit-harness/tests/claude_code_e2e.rs`) | Claude Code CLI (the version pinned in `versions.json`) and credentials (`ANTHROPIC_API_KEY` or the CLI's login). Set `ORBIT_CLAUDE_E2E=1`; the policy test also needs `ORBIT_HOOK_BIN` pointing at a built `orbit-worker`. `ORBIT_CLAUDE_TEST_MODEL` overrides the model | `cargo build -p orbit-worker && ORBIT_CLAUDE_E2E=1 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker cargo test -p orbit-harness --test claude_code_e2e -- --ignored --nocapture` |
-| Live Kubernetes (`crates/orbit-kubernetes/tests/live.rs`) | A reachable cluster. `ORBIT_TEST_KUBECONFIG` holds the kubeconfig contents; the second test also needs `ORBIT_TEST_KUBECTL_CONTEXT` | `ORBIT_TEST_KUBECONFIG="$(kubectl config view --raw --minify)" cargo test -p orbit-kubernetes --test live -- --ignored` |
+| Live Kubernetes (`crates/orbit-kubernetes/tests/live.rs`) | A reachable cluster. `ORBIT_TEST_KUBECONFIG` holds the kubeconfig contents; the second test also needs `ORBIT_TEST_KUBECTL_CONTEXT` | `ORBIT_TEST_KUBECONFIG="$(kubectl --context "${CONTEXT:?}" config view --raw --flatten --minify)" cargo test -p orbit-kubernetes --test live client_certificate_kubeconfig_lists_namespaces -- --ignored --exact` |
 | Live X post (`services/worker/src/x.rs`) | A user-context X token with `tweet.write` and `ORBIT_X_LIVE=1`. Publishes a real tweet | `ORBIT_X_LIVE=1 ORBIT_X_USER_TOKEN=… cargo test -p orbit-worker --bin orbit-worker live_post_requires_user_context_token -- --ignored --nocapture` |
 
-The OpenCode, Pi and real-model Claude Code tests send a real prompt to a model, so they
-spend model credits. Without their opt-in variable these tests return early and report a
-pass; read the output before trusting a green result.
+Set `CONTEXT` to an authorized context for the read-only example. The separate
+[namespace exercise](../guide/kubernetes-connector.md) creates a namespace and a
+failing Pod. Use a disposable cluster, check both inputs refer to the same
+cluster and verify cleanup, including after a failure.
+
+Real-model tests can spend credits. Selecting a live harness test without
+its opt-in flag fails before launching the CLI. Keep each suite explicitly
+selected and report ignored tests separately.
 
 The Claude Code policy tests spend nothing. They run the real CLI, the real policy hook
 and the real MCP bridge, and replace only the model by a scripted stand-in

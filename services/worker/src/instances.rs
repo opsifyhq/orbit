@@ -1518,8 +1518,7 @@ mod tests {
         use serde_json::json;
 
         if std::env::var("ORBIT_OPENCODE_SERVE_E2E").ok().as_deref() != Some("1") {
-            eprintln!("set ORBIT_OPENCODE_SERVE_E2E=1 to run");
-            return;
+            panic!("set ORBIT_OPENCODE_SERVE_E2E=1 to run");
         }
         let worker = std::env::var("ORBIT_HOOK_BIN").expect(
             "set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)",

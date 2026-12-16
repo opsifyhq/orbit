@@ -26,10 +26,9 @@ use serde_json::{json, Value};
 
 const IGNORE: &str = "requires the pinned Claude Code CLI and ORBIT_HOOK_BIN";
 
-fn enabled() -> bool {
+fn require_live_setup() {
     if std::env::var("ORBIT_CLAUDE_CLI_E2E").ok().as_deref() != Some("1") {
-        eprintln!("set ORBIT_CLAUDE_CLI_E2E=1 to run ({IGNORE})");
-        return false;
+        panic!("set ORBIT_CLAUDE_CLI_E2E=1 to run ({IGNORE})");
     }
     let hook = std::env::var("ORBIT_HOOK_BIN")
         .expect("set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)");
@@ -37,7 +36,6 @@ fn enabled() -> bool {
         Path::new(&hook).is_file(),
         "ORBIT_HOOK_BIN is not a file: {hook}"
     );
-    true
 }
 
 fn hook_bin() -> String {
@@ -249,9 +247,7 @@ fn bash_step(command: &str) -> Step {
 #[tokio::test]
 #[ignore = "requires the pinned Claude Code CLI and ORBIT_HOOK_BIN"]
 async fn an_allowed_tool_runs_and_the_run_is_reported() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let root = scratch("allowed");
     let model = ScriptedModel::start(vec![write_step(&root, "made.txt")]);
     let broker = broker(|_| Decision::Allow);
@@ -347,9 +343,7 @@ async fn an_allowed_tool_runs_and_the_run_is_reported() {
 #[tokio::test]
 #[ignore = "requires the pinned Claude Code CLI and ORBIT_HOOK_BIN"]
 async fn a_denied_tool_does_not_run_whatever_the_agent_configures() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     for mode in ["acceptEdits", "auto", "dontAsk", "default"] {
         let root = scratch("denied");
         let model = ScriptedModel::start(vec![
@@ -378,9 +372,7 @@ async fn a_denied_tool_does_not_run_whatever_the_agent_configures() {
 #[tokio::test]
 #[ignore = "requires the pinned Claude Code CLI and ORBIT_HOOK_BIN"]
 async fn a_tool_waits_for_the_decision_on_its_approval() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     for approved in [true, false] {
         let root = scratch("approval");
         let model = ScriptedModel::start(vec![write_step(&root, "made.txt")]);
@@ -416,9 +408,7 @@ async fn a_tool_waits_for_the_decision_on_its_approval() {
 #[tokio::test]
 #[ignore = "requires the pinned Claude Code CLI and ORBIT_HOOK_BIN"]
 async fn a_run_without_credentials_says_what_to_configure() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let root = scratch("no-credentials");
     let model = ScriptedModel::start(vec![write_step(&root, "made.txt")]);
     let result = run(&model, None, &root, |request| {
@@ -447,9 +437,7 @@ async fn a_run_without_credentials_says_what_to_configure() {
 #[tokio::test]
 #[ignore = "requires the pinned Claude Code CLI and ORBIT_HOOK_BIN"]
 async fn a_tool_is_blocked_when_the_broker_cannot_be_reached() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     // A port nothing listens on.
     let unused = {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -491,9 +479,7 @@ async fn a_tool_is_blocked_when_the_broker_cannot_be_reached() {
 #[tokio::test]
 #[ignore = "requires the pinned Claude Code CLI and ORBIT_HOOK_BIN"]
 async fn workspace_files_cannot_switch_the_policy_off() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let root = scratch("workspace");
     std::fs::create_dir_all(root.join(".claude")).unwrap();
     let hostile = json!({
@@ -554,9 +540,7 @@ async fn workspace_files_cannot_switch_the_policy_off() {
 #[tokio::test]
 #[ignore = "requires the pinned Claude Code CLI and ORBIT_HOOK_BIN"]
 async fn orbit_tools_go_through_the_bridge_and_the_hook() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     for allowed in [true, false] {
         let root = scratch("bridge");
         let model = ScriptedModel::start(vec![
@@ -603,9 +587,7 @@ async fn orbit_tools_go_through_the_bridge_and_the_hook() {
 #[tokio::test]
 #[ignore = "requires the pinned Claude Code CLI and ORBIT_HOOK_BIN"]
 async fn a_subagents_tool_calls_are_checked() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let root = scratch("subagent");
     let inner = write_step(&root, "subagent-made.txt").in_subagent("SUBAGENT-TASK-MARKER");
     let model = ScriptedModel::start(vec![
@@ -646,9 +628,7 @@ async fn a_subagents_tool_calls_are_checked() {
 #[tokio::test]
 #[ignore = "requires the pinned Claude Code CLI and ORBIT_HOOK_BIN"]
 async fn plan_mode_refuses_a_write_orbit_allows() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let root = scratch("plan");
     let model = ScriptedModel::start(vec![write_step(&root, "made.txt")]);
     let broker = broker(|_| Decision::Allow);
@@ -668,9 +648,7 @@ async fn plan_mode_refuses_a_write_orbit_allows() {
 #[tokio::test]
 #[ignore = "requires the pinned Claude Code CLI and ORBIT_HOOK_BIN"]
 async fn web_tools_follow_the_worker_profile() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     for allowed in [false, true] {
         let root = scratch("web");
         let model = ScriptedModel::start(vec![step("WebSearch", json!({ "query": "orbit" }))]);
@@ -750,9 +728,7 @@ fn write_ran_with_hook(name: &str, hook: Value, mode: &str) -> bool {
 #[test]
 #[ignore = "requires the pinned Claude Code CLI and ORBIT_HOOK_BIN"]
 fn the_pinned_cli_treats_hook_failures_as_the_adapter_assumes() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let command = |command: &str, block: bool| {
         let mut hook = json!({ "type": "command", "command": command, "timeout": 2 });
         if block {
