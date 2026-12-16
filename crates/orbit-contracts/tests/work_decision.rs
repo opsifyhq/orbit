@@ -1,9 +1,11 @@
 //! Executable contract for ADR 0028: whether an attempt met its work contract is
 //! decided from records, the same way every time, and wrong evidence decides nothing.
 use chrono::{DateTime, Duration, Utc};
+use orbit_contracts::artifact::ArtifactKind;
 use orbit_contracts::work_contract::{admit, Evaluator, Support, WorkContract};
 use orbit_contracts::work_decision::{
-    decide, Bound, Decision, DeliveryStatus, EvidenceState, Fact, Finding, Outcome, RunRef, Verdict,
+    decide, ArtifactCondition, Bound, Decision, DeliveryStatus, EvidenceState, Fact, Finding,
+    Outcome, RunRef, Verdict,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -253,10 +255,9 @@ fn contract_subject_of(name: &str) -> orbit_contracts::work_contract::SubjectRef
 #[test]
 fn a_requirement_this_build_has_no_code_for_is_unsupported_and_completes_nothing() {
     // An investigation is decided by the platform's own read of the subject, a
-    // recovery by approval, receipt and read-back, a code goal by the delivery
-    // evaluator, and the stored report by its artifact: none of which is here yet.
+    // recovery by approval, receipt and read-back, and a code goal by the delivery
+    // evaluator: none of which is here yet.
     for name in [
-        "scheduled-report",
         "health-investigation",
         "approved-recovery",
         "code-tested-change",
@@ -282,4 +283,156 @@ fn a_requirement_this_build_has_no_code_for_is_unsupported_and_completes_nothing
             "{name}"
         );
     }
+}
+
+/// The report the run stored under the name the contract's requirement has.
+fn stored(contract: &WorkContract, n: u128, condition: ArtifactCondition, minute: i64) -> Fact {
+    Fact {
+        finding: Finding::Artifact {
+            artifact: id(300 + n),
+            name: contract.evidence[0].id.clone(),
+            artifact_kind: ArtifactKind::Report,
+            version: 1,
+            digest: "a".repeat(64),
+            size: 120,
+            condition,
+        },
+        ..delivery(contract, n, DeliveryStatus::Succeeded, minute)
+    }
+}
+
+/// `fact` with another name or kind of artifact.
+fn relabelled(fact: &Fact, as_name: Option<&str>, as_kind: Option<ArtifactKind>) -> Fact {
+    let mut fact = fact.clone();
+    if let Finding::Artifact {
+        name,
+        artifact_kind,
+        ..
+    } = &mut fact.finding
+    {
+        if let Some(as_name) = as_name {
+            *name = as_name.to_owned();
+        }
+        if let Some(as_kind) = as_kind {
+            *artifact_kind = as_kind;
+        }
+    }
+    fact
+}
+
+#[test]
+fn a_stored_report_is_completed_by_the_artifact_its_contract_names() {
+    let mut contract = contract("scheduled-report");
+    assert_eq!(contract.evidence[0].evaluator, Evaluator::ArtifactStored);
+    // The artifact alone; with the delivery it also asks for, below.
+    contract.evidence.truncate(1);
+    let bound = bound(&contract);
+    let good = stored(&contract, 1, ArtifactCondition::Intact, 2);
+    let decision = final_of(decide(
+        &contract,
+        &bound,
+        std::slice::from_ref(&good),
+        at(3),
+    ));
+    assert_eq!(decision.outcome, Outcome::Completed);
+    assert_eq!(decision.requirements[0].state, EvidenceState::Satisfied);
+    assert_eq!(
+        decision.requirements[0].evidence,
+        [format!("artifact:{}", id(301))]
+    );
+    let bytes = serde_json::to_string(&decision).unwrap();
+    let kept: Decision = serde_json::from_str(&bytes).unwrap();
+    let replayed = final_of(kept.replay(&contract));
+    assert_eq!(serde_json::to_string(&replayed).unwrap(), bytes);
+
+    // What is not there when the run has ended does not come: nothing is waited for.
+    let state = |facts: &[Fact]| {
+        let decision = final_of(decide(&contract, &bound, facts, at(3)));
+        (decision.outcome, decision.requirements[0].state)
+    };
+    let nothing = (Outcome::NotCompleted, EvidenceState::Insufficient);
+    assert_eq!(state(&[]), nothing);
+    // Another name or kind is not the report, and a delivery is not an artifact.
+    assert_eq!(state(&[relabelled(&good, Some("draft"), None)]), nothing);
+    assert_eq!(
+        state(&[relabelled(&good, None, Some(ArtifactKind::Plan))]),
+        nothing
+    );
+    assert_eq!(
+        state(&[delivery(&contract, 1, DeliveryStatus::Succeeded, 2)]),
+        nothing
+    );
+    // A revoked report is a person's refusal. One whose bytes changed is not known.
+    let revoked = stored(&contract, 2, ArtifactCondition::Revoked, 2);
+    let damaged = stored(&contract, 3, ArtifactCondition::Damaged, 2);
+    assert_eq!(
+        state(std::slice::from_ref(&revoked)),
+        (Outcome::NotCompleted, EvidenceState::Denied)
+    );
+    assert_eq!(
+        state(&[revoked.clone(), damaged]),
+        (Outcome::Uncertain, EvidenceState::Uncertain)
+    );
+    assert_eq!(
+        state(&[revoked, good.clone()]),
+        (Outcome::Completed, EvidenceState::Satisfied)
+    );
+    assert_eq!(
+        state(&[stored(&contract, 1, ArtifactCondition::Intact, -10)]),
+        (Outcome::NotCompleted, EvidenceState::Expired)
+    );
+    // An artifact of another attempt, run, work or organization decides nothing.
+    for fact in [
+        Fact {
+            tenant: id(9),
+            ..good.clone()
+        },
+        Fact {
+            work: id(9),
+            ..good.clone()
+        },
+        Fact {
+            attempt: id(9),
+            ..good.clone()
+        },
+        Fact {
+            run: RunRef::Execution { id: id(9) },
+            ..good.clone()
+        },
+    ] {
+        let decision = final_of(decide(&contract, &bound, &[fact], at(3)));
+        assert_eq!(decision.outcome, Outcome::NotCompleted);
+        assert_eq!(decision.rejected.len(), 1);
+    }
+}
+
+#[test]
+fn a_report_that_needs_both_its_artifact_and_its_delivery_is_not_completed_by_one() {
+    let contract = contract("scheduled-report");
+    assert_eq!(contract.evidence.len(), 2);
+    let bound = bound(&contract);
+    let artifact = stored(&contract, 1, ArtifactCondition::Intact, 2);
+    let sent = delivery(&contract, 2, DeliveryStatus::Succeeded, 3);
+    let one = final_of(decide(
+        &contract,
+        &bound,
+        std::slice::from_ref(&artifact),
+        at(6),
+    ));
+    assert_eq!(one.outcome, Outcome::NotCompleted);
+    let other = final_of(decide(
+        &contract,
+        &bound,
+        std::slice::from_ref(&sent),
+        at(6),
+    ));
+    assert_eq!(other.outcome, Outcome::NotCompleted);
+    let both = final_of(decide(&contract, &bound, &[artifact, sent], at(6)));
+    assert_eq!(both.outcome, Outcome::Completed);
+}
+
+#[test]
+fn code_for_the_stored_report_does_not_make_this_build_run_it() {
+    let value = serde_json::to_value(contract("scheduled-report")).unwrap();
+    assert!(admit(&value, &Support::of_this_build()).is_err());
 }

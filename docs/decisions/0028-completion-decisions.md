@@ -85,6 +85,19 @@ the record alone.
 | Evaluator | Reads | States it gives |
 | --- | --- | --- |
 | `output_delivered.v1` | the delivery loop's records of this run | `satisfied` (one delivery succeeded), `denied` (a delivery ended and its receiver had answered with a refusal), `uncertain` (deliveries ended with no answer from a receiver: the report may have arrived), `insufficient` (none was made, or all were skipped), `expired` (only records from before the attempt), pending while one is being made |
+| `artifact_stored.v1` (not turned on, see below) | the artifacts this run stored ([ADR 0029](0029-typed-artifacts.md)) | `satisfied` (the artifact is there as it was stored), `denied` (it was revoked), `uncertain` (its content is missing or does not have its digest), `insufficient` (none was stored under that name and kind), `expired` (only one from before the attempt). Never pending: only a running execution stores |
+
+`artifact_stored.v1` looks for one artifact: its name is the requirement's id, and
+its kind is the one the goal asks for. A report asks for a `report`; no other goal
+has a kind yet, and gives `unsupported`. A name that an artifact cannot have (an id
+with `.` or `:`) is never satisfied. What the artifact says is not judged, and a
+decision that was stored stays what it is when the artifact is revoked later.
+
+**It is a rule and nothing uses it yet.** `Support::of_this_build()` does not name
+it, so a contract that requires it is still not run. Turning it on needs a tool for
+the run to store its report with, a worker that has that tool, and a way to keep
+release 0.42.0 from ending such work: that release refuses it for good when it
+claims it, and settles a finished run as failed. That is a change of its own.
 
 Every other evaluator of ADR 0023 gives `unsupported`. That includes
 `code_delivery.v1`: a code goal keeps its own stored delivery result and is not
@@ -107,13 +120,18 @@ decided here.
 | A fact of another organization, work, attempt or run; a team run with the execution's id; another subject; a date after the decision | set aside; `insufficient` |
 | Only a delivery from before the attempt | `not_completed`, `expired` |
 | This run's delivery failed and another run's succeeded | `not_completed`, `denied` |
-| A stored report, an investigation, a recovery, a code goal | `unsupported`, also with a delivery that succeeded |
+| An investigation, a recovery, a code goal | `unsupported`, also with a delivery that succeeded |
+| A stored report: its artifact is there | `completed` |
+| The artifact has another name or kind, or there is only a delivery | `not_completed`, `insufficient` |
+| The artifact was revoked; its bytes changed | `not_completed`, `denied`; `uncertain`, `uncertain` |
+| Artifact and delivery required, one of them shown | `not_completed` |
 
 ## What it does not do
 
-- **One evaluator.** Observation (`resource_read.v1`), a bounded change with its
+- **One evaluator that runs.** Observation (`resource_read.v1`), a bounded change with its
   postcondition (`approval_recorded.v1`, `effect_receipt.v1`, `resource_read.v1`)
-  and the stored artifact (`artifact_stored.v1`, #740) have no code. Nothing in
+  have no code, and the stored artifact (`artifact_stored.v1`, #740) has a rule
+  that nothing runs. Nothing in
   the control plane reads a subject yet. There is no goal kind for "nothing had to
   be done"; it needs a contract change.
 - **It does not judge the report.** A delivered empty report is delivered.

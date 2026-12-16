@@ -204,8 +204,10 @@ do not roll the API back while such a team has runs. Nothing gates this.
   on is left out of the references, or refused on read; the next step still runs.
 - **Only direct handoff**, and only in workflow teams. Other team modes and single
   agents have no declaration.
-- **No evaluator.** `artifact_stored.v1` still has no code. Turning it on changes
-  which work runs after an upgrade, so it comes with its own gate.
+- **The evaluator is not turned on.** `artifact_stored.v1` has its rule
+  ([ADR 0028](0028-completion-decisions.md)); no contract that requires it is
+  run. Turning it on changes which work runs after an upgrade, so it comes with
+  its own gate.
 - **No retention by age.** Content is removed by revocation, or with its
   execution. Nothing expires it.
 - **No protected references.** Content is stored inline or not at all.
