@@ -195,10 +195,11 @@ do not roll the API back while such a team has runs. Nothing gates this.
 
 ## What it does not do
 
-- **No real harness has used the tools.** The broker's tools are tested by calling
-  the broker over HTTP, and the handoff by making a worker's calls. No model has
-  called `store_artifact` or `read_artifact`, so whether a model stores content of
-  the right shape, and how it treats what it reads, is not known.
+- **One run with a real model, not more.** OpenCode 2.4.2 with one model read a
+  handed artifact and stored a valid one (see Evidence). The control plane was a
+  stand-in, so no team run has been routed from an artifact a real model stored.
+  Pi and Claude Code have not been run against the tools. How a model treats
+  instructions hidden in an artifact was not tried.
 - **Routing does not look again.** An artifact revoked after its step was routed
   on is left out of the references, or refused on read; the next step still runs.
 - **Only direct handoff**, and only in workflow teams. Other team modes and single
@@ -224,6 +225,12 @@ do not roll the API back while such a team has runs. Nothing gates this.
 
 ## Evidence
 
+- `opencode_reads_and_stores_artifacts_through_this_broker_with_a_real_model`
+  (`orbit-worker`, ignored by default, spends model credits): one run; see
+  [the runtime contract](../architecture/runtime-contract.md). The harness's own
+  events held the whole artifact that was read and the content that was stored,
+  as "Where content is recorded" says; the broker's events and audit rows held
+  neither.
 - `a_step_is_handed_references_and_reads_only_what_was_handed_to_it`
   (`orbit-api`): a step without its artifact is not routed on; a failed step hands
   on nothing; references without content in the next input, read back by the

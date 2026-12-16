@@ -6457,6 +6457,165 @@ mod tests {
         Some((model, sent, refused))
     }
 
+    /// A real OpenCode run with a real model reads the artifact its step was handed
+    /// and stores the one it declares (#740), in one execution. Which deployment is
+    /// short of replicas is only in the artifact, so a stored finding that names it
+    /// shows that the model used what it read. Only the control plane is a stand-in.
+    ///
+    ///   cargo build -p orbit-worker
+    ///   ORBIT_OPENCODE_E2E=1 ORBIT_OPENCODE_TEST_MODEL=<provider/model> \
+    ///   ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker \
+    ///   cargo test -p orbit-worker opencode_reads_and_stores_artifacts -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "requires the OpenCode CLI, provider auth and ORBIT_HOOK_BIN; spends model credits"]
+    async fn opencode_reads_and_stores_artifacts_through_this_broker_with_a_real_model() {
+        if std::env::var("ORBIT_OPENCODE_E2E").ok().as_deref() != Some("1") {
+            eprintln!("set ORBIT_OPENCODE_E2E=1 to run");
+            return;
+        }
+        let worker = std::env::var("ORBIT_HOOK_BIN").expect(
+            "set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)",
+        );
+        let model = std::env::var("ORBIT_OPENCODE_TEST_MODEL")
+            .expect("set ORBIT_OPENCODE_TEST_MODEL to a provider/model OpenCode can reach");
+        let binary = std::env::var("ORBIT_OPENCODE_BINARY").unwrap_or_else(|_| "opencode".into());
+
+        let inventory = json!({ "items": [
+            { "kind": "deployment", "name": "shop/web",
+              "attributes": { "replicas": "3", "ready": "3" } },
+            { "kind": "deployment", "name": "shop/checkout-kestrel",
+              "attributes": { "replicas": "3", "ready": "1" } },
+            { "kind": "deployment", "name": "shop/search",
+              "attributes": { "replicas": "2", "ready": "2" } },
+        ]});
+        let admitted = orbit_contracts::artifact::admit("inventory", 1, &inventory).unwrap();
+        let reference = json!({
+            "id": HANDED, "name": "inventory", "kind": "inventory", "version": 1,
+            "digest": admitted.digest, "size": admitted.content.len(), "step": "Survey",
+        });
+        let (client, api) = artifact_api(
+            vec![(200, stored_answer(true))],
+            (
+                200,
+                json!({
+                    "artifact": reference,
+                    "notice": orbit_contracts::artifact::CONTENT_NOTICE,
+                    "content": inventory,
+                }),
+            ),
+        )
+        .await;
+        let task = "Check the surveyed deployments. Record one finding for each deployment \
+                    that has fewer ready replicas than it should have, and none for the others.";
+        let mut input = artifact_step(true, true);
+        input["task"] = json!(task);
+        input["payload"]["previousArtifacts"] = json!([reference]);
+
+        let spec: AgentSpec = serde_json::from_value(json!({
+            "instructions": { "system": "You review the state of deployments. Do not modify any files." },
+            "autonomy": { "level": 1, "approvalMode": "auto" }
+        }))
+        .unwrap();
+        let mut execution = broker_execution();
+        execution.harness_kind = "opencode".into();
+        execution.input = input.clone();
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        let pause = orbit_contracts::PauseClock::with_budget(Duration::from_secs(60));
+        let handle = start_with_http(
+            client,
+            &spec,
+            &execution,
+            &root,
+            &[],
+            BrokerRuntime {
+                http: reqwest::Client::new(),
+                pause: pause.clone(),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("a step with artifacts gets the broker");
+        assert_eq!(handle.tool_names, ["store_artifact", "read_artifact"]);
+
+        let adapter = orbit_harness::HarnessRegistry::builtin()
+            .require(orbit_domain::HarnessKind::OpenCode)
+            .unwrap();
+        let mut run = orbit_harness::testing::execution_request(adapter.as_ref(), task);
+        run.instructions.system =
+            crate::prompt::system_instructions(&spec.instructions.system, &input, false);
+        crate::prompt::add_artifact_tools(&mut run.instructions.system, &input, &handle.tool_names);
+        run.harness_config = json!({
+            "binary": binary,
+            "model": model,
+            "orbitMcp": {
+                "command": [worker, "mcp-broker"],
+                "environment": {
+                    "ORBIT_BROKER_URL": handle.url,
+                    "ORBIT_BROKER_TOKEN": handle.token,
+                },
+            },
+        });
+        run.autonomy = orbit_domain::AutonomyLevel::from_level(1).unwrap();
+        run.resources.timeout_seconds = 240;
+        run.workspace.root = root.to_string_lossy().into_owned();
+        run.pause = pause;
+        let (events, mut received) = tokio::sync::mpsc::channel(64);
+        run.events = Some(events);
+        let harness_events = tokio::spawn(async move {
+            let mut kept = Vec::new();
+            while let Some(event) = received.recv().await {
+                kept.push(event);
+            }
+            kept
+        });
+        let outcome = adapter.execute(run).await.expect("execution");
+        let harness_events = harness_events.await.unwrap();
+
+        // Everything seen, before any assertion: a run costs credits, so one that
+        // fails must still say what happened.
+        let stored = api.stored.lock().unwrap().clone();
+        let reads = api.reads.lock().unwrap().clone();
+        let audits = api.audits.lock().unwrap().clone();
+        let broker_events = api.events.lock().unwrap().clone();
+        let refused: Vec<_> = audits
+            .iter()
+            .filter(|row| row["action"] == "tool.call.failed")
+            .collect();
+        eprintln!("model {model}: {:?} {:?}", outcome.status, outcome.error);
+        eprintln!("reads: {reads:?}");
+        eprintln!("stored: {}", json!(stored));
+        eprintln!("refused: {}", json!(refused));
+        for event in &harness_events {
+            if event.kind == orbit_contracts::HarnessEventKind::ToolCall {
+                eprintln!("harness event: {} {}", event.message, event.data);
+            }
+        }
+
+        assert_eq!(
+            outcome.status,
+            orbit_domain::ExecutionStatus::Succeeded,
+            "{:?}",
+            outcome.error
+        );
+        assert!(reads.contains(&json!(HANDED)), "the artifact was not read");
+        // The broker checked the content against the kind before it sent it on.
+        let last = stored.last().expect("no artifact was stored");
+        assert_eq!(last["name"], "findings");
+        assert_eq!(last["kind"], "finding_set");
+        let findings = last["content"]["findings"].as_array().unwrap();
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(
+            json!(findings).to_string().contains("checkout-kestrel"),
+            "{findings:?}"
+        );
+        // The broker's own records carry none of the content.
+        let records = format!("{}{}", json!(broker_events), json!(audits));
+        assert!(!records.contains("kestrel"), "{records}");
+    }
+
     /// A step that hands on data: its schema is the tool's `data`, wrong data is
     /// answered here with what is wrong, and events keep a digest, not the text.
     #[tokio::test]

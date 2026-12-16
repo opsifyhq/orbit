@@ -325,7 +325,18 @@ bridge, and the report arrives with an object of that shape.
 | Real | harness, model, MCP bridge, broker (which checks the data) |
 | Stand-in | the control plane |
 
-Neither test shows a whole team run settling from the report with a real harness; that
+`opencode_reads_and_stores_artifacts_through_this_broker_with_a_real_model` is a run
+for a step that was handed an artifact and declares one (ADR 0029). Which deployment is
+short of replicas is only in the handed artifact.
+
+| | |
+|---|---|
+| OpenCode | 2.4.2, `opencode run --standalone`, macOS arm64 |
+| Model | `opencode-go/claude-haiku-5-5`, one run: it called `read_artifact`, then `store_artifact` once with a valid `finding_set` that names the one deployment; no call was refused by the broker |
+| Real | harness, model, MCP bridge, broker (which checks the content) |
+| Stand-in | the control plane: the check of who may read, the store and the routing are tested in `orbit-api` without a harness |
+
+None of these tests shows a whole team run settling with a real harness; that
 path is tested with the API and a scripted worker. Pi and Claude Code have not been run
 against the tool. The other OpenCode tests in this document were run with 2.3.0.
 
@@ -338,6 +349,10 @@ cargo test -p orbit-worker opencode_reports_a_step_outcome -- --ignored --nocapt
 ORBIT_OPENCODE_E2E=1 ORBIT_OPENCODE_TEST_MODEL=<provider/model> \
 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker \
 cargo test -p orbit-worker opencode_hands_on_typed_data -- --ignored --nocapture
+# reading and storing artifacts:
+ORBIT_OPENCODE_E2E=1 ORBIT_OPENCODE_TEST_MODEL=<provider/model> \
+ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker \
+cargo test -p orbit-worker opencode_reads_and_stores_artifacts -- --ignored --nocapture
 ```
 
 ### OpenCode instances
