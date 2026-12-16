@@ -901,11 +901,15 @@ What is enforced for native tools today:
   (`services/worker/src/broker.rs`).
 - OpenCode connects to the tool bridge in the background. A prompt that arrives earlier
   runs without ORBIT's tools, and the turn still succeeds. An instance therefore asks
-  `GET /api/mcp` before every turn until the bridge is connected. Not connected within 30
-  seconds (or the turn's timeout, if shorter): the turn fails as `unavailable` and the
-  model is not asked. If OpenCode tried and was refused, as in a turn without a broker, it
-  is connected again once; if that fails too, the turn runs and a warning on the timeline
-  says that it has no ORBIT tools. `opencode run` has no such wait yet (#843).
+  `GET /api/mcp` before every turn until the bridge is connected. Not connected within
+  30 seconds (or the turn's timeout, if shorter): the turn fails as `unavailable` and
+  the model is not asked. If OpenCode tried and was refused, as in a turn without a
+  broker, it is connected again once; if that fails too, the turn runs and a warning on
+  the timeline says that it has no ORBIT tools. On demand, `opencode run` sends its
+  prompt at once, so the policy plugin holds it (`session.hook("prompt")`) for the same
+  30 seconds. Without a connection it refuses the prompt, the model is not asked and the
+  execution fails as `unavailable`. That includes a bridge that was refused: the worker
+  configures the bridge only when the run has a broker.
 - OpenCode keeps plugins, tool servers, permission requests and questions per directory,
   and takes two spellings of one directory (a symlink) for two. The adapter opens a
   session under the resolved path, and asks for these with `location[directory]` set to

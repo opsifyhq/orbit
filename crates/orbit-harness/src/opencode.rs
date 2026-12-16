@@ -507,11 +507,38 @@ function proveInEffect() {
   if (file) writeFileSync(file, "orbit.policy\n")
 }
 
+// OpenCode connects to ORBIT's tool server in the background, and a prompt it takes
+// before that runs without ORBIT's tools. `opencode run` sends its prompt at once, so the
+// prompt waits here, and is refused when there is no connection. OpenCode reports a
+// refusal without its reason, so the reason is left in a file for the adapter. A
+// long-running instance does not set the file: its adapter waits before it prompts.
+const TOOLS_PATIENCE_MS = 30_000
+async function waitForTools(ctx: any, reasonFile: string): Promise<void> {
+  const until = Date.now() + TOOLS_PATIENCE_MS
+  let reason: string | undefined
+  while (!reason) {
+    const servers = (await ctx.mcp.list())?.data
+    const status = (Array.isArray(servers) ? servers : []).find((server: any) => server.name === "orbit")?.status
+    if (status?.status === "connected") return
+    if (status && status.status !== "pending") {
+      reason = `${status.status}: ${String(status.error ?? "no reason given").slice(0, 300)}`
+    } else if (Date.now() >= until) {
+      reason = `OpenCode did not connect within ${TOOLS_PATIENCE_MS / 1000} seconds`
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+  }
+  writeFileSync(reasonFile, reason)
+  throw new Error(`ORBIT's tools are not available (${reason})`)
+}
+
 export default Plugin.define({
   id: "orbit.policy",
   async setup(ctx) {
     // Both checks or none: OpenCode skips a plugin whose setup fails and runs on.
     await ctx.permission.hook("evaluate", checkCodeFetch)
+    const reasonFile = process.env.ORBIT_TOOLS_MISSING_FILE
+    if (reasonFile) await ctx.session.hook("prompt", () => waitForTools(ctx, reasonFile))
     const tools = await ctx.tool.list()
     await ctx.tool.transform((editor) => {
       // Every tool is checked, including ones this file does not know by name (for
@@ -956,6 +983,10 @@ pub(crate) struct PreparedWorkspace {
 /// Names the file in which the policy plugin says that it is in effect.
 pub(crate) const POLICY_PROOF_ENV: &str = "ORBIT_POLICY_PROOF_FILE";
 
+/// Names the file in which the policy plugin says why it refused an on-demand run's
+/// prompt: OpenCode had no connection to ORBIT's tools.
+const TOOLS_MISSING_ENV: &str = "ORBIT_TOOLS_MISSING_FILE";
+
 /// The policy plugin's file in the workspace.
 pub(crate) const POLICY_PLUGIN_FILE: &str = ".opencode/plugins/orbit-policy.ts";
 
@@ -984,6 +1015,15 @@ impl PolicyProof {
 
     pub(crate) fn given(&self) -> bool {
         self.file().is_file()
+    }
+
+    fn tools_missing_file(&self) -> PathBuf {
+        self.dir.path().join("tools-missing")
+    }
+
+    /// Why the plugin refused the prompt, if it did.
+    fn tools_missing(&self) -> Option<String> {
+        std::fs::read_to_string(self.tools_missing_file()).ok()
     }
 }
 
@@ -1292,6 +1332,7 @@ impl OpenCodeHarnessAdapter {
         command.env("PWD", &workspace);
         if let Some(proof) = &policy_proof {
             command.env(POLICY_PROOF_ENV, proof.file());
+            command.env(TOOLS_MISSING_ENV, proof.tools_missing_file());
         }
         // Cancelled by the caller, or here when the policy plugin is not in effect.
         let stop = request.cancel.child_token();
@@ -1409,6 +1450,7 @@ impl OpenCodeHarnessAdapter {
             outcome.usage = usage.clone();
             outcome
         };
+        let tools_missing = policy_proof.as_ref().and_then(PolicyProof::tools_missing);
         let outcome = match finished.ending {
             _ if unchecked => with_run(
                 ExecutionOutcome::failed(policy_plugin_missing(
@@ -1423,6 +1465,13 @@ impl OpenCodeHarnessAdapter {
             Ending::TimedOut => with_run(
                 ExecutionOutcome::failed(HarnessError::timeout(timeout.as_secs())),
                 ExecutionStatus::TimedOut,
+            ),
+            Ending::Exited(_) if tools_missing.is_some() => with_run(
+                ExecutionOutcome::failed(HarnessError::unavailable(format!(
+                    "ORBIT's tools are not available to OpenCode ({}); the run was not started",
+                    tools_missing.as_deref().unwrap_or_default()
+                ))),
+                ExecutionStatus::Failed,
             ),
             Ending::Exited(exit) if !exit.success() => with_run(
                 ExecutionOutcome::failed(HarnessError::new(
