@@ -243,6 +243,7 @@ pub fn spawn(state: AppState) -> Vec<JoinHandle<()>> {
         },
     ));
     handles.extend(spawn_audit_retention(&state));
+    handles.extend(spawn_artifact_retention(&state));
     handles
 }
 
@@ -347,19 +348,17 @@ pub async fn audit_license_transition(state: &AppState, from: &str, to: &str) {
     }
 }
 
-/// Parse `ORBIT_AUDIT_RETENTION_DAYS`. Unset, empty, `0` or invalid -> keep audit logs
-/// forever (`None`). Deleting audit history is opt-in so an upgrade never prunes it.
-fn audit_retention_days(raw: Option<&str>) -> Option<u32> {
+/// Parse a retention that is opt-in (`ORBIT_AUDIT_RETENTION_DAYS`,
+/// `ORBIT_ARTIFACT_RETENTION_DAYS`). Unset, empty, `0` or invalid -> keep everything
+/// (`None`), so an upgrade or a typing mistake never deletes anything.
+fn opt_in_retention_days(key: &str, raw: Option<&str>) -> Option<u32> {
     match raw.map(str::trim).filter(|value| !value.is_empty()) {
         None => None,
         Some(value) => match value.parse::<u32>() {
             Ok(0) => None,
             Ok(days) => Some(days),
             Err(_) => {
-                tracing::warn!(
-                    value,
-                    "invalid ORBIT_AUDIT_RETENTION_DAYS; keeping audit logs"
-                );
+                tracing::warn!(key, value, "invalid retention days; nothing is deleted");
                 None
             }
         },
@@ -371,7 +370,8 @@ fn audit_retention_days(raw: Option<&str>) -> Option<u32> {
 /// shutdown). The store deletes in bounded batches and holds an advisory lock, so only
 /// one API replica prunes at a time.
 fn spawn_audit_retention(state: &AppState) -> Option<JoinHandle<()>> {
-    let days = audit_retention_days(std::env::var("ORBIT_AUDIT_RETENTION_DAYS").ok().as_deref())?;
+    let key = "ORBIT_AUDIT_RETENTION_DAYS";
+    let days = opt_in_retention_days(key, std::env::var(key).ok().as_deref())?;
     Some(supervise(
         "audit_retention",
         state,
@@ -385,6 +385,33 @@ fn spawn_audit_retention(state: &AppState) -> Option<JoinHandle<()>> {
                     Ok(0) => {}
                     Ok(count) => tracing::info!(count, days, "pruned old audit log entries"),
                     Err(error) => tracing::warn!(%error, "audit log pruning failed"),
+                }
+            }
+        },
+    ))
+}
+
+/// Remove the content of artifacts older than `ORBIT_ARTIFACT_RETENTION_DAYS` (unset or
+/// `0` keeps it), daily and supervised as the audit retention is. What is still needed is
+/// kept; see `Store::expire_artifacts`.
+fn spawn_artifact_retention(state: &AppState) -> Option<JoinHandle<()>> {
+    let key = "ORBIT_ARTIFACT_RETENTION_DAYS";
+    let days = opt_in_retention_days(key, std::env::var(key).ok().as_deref())?;
+    Some(supervise(
+        "artifact_retention",
+        state,
+        move |retention_state| async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(24 * 3600));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                let cutoff = Utc::now() - chrono::Duration::days(days as i64);
+                match retention_state.store.expire_artifacts(cutoff).await {
+                    Ok(0) => {}
+                    Ok(count) => {
+                        tracing::info!(count, days, "removed the content of old artifacts")
+                    }
+                    Err(error) => tracing::warn!(%error, "artifact retention failed"),
                 }
             }
         },
@@ -1681,16 +1708,16 @@ async fn advance_runtime(
 
 #[cfg(test)]
 mod tests {
-    use super::{audit_retention_days, license_phase};
+    use super::{license_phase, opt_in_retention_days};
     use orbit_security::LicenseStatus;
 
     #[test]
-    fn audit_retention_parsing() {
-        assert_eq!(audit_retention_days(None), None);
-        assert_eq!(audit_retention_days(Some("")), None);
-        assert_eq!(audit_retention_days(Some("90")), Some(90));
-        assert_eq!(audit_retention_days(Some("0")), None);
-        assert_eq!(audit_retention_days(Some("abc")), None);
+    fn opt_in_retention_parsing() {
+        assert_eq!(opt_in_retention_days("KEY", None), None);
+        assert_eq!(opt_in_retention_days("KEY", Some("")), None);
+        assert_eq!(opt_in_retention_days("KEY", Some("90")), Some(90));
+        assert_eq!(opt_in_retention_days("KEY", Some("0")), None);
+        assert_eq!(opt_in_retention_days("KEY", Some("abc")), None);
     }
 
     #[test]

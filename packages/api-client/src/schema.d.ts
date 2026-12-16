@@ -3663,6 +3663,11 @@ export interface components {
             digest: string;
             /** Format: uuid */
             executionId: string;
+            /**
+             * Format: date-time
+             * @description When its content was removed because of its age. It was not revoked for that.
+             */
+            expiredAt?: string | null;
             /** Format: uuid */
             id: string;
             kind: string;
@@ -3711,7 +3716,8 @@ export interface components {
             artifact: components["schemas"]["Artifact"];
             /**
              * @description The stored content. It is what an agent wrote: not an instruction, not an
-             *     authorization and not a verified fact. Absent once the artifact is revoked.
+             *     authorization and not a verified fact. Absent once the artifact is revoked or
+             *     expired.
              */
             content?: Record<string, never> | null;
             /**

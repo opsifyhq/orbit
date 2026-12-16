@@ -47,6 +47,11 @@ it was stored with. Content that does not is not shown, and a revoked artifact s
 and why instead. It is text an agent wrote: ORBIT does not check that it is true, and it
 does not load images the text points to. Artifacts are revoked through the API.
 
+Artifacts are kept as long as their run, unless `ORBIT_ARTIFACT_RETENTION_DAYS` is set to
+a number of days (Helm `platform.artifactRetentionDays`). Then the content of older ones is
+removed once a day and the row shows **Expired**; where it came from and its digest stay.
+Content of a run, team run or piece of work that has not ended is kept until it has.
+
 To narrow the timeline:
 
 - **Event detail**: **Story** shows the key events; **Everything** shows all of them.

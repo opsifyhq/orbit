@@ -181,6 +181,8 @@ spec:
               value: {{ .Values.platform.outputDeliveryRetentionDays | quote }}
             - name: ORBIT_AUDIT_RETENTION_DAYS
               value: {{ .Values.platform.auditRetentionDays | quote }}
+            - name: ORBIT_ARTIFACT_RETENTION_DAYS
+              value: {{ .Values.platform.artifactRetentionDays | quote }}
             {{- with .Values.license }}
             {{- if .value }}
             - name: ORBIT_LICENSE
