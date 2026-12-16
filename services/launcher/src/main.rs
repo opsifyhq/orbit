@@ -1206,22 +1206,17 @@ async fn launch_kubernetes(
     };
 
     // Clean up any previous incarnation (including legacy Pods from older launchers).
-    for resource_type in ["deployment", "job", "pod", "secret"] {
-        let target = if resource_type == "secret" {
-            &secret_name
-        } else {
-            &name
-        };
+    // One process for the same four exact names keeps bursts inside the API's
+    // request budget without asking for list or read access to Secrets.
+    {
         let (_slot, mut command) = state.kubectl_command().await;
         let _ = command
-            .args([
-                "-n",
-                &state.namespace,
-                "delete",
-                resource_type,
-                target,
-                "--ignore-not-found",
-            ])
+            .args(["-n", &state.namespace, "delete"])
+            .arg(format!("deployment/{name}"))
+            .arg(format!("job/{name}"))
+            .arg(format!("pod/{name}"))
+            .arg(format!("secret/{secret_name}"))
+            .arg("--ignore-not-found")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -1932,7 +1927,7 @@ mod credential_tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = create ] && {{ cat >> '{}'; echo >> '{}'; exit 0; }}; [ \"$a\" = get ] && {{ echo uid-1; exit 0; }}; done\nexit 0\n",
+                "#!/bin/sh\nif [ \"$3\" = delete ]; then echo \"$*\" >> \"$0.deletes\"; exit 0; fi\nfor a in \"$@\"; do [ \"$a\" = create ] && {{ cat >> '{}'; echo >> '{}'; exit 0; }}; [ \"$a\" = get ] && {{ echo uid-1; exit 0; }}; done\nexit 0\n",
                 log.display(),
                 log.display()
             ),
@@ -1953,6 +1948,11 @@ mod credential_tests {
         req.tools = vec!["kubectl".into(), "yq".into()];
         launch_kubernetes(&state, &req).await.unwrap();
 
+        let name = pod_name(req.launch_id);
+        assert_eq!(
+            std::fs::read_to_string(kubectl.with_extension("deletes")).unwrap().trim(),
+            format!("-n {} delete deployment/{name} job/{name} pod/{name} secret/{name}-env --ignore-not-found", state.namespace)
+        );
         let manifests: Vec<Value> = std::fs::read_to_string(&log)
             .unwrap()
             .lines()
