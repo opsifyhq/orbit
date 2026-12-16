@@ -191,23 +191,26 @@ fn container_termination(pod: &Value, status: &Value, terminated: &Value) -> Wor
     )
 }
 
-/// Map the current state of one pod's containers. `restart_always` is true for Deployment
-/// pods, where a terminated container is about to be restarted.
 /// The pod is waiting for the launch's own env Secret, which the launcher creates just
 /// after the workload, and it has not waited longer than the grace period.
 fn awaiting_own_env_secret(pod: &Value, waiting: &Value, now: DateTime<Utc>) -> bool {
     let Some(launch) = str_at(pod, "/metadata/labels/orbit.launch-id") else {
         return false;
     };
-    let secret = format!("orbit-worker-{}-env", launch.replace('-', ""));
+    let Ok(id) = uuid::Uuid::parse_str(launch) else {
+        return false;
+    };
+    let secret = format!("orbit-worker-{}-env", id.simple());
     let missing = str_at(waiting, "/message")
         .is_some_and(|message| message == format!("secret \"{secret}\" not found"));
     let age = str_at(pod, "/metadata/creationTimestamp")
         .and_then(|created| DateTime::parse_from_rfc3339(created).ok())
         .map(|created| now.signed_duration_since(created).num_seconds());
-    missing && age.is_some_and(|age| age < ENV_SECRET_GRACE_SECONDS)
+    missing && age.is_some_and(|age| (0..ENV_SECRET_GRACE_SECONDS).contains(&age))
 }
 
+/// Map the current state of one pod's containers. `restart_always` is true for Deployment
+/// pods, where a terminated container is about to be restarted.
 fn map_pod(pod: &Value, restart_always: bool, now: DateTime<Utc>) -> Mapped {
     let statuses = container_statuses(pod);
     // Pod-level eviction/node loss can arrive with no usable container state at all.
@@ -253,7 +256,10 @@ fn map_pod(pod: &Value, restart_always: bool, now: DateTime<Utc>) -> Mapped {
         }
         if let Some(waiting) = status.pointer("/state/waiting") {
             let reason = str_at(waiting, "/reason").unwrap_or("");
-            if reason == "CreateContainerConfigError" && awaiting_own_env_secret(pod, waiting, now)
+            if reason == "CreateContainerConfigError"
+                && restarts(status) == 0
+                && status.pointer("/lastState/terminated").is_none()
+                && awaiting_own_env_secret(pod, waiting, now)
             {
                 starting = true;
                 continue;
@@ -772,6 +778,18 @@ mod tests {
             WorkerTerminationReason::WorkerDidNotStart
         );
         assert!(mapped.error.unwrap().contains(OWN));
+    }
+
+    #[test]
+    fn only_a_first_start_with_a_bounded_age_can_wait() {
+        let mut items = waiting_for_secret(OWN);
+        assert_eq!(map_kubernetes_at(&items, at(-1)).status, "failed");
+        items[1]["status"]["containerStatuses"][0]["restartCount"] = json!(1);
+        assert_eq!(map_kubernetes_at(&items, at(1)).status, "failed");
+        items[1]["status"]["containerStatuses"][0]["restartCount"] = json!(0);
+        items[1]["status"]["containerStatuses"][0]["lastState"] =
+            json!({"terminated": {"exitCode": 1}});
+        assert_eq!(map_kubernetes_at(&items, at(1)).status, "failed");
     }
 
     #[test]

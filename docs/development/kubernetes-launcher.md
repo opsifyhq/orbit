@@ -179,7 +179,7 @@ Status is mapped by pure functions in `services/launcher/src/mapping.rs` from
 | Deployment pod running after an earlier OOM restart | `running` | hint: OOMKilled earlier, restart count | none (still live) |
 | CrashLoopBackOff, or any waiting error below after the container already ran | `failed` | reason, restart count, last termination | from `lastState.terminated`, else `worker_exited` |
 | ImagePullBackOff, ErrImagePull, InvalidImageName, CreateContainerConfigError, CreateContainerError, RunContainerError with no `lastState` (the container never ran) | `failed` | reason, restart count, waiting message | `worker_did_not_start` |
-| CreateContainerConfigError for the launch's own missing `orbit-worker-<launch>-env` Secret, less than 120 s after the pod was created | `starting` | none | none |
+| CreateContainerConfigError for the launch's own missing `orbit-worker-<launch>-env` Secret on first start, less than 120 s after the pod was created | `starting` | none | none |
 | Deployment with a terminal pod (for example evicted, phase `Failed`) and a live replacement pod | from the replacement (`running` / `starting`) | none | none |
 | ContainerCreating / pending / not ready | `starting` | none | none |
 | Job `Complete` | `stopped` | none | none |
@@ -188,6 +188,13 @@ Status is mapped by pure functions in `services/launcher/src/mapping.rs` from
 | `kubectl get` itself fails | `starting` | read error (never terminal) | none |
 | Docker `exited` code 0 / non-zero | `stopped` / `failed` | exit code | none / `worker_exited` |
 | Docker `dead` or `paused` | `failed` | container state | `worker_lost` |
+
+The launcher needs the workload UID to set the env Secret owner reference.
+During that gap, compare the pod's `metadata.creationTimestamp` with its
+`state.waiting.message`. Only the exact missing Secret for the pod's launch
+label qualifies. At the first observation at or after 120 seconds, the same
+error becomes `worker_did_not_start`. Polls never reset the deadline. Missing
+keys and unrelated Secrets fail immediately. The launcher needs no Secret read access.
 
 A `failed` mapping also carries a structured `termination` object
 (`orbit_contracts::WorkerTermination`) in `GET /launches/{id}`: `reason`, `workerName` (pod or
