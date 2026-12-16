@@ -536,7 +536,31 @@ fn validate_repo(connection: &WorkerConnection, repo: &str) -> anyhow::Result<()
     Ok(())
 }
 
-/// Clone the GitHub repository into the workspace before the harness starts.
+/// A workspace may use a different connector for each repository. Keep only
+/// the public slug alongside the status message, never the resolved credential.
+pub struct CheckoutNote {
+    pub message: String,
+    connector: Option<String>,
+}
+
+impl CheckoutNote {
+    fn new(message: String, connection: Option<&WorkerConnection>) -> Self {
+        Self {
+            message,
+            connector: connection.map(|c| c.connector.slug.clone()),
+        }
+    }
+
+    pub fn event_data(&self) -> Value {
+        let mut data = serde_json::json!({ "capability": "repo.checkout" });
+        if let Some(slug) = &self.connector {
+            data["connector"] = Value::String(slug.clone());
+        }
+        data
+    }
+}
+
+/// Clone the configured repository into the workspace before the harness starts.
 ///
 /// Single-repository compatibility path. Multi-repository teams should use
 /// `checkout_workspace`, which reads the execution's repository list.
@@ -547,7 +571,7 @@ pub async fn checkout(
     input: &Value,
     workspace: &Path,
     cancel: &CancellationToken,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<Option<CheckoutNote>> {
     if cancel.is_cancelled() {
         return Err(GitAbort::Cancelled.into());
     }
@@ -556,9 +580,10 @@ pub async fn checkout(
     };
     let connection = client.connection(execution_id, connection_id).await?;
     let Some(repo) = repo_name(&connection, input) else {
-        return Ok(Some(
+        return Ok(Some(CheckoutNote::new(
             "repository checkout skipped: no repository configured".into(),
-        ));
+            Some(&connection),
+        )));
     };
     checkout_repository(
         client,
@@ -584,7 +609,7 @@ pub async fn checkout_workspace(
     input: &Value,
     workspace: &Path,
     cancel: &CancellationToken,
-) -> anyhow::Result<Vec<String>> {
+) -> anyhow::Result<Vec<CheckoutNote>> {
     if cancel.is_cancelled() {
         return Err(GitAbort::Cancelled.into());
     }
@@ -641,12 +666,15 @@ async fn checkout_repository(
     branch: Option<&str>,
     workspace: &Path,
     cancel: &CancellationToken,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<CheckoutNote> {
     if cancel.is_cancelled() {
         return Err(GitAbort::Cancelled.into());
     }
     if workspace.join(".git").exists() {
-        return Ok(format!("repository {repo} already checked out"));
+        return Ok(CheckoutNote::new(
+            format!("repository {repo} already checked out"),
+            None,
+        ));
     }
     if !git_available() {
         anyhow::bail!("repo.checkout requires git in the worker image");
@@ -688,7 +716,10 @@ async fn checkout_repository(
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    Ok(format!("checked out {repo}"))
+    Ok(CheckoutNote::new(
+        format!("checked out {repo}"),
+        Some(&connection),
+    ))
 }
 
 /// Run a git child process to completion, bounded by `timeout` and aborted when `cancel`
@@ -898,6 +929,23 @@ mod tests {
                 "{connector} {repo}"
             );
         }
+    }
+
+    #[test]
+    fn checkout_events_identify_each_resolved_connector() {
+        for slug in ["gitlab", "github"] {
+            let connection = test_connection(slug, serde_json::json!({}));
+            let note = CheckoutNote::new("checked out example/project".into(), Some(&connection));
+            assert_eq!(
+                note.event_data(),
+                serde_json::json!({"connector": slug, "capability":"repo.checkout"})
+            );
+        }
+        // Reusing an existing checkout resolves no credential or provider.
+        assert!(CheckoutNote::new("already present".into(), None)
+            .event_data()
+            .get("connector")
+            .is_none());
     }
 
     /// #697: without a clone URL the remote is the connection's own instance. A
