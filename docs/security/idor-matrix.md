@@ -82,6 +82,12 @@ settings permission.
   require the runtime's agent to be inside the profile's agent scope and team (`403`).
   Renew and release act only for the holder (worker id and token) with the current
   fencing token, so one worker cannot extend or drop another's lease.
+- Worker `/worker/intake/*` (#743): a source is read only by a token of its worker
+  profile. For any other token, one without a profile and one of another organization,
+  the source does not exist: `lease` answers `404`, `checkpoint` and `renew` say that the
+  lease is gone, `release` changes nothing and a batch is refused as for an unknown
+  source. Renew, release, checkpoint and admission also require that the lease was
+  granted to the calling token. A disabled profile gets `403`.
 - Env-mapping secret refs are validated on create/update (`422`, same message for unknown
   and foreign refs, never including values) and resolved with
   `Store::get_secret_value_for_org`. The unscoped `get_secret_value` remains only for

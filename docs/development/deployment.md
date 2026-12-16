@@ -181,7 +181,7 @@ Key values (all in `deploy/helm/orbit/values.yaml`):
 | `platform.seedWorkerProfile` | `true` | Seed one launchable mock worker profile when a launcher is configured |
 | `platform.corsOrigins`, `platform.publicBaseUrl` | `http://orbit.example.com` | Use `https://` in production |
 | `platform.logFormat` | `json` | `json` or `text` |
-| `platform.bodyLimitBytes` | `2097152` | Maximum request body size |
+| `platform.bodyLimitBytes` | `2097152` | Maximum request body size. A worker's intake batch may be 16 MiB whatever this is |
 | `platform.archiveAfterDays` | `30` | See below; `0` disables |
 | `platform.auditRetentionDays` | `0` | See below |
 | `caCertificates.*` | disabled | Mount a private CA bundle into every workload and set `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` and `GIT_SSL_CAINFO` (git in the worker images does not read `SSL_CERT_FILE`) |
@@ -428,7 +428,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_EVENTS_MEMORY_CAPACITY` | `4096` | Buffer size of the in-memory event bus |
 | `ORBIT_CORS_ORIGINS` | `http://localhost:3000` | Comma-separated allowed origins |
 | `ORBIT_PUBLIC_BASE_URL` | `http://localhost:8080` | Externally visible URL |
-| `ORBIT_BODY_LIMIT_BYTES` | `2097152` | Maximum request body |
+| `ORBIT_BODY_LIMIT_BYTES` | `2097152` | Maximum request body. A worker's intake batch may be 16 MiB whatever this is |
 <
 | `ORBIT_ANON_RATE_LIMIT_PER_MINUTE` | `120` | Per-source-IP budget per 60-second window on public/unauthenticated routes (health, metrics, meta, OIDC helpers, OpenAPI/Swagger). Excess requests get `429 rate_limited` with `Retry-After`; authenticated and worker routes are unaffected. Behind an L7 proxy the peer is the proxy, so keep proxy-side client-IP limits too |
 | `ORBIT_METRICS_ADDR` | _(unset)_ | Dedicated listener for `/metrics` and `/healthz`, e.g. `0.0.0.0:9090`. When set, the API port stops serving `/metrics`. See [Observability](observability.md) |

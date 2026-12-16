@@ -802,6 +802,28 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/worker/connections/{connection_id}",
             get(handlers::worker_api::connection),
+        )
+        .route(
+            "/api/v1/worker/intake/sources/{source_id}/lease",
+            post(handlers::worker_intake::acquire),
+        )
+        .route(
+            "/api/v1/worker/intake/sources/{source_id}/renew",
+            post(handlers::worker_intake::renew),
+        )
+        .route(
+            "/api/v1/worker/intake/sources/{source_id}/release",
+            post(handlers::worker_intake::release),
+        )
+        .route(
+            "/api/v1/worker/intake/sources/{source_id}/checkpoint",
+            get(handlers::worker_intake::checkpoint),
+        )
+        .route(
+            crate::error::INTAKE_BATCHES_PATH,
+            post(handlers::worker_intake::admit).layer(DefaultBodyLimit::max(
+                crate::error::body_limit(&state, crate::error::INTAKE_BATCHES_PATH),
+            )),
         );
 
     let mut public = Router::new()

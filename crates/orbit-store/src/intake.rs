@@ -24,10 +24,26 @@ use uuid::Uuid;
 
 use crate::{Store, StoreError, StoreResult};
 
+/// A worker as its token says it is. Without a profile it reads no source.
+#[derive(Debug, Clone, Copy)]
+pub struct IntakeWorker {
+    pub org_id: Uuid,
+    pub token_id: Uuid,
+    pub profile_id: Option<Uuid>,
+}
+
+/// [`Store::intake_for_worker`].
+pub struct WorkerIntake<'a> {
+    store: &'a Store,
+    worker: IntakeWorker,
+}
+
 #[derive(sqlx::FromRow)]
 struct SourceRow {
     org_id: Uuid,
     descriptor: Json<SourceDescriptor>,
+    worker_profile_id: Option<Uuid>,
+    lease_token_id: Option<Uuid>,
     generation: i64,
     held: bool,
     sequence: i64,
@@ -62,79 +78,115 @@ fn unavailable(error: StoreError) -> Unavailable {
 }
 
 impl Store {
-    /// Register a source of an organization. A descriptor that contradicts itself is
-    /// not a source.
+    /// Register a source of an organization, read by the workers of a profile of the same
+    /// organization, or by nobody yet. A descriptor that contradicts itself is not a source.
     pub async fn create_intake_source(
         &self,
         org_id: Uuid,
+        worker_profile_id: Option<Uuid>,
         descriptor: &SourceDescriptor,
     ) -> StoreResult<Uuid> {
         descriptor
             .validate()
             .map_err(|error| StoreError::Invalid(error.to_string()))?;
         let id = Uuid::now_v7();
-        sqlx::query(
-            "INSERT INTO intake_sources (id, org_id, kind, descriptor) VALUES ($1, $2, $3, $4)",
+        let created = sqlx::query(
+            "INSERT INTO intake_sources (id, org_id, kind, descriptor, worker_profile_id) \
+             SELECT $1, $2, $3, $4, $5 \
+             WHERE $5::uuid IS NULL \
+                OR EXISTS (SELECT 1 FROM worker_profiles WHERE id = $5 AND org_id = $2)",
         )
         .bind(id)
         .bind(org_id)
         .bind(&descriptor.kind)
         .bind(Json(descriptor))
+        .bind(worker_profile_id)
         .execute(&self.pool)
         .await?;
+        if created.rows_affected() == 0 {
+            return Err(StoreError::NotFound("worker profile".into()));
+        }
         Ok(id)
     }
 
-    /// Grant the source's lease: when nobody holds it, when it lapsed, or when the same
-    /// holder asks again (it started again and lost its place). Every grant moves the
-    /// fence, so whoever held the one before stores nothing any more. `None`: somebody
-    /// else holds it, or there is no such source.
+    /// Grant the source's lease to a worker: when nobody holds it, when it lapsed, or
+    /// when the same worker asks again (it started again and lost its place). Every grant
+    /// moves the fence, so whoever held the one before stores nothing any more. `None`:
+    /// somebody else holds it. A source that is not this worker's is not found.
     pub async fn acquire_intake_lease(
         &self,
-        org_id: Uuid,
+        worker: &IntakeWorker,
         source: Uuid,
-        holder: &str,
-        lease_seconds: i64,
+        worker_id: &str,
+        lease_seconds: u64,
     ) -> StoreResult<Option<Lease>> {
         let generation = sqlx::query_scalar::<_, i64>(
             r#"
             UPDATE intake_sources
-            SET generation = generation + 1, holder = $3,
-                lease_until = now() + make_interval(secs => $4), updated_at = now()
-            WHERE id = $2 AND org_id = $1
-              AND (holder IS NULL OR lease_until <= now() OR holder = $3)
+            SET generation = generation + 1, holder = $5, lease_token_id = $4,
+                lease_until = now() + make_interval(secs => $6), updated_at = now()
+            WHERE id = $1 AND org_id = $2 AND worker_profile_id = $3
+              AND (holder IS NULL OR lease_until <= now()
+                   OR (holder = $5 AND lease_token_id = $4))
             RETURNING generation
             "#,
         )
-        .bind(org_id)
         .bind(source)
-        .bind(holder)
+        .bind(worker.org_id)
+        .bind(worker.profile_id)
+        .bind(worker.token_id)
+        .bind(worker_id)
         .bind(lease_seconds as f64)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(generation.map(|generation| Lease {
-            tenant: org_id,
-            source,
-            generation: unsigned(generation),
-        }))
+        if let Some(generation) = generation {
+            return Ok(Some(Lease {
+                tenant: worker.org_id,
+                source,
+                generation: unsigned(generation),
+            }));
+        }
+        let held: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM intake_sources \
+             WHERE id = $1 AND org_id = $2 AND worker_profile_id = $3)",
+        )
+        .bind(source)
+        .bind(worker.org_id)
+        .bind(worker.profile_id)
+        .fetch_one(&self.pool)
+        .await?;
+        if held {
+            Ok(None)
+        } else {
+            Err(StoreError::NotFound("intake source".into()))
+        }
     }
 
-    /// Extend the lease. A lease that lapsed and was granted to nobody else is still
-    /// its holder's to renew, and its batches are still admitted: the fence decides,
-    /// not the clock.
-    pub async fn renew_intake_lease(&self, lease: &Lease, lease_seconds: i64) -> StoreResult<bool> {
-        let Ok(generation) = i64::try_from(lease.generation) else {
+    /// Extend the lease of the worker it was granted to. A lease that lapsed and was
+    /// granted to nobody else is still its holder's to renew, and its batches are still
+    /// admitted: the fence decides, not the clock.
+    pub async fn renew_intake_lease(
+        &self,
+        worker: &IntakeWorker,
+        source: Uuid,
+        generation: u64,
+        lease_seconds: u64,
+    ) -> StoreResult<bool> {
+        let Ok(generation) = i64::try_from(generation) else {
             return Ok(false);
         };
         let renewed = sqlx::query(
             r#"
             UPDATE intake_sources
-            SET lease_until = now() + make_interval(secs => $4), updated_at = now()
-            WHERE id = $2 AND org_id = $1 AND generation = $3 AND holder IS NOT NULL
+            SET lease_until = now() + make_interval(secs => $6), updated_at = now()
+            WHERE id = $1 AND org_id = $2 AND worker_profile_id = $3
+              AND lease_token_id = $4 AND generation = $5 AND holder IS NOT NULL
             "#,
         )
-        .bind(lease.tenant)
-        .bind(lease.source)
+        .bind(source)
+        .bind(worker.org_id)
+        .bind(worker.profile_id)
+        .bind(worker.token_id)
         .bind(generation)
         .bind(lease_seconds as f64)
         .execute(&self.pool)
@@ -144,37 +196,63 @@ impl Store {
 
     /// Give the lease back. The fence moves, so a batch that its holder still has on
     /// the way is not admitted after the release.
-    pub async fn release_intake_lease(&self, lease: &Lease) -> StoreResult<bool> {
-        let Ok(generation) = i64::try_from(lease.generation) else {
+    pub async fn release_intake_lease(
+        &self,
+        worker: &IntakeWorker,
+        source: Uuid,
+        generation: u64,
+    ) -> StoreResult<bool> {
+        let Ok(generation) = i64::try_from(generation) else {
             return Ok(false);
         };
         let released = sqlx::query(
             r#"
             UPDATE intake_sources
-            SET generation = generation + 1, holder = NULL, lease_until = NULL,
-                updated_at = now()
-            WHERE id = $2 AND org_id = $1 AND generation = $3 AND holder IS NOT NULL
+            SET generation = generation + 1, holder = NULL, lease_token_id = NULL,
+                lease_until = NULL, updated_at = now()
+            WHERE id = $1 AND org_id = $2 AND worker_profile_id = $3
+              AND lease_token_id = $4 AND generation = $5 AND holder IS NOT NULL
             "#,
         )
-        .bind(lease.tenant)
-        .bind(lease.source)
+        .bind(source)
+        .bind(worker.org_id)
+        .bind(worker.profile_id)
+        .bind(worker.token_id)
         .bind(generation)
         .execute(&self.pool)
         .await?;
         Ok(released.rows_affected() == 1)
     }
 
-    async fn intake_checkpoint(&self, lease: &Lease) -> StoreResult<Option<Checkpoint>> {
+    /// Admission for one worker: only for the sources of its profile, and only under a
+    /// lease that was granted to its token. Checked under the lock that admits.
+    pub fn intake_for_worker(&self, worker: IntakeWorker) -> WorkerIntake<'_> {
+        WorkerIntake {
+            store: self,
+            worker,
+        }
+    }
+
+    async fn intake_checkpoint(
+        &self,
+        lease: &Lease,
+        worker: Option<&IntakeWorker>,
+    ) -> StoreResult<Option<Checkpoint>> {
         let Ok(generation) = i64::try_from(lease.generation) else {
             return Ok(None);
         };
         let row = sqlx::query_as::<_, (i64, Option<Json<Position>>)>(
             "SELECT sequence, position FROM intake_sources \
-             WHERE id = $1 AND org_id = $2 AND generation = $3 AND holder IS NOT NULL",
+             WHERE id = $1 AND org_id = $2 AND generation = $3 AND holder IS NOT NULL \
+               AND (NOT $4 OR (org_id = $5 AND worker_profile_id = $6 AND lease_token_id = $7))",
         )
         .bind(lease.source)
         .bind(lease.tenant)
         .bind(generation)
+        .bind(worker.is_some())
+        .bind(worker.map(|worker| worker.org_id))
+        .bind(worker.and_then(|worker| worker.profile_id))
+        .bind(worker.map(|worker| worker.token_id))
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(|(sequence, position)| Checkpoint {
@@ -184,11 +262,15 @@ impl Store {
     }
 
     /// One batch, in one transaction. Every return before the commit leaves nothing.
-    async fn admit_intake(&self, batch: Batch) -> StoreResult<Admitted> {
+    async fn admit_intake(
+        &self,
+        batch: Batch,
+        worker: Option<&IntakeWorker>,
+    ) -> StoreResult<Admitted> {
         let mut tx = self.pool.begin().await?;
         // The lock comes first and everything else is read after it.
         let Some(source) = sqlx::query_as::<_, SourceRow>(
-            "SELECT org_id, descriptor, generation, holder IS NOT NULL AS held, sequence, \
+            "SELECT org_id, descriptor, worker_profile_id, lease_token_id, generation, holder IS NOT NULL AS held, sequence, \
                     position, last_batch, \
                     snapshot_id, snapshot_seq \
              FROM intake_sources WHERE id = $1 FOR UPDATE",
@@ -199,6 +281,22 @@ impl Store {
         else {
             return Ok(Admitted::Refused(BatchRefusal::UnknownSource));
         };
+        if let Some(worker) = worker {
+            // Another organization's source, and one that this worker's profile does not
+            // read, look to it like one that does not exist.
+            if worker.org_id != source.org_id
+                || worker.profile_id.is_none()
+                || worker.profile_id != source.worker_profile_id
+            {
+                return Ok(Admitted::Refused(BatchRefusal::UnknownSource));
+            }
+            // A delivery needs no lease, so nothing would order it or tie it to a reader.
+            if matches!(batch.order, Order::Delivery { .. }) {
+                return Ok(Admitted::Refused(BatchRefusal::NotDeclared {
+                    rule: "a worker hands over what it read and no deliveries".into(),
+                }));
+            }
+        }
         let descriptor = source.descriptor.0;
         if let Some(refusal) = batch.refusal(source.org_id, &descriptor) {
             return Ok(Admitted::Refused(refusal));
@@ -209,7 +307,8 @@ impl Store {
             Order::Reader { generation, after } => {
                 // A generation that nobody holds (never granted, or given back) is
                 // nobody's to write under.
-                if !source.held || *generation != unsigned(source.generation) {
+                let granted = worker.is_none_or(|w| source.lease_token_id == Some(w.token_id));
+                if !source.held || !granted || *generation != unsigned(source.generation) {
                     return Ok(Admitted::Fenced {
                         generation: unsigned(source.generation),
                     });
@@ -250,8 +349,8 @@ impl Store {
         let mut named: BTreeSet<String> = BTreeSet::new();
         let mut accepted = Vec::with_capacity(batch.records.len());
         let mut rejected_keys = Vec::new();
-        for (index, record) in batch.records.into_iter().enumerate() {
-            let refusal = record.refusal(&descriptor);
+        let refusals = batch.record_refusals(&descriptor);
+        for (index, (record, refusal)) in batch.records.into_iter().zip(refusals).enumerate() {
             // A thing that was named exists, also when its record cannot be stored.
             let key = (refusal != Some(RecordRefusal::InvalidKey)).then(|| record.key().to_owned());
             named.extend(key.clone());
@@ -508,12 +607,33 @@ impl Store {
 }
 
 #[async_trait]
-impl Admission for Store {
+impl Admission for WorkerIntake<'_> {
     async fn checkpoint(&self, lease: &Lease) -> Result<Option<Checkpoint>, Unavailable> {
-        self.intake_checkpoint(lease).await.map_err(unavailable)
+        self.store
+            .intake_checkpoint(lease, Some(&self.worker))
+            .await
+            .map_err(unavailable)
     }
 
     async fn admit(&self, batch: Batch) -> Result<Admitted, Unavailable> {
-        self.admit_intake(batch).await.map_err(unavailable)
+        self.store
+            .admit_intake(batch, Some(&self.worker))
+            .await
+            .map_err(unavailable)
+    }
+}
+
+/// For the platform's own callers, which checked who asks: a receiver of deliveries. A
+/// worker goes through [`Store::intake_for_worker`].
+#[async_trait]
+impl Admission for Store {
+    async fn checkpoint(&self, lease: &Lease) -> Result<Option<Checkpoint>, Unavailable> {
+        self.intake_checkpoint(lease, None)
+            .await
+            .map_err(unavailable)
+    }
+
+    async fn admit(&self, batch: Batch) -> Result<Admitted, Unavailable> {
+        self.admit_intake(batch, None).await.map_err(unavailable)
     }
 }

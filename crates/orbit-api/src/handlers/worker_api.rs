@@ -370,7 +370,7 @@ pub struct WorkerConnection {
     pub credential: Option<WorkerSecret>,
 }
 
-async fn active_profile(
+pub(crate) async fn active_profile(
     state: &AppState,
     auth: &WorkerAuth,
 ) -> Result<Option<WorkerProfile>, ApiError> {
@@ -2636,7 +2636,7 @@ pub struct InstanceReleaseRequest {
     pub release: orbit_contracts::InstanceLeaseRelease,
 }
 
-fn lease_worker_id(worker_id: &str) -> Result<&str, ApiError> {
+pub(crate) fn lease_worker_id(worker_id: &str) -> Result<&str, ApiError> {
     let worker_id = worker_id.trim();
     if worker_id.is_empty() || worker_id.len() > 200 {
         return Err(ApiError::validation(vec![

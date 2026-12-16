@@ -254,8 +254,8 @@ impl Admission for ReferenceAdmission {
         let mut stored = Stored::default();
         let descriptor = entry.descriptor.clone();
         let mut named = Vec::new();
-        for (index, record) in batch.records.into_iter().enumerate() {
-            let refusal = record.refusal(&descriptor);
+        let refusals = batch.record_refusals(&descriptor);
+        for (index, (record, refusal)) in batch.records.into_iter().zip(refusals).enumerate() {
             // A thing that was named exists, also when its record cannot be stored.
             if refusal != Some(RecordRefusal::InvalidKey) {
                 named.push(record.key().to_owned());
@@ -970,6 +970,8 @@ pub trait AdmissionUnderTest: Admission {
     /// Take the source's lease from whoever holds it.
     async fn take_lease(&self, source: Uuid) -> Lease;
     async fn picture(&self, source: Uuid) -> Picture;
+    /// Somebody finished the work on `key`. False when none was open.
+    async fn close_work(&self, source: Uuid, key: &str) -> bool;
 }
 
 #[async_trait]
@@ -986,6 +988,9 @@ impl AdmissionUnderTest for ReferenceAdmission {
     }
     async fn picture(&self, source: Uuid) -> Picture {
         ReferenceAdmission::picture(self, source)
+    }
+    async fn close_work(&self, source: Uuid, key: &str) -> bool {
+        ReferenceAdmission::close_work(self, source, key)
     }
 }
 
@@ -1198,6 +1203,7 @@ pub async fn assert_source_contract_with<S: OtherSide, A: AdmissionUnderTest>(
         DownForBatches(admission)
             .admit(Batch {
                 contract: INTAKE_CONTRACT_VERSION,
+                omitted: vec![],
                 tenant,
                 source,
                 order: Order::Reader {
@@ -1251,6 +1257,7 @@ pub async fn assert_source_contract_with<S: OtherSide, A: AdmissionUnderTest>(
         let answer = admission
             .admit(Batch {
                 contract: INTAKE_CONTRACT_VERSION,
+                omitted: vec![],
                 tenant,
                 source,
                 order: Order::Reader {
@@ -1364,6 +1371,191 @@ pub async fn assert_source_contract_with<S: OtherSide, A: AdmissionUnderTest>(
     }
 }
 
+/// A small generator with a fixed seed: a failure is the same failure again.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % sides
+    }
+    fn one_in(&mut self, n: u64) -> bool {
+        self.roll(n) == 0
+    }
+}
+
+fn any_record(dice: &mut Dice, descriptor: &SourceDescriptor) -> Record {
+    let key = match dice.roll(25) {
+        0 => String::new(),
+        2 => "k".repeat(MAX_KEY_CHARS + 40),
+        1 => "a\u{0}b".into(),
+        _ => format!("k{}", dice.roll(8)),
+    };
+    let payload = match dice.roll(15) {
+        0 => json!("x".repeat(MAX_RECORD_BYTES)),
+        // Cannot be read again once it is inside a batch.
+        2 => (0..126).fold(Value::Null, |inner, _| json!([inner])),
+        // Valid JSON that `jsonb` does not hold.
+        1 => json!({ "text": "a\u{0}b", "\u{0}": 1 }),
+        n => json!({ "n": n, "half": 0.5 }),
+    };
+    // Now and then a record of the other kind.
+    let event = (descriptor.records == RecordKind::Event) != dice.one_in(20);
+    if event {
+        return Record::Event {
+            key,
+            subject: dice.one_in(3).then(|| "customer\u{0}1".into()),
+            attention: dice.one_in(2),
+            payload,
+        };
+    }
+    let value = dice.roll(6);
+    let ordered = (descriptor.revisions != Revisions::Opaque) != dice.one_in(20);
+    Record::State {
+        key,
+        revision: if ordered {
+            // Also numbers a signed column does not hold.
+            Revision::Ordered {
+                value: if value == 5 { u64::MAX } else { value },
+            }
+        } else {
+            Revision::Opaque {
+                value: format!("rv\u{0}{value}"),
+            }
+        },
+        present: !dice.one_in(4),
+        attention: dice.one_in(2),
+        payload,
+    }
+}
+
+/// The same batches to both, in the same order: the same answer to each, and the same
+/// content after each.
+pub async fn assert_answers_like_the_reference<A: AdmissionUnderTest>(real: &A) {
+    let tenant = real.tenant().await;
+    let pushed = SourceDescriptor {
+        kind: "issues.push".into(),
+        modes: vec![IntakeMode::ScheduledRead, IntakeMode::Push],
+        ..shapes::issue_poll()
+    };
+    let descriptors = [
+        shapes::kubernetes(),
+        shapes::kafka(),
+        shapes::webhook(),
+        shapes::issue_poll(),
+        pushed,
+    ];
+    let mut answers: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut changes = [0_usize; 4];
+    for (n, descriptor) in descriptors.iter().cycle().take(15).enumerate() {
+        let seed = 0x9E37_79B9 + n as u64;
+        let dice = &mut Dice(seed);
+        let reference = ReferenceAdmission::new();
+        let pairs = (
+            reference.add_source(tenant, descriptor.clone()).unwrap(),
+            real.add_source(tenant, descriptor).await,
+        );
+        // The source's id is part of a batch and differs between the two.
+        let mut generation = 0;
+        let mut last: Option<Batch> = None;
+        for step in 0..60 {
+            if dice.one_in(12) {
+                generation = AdmissionUnderTest::take_lease(&reference, pairs.0)
+                    .await
+                    .generation;
+                assert_eq!(real.take_lease(pairs.1).await.generation, generation);
+            }
+            if dice.one_in(6) {
+                let key = format!("k{}", dice.roll(8));
+                let closed = real.close_work(pairs.1, &key).await;
+                assert_eq!(reference.close_work(pairs.0, &key), closed);
+            }
+            let sequence = reference.picture(pairs.0).checkpoint.sequence;
+            let push =
+                descriptor.has(IntakeMode::Push) && (descriptor.modes.len() == 1 || dice.one_in(2));
+            let fresh = Batch {
+                contract: INTAKE_CONTRACT_VERSION,
+                omitted: vec![],
+                tenant: if dice.one_in(40) { Uuid::nil() } else { tenant },
+                source: pairs.0,
+                order: if push {
+                    Order::Delivery {
+                        id: format!("d{}", dice.roll(40)),
+                    }
+                } else {
+                    Order::Reader {
+                        generation: generation.saturating_sub(u64::from(dice.one_in(15))),
+                        after: match dice.roll(15) {
+                            0 => sequence.saturating_sub(1),
+                            1 => sequence + 1,
+                            2 => u64::MAX,
+                            _ => sequence,
+                        },
+                    }
+                },
+                scope: if !push && descriptor.has(IntakeMode::ScheduledRead) && !dice.one_in(3) {
+                    Scope::Snapshot {
+                        id: format!("p{}", dice.roll(2)),
+                        last: dice.one_in(3),
+                    }
+                } else {
+                    Scope::Changes
+                },
+                checkpoint: (!push && descriptor.positions && !dice.one_in(3))
+                    .then(|| Position(format!("at\u{0}{step}"))),
+                gap: (!push && descriptor.detects_loss && dice.one_in(8)).then(|| Gap {
+                    after: Some(Position(format!("at{step}"))),
+                    reason: "gone\u{0}".into(),
+                }),
+                records: (0..dice.roll(6))
+                    .map(|_| any_record(dice, descriptor))
+                    .collect(),
+            };
+            // Now and then the batch before comes again.
+            let given = match &last {
+                Some(before) if dice.one_in(6) => before.clone(),
+                _ => fresh,
+            };
+            last = Some(given.clone());
+            let expected = reference.admit(given.clone()).await.unwrap();
+            let answer = real
+                .admit(Batch {
+                    source: pairs.1,
+                    ..given.clone()
+                })
+                .await
+                .unwrap();
+            assert_eq!(answer, expected, "seed {seed} step {step}: {given:?}");
+            assert_eq!(
+                real.picture(pairs.1).await,
+                reference.picture(pairs.0),
+                "seed {seed} step {step}: {given:?}"
+            );
+            *answers
+                .entry(match &answer {
+                    Admitted::Stored(stored) => {
+                        changes[0] += stored.gone;
+                        changes[1] += stored.unchanged;
+                        changes[2] += stored.work_opened;
+                        changes[3] += stored.rejected.len();
+                        "stored"
+                    }
+                    Admitted::Duplicate => "duplicate",
+                    Admitted::Fenced { .. } => "fenced",
+                    Admitted::Behind { .. } => "behind",
+                    Admitted::Refused(_) => "refused",
+                })
+                .or_default() += 1;
+        }
+    }
+    // The dice reached every answer and every kind of change, or this shows little.
+    assert_eq!(answers.len(), 5, "{answers:?}");
+    assert!(answers.values().all(|n| *n >= 5), "{answers:?}");
+    assert!(changes.iter().all(|n| *n >= 10), "{changes:?}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1371,6 +1563,7 @@ mod tests {
     fn delivery(tenant: Uuid, source: Uuid, id: &str, keys: &[&str]) -> Batch {
         Batch {
             contract: INTAKE_CONTRACT_VERSION,
+            omitted: vec![],
             tenant,
             source,
             order: Order::Delivery { id: id.into() },
@@ -1551,6 +1744,7 @@ mod tests {
         };
         let part = |after: u64, id: &str, last: bool, records: Vec<Record>| Batch {
             contract: INTAKE_CONTRACT_VERSION,
+            omitted: vec![],
             tenant,
             source,
             order: Order::Reader {
@@ -1712,6 +1906,7 @@ mod tests {
         let tenant = Uuid::now_v7();
         let mut batch = Batch {
             contract: INTAKE_CONTRACT_VERSION,
+            omitted: vec![],
             tenant,
             source: Uuid::now_v7(),
             order: Order::Reader {
@@ -1950,6 +2145,7 @@ mod tests {
         let lease = admission.take_lease(source);
         let batch = |after: u64, from: usize, to: usize| Batch {
             contract: INTAKE_CONTRACT_VERSION,
+            omitted: vec![],
             tenant,
             source,
             order: Order::Reader {
@@ -2049,6 +2245,7 @@ mod tests {
         assert_eq!(admission.checkpoint(&nobody).await.unwrap(), None);
         let batch = Batch {
             contract: INTAKE_CONTRACT_VERSION,
+            omitted: vec![],
             tenant,
             source,
             order: Order::Reader {
@@ -2065,5 +2262,210 @@ mod tests {
             Admitted::Fenced { generation: 0 }
         );
         assert_eq!(admission.picture(source), Picture::default());
+    }
+
+    /// A batch in the form of a request gets the answer the batch itself gets, and its
+    /// size is bounded whatever the source reported.
+    #[tokio::test]
+    async fn the_form_for_a_request_is_bounded_and_answered_alike() {
+        let tenant = Uuid::now_v7();
+        let huge = "é".repeat(300 * 1024);
+        let deep = (0..126).fold(Value::Null, |inner, _| json!([inner]));
+        let state = |key: &str, revision: &str, payload: Value| Record::State {
+            key: key.into(),
+            revision: Revision::Opaque {
+                value: revision.into(),
+            },
+            present: true,
+            attention: true,
+            payload,
+        };
+        let batch = Batch {
+            contract: INTAKE_CONTRACT_VERSION,
+            tenant,
+            source: Uuid::nil(),
+            order: Order::Reader {
+                generation: 1,
+                after: 0,
+            },
+            scope: Scope::Changes,
+            checkpoint: Some(Position("1".into())),
+            gap: None,
+            records: vec![
+                state("fits", "1", json!({ "a": 1 })),
+                state("large", "1", json!(huge)),
+                state("deep", "1", deep),
+                state(&huge, "1", Value::Null),
+                state("revision", &huge, json!(huge)),
+                state("null", "1", Value::Null),
+            ],
+            omitted: vec![],
+        };
+        let with = |change: &dyn Fn(&mut Batch)| {
+            let mut batch = batch.clone();
+            change(&mut batch);
+            batch
+        };
+        let picture = |id: &str| Scope::Snapshot {
+            id: id.into(),
+            last: true,
+        };
+        let gap = |after: &str, reason: &str| {
+            Some(Gap {
+                after: Some(Position(after.into())),
+                reason: reason.into(),
+            })
+        };
+        for (batch, stored) in [
+            (batch.clone(), true),
+            (with(&|b| b.scope = picture(&huge)), false),
+            (
+                with(&|b| b.checkpoint = Some(Position(huge.clone()))),
+                false,
+            ),
+            (with(&|b| b.gap = gap(&huge, "gone")), false),
+            (with(&|b| b.gap = gap("1", &huge)), false),
+            (
+                with(&|b| b.records = vec![state("a", "1", Value::Null); 1200]),
+                false,
+            ),
+        ] {
+            let sent = batch.clone().for_transport();
+            let bytes = serde_json::to_vec(&sent).unwrap();
+            assert!(bytes.len() < MAX_REQUEST_BYTES, "{}", bytes.len());
+            // However many there were.
+            assert!(sent.records.len() <= MAX_BATCH_RECORDS + 1);
+            // It is read as it was sent, at whatever depth.
+            let read = Batch::parse(&serde_json::from_slice(&bytes).unwrap()).unwrap();
+            assert_eq!(read, sent);
+            let mut answers = Vec::new();
+            for batch in [batch, read] {
+                let admission = ReferenceAdmission::new();
+                let source = admission.add_source(tenant, shapes::kubernetes()).unwrap();
+                admission.take_lease(source);
+                let answer = admission.admit(Batch { source, ..batch }).await.unwrap();
+                answers.push((answer, admission.picture(source)));
+            }
+            assert_eq!(answers[0], answers[1]);
+            assert_eq!(matches!(answers[0].0, Admitted::Stored(_)), stored);
+        }
+        // What fits is sent as it is.
+        let plain = with(&|b| b.records.truncate(1));
+        assert_eq!(plain.clone().for_transport(), plain);
+    }
+
+    /// The payloads that were left out are places of records without one, in order.
+    #[test]
+    fn omitted_payloads_are_places_in_the_batch() {
+        let tenant = Uuid::now_v7();
+        let record = |payload: Value| Record::State {
+            key: "a".into(),
+            revision: Revision::Opaque { value: "1".into() },
+            present: true,
+            attention: false,
+            payload,
+        };
+        let records = vec![record(Value::Null), record(json!(1)), record(Value::Null)];
+        for (omitted, accepted) in [
+            (vec![], true),
+            (vec![0, 2], true),
+            (vec![2, 0], false),
+            (vec![0, 0], false),
+            (vec![1], false),
+            (vec![3], false),
+        ] {
+            let batch = Batch {
+                contract: INTAKE_CONTRACT_VERSION,
+                tenant,
+                source: Uuid::nil(),
+                order: Order::Reader {
+                    generation: 1,
+                    after: 0,
+                },
+                scope: Scope::Changes,
+                checkpoint: None,
+                gap: None,
+                records: records.clone(),
+                omitted: omitted.clone(),
+            };
+            let refusal = batch.refusal(tenant, &shapes::kubernetes());
+            assert_eq!(refusal.is_none(), accepted, "{omitted:?}: {refusal:?}");
+            if accepted {
+                let refusals = batch.record_refusals(&shapes::kubernetes());
+                for (place, refusal) in refusals.into_iter().enumerate() {
+                    let left_out = omitted.contains(&place);
+                    let expected = left_out.then_some(RecordRefusal::PayloadTooLarge);
+                    assert_eq!(refusal, expected);
+                }
+            }
+        }
+    }
+
+    /// The answers have a pinned wire form: a reader and an API of different releases
+    /// must not read one answer as another.
+    #[test]
+    fn answers_have_a_wire_form() {
+        let stored = Stored {
+            sequence: Some(3),
+            changed: 1,
+            unchanged: 2,
+            work_opened: 1,
+            gone: 4,
+            rejected: vec![Rejected {
+                index: 1,
+                refusal: RecordRefusal::PayloadTooLarge,
+            }],
+        };
+        for (answer, wire) in [
+            (
+                Admitted::Stored(stored),
+                json!({ "answer": "stored", "sequence": 3, "changed": 1, "unchanged": 2,
+                    "workOpened": 1, "gone": 4,
+                    "rejected": [{ "index": 1, "refusal": "payload_too_large" }] }),
+            ),
+            (Admitted::Duplicate, json!({ "answer": "duplicate" })),
+            (
+                Admitted::Fenced { generation: 4 },
+                json!({ "answer": "fenced", "generation": 4 }),
+            ),
+            (
+                Admitted::Behind {
+                    sequence: 2,
+                    position: Some(Position("a\u{0}".into())),
+                },
+                json!({ "answer": "behind", "sequence": 2, "position": "a\u{0}" }),
+            ),
+            (
+                Admitted::Refused(BatchRefusal::UnknownSource),
+                json!({ "answer": "refused", "reason": "unknown_source" }),
+            ),
+            (
+                Admitted::Refused(BatchRefusal::NotDeclared { rule: "r".into() }),
+                json!({ "answer": "refused", "reason": "not_declared", "detail": { "rule": "r" } }),
+            ),
+            (
+                Admitted::Refused(BatchRefusal::Malformed("m".into())),
+                json!({ "answer": "refused", "reason": "malformed", "detail": "m" }),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&answer).unwrap(), wire);
+            assert_eq!(serde_json::from_value::<Admitted>(wire).unwrap(), answer);
+        }
+        for wire in [
+            json!({}),
+            json!({ "answer": "later" }),
+            json!({ "answer": "stored" }),
+        ] {
+            assert!(serde_json::from_value::<Admitted>(wire).is_err());
+        }
+        let held = json!({ "lease": "held", "sequence": 0, "position": null });
+        let place = Place::Held {
+            sequence: 0,
+            position: None,
+        };
+        assert_eq!(serde_json::to_value(&place).unwrap(), held);
+        assert_eq!(serde_json::from_value::<Place>(held).unwrap(), place);
+        let lost_field = json!({ "lease": "held", "sequence": 0 });
+        assert!(serde_json::from_value::<Place>(lost_field).is_err());
     }
 }

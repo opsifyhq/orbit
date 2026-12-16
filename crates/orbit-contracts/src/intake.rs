@@ -25,9 +25,12 @@
 //! instruction, and it is size-limited here. A record carries no credential: the
 //! reader holds the connection's secret, and nothing in a batch may repeat it.
 //!
-//! The store implements [`Admission`] on PostgreSQL (#743). The rest is a target contract:
-//! this release has no route and no adapter. #745 reads Kubernetes, #746 receives webhooks.
+//! The store implements [`Admission`] on PostgreSQL, and workers reach it through the worker
+//! API (#743). [`SourceReader`] is a target contract: this release has no adapter. #745 reads
+//! Kubernetes, #746 receives webhooks.
 //! [`testing`] has a reference admission in memory and the suite an adapter must pass.
+
+use std::borrow::Cow;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -42,12 +45,21 @@ pub const INTAKE_CONTRACT_VERSION: u32 = 1;
 pub const MAX_BATCH_RECORDS: usize = 1000;
 /// The serialized payload of one record.
 pub const MAX_RECORD_BYTES: usize = 256 * 1024;
+/// How deeply a payload may nest. Parsers stop at some depth, and a payload that cannot
+/// be read again inside a batch must be refused alone and not with everything else.
+pub const MAX_PAYLOAD_DEPTH: usize = 100;
 /// The payloads of one batch together.
 pub const MAX_BATCH_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_KEY_CHARS: usize = 512;
 /// A position is the other side's own token (an EWS `SyncState` is kilobytes).
 pub const MAX_POSITION_BYTES: usize = 64 * 1024;
 pub const MAX_KIND_CHARS: usize = 64;
+/// The bytes of a request that carries one batch, in the form of
+/// [`Batch::for_transport`]: the payloads, and room for a thousand keys, revisions and
+/// subjects in any script.
+pub const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+/// How long a reader holds a source without renewing.
+pub const INTAKE_LEASE_SECONDS: u64 = 60;
 /// Why a reader could not resume, in its own words.
 pub const MAX_REASON_CHARS: usize = 2000;
 
@@ -179,6 +191,34 @@ fn is_id(value: &str) -> bool {
     !value.is_empty()
         && value.chars().count() <= MAX_KEY_CHARS
         && !value.chars().any(char::is_control)
+}
+
+/// Whether a payload may be stored: its size, and how deeply it nests.
+fn payload_fits(payload: &Value) -> bool {
+    let mut level = vec![payload];
+    for _ in 0..=MAX_PAYLOAD_DEPTH {
+        level = level
+            .into_iter()
+            .flat_map(|value| -> Box<dyn Iterator<Item = &Value>> {
+                match value {
+                    Value::Array(values) => Box::new(values.iter()),
+                    Value::Object(values) => Box::new(values.values()),
+                    _ => Box::new(std::iter::empty()),
+                }
+            })
+            .collect();
+        if level.is_empty() {
+            return serde_json::to_vec(payload).is_ok_and(|bytes| bytes.len() <= MAX_RECORD_BYTES);
+        }
+    }
+    false
+}
+
+/// `text` cut to one character over `limit`: short, and still over it.
+fn cut(text: &mut String, limit: usize) {
+    if let Some((end, _)) = text.char_indices().nth(limit + 1) {
+        text.truncate(end);
+    }
 }
 
 impl SourceDescriptor {
@@ -385,6 +425,12 @@ impl Record {
         }
     }
 
+    fn payload_mut(&mut self) -> &mut Value {
+        match self {
+            Self::State { payload, .. } | Self::Event { payload, .. } => payload,
+        }
+    }
+
     /// Why this record cannot be stored for a source with `descriptor`, if it cannot.
     pub fn refusal(&self, descriptor: &SourceDescriptor) -> Option<RecordRefusal> {
         let key = self.key();
@@ -419,8 +465,7 @@ impl Record {
         if !bounded {
             return Some(RecordRefusal::TooLong);
         }
-        let size = serde_json::to_vec(self.payload()).map_or(usize::MAX, |bytes| bytes.len());
-        if size > MAX_RECORD_BYTES {
+        if !payload_fits(self.payload()) {
             return Some(RecordRefusal::PayloadTooLarge);
         }
         None
@@ -486,12 +531,17 @@ pub struct Batch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gap: Option<Gap>,
     pub records: Vec<Record>,
+    /// Places in `records` whose payload was left out because it is over the limit of a
+    /// record. They are rejected as if the payload were there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omitted: Vec<usize>,
 }
 
 /// Why a whole batch is refused. Nothing of it is stored, and it is not acknowledged:
 /// these are faults of the configuration or the reader, and handing the batch over
 /// again will not help until somebody fixes them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reason", content = "detail", rename_all = "snake_case")]
 pub enum BatchRefusal {
     UnsupportedVersion {
         got: u32,
@@ -504,7 +554,7 @@ pub enum BatchRefusal {
     TooLarge,
     /// The batch uses a mode the source did not declare. `rule` says which.
     NotDeclared {
-        rule: &'static str,
+        rule: Cow<'static, str>,
     },
 }
 
@@ -538,10 +588,11 @@ pub enum RecordRefusal {
     WrongRevision,
     /// An opaque revision or a subject that is empty or longer than a key may be.
     TooLong,
+    /// Larger than a record may be, or nested too deeply.
     PayloadTooLarge,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rejected {
     /// The record's place in the batch.
     pub index: usize,
@@ -568,7 +619,8 @@ impl Batch {
     /// that belongs to `tenant`, if it cannot. Order and leases are not checked here:
     /// they need the stored state.
     pub fn refusal(&self, tenant: Uuid, descriptor: &SourceDescriptor) -> Option<BatchRefusal> {
-        let not_declared = |rule| Some(BatchRefusal::NotDeclared { rule });
+        let not_declared =
+            |rule: &'static str| Some(BatchRefusal::NotDeclared { rule: rule.into() });
         if self.contract != INTAKE_CONTRACT_VERSION {
             return Some(BatchRefusal::UnsupportedVersion { got: self.contract });
         }
@@ -628,25 +680,99 @@ impl Batch {
                 ));
             }
         }
+        let mut places = self.omitted.iter().zip(self.omitted.iter().skip(1));
+        if !places.all(|(a, b)| a < b)
+            || self.omitted.iter().any(|place| {
+                self.records
+                    .get(*place)
+                    .is_none_or(|record| !record.payload().is_null())
+            })
+        {
+            return Some(BatchRefusal::Malformed(
+                "the omitted payloads are not places in the batch, in order".into(),
+            ));
+        }
         // What would be stored. A payload over the record limit is rejected on its
-        // own and stores nothing, so it does not count. A limit on the bytes of a
-        // request belongs to whoever receives it (#746).
+        // own and stores nothing, so it does not count. The bytes of a request are
+        // limited by whoever receives it: [`MAX_REQUEST_BYTES`] for the worker API.
         let stored: usize = self
             .records
             .iter()
+            .filter(|record| payload_fits(record.payload()))
             .filter_map(|record| serde_json::to_vec(record.payload()).ok())
             .map(|bytes| bytes.len())
-            .filter(|size| *size <= MAX_RECORD_BYTES)
             .sum();
         if stored > MAX_BATCH_BYTES {
             return Some(BatchRefusal::TooLarge);
         }
         None
     }
+
+    /// Why each record cannot be stored for a source with `descriptor`, in their order.
+    pub fn record_refusals(&self, descriptor: &SourceDescriptor) -> Vec<Option<RecordRefusal>> {
+        self.records
+            .iter()
+            .enumerate()
+            .map(|(place, record)| {
+                record.refusal(descriptor).or_else(|| {
+                    self.omitted
+                        .contains(&place)
+                        .then_some(RecordRefusal::PayloadTooLarge)
+                })
+            })
+            .collect()
+    }
+
+    /// The same batch in a bounded size, for a request. What admission would refuse
+    /// anyway is cut short and refused as before; admission answers both alike. Without
+    /// this, one record that is far too large would hold up its source for ever: its
+    /// request would never arrive, so it could not be rejected alone.
+    pub fn for_transport(mut self) -> Self {
+        self.records.truncate(MAX_BATCH_RECORDS + 1);
+        match &mut self.order {
+            Order::Delivery { id } => cut(id, MAX_KEY_CHARS),
+            Order::Reader { .. } => {}
+        }
+        if let Scope::Snapshot { id, .. } = &mut self.scope {
+            cut(id, MAX_KEY_CHARS);
+        }
+        // Positions are limited in bytes; a character is at least one.
+        if let Some(position) = &mut self.checkpoint {
+            cut(&mut position.0, MAX_POSITION_BYTES);
+        }
+        if let Some(gap) = &mut self.gap {
+            cut(&mut gap.reason, MAX_REASON_CHARS);
+            if let Some(position) = &mut gap.after {
+                cut(&mut position.0, MAX_POSITION_BYTES);
+            }
+        }
+        for (place, record) in self.records.iter_mut().enumerate() {
+            match record {
+                Record::State { key, revision, .. } => {
+                    cut(key, MAX_KEY_CHARS);
+                    if let Revision::Opaque { value } = revision {
+                        cut(value, MAX_KEY_CHARS);
+                    }
+                }
+                Record::Event { key, subject, .. } => {
+                    cut(key, MAX_KEY_CHARS);
+                    if let Some(subject) = subject {
+                        cut(subject, MAX_KEY_CHARS);
+                    }
+                }
+            }
+            if !payload_fits(record.payload()) {
+                *record.payload_mut() = Value::Null;
+                self.omitted.push(place);
+            }
+        }
+        self
+    }
 }
 
 /// What admission did with a batch that it stored.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Stored {
     /// The checkpoint's sequence number after this batch. Readers only.
     pub sequence: Option<u64>,
@@ -662,7 +788,8 @@ pub struct Stored {
 }
 
 /// Admission's answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "answer", rename_all = "snake_case")]
 pub enum Admitted {
     /// Stored, in one transaction with the checkpoint, the delivery id and the work
     /// it opened.
@@ -726,6 +853,53 @@ pub struct Lease {
 pub struct Checkpoint {
     pub sequence: u64,
     pub position: Option<Position>,
+}
+
+/// A reader asks for a source, over the worker API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LeaseRequest {
+    pub worker_id: String,
+}
+
+/// The lease a reader was granted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeaseGrant {
+    pub tenant: Uuid,
+    pub generation: u64,
+    /// Seconds until it lapses unless renewed.
+    pub lease_seconds: u64,
+}
+
+/// Names the grant to renew or give back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LeaseRef {
+    pub generation: u64,
+}
+
+/// Whether the grant still stands. `held: false` tells the reader to stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeaseStatus {
+    pub held: bool,
+    pub lease_seconds: u64,
+}
+
+/// Where a reader goes on. That the lease is gone is said, and never concluded from an
+/// answer that has no checkpoint in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "lease", rename_all = "snake_case")]
+pub enum Place {
+    Held {
+        sequence: u64,
+        /// Null when there is none. Required, so a reader never starts from the
+        /// present because a field was lost.
+        #[serde(deserialize_with = "Option::deserialize")]
+        position: Option<Position>,
+    },
+    Lost,
 }
 
 /// Admission could not answer: storage is down, the request did not arrive. Nothing
@@ -905,6 +1079,7 @@ where
         checkpoint: checkpoint.clone(),
         gap,
         records,
+        omitted: Vec::new(),
     };
     let admitted = admission.admit(batch).await.map_err(TurnError::Admission)?;
     let outcome = match admitted {
