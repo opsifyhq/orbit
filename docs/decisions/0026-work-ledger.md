@@ -81,8 +81,8 @@ current one.
   agent, whose only evidence is `output_delivered.v1`.** It is queued and the
   occurrence ends as `started` with `work_admitted`. All other work is closed as
   `refused` with `work_contracts_not_run`, as before: a team's work, any other
-  goal, and a report that requires `artifact_stored.v1`, because nothing stores
-  artifacts until #740. `Support::of_this_build()` is the list.
+  goal, and a report that requires `artifact_stored.v1`, whose rule is
+  not turned on (ADR 0028, #740) until #740. `Support::of_this_build()` is the list.
 - `GET /api/v1/responsibilities/{id}/work` and `…/work/{workId}` show the work,
   its attempts and its transitions, to whoever may see the responsibility.
 - `POST …/work/{workId}/cancel`, `…/reconcile` and `…/reopen` are for whoever may
