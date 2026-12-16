@@ -9,6 +9,7 @@ mod github;
 mod gitlab;
 mod harness_files;
 mod instances;
+mod intake;
 mod isolation;
 mod issue_lookup;
 mod liveness;
@@ -19,6 +20,8 @@ mod runner;
 mod s3;
 mod skills;
 mod subagents;
+#[cfg(test)]
+mod test_api;
 mod tools;
 mod x;
 

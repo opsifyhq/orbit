@@ -89,8 +89,9 @@ contracts (ADR 0023).
 
 ## Storage in PostgreSQL
 
-`orbit_store::intake` is the admission of this contract on PostgreSQL (#743, migration
-`0119`). It is reached by nothing yet: no route, no reader, no page.
+`orbit_store::intake` is the admission of this contract on PostgreSQL (#743, migrations
+`0119` and `0120`). Workers reach it through the worker API, below. No reader uses it yet
+and no page shows it.
 
 - **One transaction that locks the source's row first.** A takeover, another reader and
   a delivery wait for it or come before it. The lease check, the records, the openings,
@@ -128,6 +129,36 @@ contracts (ADR 0023).
 | `intake_rejections` | Records that could not be stored, and why |
 
 Nothing is removed from these tables except with the organization. Retention is #747.
+
+## Over the worker API
+
+A reader runs in the execution plane and has no database access (ADR 0022, decision 7).
+It holds a source and hands over batches with five calls under `/api/v1/worker/intake/`:
+`sources/{id}/lease`, `renew`, `release`, `checkpoint`, and `batches`.
+
+- **A source is read by the workers of one profile.** A source without a profile, and a
+  token without one, read nothing. A deleted profile closes its sources. To every other
+  token the source does not exist.
+- **The lease belongs to the token it was granted to.** A generation is a small number
+  and the worker names itself, so neither proves who asks. Admission compares the
+  token under the lock that stores the batch.
+- **A worker hands over no deliveries.** They need no lease, so nothing would tie one
+  to a reader. Deliveries are received by the API itself (#746).
+- **Every answer of admission is a 200 with the answer in its body.** Any other status,
+  and a body this build cannot read, says nothing about the batch: the reader tries
+  again and acknowledges nothing. So an API replica of an earlier release, which
+  answers 404, loses nothing.
+- **A batch the contract allows arrives.** The route takes 16 MiB whatever the
+  installation's limit for other requests is, and text with a NUL as it came. A proxy in
+  front of the API can still refuse a large batch: workers should reach the API
+  directly, or the proxy must allow that size.
+- **A record that is far too large is still rejected alone.** Its payload is left out
+  of the request and its place is named in `omitted`; what is over another limit is cut
+  to just over it. Admission answers the short form as it answers the whole batch.
+- **A payload nests at most 100 levels.** A deeper one is rejected like one that is too
+  large: parsers stop at a depth, and one record must not make its batch unreadable.
+
+There is no call to register a source. That comes with the first reader (#745).
 
 ## Compatibility requirements
 
@@ -208,13 +239,23 @@ Against PostgreSQL (`crates/orbit-store/tests/intake.rs`):
   A batch that meets a takeover in progress waits and is fenced. A failure in the last
   statement leaves nothing, and the same batch is stored afterwards.
 
+Over HTTP, against two API replicas on one database, in turn
+(`services/worker/src/intake.rs`):
+
+- The suite and the comparison above.
+- The replicas are handed a batch for one place at the same moment: one is stored.
+- A batch over 5 MiB arrives, and a record of 20 MiB is rejected alone.
+- Tokens of another profile, another organization or no profile, a namesake with its
+  own token, and a disabled profile store nothing.
+- An answer that is none (404, 413, 502, an empty body, an unknown answer) is tried again.
+
 The PoC of ADR 0022 (`observation_poc.rs`) stays as the evidence for that decision. Its
 tables are not these.
 
 ## Not decided here
 
-- The worker API route, pause, resume, quarantine, operator replay, rotation of a
-  credential and a changed source: #743.
+- Pause, resume, quarantine, operator replay, rotation of a credential and a changed
+  source: #743.
 - When work closes and what it is (#739). The reference admission closes work only
   when a test says so.
 - Filters, correlation, rate limits and ordering per subject: #744.
@@ -233,4 +274,4 @@ tables are not these.
 - Batches of one source are admitted one after the other, deliveries included. Sources
   do not wait for each other.
 - Nothing in this release reads a source through this contract. It is stored here and
-  used once #745 and #746 land.
+  can be handed over by a worker, and is used once #745 and #746 land.
