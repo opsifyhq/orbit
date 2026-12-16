@@ -1337,7 +1337,8 @@ async fn delete_workload(state: &AppState, workload: &Value, name: &str) {
         .await;
 }
 
-async fn kubernetes_status(state: &AppState, name: &str, launch_id: Uuid) -> LaunchStatus {
+async fn kubernetes_status(state: &AppState, launch_id: Uuid) -> LaunchStatus {
+    let name = pod_name(launch_id);
     // One label query returns the Deployment/Job and its pods (legacy bare Pods carry the
     // same label); the mapping itself is a pure function in `mapping.rs`.
     let (_slot, mut command) = state.kubectl_command().await;
@@ -1359,7 +1360,7 @@ async fn kubernetes_status(state: &AppState, name: &str, launch_id: Uuid) -> Lau
         Err(error) => {
             return LaunchStatus {
                 status: "failed".into(),
-                runtime_id: Some(name.into()),
+                runtime_id: Some(name),
                 worker_id: None,
                 error: Some(error.to_string()),
                 termination: None,
@@ -1375,7 +1376,7 @@ async fn kubernetes_status(state: &AppState, name: &str, launch_id: Uuid) -> Lau
     let Some(list) = parsed else {
         return LaunchStatus {
             status: "starting".into(),
-            runtime_id: Some(name.into()),
+            runtime_id: Some(name),
             worker_id: None,
             error: Some(format!(
                 "could not read workload state: {}",
@@ -1389,10 +1390,28 @@ async fn kubernetes_status(state: &AppState, name: &str, launch_id: Uuid) -> Lau
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
+    // Resolve the display name from this same snapshot. Separate existence
+    // probes for each kind and naming scheme consume the poll deadline under load.
+    // Stop and log operations still resolve ownership independently.
+    let legacy = legacy_pod_name(launch_id);
+    let name = if !items
+        .iter()
+        .any(|item| item.pointer("/metadata/name").and_then(Value::as_str) == Some(&name))
+        && items.iter().any(|item| {
+            item.pointer("/metadata/name").and_then(Value::as_str) == Some(&legacy)
+                && item
+                    .pointer("/metadata/labels/orbit.launch-id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|label| label_matches_launch(label, launch_id))
+        }) {
+        legacy
+    } else {
+        name
+    };
     let mapped = mapping::map_kubernetes(items);
     LaunchStatus {
         status: mapped.status.into(),
-        runtime_id: Some(name.into()),
+        runtime_id: Some(name),
         worker_id: None,
         error: mapped.error,
         termination: mapped.termination,
@@ -1415,15 +1434,13 @@ async fn status(
         let name = docker_workload_name(&state, launch_id).await;
         docker_status(&state, &name).await
     } else if query.target.as_deref() == Some("kubernetes") {
-        let name = kubernetes_workload_name(&state, launch_id).await;
-        kubernetes_status(&state, &name, launch_id).await
+        kubernetes_status(&state, launch_id).await
     } else {
         let name = docker_workload_name(&state, launch_id).await;
         if docker_exists(&state, &name).await {
             docker_status(&state, &name).await
         } else {
-            let name = kubernetes_workload_name(&state, launch_id).await;
-            kubernetes_status(&state, &name, launch_id).await
+            kubernetes_status(&state, launch_id).await
         }
     };
     Ok(Json(status))
@@ -1935,6 +1952,44 @@ mod credential_tests {
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         (script, log)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn status_resolves_legacy_names_in_one_label_query() {
+        let (kubectl, _) = stub_kubectl();
+        let mut state = state_with(orbit_domain::AuthSecretPolicy::default_policy());
+        state.kubectl = kubectl.display().to_string();
+        let id = Uuid::now_v7();
+        let legacy = legacy_pod_name(id);
+        let list = json!({"items":[{"kind":"Job","metadata":{"name":legacy,"labels":{"orbit.launch-id":id}}}]});
+        std::fs::write(
+            &kubectl,
+            format!("#!/bin/sh\necho \"$*\" >> \"$0.calls\"\necho '{list}'\n"),
+        )
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            format!("Bearer {}", state.token).parse().unwrap(),
+        );
+        let Json(result) = status(
+            State(state),
+            headers,
+            Path(id),
+            Query(DriverQuery {
+                target: Some("kubernetes".into()),
+            }),
+        )
+        .await
+        .unwrap();
+        let calls = std::fs::read_to_string(kubectl.with_extension("calls")).unwrap();
+        std::fs::remove_dir_all(kubectl.parent().unwrap()).unwrap();
+        assert_eq!(calls.lines().count(), 1);
+        assert!(calls.contains(&format!(
+            "get deployments,jobs,pods -l orbit.launch-id={id}"
+        )));
+        assert_eq!(result.runtime_id, Some(legacy));
     }
 
     #[cfg(unix)]
