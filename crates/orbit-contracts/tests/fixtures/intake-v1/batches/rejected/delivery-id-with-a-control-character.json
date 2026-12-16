@@ -1,0 +1,23 @@
+{
+  "source": "webhook",
+  "refusal": "malformed batch: the delivery id is empty, too long or has control characters",
+  "batch": {
+    "contract": 1,
+    "tenant": "018f3c1e-7b2a-7c44-9d2e-3a5b6c7d8e9f",
+    "source": "018f3c1e-7b2a-7c44-9d2e-00000000a001",
+    "order": {
+      "by": "delivery",
+      "id": "dlv\u0000-1"
+    },
+    "records": [
+      {
+        "kind": "event",
+        "key": "e-1",
+        "attention": false,
+        "payload": {
+          "type": "order.created"
+        }
+      }
+    ]
+  }
+}
