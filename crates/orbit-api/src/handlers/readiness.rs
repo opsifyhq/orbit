@@ -365,6 +365,25 @@ pub async fn get_readiness(
                         view.permission.detail =
                             "Not checked: the connection names no host.".into();
                     } else {
+                        // Named before it is resolved: a host that cannot be used is the
+                        // one a person has to recognise.
+                        if let Ok(base) = crate::team_outcomes::api_base(&source.provider, config) {
+                            view.host =
+                                crate::team_outcomes::instance_origin(&source.provider, &base);
+                            if !view.host_configured {
+                                // GitHub.com is the connected default; it is said, not
+                                // assumed in silence.
+                                view.problems.push(problem(
+                                    "host_default",
+                                    false,
+                                    format!(
+                                        "The connection sets no baseUrl, so ORBIT uses the \
+                                         public {base}. Set the API URL on the connection if \
+                                         this is not GitHub.com."
+                                    ),
+                                ));
+                            }
+                        }
                         match crate::team_outcomes::connector_for_team(
                             &state,
                             &team,
@@ -379,24 +398,6 @@ pub async fn get_readiness(
                                 format!("The {name} host cannot be used: {error}."),
                             )),
                             Ok(connector) => {
-                                view.host = crate::team_outcomes::instance_origin(
-                                    &source.provider,
-                                    &connector.base_url,
-                                );
-                                if !view.host_configured {
-                                    // GitHub.com is the connected default; it is said, not
-                                    // assumed in silence.
-                                    view.problems.push(problem(
-                                        "host_default",
-                                        false,
-                                        format!(
-                                            "The connection sets no baseUrl, so ORBIT uses the \
-                                         public {}. Set the API URL on the connection if \
-                                         this is not GitHub.com.",
-                                            connector.base_url,
-                                        ),
-                                    ));
-                                }
                                 view.permission = probe(
                                     host,
                                     &connector.client,

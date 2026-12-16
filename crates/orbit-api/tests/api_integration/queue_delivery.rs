@@ -10858,12 +10858,20 @@ async fn github_readiness_reports_repository_access_and_scope() {
         } }),
     )
     .await;
+    // The host is named also when it may not be used, so what is said does not depend on
+    // how, or whether, this machine resolves it.
+    let mut refusing = app.state.clone();
+    refusing.outbound = orbit_security::OutboundPolicy::new(true, "192.0.2.0/24").allowlist_only();
     let (status, defaulted) = send(
-        &app.router,
+        &build_router(refusing),
         get(&format!("/api/v1/agent-teams/{public_team}/readiness")),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{defaulted}");
+    assert!(
+        problem_codes(&defaulted).contains(&("host".into(), true)),
+        "{defaulted}"
+    );
     assert_eq!(defaulted["hostConfigured"], false, "{defaulted}");
     assert_eq!(defaulted["host"], "https://github.com", "{defaulted}");
     assert_eq!(defaulted["permission"]["status"], "not_checked");
