@@ -73,7 +73,7 @@ pub mod worker_tokens;
 pub mod workers;
 
 pub use agents::{AgentListFilter, TeamFilter};
-pub use artifacts::{Artifact, ArtifactWrite, NewArtifact};
+pub use artifacts::{Artifact, ArtifactWrite, NewArtifact, WorkOfRun};
 pub use changes::{
     ChangeProposal, ChangeProposalFilter, ChangeReviewPolicy, NewChangeProposal, SkillChange,
     SkillVersion, SkillVersionSummary, CHANGE_REVIEW_MODES,

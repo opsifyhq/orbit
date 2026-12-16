@@ -14513,6 +14513,22 @@
           "name": {
             "type": "string"
           },
+          "responsibilityId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The responsibility the work was held to, when one started it."
+          },
+          "responsibilityVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The version of that responsibility the work ran under, with `responsibilityId`."
+          },
           "revokedAt": {
             "type": [
               "string",
