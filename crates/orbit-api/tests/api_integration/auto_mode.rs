@@ -30,6 +30,8 @@ async fn auto_mode_settings_and_worker_decision_endpoint() {
         .await
         .unwrap();
 
+    // An earlier run on this database may have ended with it on.
+    remove_auto_mode_settings(&app).await;
     let (status, body) = send(&app.router, get("/api/v1/settings/auto-mode")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["enabled"], false);
@@ -115,4 +117,12 @@ async fn auto_mode_settings_and_worker_decision_endpoint() {
             && event.data.get("outcome").and_then(Value::as_str) == Some("allow")
             && !event.data.to_string().contains("do-not-send")
     }));
+    remove_auto_mode_settings(&app).await;
+}
+
+async fn remove_auto_mode_settings(app: &TestApp) {
+    sqlx::query("DELETE FROM platform_settings WHERE key = 'auto_mode'")
+        .execute(app.store.pool())
+        .await
+        .unwrap();
 }
