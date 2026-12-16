@@ -536,7 +536,7 @@ pub(crate) async fn connector_for_work_source(
 }
 
 /// The API base of a work source's connection.
-fn api_base(provider: &str, config: &Value) -> anyhow::Result<String> {
+pub(crate) fn api_base(provider: &str, config: &Value) -> anyhow::Result<String> {
     let default = match provider {
         "github" => "https://api.github.com",
         "gitlab" => "https://gitlab.com/api/v4",
