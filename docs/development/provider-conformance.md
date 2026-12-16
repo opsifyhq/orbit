@@ -207,7 +207,7 @@ the queue's own run, retry and requeue refuse a finished item.
 
 Whether a finished item should be startable this way is a product decision. The
 code path is the same for both code hosts; it is shown on GitHub only, because
-the default GitLab profile cannot complete a delivery.
+no GitLab run completes.
 
 A second thing the suite found and did not change: when GitLab refuses the
 credential before an approved push, the run's error reads "Approval stale,
