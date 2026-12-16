@@ -3916,6 +3916,122 @@ async fn an_artifact_of_contract_work_is_bound_to_the_work_and_its_attempt() {
     assert_eq!(detail["artifact"]["workId"], work, "{detail}");
     assert_eq!(detail["artifact"]["workAttempt"], attempt, "{detail}");
     assert_eq!(detail["artifact"]["teamRunId"], Value::Null);
+
+    // A contract that requires a stored report (none is run yet: the rows are made
+    // here). Its run stores that one artifact and no other.
+    let requires = json!([{ "id": "report", "evaluator": "artifact_stored.v1" }]);
+    sqlx::query(
+        "UPDATE executions SET input = jsonb_set(input, '{workContract,evidence}', $2) WHERE id = $1",
+    )
+    .bind(execution)
+    .bind(&requires)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    for (name, kind, expected) in [
+        ("draft", "report", StatusCode::UNPROCESSABLE_ENTITY),
+        ("report", "plan", StatusCode::UNPROCESSABLE_ENTITY),
+        ("report", "report", StatusCode::OK),
+    ] {
+        let content = if kind == "plan" {
+            json!({ "goal": "g", "steps": [{ "id": "s1", "action": "a" }] })
+        } else {
+            json!({ "title": "t", "sections": [{ "heading": "h", "body": "b" }] })
+        };
+        let (status, body) = send(
+            &app.router,
+            worker_request(
+                "POST",
+                &format!("{base}/artifacts"),
+                &token,
+                Some(json!({ "name": name, "kind": kind, "version": 1, "content": content })),
+            ),
+        )
+        .await;
+        assert_eq!(status, expected, "{name} {kind}: {body}");
+        if expected != StatusCode::OK {
+            assert_eq!(body["error"]["code"], "artifact_not_declared", "{body}");
+        }
+    }
+    // Such a run waits for a worker that has the tool. A worker of release 0.42.0
+    // declares the same guarantees without `serves`, and is not given it.
+    let record = app
+        .store
+        .get_execution(app.org_id, execution)
+        .await
+        .unwrap();
+    let queued = app
+        .store
+        .create_execution(orbit_store::executions::NewExecution {
+            org_id: app.org_id,
+            agent_id: record.agent_id,
+            agent_version_id: record.agent_version_id,
+            agent_name: &record.agent_name,
+            harness_kind: orbit_domain::HarnessKind::Mock,
+            trigger_source: orbit_domain::TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: record.input.clone(),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 60,
+            requested_by: None,
+            idempotency_key: None,
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    assert!(
+        queued
+            .required_guarantees
+            .contains(&orbit_domain::guarantees::WORKER_STORES_EVIDENCE.to_owned()),
+        "{:?}",
+        queued.required_guarantees
+    );
+    let mut older = current_guarantees();
+    older.as_object_mut().unwrap().remove("serves").unwrap();
+    let state_of = |id: Uuid| {
+        let pool = app.store.pool().clone();
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT status FROM executions WHERE id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let claim = |guarantees: Value| {
+        worker_request(
+            "POST",
+            "/api/v1/worker/claim",
+            &token,
+            Some(json!({
+                "workerId": worker_id, "harnesses": ["mock"], "target": "local",
+                "guarantees": guarantees,
+            })),
+        )
+    };
+    loop {
+        let (status, body) = send(&app.router, claim(older.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let Some(other) = body["execution"]["execution"]["id"].as_str() else {
+            break;
+        };
+        assert_ne!(other, queued.id.to_string(), "an older worker was given it");
+        end_execution(app.store.pool(), other.parse().unwrap(), "failed").await;
+    }
+    assert_eq!(state_of(queued.id).await, "queued");
+    // A current worker takes it out of the queue. Nothing runs: this build refuses
+    // the contract when it builds the run's context.
+    let (status, body) = send(&app.router, claim(current_guarantees())).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.to_string().contains("does not run work contracts"),
+        "{body}"
+    );
+    assert_eq!(state_of(queued.id).await, "failed");
+
     // Storing the artifact completes nothing: the work is still running.
     assert_eq!(only_work(&app, &duty).await["state"], "active");
     end_execution(app.store.pool(), execution, "failed").await;

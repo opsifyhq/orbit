@@ -96,9 +96,12 @@ struct BrokerState {
     /// The shape of the object the step hands on with its outcome, when it declares
     /// one this build can check. The tool then takes `data` and requires it.
     step_schema: Option<Value>,
-    /// The artifacts this step declares it stores (#740). Not empty: the broker
+    /// The artifacts this run stores: what its step declares or its work contract
+    /// requires (#740). Not empty: the broker
     /// serves `store_artifact` for exactly these.
     step_artifacts: Vec<orbit_contracts::artifact::StepArtifact>,
+    /// What they are for: the next steps, or the run's work contract.
+    artifact_purpose: orbit_contracts::artifact::Purpose,
     /// References to the artifacts handed to this step. Not empty: the broker serves
     /// `read_artifact` for exactly these.
     handed_artifacts: Vec<orbit_contracts::artifact::HandedArtifact>,
@@ -966,7 +969,9 @@ async fn start_with_http(
     // when the agent has no connector tool (#610).
     let step_outcomes = orbit_contracts::step_result::step_outcomes(&execution.input);
     // A step that stores or was handed artifacts gets the broker for those tools.
-    let step_artifacts = orbit_contracts::artifact::step_artifacts(&execution.input);
+    // So does a run whose work contract requires an artifact.
+    let (step_artifacts, artifact_purpose) =
+        orbit_contracts::artifact::run_artifacts(&execution.input);
     let handed_artifacts = orbit_contracts::artifact::previous_artifacts(&execution.input);
     if tools.is_empty()
         && tool_policies.is_empty()
@@ -1000,6 +1005,7 @@ async fn start_with_http(
             .filter(|_| !step_outcomes.is_empty()),
         step_outcomes,
         step_artifacts,
+        artifact_purpose,
         handed_artifacts,
     });
 
@@ -1091,7 +1097,7 @@ async fn list_tools(
         if !state.step_artifacts.is_empty() {
             tools.push(json!({
                 "name": STORE_TOOL,
-                "description": store_tool_description(&state.step_artifacts),
+                "description": store_tool_description(&state.step_artifacts, state.artifact_purpose),
                 "inputSchema": store_tool_input_schema(&state.step_artifacts),
             }));
         }
@@ -2214,7 +2220,7 @@ async fn store_artifact(state: &BrokerState, arguments: &Value) -> axum::respons
         STORE_TOOL,
         arguments,
         format!(
-            "the artifact could not be stored ({}). This step is not handed on without it: say in your answer that storing failed.",
+            "the artifact could not be stored ({}). The run is not complete without it: say in your answer that storing failed.",
             truncate(&last, 200)
         ),
         "the control plane could not be reached to store the artifact",
@@ -6058,6 +6064,49 @@ mod tests {
                 Some(ORBIT_MCP_SERVER)
             ),
             None
+        );
+    }
+
+    /// A run whose work contract requires a stored report gets the tool for exactly
+    /// that, with no step and no outcome to report (#740).
+    #[tokio::test]
+    async fn a_run_whose_contract_requires_a_report_gets_the_tool_to_store_it() {
+        let contract: Value = serde_json::from_str(include_str!(
+            "../../../crates/orbit-contracts/tests/fixtures/work-v1/scheduled-report.json"
+        ))
+        .unwrap();
+        let input = json!({ "task": "go", "workContract": contract });
+        let (client, api) = artifact_api(vec![(200, stored_answer(true))], (404, json!({}))).await;
+        let handle = step_broker(client, input.clone()).await.expect("a broker");
+        assert_eq!(handle.tool_names, ["store_artifact"]);
+        let content = json!({ "title": "Weekly", "sections": [
+            { "heading": "Failed runs", "body": "None." }
+        ]});
+        let answer = broker_call(
+            &handle,
+            "store_artifact",
+            json!({ "name": "report", "content": content }),
+        )
+        .await;
+        assert_eq!(answer["isError"], false, "{answer}");
+        assert_eq!(
+            *api.stored.lock().unwrap(),
+            [json!({ "name": "report", "kind": "report", "version": 1, "content": content })]
+        );
+        let mut system = "agent".to_string();
+        crate::prompt::add_artifact_tools(&mut system, &input, &handle.tool_names);
+        assert!(system.contains("'report' (report)"), "{system}");
+
+        // A contract that asks for a delivery only gets no tool.
+        let delivered: Value = serde_json::from_str(include_str!(
+            "../../../crates/orbit-contracts/tests/fixtures/work-v1/delivered-report.json"
+        ))
+        .unwrap();
+        let (client, _) = artifact_api(vec![(404, json!({}))], (404, json!({}))).await;
+        assert!(
+            step_broker(client, json!({ "task": "go", "workContract": delivered }))
+                .await
+                .is_none()
         );
     }
 

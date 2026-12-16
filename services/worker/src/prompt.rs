@@ -60,13 +60,13 @@ pub fn system_instructions(
 /// mentioned.
 pub fn add_artifact_tools(system: &mut String, raw_input: &serde_json::Value, served: &[String]) {
     use orbit_contracts::artifact::{
-        previous_artifacts, step_artifacts, tools_directive, READ_TOOL, STORE_TOOL,
+        previous_artifacts, run_artifacts, tools_directive, READ_TOOL, STORE_TOOL,
     };
     let serves = |tool: &str| served.iter().any(|name| name == tool);
-    let declared = if serves(STORE_TOOL) {
-        step_artifacts(raw_input)
+    let (declared, purpose) = if serves(STORE_TOOL) {
+        run_artifacts(raw_input)
     } else {
-        Vec::new()
+        Default::default()
     };
     let handed = if serves(READ_TOOL) {
         previous_artifacts(raw_input)
@@ -76,7 +76,7 @@ pub fn add_artifact_tools(system: &mut String, raw_input: &serde_json::Value, se
     push_section(
         system,
         "Artifacts (tools)",
-        &tools_directive(&declared, &handed),
+        &tools_directive(&declared, purpose, &handed),
     );
 }
 

@@ -394,6 +394,7 @@ pub fn declare(findings: &[IsolationFinding]) -> WorkerGuarantees {
     WorkerGuarantees {
         version: WORKER_GUARANTEES_VERSION,
         code_hosts,
+        serves: orbit_domain::guarantees::served_by_this_build(),
     }
 }
 

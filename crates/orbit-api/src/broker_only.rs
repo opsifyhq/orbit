@@ -133,6 +133,8 @@ pub fn of_run(taken: &[Option<serde_json::Value>]) -> Option<WorkerGuarantees> {
     Some(WorkerGuarantees {
         version: orbit_domain::guarantees::WORKER_GUARANTEES_VERSION,
         code_hosts,
+        // Asked of a worker before it takes a run; a delivery result does not read it.
+        serves: Vec::new(),
     })
 }
 
@@ -155,6 +157,12 @@ pub fn guarantee_names(entries: &[String]) -> String {
 /// The refusal for a worker that was started for one execution and does not cover
 /// what the execution's policy asks. Nothing has run and nothing was handed out.
 pub fn launch_refusal(missing: &[String]) -> String {
+    if missing == [orbit_domain::guarantees::WORKER_STORES_EVIDENCE] {
+        return "The worker started for this run cannot store the artifact its work \
+                contract requires. Nothing was run. Use a worker image of this ORBIT \
+                version."
+            .to_owned();
+    }
     format!(
         "The worker started for this run does not guarantee {}. Nothing was run. \
          Use a worker image of this ORBIT version whose home directory holds no \
