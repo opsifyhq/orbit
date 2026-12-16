@@ -32,11 +32,17 @@ test("what cannot be read as its kind is not guessed at", () => {
   assert.equal(artifactKindLabel("later_kind"), "later_kind");
 });
 
-test("an artifact is stored, revoked or changed", () => {
+test("an artifact is stored, revoked, expired or changed", () => {
   assert.equal(artifactState({}), "stored");
   assert.equal(artifactState({}, true), "stored");
   assert.equal(artifactState({}, false), "changed");
   assert.equal(artifactState({ revokedAt: "2026-12-16T00:00:00Z" }, null), "revoked");
+  assert.equal(artifactState({ expiredAt: "2026-12-16T00:00:00Z" }, null), "expired");
+  // Revoked after it expired: that it is not to be used is what matters.
+  assert.equal(
+    artifactState({ expiredAt: "2026-12-16T00:00:00Z", revokedAt: "2026-12-17T00:00:00Z" }),
+    "revoked",
+  );
   assert.equal(formatBytes(900), "900 B");
   assert.equal(formatBytes(2048), "2.0 KB");
 });

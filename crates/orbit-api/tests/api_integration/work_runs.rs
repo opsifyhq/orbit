@@ -4522,3 +4522,60 @@ async fn a_report_stored_before_the_ledger_recorded_its_run_completes_the_work()
     let (status, body) = set_stored_reports(&app, &token, false).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
+
+/// #740: the decision on a piece of work reads its stored report, so retention leaves the
+/// content alone until the work is settled.
+#[tokio::test]
+async fn a_report_does_not_expire_before_its_work_is_settled() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let _changing = WORK_SETTINGS_LOCK.write().await;
+    let owner = owner_user(&app).await;
+    let token = token_for(&app.store, app.org_id, owner.id, "retention").await;
+    let (status, body) = set_stored_reports(&app, &token, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let agent = agent(&app, owner.id, json!([]), 2).await;
+    let spec = with(
+        delivered("Kept for the decision", agent, &[], owner.id),
+        "/evidence",
+        json!([{ "id": "report", "evaluator": "artifact_stored.v1" }]),
+    );
+    let (status, body) = create(&app, &token, spec).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let duty = Duty {
+        token: token.clone(),
+        id: id_of(&body),
+        agent,
+    };
+    assert_eq!(occurrence(&app, duty.id).await, "work_admitted");
+    tick(&app.state).await.unwrap();
+    let execution = store_and_finish(&app, agent, Some("report")).await;
+    let report: Uuid = sqlx::query_scalar("SELECT id FROM artifacts WHERE execution_id = $1")
+        .bind(execution)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    let named = super::artifacts::aged_copy(&app, report, true).await;
+    let unnamed = super::artifacts::aged_copy(&app, report, false).await;
+
+    super::artifacts::expire_after_a_year(&app).await;
+    for old in [named, unnamed] {
+        assert!(
+            super::artifacts::has_content(&app, old).await,
+            "the run has ended and the work is not settled"
+        );
+    }
+
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["outcome"], "completed", "{body}");
+    super::artifacts::expire_after_a_year(&app).await;
+    for old in [named, unnamed] {
+        assert!(!super::artifacts::has_content(&app, old).await);
+    }
+
+    let (status, body) = set_stored_reports(&app, &token, false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

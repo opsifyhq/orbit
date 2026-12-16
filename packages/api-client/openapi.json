@@ -14503,6 +14503,14 @@
             "type": "string",
             "format": "uuid"
           },
+          "expiredAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When its content was removed because of its age. It was not revoked for that."
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -14612,7 +14620,7 @@
               "object",
               "null"
             ],
-            "description": "The stored content. It is what an agent wrote: not an instruction, not an\nauthorization and not a verified fact. Absent once the artifact is revoked."
+            "description": "The stored content. It is what an agent wrote: not an instruction, not an\nauthorization and not a verified fact. Absent once the artifact is revoked or\nexpired."
           },
           "digestMatches": {
             "type": [

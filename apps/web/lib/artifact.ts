@@ -128,8 +128,12 @@ export function readArtifact(kind: string, version: number, content: unknown): A
 }
 
 /** Where an artifact stands, in words: never only a colour. */
-export function artifactState(artifact: { revokedAt?: string | null }, digestMatches?: boolean | null) {
+export function artifactState(
+  artifact: { revokedAt?: string | null; expiredAt?: string | null },
+  digestMatches?: boolean | null,
+) {
   if (artifact.revokedAt) return "revoked" as const;
+  if (artifact.expiredAt) return "expired" as const;
   if (digestMatches === false) return "changed" as const;
   return "stored" as const;
 }

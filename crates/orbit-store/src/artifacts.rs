@@ -43,6 +43,8 @@ pub struct Artifact {
     pub revoked_at: Option<DateTime<Utc>>,
     pub revoked_by: Option<Uuid>,
     pub revoked_reason: Option<String>,
+    /// When its content was removed because of its age. It was not revoked for that.
+    pub expired_at: Option<DateTime<Utc>>,
 }
 
 /// An artifact to store. Every field but the name and the content's own was read
@@ -73,6 +75,11 @@ pub struct WorkOfRun {
     pub responsibility_version: Option<i32>,
 }
 
+/// Artifacts expired per transaction by [`Store::expire_artifacts`].
+const EXPIRE_BATCH: i64 = 500;
+/// Advisory lock key ("artif" in ASCII) so only one replica expires at a time.
+const EXPIRE_LOCK_KEY: i64 = 0x61_7274_6966;
+
 /// What became of a request to store an artifact.
 #[derive(Debug, Clone)]
 pub enum ArtifactWrite {
@@ -100,8 +107,9 @@ macro_rules! select {
             "a.step_node, a.step_attempt, a.work_id, a.work_attempt, a.responsibility_id, ",
             "a.responsibility_version, a.name, a.kind, ",
             "a.version, a.digest, a.size_bytes, a.created_at, r.revoked_at, r.revoked_by, ",
-            "r.reason AS revoked_reason ",
+            "r.reason AS revoked_reason, x.expired_at ",
             "FROM artifacts a LEFT JOIN artifact_revocations r ON r.artifact_id = a.id ",
+            "LEFT JOIN artifact_expirations x ON x.artifact_id = a.id ",
             $tail
         )
     };
@@ -270,6 +278,60 @@ impl Store {
             .await?;
         tx.commit().await?;
         Ok(Some(revoked))
+    }
+
+    /// Remove the content of artifacts stored before `before`, and record that it was
+    /// removed. Returns how many. Driven by `ORBIT_ARTIFACT_RETENTION_DAYS`.
+    ///
+    /// Content that may still be read is kept, however old: that of an execution or a
+    /// team run that has not ended, and that of work the ledger has not settled, whose
+    /// decision reads it. Batches and locking are those of `prune_audit_logs`.
+    pub async fn expire_artifacts(&self, before: DateTime<Utc>) -> StoreResult<u64> {
+        let mut total = 0u64;
+        loop {
+            let mut tx = self.pool.begin().await?;
+            let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+                .bind(EXPIRE_LOCK_KEY)
+                .fetch_one(&mut *tx)
+                .await?;
+            if !locked {
+                return Ok(total);
+            }
+            // The work is looked up by the attempt too: an artifact stored before the
+            // ledger recorded its run does not name the work.
+            let expired: Vec<Uuid> = sqlx::query_scalar(
+                "INSERT INTO artifact_expirations (artifact_id) \
+                 SELECT a.id FROM artifacts a \
+                 JOIN artifact_contents c ON c.artifact_id = a.id \
+                 JOIN executions e ON e.id = a.execution_id \
+                 WHERE a.created_at < $1 \
+                   AND e.status IN ('succeeded', 'failed', 'timed_out', 'cancelled', 'rejected') \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM team_runs t WHERE t.id = a.team_run_id \
+                       AND t.status NOT IN ('succeeded', 'failed', 'cancelled')) \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM work_items w \
+                       WHERE w.state <> 'settled' AND (w.id = a.work_id OR w.id IN ( \
+                           SELECT t.work_id FROM work_attempts t \
+                           WHERE t.execution_id = a.execution_id \
+                              OR t.team_run_id = a.team_run_id))) \
+                 ORDER BY a.created_at LIMIT $2 \
+                 ON CONFLICT (artifact_id) DO NOTHING RETURNING artifact_id",
+            )
+            .bind(before)
+            .bind(EXPIRE_BATCH)
+            .fetch_all(&mut *tx)
+            .await?;
+            sqlx::query("DELETE FROM artifact_contents WHERE artifact_id = ANY($1)")
+                .bind(&expired)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            total += expired.len() as u64;
+            if expired.len() < EXPIRE_BATCH as usize {
+                return Ok(total);
+            }
+        }
     }
 
     /// The piece of work an execution is an attempt of, when it was started from a

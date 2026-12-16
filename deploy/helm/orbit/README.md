@@ -129,6 +129,7 @@ The disconnected profile sets all three from the bundle; see
 | `platform.archiveAfterDays` | `30` | archive terminal runs older than N days; `0` disables |
 | `platform.outputDeliveryRetentionDays` | `30` | prune terminal output deliveries older than N days; `0` keeps them |
 | `platform.auditRetentionDays` | `0` | delete audit log entries older than N days; `0` (default) keeps forever |
+| `platform.artifactRetentionDays` | `0` | remove the content of stored artifacts older than N days; `0` (default) keeps it |
 
 ### Database and bus
 

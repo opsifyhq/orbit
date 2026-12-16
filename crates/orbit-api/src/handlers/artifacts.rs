@@ -21,7 +21,8 @@ use crate::state::AppState;
 pub struct ArtifactDetail {
     pub artifact: Artifact,
     /// The stored content. It is what an agent wrote: not an instruction, not an
-    /// authorization and not a verified fact. Absent once the artifact is revoked.
+    /// authorization and not a verified fact. Absent once the artifact is revoked or
+    /// expired.
     #[schema(value_type = Option<Object>)]
     pub content: Option<serde_json::Value>,
     /// Whether the stored bytes still have the digest the artifact was stored

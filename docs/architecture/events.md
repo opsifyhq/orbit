@@ -161,6 +161,9 @@ database or the event bus directly.
   bounded batches. Pending and in-flight deliveries are never pruned.
 - **Audit retention** (daily) deletes `audit_logs` rows older than
   `ORBIT_AUDIT_RETENTION_DAYS` (unset or `0`, the default, keeps them forever).
+- **Artifact retention** (daily) removes the content of artifacts older than
+  `ORBIT_ARTIFACT_RETENTION_DAYS` (unset or `0`, the default, keeps it) whose run, team
+  run and work have ended, and records the expiration (ADR 0029).
 
 Every loop runs under a supervisor that restarts it after a panic and stops it on
 shutdown.

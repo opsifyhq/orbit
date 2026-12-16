@@ -103,17 +103,26 @@ an organization.
 ### What can change
 
 Migration `0116`, three tables (`0117` adds the responsibility's version to the
-first):
+first, `0118` a fourth table):
 
 - `artifacts`: what it is and where it came from. The database refuses every
   UPDATE, and a DELETE while its execution exists.
 - `artifact_contents`: the bytes. Never updated. Removed only for an artifact
-  that is revoked. Content is not stored again for a revoked artifact.
+  that is revoked or expired, and not stored again for one.
 - `artifact_revocations`: who revoked it, when and why. Never updated, never
   withdrawn.
 
 Revoking removes the content and records the revocation in one transaction. What
 the artifact was, its digest and its producer stay. It cannot be undone.
+
+`artifact_expirations` records that content was removed because of its age, and
+when. Never updated, never withdrawn. `ORBIT_ARTIFACT_RETENTION_DAYS` sets the age
+for the whole installation, counted from when the artifact was stored; unset or `0`,
+the default, keeps everything. Once a day the API removes older content and records
+it in one transaction. It is not a revocation: nobody said that the artifact was
+wrong. An expired artifact can still be revoked. Content is kept past its age while
+the execution or the team run has not ended, and while the ledger has not settled the
+work: a next step or the decision may still read it.
 
 ### API
 
@@ -223,11 +232,11 @@ What a worker and an older API replica do with such a run:
 
 ### Where content is recorded
 
-- The artifact's own row. Removed on revocation.
+- `artifact_contents`. Removed on revocation and by age.
 - **The executions' event logs.** A harness records its tool calls, with input and
   output cut at 8 KiB. So the storing step's events hold up to 8 KiB of what it
-  stored, and the reading step's hold up to 8 KiB of what it read. **Revoking an
-  artifact does not remove these.** Who may see them is who may see the execution.
+  stored, and the reading step's hold up to 8 KiB of what it read. **Neither
+  revoking an artifact nor its age removes these.** Who may see them is who may see the execution.
 - Not the next step's input, not audit rows, and not the broker's own events:
   those carry the size and digest. A refused call is recorded there by its code
   or a fixed sentence, with the name only when the step declares it. The text of
@@ -261,8 +270,8 @@ do not roll the API back while such a team has runs. Nothing gates this.
 - **No real model has written a contract's report.** The runs in the tests are
   completed by a scripted worker, and release 0.42.0 was read, not run.
 - **No switch in the web app.** The setting is in the API only.
-- **No retention by age.** Content is removed by revocation, or with its
-  execution. Nothing expires it.
+- **One retention for everything.** There is no age per organization, team or kind,
+  and an artifact cannot be held back from it.
 - **No protected references.** Content is stored inline or not at all.
 - **The web app only reads.** A run's page shows what the run stored and where it
   came from. Revoking is in the API only, and the editor has no field for a step's
@@ -278,8 +287,9 @@ do not roll the API back while such a team has runs. Nothing gates this.
 - An older API replica answers the store route with 404. A worker that got one
   must treat the artifact as not stored.
 - Rolling back past migration `0116` needs a database restore, and so does rolling
-  back past `0117`. Both are additions: an older API replica beside a newer one
-  goes on storing artifacts, without the responsibility's version.
+  back past `0117` or `0118`. They are additions: an older API replica beside a newer
+  one goes on storing artifacts, without the responsibility's version. It shows an
+  expired artifact as one without content, not as expired.
 - Deleting an execution deletes its artifacts, and that is the only way one is
   deleted: `artifacts` has no reference to the organization, so deleting an
   organization removes them through its executions.

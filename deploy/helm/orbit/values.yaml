@@ -522,6 +522,9 @@ platform:
   outputDeliveryRetentionDays: "30"
   # Delete audit log entries older than this many days. 0 keeps them forever.
   auditRetentionDays: "0"
+  # Remove the content of stored artifacts older than this many days. What they were and
+  # where they came from stays. 0 keeps the content as long as the run.
+  artifactRetentionDays: "0"
 
 # Optional Vault wiring (secret retrieval is Phase 2; values are injected as env so
 # Vault Agent / CSI can be used without chart changes).

@@ -281,6 +281,11 @@ default list simply hides archived runs, and the UI can switch to Active/Archive
 audit logs forever) deletes audit log entries older than that window once a day. Unlike
 archiving, this permanently removes rows; set `0` if compliance requires indefinite retention.
 
+`platform.artifactRetentionDays` (`ORBIT_ARTIFACT_RETENTION_DAYS`, default `0`, which keeps
+it) permanently removes the content of stored artifacts older than that window once a day.
+The artifact's record, its origin and its digest stay. Harness event logs can still hold up
+to 8 KiB of the content.
+
 Image tags default to the chart `appVersion`, so `--version <version>` pulls `orbit-*:<version>`
 — the same tags CI publishes for that release. Override per component with
 `--set api.tag=…`, `worker.tag`, `web.tag`, `launcher.tag`, `opencodeWorker.tag` or
@@ -440,6 +445,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_ARCHIVE_AFTER_DAYS` | `30` | Archive terminal runs older than this; `0` disables |
 | `ORBIT_OUTPUT_DELIVERY_RETENTION_DAYS` | `30` | Delete terminal output deliveries older than this; `0` keeps them |
 | `ORBIT_AUDIT_RETENTION_DAYS` | `0` | Delete audit entries older than this; `0` keeps them |
+| `ORBIT_ARTIFACT_RETENTION_DAYS` | `0` | Remove the content of stored artifacts older than this; `0` keeps it |
 | `ORBIT_EXECUTION_TIMEOUT_GRACE_SECONDS` | `300` | Slack added to a run's timeout before the platform ends a run that is still `running` |
 | `ORBIT_WORKER_STALE_RETENTION_HOURS` | `24` | Hours a worker heartbeat row is kept after the worker disappears (minimum 1) |
 | `ORBIT_MAX_APPROVAL_WAIT_SECONDS` | `3600` | Most time a run may wait for approvals |

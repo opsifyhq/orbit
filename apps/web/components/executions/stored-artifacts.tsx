@@ -87,7 +87,7 @@ export function StoredArtifacts({ executionId, active }: { executionId: string; 
 
 function ArtifactRow({ artifact }: { artifact: Artifact }) {
   const [open, setOpen] = useState(false);
-  const revoked = artifactState(artifact) === "revoked";
+  const state = artifactState(artifact);
   return (
     <Disclosure
       open={open}
@@ -96,9 +96,13 @@ function ArtifactRow({ artifact }: { artifact: Artifact }) {
       summary={
         <>
           {artifactKindLabel(artifact.kind)} · {formatBytes(artifact.sizeBytes)}{" "}
-          {revoked ? (
+          {state === "revoked" ? (
             <Badge variant="destructive" className="ml-1">
               Revoked
+            </Badge>
+          ) : state === "expired" ? (
+            <Badge variant="secondary" className="ml-1">
+              Expired
             </Badge>
           ) : null}
         </>
@@ -111,7 +115,7 @@ function ArtifactRow({ artifact }: { artifact: Artifact }) {
 
 function ArtifactDetail({ artifact: listed }: { artifact: Artifact }) {
   const detail = useQuery({
-    queryKey: ["artifact", listed.id, listed.revokedAt ?? null],
+    queryKey: ["artifact", listed.id, listed.revokedAt ?? null, listed.expiredAt ?? null],
     queryFn: async () =>
       unwrap(
         await api.GET("/api/v1/artifacts/{artifact_id}", { params: { path: { artifact_id: listed.id } } }),
@@ -141,6 +145,10 @@ function ArtifactDetail({ artifact: listed }: { artifact: Artifact }) {
         <Callout tone="warning" title="Revoked: its content is gone">
           {formatDateTime(artifact.revokedAt)}
           {artifact.revokedReason ? `: ${artifact.revokedReason}` : null}
+        </Callout>
+      ) : state === "expired" ? (
+        <Callout tone="info" title="Expired: its content was removed because of its age">
+          {formatDateTime(artifact.expiredAt)}
         </Callout>
       ) : state === "changed" ? (
         <Callout tone="danger" title="Not shown: the content is not what was stored">
@@ -191,7 +199,7 @@ function ArtifactDetail({ artifact: listed }: { artifact: Artifact }) {
               value:
                 state === "stored"
                   ? "Matches what was stored"
-                  : state === "revoked"
+                  : state === "revoked" || state === "expired"
                     ? "Nothing left to check"
                     : "Does not match",
             },
