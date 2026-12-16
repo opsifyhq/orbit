@@ -153,6 +153,13 @@ impl Fixture {
         self.root.join("workspace")
     }
 
+    /// Another spelling of the workspace's path.
+    fn symlink_to_workspace(&self) -> String {
+        let link = self.root.join("link");
+        std::os::unix::fs::symlink(self.workspace(), &link).unwrap();
+        link.to_string_lossy().into_owned()
+    }
+
     fn server_pid(&self) -> i32 {
         std::fs::read_to_string(&self.pid_file)
             .expect("the launcher recorded a process id")
@@ -501,7 +508,9 @@ async fn a_permission_is_answered_by_the_adapter_as_the_run_allows() {
         return;
     }
     let _serial = SERIAL.lock().await;
-    for (auto_approve, written) in [(false, false), (true, true)] {
+    // Prompts are kept per spelling of the directory, so one case goes through a symlink.
+    for (auto_approve, symlinked) in [(false, false), (true, false), (true, true)] {
+        let written = auto_approve;
         let fixture = Fixture::new(
             "permission",
             vec![Rule::when("write the note")
@@ -511,6 +520,9 @@ async fn a_permission_is_answered_by_the_adapter_as_the_run_allows() {
         let mut request = fixture.request(None);
         request.harness_config["nativeToolPermissions"] = json!({ "edit": "ask" });
         request.harness_config["autoApprove"] = json!(auto_approve);
+        if symlinked {
+            request.workspace.root = fixture.symlink_to_workspace();
+        }
         let (instance, version) = start(request).await;
         let (sender, mut receiver) = tokio::sync::mpsc::channel(256);
         let mut turn = turn_request(version, "write the note");
@@ -529,7 +541,7 @@ async fn a_permission_is_answered_by_the_adapter_as_the_run_allows() {
         assert_eq!(
             fixture.workspace().join("note.txt").exists(),
             written,
-            "autoApprove={auto_approve}"
+            "autoApprove={auto_approve}, symlinked={symlinked}"
         );
         let mut refused = false;
         while let Ok(event) = receiver.try_recv() {
@@ -926,6 +938,115 @@ async fn orbit_tools_and_the_policy_check_reach_the_broker_of_the_current_turn()
         1
     );
     assert!(fixture.workspace().join("note.txt").exists());
+    instance.stop(Duration::from_secs(2)).await;
+}
+
+/// The tool bridge as a program that starts `delay` seconds late, as on a busy machine.
+fn slow_bridge(fixture: &Fixture, url: &str, delay: u32) -> Value {
+    let program = fixture.root.join("slow-bridge.sh");
+    write_executable(
+        &program,
+        &format!(
+            "#!/bin/sh\nsleep {delay}\nexec {} \"$@\"\n",
+            shell_quote(&std::env::var("ORBIT_HOOK_BIN").unwrap())
+        ),
+    );
+    json!({
+        "command": [program, "mcp-broker"],
+        "environment": { "ORBIT_BROKER_URL": url, "ORBIT_BROKER_TOKEN": "instance-token" },
+    })
+}
+
+fn echo_rule() -> Rule {
+    Rule::when("use the orbit tool")
+        .call(
+            "execute",
+            json!({ "code": "return await tools.orbit.echo({ value: 'a' })" }),
+        )
+        .answer("ECHOED")
+}
+
+/// OpenCode connects to the tool bridge in the background. A first turn that did not wait
+/// for it ran without ORBIT's tools and still succeeded.
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn the_first_turn_waits_for_a_tool_bridge_that_starts_late() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    // The second workspace is reached through a symlink: OpenCode keeps tool servers per
+    // spelling of a directory, so the turn and the question must use the same one.
+    for symlinked in [false, true] {
+        let fixture = Fixture::new("late-bridge", vec![echo_rule()]);
+        let (url, endpoint) = endpoint();
+        endpoint.lock().unwrap().bound = Some("A");
+        let mut request = fixture.request(None);
+        request.harness_config["orbitMcp"] = slow_bridge(&fixture, &url, 3);
+        if symlinked {
+            request.workspace.root = fixture.symlink_to_workspace();
+        }
+        let (instance, version) = start(request).await;
+        let outcome = instance
+            .run_turn(turn_request(version, "use the orbit tool"))
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome.status,
+            ExecutionStatus::Succeeded,
+            "{:?}",
+            outcome.error
+        );
+        let served = endpoint.lock().unwrap().served.clone();
+        assert!(
+            served.contains(&("A", "/tools/call".to_string(), "echo".to_string())),
+            "symlinked: {symlinked}; the broker ran the tool: {served:?}"
+        );
+        instance.stop(Duration::from_secs(2)).await;
+    }
+}
+
+/// A bridge that does not connect in time ends the turn before the model is asked, and a
+/// cancelled turn does not sit the wait out.
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn a_turn_does_not_start_while_the_tool_bridge_is_not_connected() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    let fixture = Fixture::new("no-bridge", vec![echo_rule()]);
+    let (url, endpoint) = endpoint();
+    endpoint.lock().unwrap().bound = Some("A");
+    let mut request = fixture.request(None);
+    request.harness_config["orbitMcp"] = slow_bridge(&fixture, &url, 20);
+    let (instance, version) = start(request).await;
+
+    let turn = turn_request(version, "use the orbit tool");
+    let cancel = turn.cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        cancel.cancel();
+    });
+    let asked = Instant::now();
+    let outcome = instance.run_turn(turn).await.unwrap();
+    assert_eq!(outcome.status, ExecutionStatus::Cancelled);
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "the wait ends with the turn: {:?}",
+        asked.elapsed()
+    );
+
+    let mut turn = turn_request(version, "use the orbit tool");
+    turn.timeout_seconds = 1;
+    let outcome = instance.run_turn(turn).await.unwrap();
+    assert_eq!(outcome.status, ExecutionStatus::Failed);
+    let error = outcome.error.expect("the turn says why").to_string();
+    assert!(error.contains("ORBIT's tools are not available"), "{error}");
+    assert!(
+        fixture.asked("use the orbit tool").is_empty(),
+        "the model was not asked"
+    );
     instance.stop(Duration::from_secs(2)).await;
 }
 
