@@ -266,12 +266,14 @@ pub async fn occurrence_decision(
 
 /// The work one occurrence stands for: one piece for each resource in scope, each
 /// with the work contract of ADR 0023 checked. `None` when the specification does
-/// not give one, which a stored version never does.
+/// not give one, which a stored version never does. `stored_reports` is the
+/// installation's setting (`work_runs::stored_reports`).
 pub fn occurrence_work(
     spec: &ResponsibilitySpec,
     responsibility: Uuid,
     version: i32,
     scheduled_at: chrono::DateTime<chrono::Utc>,
+    stored_reports: bool,
 ) -> Option<Vec<orbit_store::responsibilities::OccurrenceWork>> {
     use orbit_contracts::work::WorkKey;
     use orbit_contracts::work_contract::{ResponsibilityRef, SourceRef};
@@ -299,7 +301,7 @@ pub fn occurrence_work(
                 owner_user_id: spec.owner,
                 // Work this build runs is queued with the occurrence's budget of
                 // attempts; the rest is admitted and refused in the same step.
-                attempts: crate::work_runs::runs(&contract)
+                attempts: crate::work_runs::runs(&contract, stored_reports)
                     .then(|| i32::from(spec.budgets.attempts_per_occurrence).max(1)),
             })
         })

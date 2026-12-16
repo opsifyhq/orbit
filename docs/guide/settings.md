@@ -62,6 +62,17 @@ built-in roles; the group mappings themselves are edited under
 The "require a different approver" approvals policy is not in the web app yet; set it with
 `PUT /api/v1/settings/approvals` ([Approvals](approvals.md#require-a-different-approver)).
 
+Whether ORBIT starts work that has to leave a stored report (a work contract that requires
+`artifact_stored.v1`) is not in the web app either. It is off by default. Turn it on when
+every API replica and worker runs a release that has the setting, and turn it off before you
+roll back. Only an Owner can change it, for the whole installation:
+
+```bash
+curl -X PUT "$API/api/v1/settings/work" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"runStoredReports": true}'
+```
+
 ## License and installation
 
 - **Licence**: tier, customer, expiry and grace period, licensed features, usage against
@@ -108,7 +119,7 @@ signed-in user:
 - `GET /api/v1/me`, `GET /api/v1/organizations/current`
 - `GET/POST /api/v1/api-tokens`, `DELETE /api/v1/api-tokens/{id}`
 - `GET/PUT /api/v1/settings/oidc`, `/settings/access`, `/settings/harness`,
-  `/settings/approvals`, `/settings/auto-mode`
+  `/settings/approvals`, `/settings/auto-mode`, `/settings/work`
 - People and roles (see [People](people.md)): `GET/POST /api/v1/users`,
   `PATCH /api/v1/users/{id}`, `POST /api/v1/users/{id}/deactivate|reactivate`,
   `GET/POST /api/v1/roles`, `PATCH/DELETE /api/v1/roles/{id}`

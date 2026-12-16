@@ -1979,6 +1979,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/work": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_work"];
+        put: operations["update_work"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sharing/{resource}/bulk": {
         parameters: {
             query?: never;
@@ -6642,8 +6658,9 @@ export interface components {
             responsibility: components["schemas"]["Responsibility"];
             /**
              * @description Whether occurrences of the current version start work that this release runs
-             *     (ADR 0026): today a report by one agent or one team whose only evidence is a delivered
-             *     output. When false, occurrences are recorded with the version they froze and
+             *     (ADR 0026): a report by one agent or one team whose evidence is a delivered
+             *     output, and a report by one agent that requires its stored artifact while the
+             *     installation runs those (`GET /api/v1/settings/work`). When false, occurrences are recorded with the version they froze and
              *     their work is refused.
              */
             runsWork: boolean;
@@ -7754,6 +7771,15 @@ export interface components {
             title: string;
             /** Format: date-time */
             updatedAt: string;
+        };
+        WorkSettings: {
+            /**
+             * @description Start work whose contract requires its stored report (`artifact_stored.v1`).
+             *     Default `false`. Turn it on only when every API replica runs a release that has
+             *     this setting: an earlier one ends such work as refused or failed. Turning it off
+             *     starts no more of it; a run that was started is finished and decided.
+             */
+            runStoredReports: boolean;
         };
         WorkSourceDefinition: {
             autoRun?: boolean;
@@ -12572,6 +12598,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OidcSettings"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_work: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkSettings"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    update_work: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkSettings"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkSettings"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

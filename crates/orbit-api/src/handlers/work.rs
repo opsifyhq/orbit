@@ -247,11 +247,11 @@ pub async fn ask_work(
     let contract = request.contract(Uuid::nil());
     // Stored and never run would be a promise nobody keeps: refuse what this build
     // does not run.
-    if !crate::work_runs::runs(&contract) {
+    if !crate::work_runs::runs(&contract, crate::work_runs::stored_reports(&state).await?) {
         return Err(invalid(
             "request",
             format!(
-                "{}: this build runs a report by one agent or one team whose evidence is a delivered output",
+                "{}: this installation runs a report by one agent or one team whose evidence is a delivered output; a report by one agent that requires its stored artifact runs only when an owner has turned that on, and the requirement's id has to be an artifact name",
                 crate::responsibilities::NOT_RUN
             ),
         ));

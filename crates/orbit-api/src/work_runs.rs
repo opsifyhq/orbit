@@ -9,16 +9,19 @@
 //!
 //! This build runs one kind of work: a report made on a responsibility's cadence or
 //! asked for once (`TaskRequest`),
-//! whose evidence is a delivered output ([`Support::of_this_build`]).
+//! whose evidence is a delivered output, its stored artifact or both
+//! ([`Support::of_this_build`]). One that requires its stored artifact is started only
+//! while the installation's setting is on ([`stored_reports`]).
 
 use chrono::{Duration, Utc};
 use orbit_contracts::task_request::TaskRequest;
 use orbit_contracts::work::AttemptEnd;
 use orbit_contracts::work_contract::{
-    admit, Actor, ResponsibilityRef, SourceRef, SubjectRef, Support, WorkContract, RUN_INPUT_KEY,
+    admit, Actor, Evaluator, ResponsibilityRef, SourceRef, SubjectRef, Support, WorkContract,
+    RUN_INPUT_KEY,
 };
 use orbit_contracts::work_decision::{
-    decide, Bound, DeliveryStatus, Fact, Finding, Outcome, RunRef, Verdict,
+    decide, ArtifactCondition, Bound, DeliveryStatus, Fact, Finding, Outcome, RunRef, Verdict,
 };
 use orbit_contracts::{subjects, OrbitEvent};
 use orbit_domain::{AgentSpec, AgentStatus, CapabilityEffect, ExecutionStatus, TriggerSource};
@@ -42,12 +45,28 @@ const START_LIMIT: usize = 20;
 /// Levels 1 and 2 deny every write outright (`orbit_domain::evaluate_capability`).
 pub(crate) const READ_ONLY_LEVEL: u8 = 2;
 
-/// Whether this build runs the work of `contract`: the kinds it declares, done by one
-/// agent or by a team (ADR 0026, "A team's run from a contract").
-pub fn runs(contract: &WorkContract) -> bool {
+/// Whether work that requires its stored report is started: the installation's setting,
+/// off until an owner turns it on (#740, ADR 0029). Release 0.42.0 refuses such work for
+/// good when it claims it, and settles a finished run of it as failed, so it is turned
+/// on when no API replica of that release is left. Anything but a stored `true` is off.
+pub async fn stored_reports(state: &AppState) -> Result<bool, ApiError> {
+    Ok(crate::handlers::settings::load_work_settings(&state.store)
+        .await?
+        .run_stored_reports)
+}
+
+/// Whether work of `contract` is started: a kind this build declares, done by one agent
+/// or by a team (ADR 0026, "A team's run from a contract"). Work that requires a stored
+/// artifact is started only with `stored_reports` on, and only when its run could store
+/// what is required: a team's could not, nor one whose requirement has an id that is no
+/// artifact name.
+pub fn runs(contract: &WorkContract, stored_reports: bool) -> bool {
     serde_json::to_value(contract)
         .ok()
         .is_some_and(|value| admit(&value, &Support::of_this_build()).is_ok())
+        && (!contract.requires(Evaluator::ArtifactStored)
+            || (stored_reports
+                && !orbit_contracts::artifact::contract_artifacts(contract).is_empty()))
 }
 
 /// The idempotency key of the execution an attempt starts. `run` numbers the runs
@@ -302,7 +321,7 @@ async fn follow(
     match status {
         Some(ExecutionStatus::Succeeded) => {
             let finished = execution.finished_at.unwrap_or(execution.updated_at);
-            settle_delivered(
+            settle(
                 state,
                 attempted,
                 Ran {
@@ -447,7 +466,7 @@ async fn follow_team(
     match run.status.as_str() {
         "succeeded" => {
             let finished = run.finished_at.unwrap_or(run.updated_at);
-            settle_delivered(
+            settle(
                 state,
                 attempted,
                 Ran {
@@ -552,7 +571,7 @@ async fn start_team(
     let work = &claimed.item;
     let fence = claimed.fence();
     let org_id = work.org_id;
-    let Some(task) = contract.goal.task() else {
+    let Some(task) = contract.task() else {
         return Ok(refuse(state, fence, crate::responsibilities::NOT_RUN).await?);
     };
     let team = match state.store.get_agent_team(org_id, team_id).await {
@@ -637,10 +656,10 @@ struct Ran<'a> {
 
 /// Decide whether the attempt's run met its contract, keep the decision and end
 /// the attempt on it (ADR 0028). The contract is the one the run carried, not the
-/// responsibility as it is now. The facts are the control plane's own delivery
-/// records of this run; nothing the agent said is read, and the report is not
+/// responsibility as it is now. The facts are the control plane's own records of what
+/// this run delivered and stored; nothing the agent said is read, and the report is not
 /// judged. While evidence may still come nothing is decided and nothing is stored.
-async fn settle_delivered(
+async fn settle(
     state: &AppState,
     attempted: &AttemptedWork,
     ran: Ran<'_>,
@@ -674,8 +693,11 @@ async fn settle_delivered(
             }
         }
     };
-    let mut deliveries = read().await?;
-    if deliveries.is_empty() && !*enqueued {
+    // Only what the contract requires is read: a report that has to be stored is not
+    // held up by an output that happens to deliver it too.
+    let delivered = contract.requires(Evaluator::OutputDelivered);
+    let mut deliveries = if delivered { read().await? } else { Vec::new() };
+    if delivered && deliveries.is_empty() && !*enqueued {
         // The delivery loop may not have seen the finished run yet. Enqueueing is
         // idempotent for each output and run.
         *enqueued = true;
@@ -725,6 +747,9 @@ async fn settle_delivered(
             },
         });
     }
+    if contract.requires(Evaluator::ArtifactStored) {
+        facts.extend(stored_facts(state, &contract, work.id, ran.run).await?);
+    }
     // The decision's clock is this replica's, and never earlier than a record it
     // reads: the records carry the database's time, which may be ahead of ours.
     let now = facts
@@ -773,6 +798,74 @@ async fn settle_delivered(
             .await,
     )?;
     Ok(())
+}
+
+/// What the run stored, as facts. Organization, work, attempt and run are the
+/// artifact's own, written by the control plane when it was stored, so one that is
+/// bound to something else is set aside by the decision. One that names no work was
+/// stored before the ledger had recorded its run: the work then follows from the run,
+/// as it does for a delivery. Its content is read to
+/// compare it with its digest and is not part of the fact.
+async fn stored_facts(
+    state: &AppState,
+    contract: &WorkContract,
+    work: Uuid,
+    run: RunRef,
+) -> anyhow::Result<Vec<Fact>> {
+    // A team's work is not started with this evidence (`runs`): it has no such fact.
+    let RunRef::Execution { id } = run else {
+        return Ok(Vec::new());
+    };
+    let mut facts = Vec::new();
+    for artifact in state
+        .store
+        .list_execution_artifacts(contract.tenant, id)
+        .await?
+    {
+        // A kind or version a later release writes is not what this contract asks for.
+        let (Some(kind), Ok(version)) = (
+            orbit_contracts::artifact::ArtifactKind::parse(&artifact.kind),
+            u16::try_from(artifact.version),
+        ) else {
+            continue;
+        };
+        let condition = if artifact.revoked_at.is_some() {
+            ArtifactCondition::Revoked
+        } else {
+            match state
+                .store
+                .artifact_content(artifact.org_id, artifact.id)
+                .await?
+            {
+                Some(content)
+                    if orbit_contracts::artifact::digest_of(&content) == artifact.digest =>
+                {
+                    ArtifactCondition::Intact
+                }
+                _ => ArtifactCondition::Damaged,
+            }
+        };
+        facts.push(Fact {
+            tenant: artifact.org_id,
+            work: artifact.work_id.unwrap_or(work),
+            attempt: artifact.work_attempt.unwrap_or_default(),
+            run: RunRef::Execution {
+                id: artifact.execution_id,
+            },
+            subject: contract.subject.clone(),
+            observed_at: artifact.created_at,
+            finding: Finding::Artifact {
+                artifact: artifact.id,
+                name: artifact.name,
+                artifact_kind: kind,
+                version,
+                digest: artifact.digest,
+                size: artifact.size_bytes,
+                condition,
+            },
+        });
+    }
+    Ok(facts)
 }
 
 /// Why work under `authority` may not go on, when it may not: its responsibility was
@@ -845,7 +938,9 @@ async fn contract_of(
         version,
     };
     match spec.occurrence(named, source, subject, Uuid::now_v7()) {
-        Ok(contract) if runs(&contract) => Ok(Ok((contract, spec.budgets.minutes_per_attempt))),
+        Ok(contract) if runs(&contract, stored_reports(state).await?) => {
+            Ok(Ok((contract, spec.budgets.minutes_per_attempt)))
+        }
         Ok(_) => Ok(Err(crate::responsibilities::NOT_RUN.into())),
         Err(_) => Ok(Err("responsibility_unreadable".into())),
     }
@@ -881,7 +976,7 @@ async fn asked_contract(
         return Ok(Err(denied.reason.into()));
     }
     let contract = request.contract(Uuid::now_v7());
-    if !runs(&contract) {
+    if !runs(&contract, stored_reports(state).await?) {
         return Ok(Err(crate::responsibilities::NOT_RUN.into()));
     }
     Ok(Ok((contract, request.minutes_per_attempt)))
@@ -901,7 +996,7 @@ async fn start(state: &AppState, claimed: &Claimed) -> Result<(), ApiError> {
             return start_team(state, claimed, &contract, minutes_per_attempt, id).await;
         }
     };
-    let Some(task) = contract.goal.task() else {
+    let Some(task) = contract.task() else {
         return Ok(refuse(state, fence, crate::responsibilities::NOT_RUN).await?);
     };
     let agent = state.store.get_agent(org_id, agent_id).await?;
@@ -912,7 +1007,9 @@ async fn start(state: &AppState, claimed: &Claimed) -> Result<(), ApiError> {
     let spec: AgentSpec = serde_json::from_value(version.spec.clone())
         .map_err(|error| ApiError::internal(format!("stored agent spec is invalid: {error}")))?;
     // Evidence that cannot come to exist is refused before anything runs.
-    if !state.store.agent_output_exists(org_id, agent.id).await? {
+    if contract.requires(Evaluator::OutputDelivered)
+        && !state.store.agent_output_exists(org_id, agent.id).await?
+    {
         return Ok(refuse(
             state,
             fence,

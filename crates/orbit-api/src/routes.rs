@@ -567,6 +567,10 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::settings::get_access).put(handlers::settings::update_access),
         )
         .route(
+            "/api/v1/settings/work",
+            get(handlers::settings::get_work).put(handlers::settings::update_work),
+        )
+        .route(
             "/api/v1/settings/auto-mode",
             get(handlers::auto_mode::get_auto_mode).put(handlers::auto_mode::update_auto_mode),
         )

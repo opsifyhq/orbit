@@ -8,9 +8,8 @@
 //! ([`WorkContract::of_binding`], [`WorkContract::of_v1`]); that reading changes no
 //! stored record and grants nothing.
 //!
-//! This module holds types and rules only. Nothing dispatches a work contract yet:
-//! [`Support::of_this_build`] is empty, and a run input that carries one is refused
-//! by `binding::contract_version`.
+//! This module holds types and rules only. [`Support::of_this_build`] lists what the
+//! control plane can run and decide.
 use crate::binding::{DeliveryBinding, Goal, V1Binding};
 use orbit_domain::canonical_checksum;
 use orbit_domain::work::{IdentityStrength, Sameness, WorkItemRef};
@@ -354,13 +353,14 @@ impl GoalSpec {
         }
     }
 
-    /// The task a run is given for this goal, when the goal alone says what to do.
+    /// What a run is asked to make for this goal, when the goal alone says it.
+    /// [`WorkContract::task`] adds where the result goes.
     ///
     /// A contract carries no free-form instruction, so the text is derived from the
     /// goal's bounded fields and from nothing else: the same goal always gives the
     /// same task. It tells the agent what to produce. It grants nothing; what the run
     /// may do is decided from the contract's actions, not from these words.
-    pub fn task(&self) -> Option<String> {
+    fn task(&self) -> Option<String> {
         match self {
             Self::Report {
                 title,
@@ -376,8 +376,7 @@ impl GoalSpec {
                 }
                 task.push_str(
                     "\nReport only what you read during this run and say where a section has \
-                     nothing to report. Change nothing: this run may only read. Your final \
-                     answer is the report; it is delivered as written.",
+                     nothing to report. Change nothing: this run may only read.",
                 );
                 Some(task)
             }
@@ -563,12 +562,13 @@ impl Support {
         }
     }
 
-    /// What this build dispatches from a work contract: a report made on a
+    /// What this build can run from a work contract and decide: a report made on a
     /// responsibility's cadence or asked for once
     /// (`crate::task_request::TaskRequest`), whose evidence is a delivered output
-    /// (#739). Its
-    /// artifact cannot be evidence until something stores artifacts (#740), so a
-    /// report that requires `artifact_stored.v1` is not run. Code-host work still runs
+    /// (#739), its stored artifact (#740) or both. Whether a report that requires
+    /// `artifact_stored.v1` is *started* is the installation's setting, which the
+    /// control plane reads; a run that was started is decided whatever the setting
+    /// says by then. Code-host work still runs
     /// from its delivery contract (ADR 0019, ADR 0020). Goal kinds are added here by
     /// the change that makes them run, with its tests.
     pub fn of_this_build() -> Self {
@@ -577,7 +577,7 @@ impl Support {
             goals: BTreeSet::from(["report"]),
             subjects: BTreeSet::from(["none"]),
             sources: BTreeSet::from(["cadence", "manual"]),
-            evaluators: BTreeSet::from([Evaluator::OutputDelivered]),
+            evaluators: BTreeSet::from([Evaluator::OutputDelivered, Evaluator::ArtifactStored]),
         }
     }
 }
@@ -641,6 +641,31 @@ pub fn admit(value: &serde_json::Value, support: &Support) -> Result<WorkContrac
 }
 
 impl WorkContract {
+    /// Whether `evaluator` is among the evidence the contract requires.
+    pub fn requires(&self, evaluator: Evaluator) -> bool {
+        self.evidence.iter().any(|r| r.evaluator == evaluator)
+    }
+
+    /// The task its run is given, when the goal alone says what to do: what to make,
+    /// and where the answer goes. Derived from the contract and nothing else.
+    pub fn task(&self) -> Option<String> {
+        let mut task = self.goal.task()?;
+        task.push_str(if self.requires(Evaluator::OutputDelivered) {
+            " Your final answer is the report; it is delivered as written."
+        } else {
+            " Your final answer is the report."
+        });
+        let stored = crate::artifact::contract_artifacts(self);
+        if !stored.is_empty() {
+            let names: Vec<String> = stored.iter().map(|a| format!("'{}'", a.name)).collect();
+            task.push_str(&format!(
+                " Before that, store the same report as the artifact {}.",
+                names.join(" and ")
+            ));
+        }
+        Some(task)
+    }
+
     /// The rules a contract of this version keeps, whatever build reads it.
     pub fn validate(&self) -> Result<(), Refusal> {
         let invalid = Refusal::Invalid;
@@ -698,8 +723,7 @@ impl WorkContract {
                 return Err(invalid("name each piece of evidence once"));
             }
         }
-        let requires =
-            |evaluator: Evaluator| self.evidence.iter().any(|r| r.evaluator == evaluator);
+        let requires = |evaluator: Evaluator| self.requires(evaluator);
 
         // Actions: named once each, as a connector capability.
         if self.actions.len() > MAX_ACTIONS {
