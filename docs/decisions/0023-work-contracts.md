@@ -143,8 +143,8 @@ A closed list. The name carries the version.
 This change names them and fixes who produces their evidence. `code_delivery.v1`
 is the evaluator of ADR 0019 and 0020. `output_delivered.v1` is decided and kept
 as [ADR 0028](0028-completion-decisions.md) describes, and so is
-`artifact_stored.v1`; the others have no code
-yet (#741).
+`artifact_stored.v1`. `resource_read.v1` has its rule there for an investigation,
+and nothing makes the read yet; the others have no code (#741).
 
 There is no evaluator that runs a user's script, calls a model or reads the
 agent's answer. A contract that names one is refused as unsupported, and a

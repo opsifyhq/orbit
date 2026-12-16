@@ -2,10 +2,10 @@
 //! decided from records, the same way every time, and wrong evidence decides nothing.
 use chrono::{DateTime, Duration, Utc};
 use orbit_contracts::artifact::ArtifactKind;
-use orbit_contracts::work_contract::{admit, Evaluator, Support, WorkContract};
+use orbit_contracts::work_contract::{admit, Evaluator, SubjectRef, Support, WorkContract};
 use orbit_contracts::work_decision::{
     decide, ArtifactCondition, Bound, Decision, DeliveryStatus, EvidenceState, Fact, Finding,
-    Outcome, RunRef, Verdict,
+    Outcome, ReadAnswer, RunRef, Verdict,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -254,14 +254,9 @@ fn contract_subject_of(name: &str) -> orbit_contracts::work_contract::SubjectRef
 
 #[test]
 fn a_requirement_this_build_has_no_code_for_is_unsupported_and_completes_nothing() {
-    // An investigation is decided by the platform's own read of the subject, a
-    // recovery by approval, receipt and read-back, and a code goal by the delivery
-    // evaluator: none of which is here yet.
-    for name in [
-        "health-investigation",
-        "approved-recovery",
-        "code-tested-change",
-    ] {
+    // A recovery is decided by approval, receipt and a read after the change, and a
+    // code goal by the delivery evaluator: neither is here yet.
+    for name in ["approved-recovery", "code-tested-change"] {
         let contract = contract(name);
         let bound = bound(&contract);
         // Even with a delivery that succeeded.
@@ -445,4 +440,232 @@ fn this_build_names_exactly_the_evaluators_it_has_code_for() {
         .requirements
         .iter()
         .all(|requirement| requirement.state != EvidenceState::Unsupported));
+}
+
+/// A read by the control plane for the contract's subject.
+fn read(contract: &WorkContract, n: u128, answer: ReadAnswer, minute: i64) -> Fact {
+    Fact {
+        finding: Finding::Read {
+            read: id(400 + n),
+            answer,
+        },
+        ..delivery(contract, n, DeliveryStatus::Succeeded, minute)
+    }
+}
+
+/// The contract's subject as a server would return it, changed by `change`.
+fn object(
+    contract: &WorkContract,
+    change: impl FnOnce(&mut orbit_contracts::work_contract::ClusterResourceRef),
+) -> ReadAnswer {
+    let SubjectRef::ClusterResource { mut resource } = contract.subject.clone() else {
+        panic!("a cluster resource");
+    };
+    change(&mut resource);
+    ReadAnswer::Found {
+        observed: Box::new(SubjectRef::ClusterResource { resource }),
+        revision: Some("48211".into()),
+    }
+}
+
+/// The investigation with only the read required of it.
+fn investigation() -> WorkContract {
+    let mut contract = contract("health-investigation");
+    assert_eq!(contract.evidence[0].evaluator, Evaluator::ResourceRead);
+    contract.evidence.truncate(1);
+    contract
+}
+
+#[test]
+fn an_investigation_needs_the_control_planes_read_of_the_subject_and_its_findings() {
+    let contract = contract("health-investigation");
+    assert_eq!(contract.evidence[1].evaluator, Evaluator::ArtifactStored);
+    let bound = bound(&contract);
+    let seen = read(&contract, 1, object(&contract, |_| {}), 2);
+    let mut findings = relabelled(
+        &stored(&contract, 2, ArtifactCondition::Intact, 3),
+        Some(&contract.evidence[1].id),
+        Some(ArtifactKind::FindingSet),
+    );
+    let decision = final_of(decide(
+        &contract,
+        &bound,
+        &[seen.clone(), findings.clone()],
+        at(6),
+    ));
+    assert_eq!(decision.outcome, Outcome::Completed);
+    assert_eq!(decision.goal, "health_investigation");
+    assert_eq!(
+        decision.requirements[0].evidence,
+        [format!("resource_read:{}", id(401))]
+    );
+    let bytes = serde_json::to_string(&decision).unwrap();
+    let kept: Decision = serde_json::from_str(&bytes).unwrap();
+    let replayed = final_of(kept.replay(&contract));
+    assert_eq!(serde_json::to_string(&replayed).unwrap(), bytes);
+
+    // What the agent stored does not stand in for the read, nor the read for it.
+    for (facts, missing) in [(vec![findings.clone()], 0), (vec![seen.clone()], 1)] {
+        let decision = final_of(decide(&contract, &bound, &facts, at(6)));
+        assert_eq!(decision.outcome, Outcome::NotCompleted);
+        assert_eq!(
+            decision.requirements[missing].state,
+            EvidenceState::Insufficient
+        );
+        assert_eq!(
+            decision.requirements[1 - missing].state,
+            EvidenceState::Satisfied
+        );
+    }
+    // A report under the findings' name is not a set of findings.
+    findings = relabelled(&findings, None, Some(ArtifactKind::Report));
+    let decision = final_of(decide(&contract, &bound, &[seen, findings], at(6)));
+    assert_eq!(decision.outcome, Outcome::NotCompleted);
+}
+
+#[test]
+fn a_read_counts_for_the_object_that_answered_and_not_for_its_name() {
+    let contract = investigation();
+    let bound = bound(&contract);
+    let decide_at = |facts: &[Fact], minute| final_of(decide(&contract, &bound, facts, at(minute)));
+    let subject = |minute| read(&contract, 1, object(&contract, |_| {}), minute);
+    // The same name, deleted and created again; and the same place in another cluster.
+    let recreated = object(&contract, |r| {
+        r.uid = Some("0a0a0a0a-51c3-4e0f-8a77-64c1d2e9f003".into())
+    });
+    let elsewhere = object(&contract, |r| {
+        r.cluster.uid = Some("0b0b0b0b-2b9d-4c55-9a51-0d3b6f1e2a10".into())
+    });
+    // The server did not say which object, or which cluster, it is.
+    let no_uid = object(&contract, |r| r.uid = None);
+    let no_cluster = object(&contract, |r| r.cluster.uid = None);
+    // The same object, reached at another address.
+    let moved = object(&contract, |r| {
+        r.cluster.server = "https://other.example.test:6443".into()
+    });
+    use EvidenceState::*;
+    for (name, answer, state, reason) in [
+        ("moved", moved, Satisfied, "read the subject during"),
+        (
+            "recreated",
+            recreated.clone(),
+            Insufficient,
+            "another object",
+        ),
+        ("elsewhere", elsewhere, Insufficient, "another object"),
+        ("absent", ReadAnswer::Absent, Insufficient, "was not there"),
+        ("no uid", no_uid, Uncertain, "cannot be established"),
+        (
+            "no cluster uid",
+            no_cluster,
+            Uncertain,
+            "cannot be established",
+        ),
+        ("refused", ReadAnswer::Refused, Denied, "was refused"),
+        (
+            "unanswered",
+            ReadAnswer::Unanswered,
+            Uncertain,
+            "no usable answer",
+        ),
+    ] {
+        let decision = decide_at(&[read(&contract, 1, answer, 2)], 6);
+        assert_eq!(decision.requirements[0].state, state, "{name}");
+        assert!(decision.reason.contains(reason), "{name}: {decision:?}");
+        // The read is kept with the decision, also when it shows something else.
+        assert_eq!(decision.requirements[0].evidence.len(), 1, "{name}");
+        assert_eq!(decision.facts.len(), 1, "{name}");
+    }
+    // A request without an answer says nothing about the subject beside one with it.
+    for answer in [ReadAnswer::Refused, ReadAnswer::Unanswered] {
+        let decision = decide_at(&[subject(2), read(&contract, 2, answer, 3)], 6);
+        assert_eq!(decision.outcome, Outcome::Completed);
+        assert_eq!(decision.requirements[0].evidence.len(), 1);
+    }
+    // Answers that contradict each other are not settled by picking one, in any order.
+    for other in [recreated, ReadAnswer::Absent] {
+        let mut facts = vec![subject(2), read(&contract, 2, other, 3)];
+        for _ in 0..2 {
+            let decision = decide_at(&facts, 6);
+            assert_eq!(decision.requirements[0].state, Uncertain);
+            assert!(decision.reason.contains("disagree"), "{decision:?}");
+            assert_eq!(decision.requirements[0].evidence.len(), 2);
+            facts.reverse();
+        }
+    }
+    // A read from before the attempt is stale, and one of another run or of another
+    // object is not this attempt's.
+    assert_eq!(decide_at(&[subject(-1)], 6).requirements[0].state, Expired);
+    // The moment the attempt's run was written counts.
+    assert_eq!(decide_at(&[subject(0)], 6).outcome, Outcome::Completed);
+    let mut asked = subject(2);
+    if let ReadAnswer::Found { observed, .. } = object(&contract, |r| r.uid = Some("0c".into())) {
+        asked.subject = *observed;
+    }
+    let run = RunRef::Execution { id: id(9) };
+    for fact in [asked, Fact { run, ..subject(2) }] {
+        let decision = decide_at(&[fact], 6);
+        assert_eq!(decision.requirements[0].state, Insufficient);
+        assert_eq!(decision.rejected.len(), 1);
+    }
+}
+
+#[test]
+fn a_read_that_may_still_be_made_is_waited_for() {
+    let contract = investigation();
+    let bound = bound(&contract);
+    let pending = |facts: &[Fact], minute| {
+        matches!(
+            decide(&contract, &bound, facts, at(minute)),
+            Verdict::Pending(_)
+        )
+    };
+    // Not read yet, refused once or unanswered once: it may be asked again until the
+    // quiet time is over.
+    assert!(pending(&[], 4));
+    assert!(!pending(&[], 5));
+    for answer in [ReadAnswer::Refused, ReadAnswer::Unanswered] {
+        let facts = [read(&contract, 1, answer, 2)];
+        assert!(pending(&facts, 4));
+        assert!(!pending(&facts, 5));
+    }
+    // An answer about the subject is not waited past.
+    assert!(!pending(&[read(&contract, 1, ReadAnswer::Absent, 2)], 4));
+    assert!(!pending(
+        &[read(&contract, 1, object(&contract, |_| {}), 2)],
+        4
+    ));
+}
+
+#[test]
+fn a_subject_known_only_by_its_place_is_never_shown_to_have_been_read() {
+    let mut contract = investigation();
+    if let SubjectRef::ClusterResource { resource } = &mut contract.subject {
+        resource.uid = None;
+    }
+    let decision = final_of(decide(
+        &contract,
+        &bound(&contract),
+        &[read(&contract, 1, object(&contract, |_| {}), 2)],
+        at(3),
+    ));
+    assert_eq!(decision.outcome, Outcome::Uncertain);
+    assert!(decision.reason.contains("by place only"), "{decision:?}");
+}
+
+#[test]
+fn a_read_does_not_show_that_a_recovery_worked() {
+    // The read may be from before the restart; nothing here says which came first.
+    let contract = contract("approved-recovery");
+    let decision = final_of(decide(
+        &contract,
+        &bound(&contract),
+        &[read(&contract, 1, object(&contract, |_| {}), 2)],
+        at(6),
+    ));
+    assert_eq!(decision.outcome, Outcome::Unsupported);
+    let after = &decision.requirements[2];
+    assert_eq!(after.evaluator, Evaluator::ResourceRead);
+    assert_eq!(after.state, EvidenceState::Unsupported);
+    assert!(after.reason.contains("approved_recovery"), "{after:?}");
 }
