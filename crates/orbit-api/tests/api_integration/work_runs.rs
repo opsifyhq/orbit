@@ -4229,6 +4229,7 @@ async fn a_stored_report_is_run_only_when_turned_on_and_is_completed_by_its_arti
     };
 
     // Off unless turned on, and only an owner turns it on.
+    remove_work_settings(&app).await;
     let (status, body) = send(&app.router, auth_get("/api/v1/settings/work", &token)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, json!({ "runStoredReports": false }));
@@ -4402,9 +4403,16 @@ async fn a_stored_report_is_run_only_when_turned_on_and_is_completed_by_its_arti
     let body = detail(&app, &duty).await;
     assert_eq!(body["work"]["outcome"], "completed", "{body}");
 
-    // Asked for once, the same.
+    // Asked for once, it runs and completes the same way.
     let (status, body) = ask(&app, &token, "stored-on", request).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["work"]["id"].as_str().unwrap().to_owned();
+    tick(&app.state).await.unwrap();
+    store_and_finish(&app, off.agent, Some("report")).await;
+    tick(&app.state).await.unwrap();
+    let (status, body) = work_at(&app, &token, &id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["work"]["outcome"], "completed", "{body}");
     let (status, body) = set_stored_reports(&app, &token, false).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     drain(&app).await;

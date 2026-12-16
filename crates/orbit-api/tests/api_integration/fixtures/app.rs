@@ -240,6 +240,30 @@ pub(crate) static APPROVAL_POLICY_RESET: tokio::sync::OnceCell<()> =
 /// lets go; a test that expects such work to be refused holds the read lock.
 pub(crate) static WORK_SETTINGS_LOCK: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
+pub(crate) static WORK_SETTINGS_RESET: tokio::sync::OnceCell<()> =
+    tokio::sync::OnceCell::const_new();
+
+/// Work that requires its stored report is not started until the guard is dropped. The
+/// setting is removed once per process, in case an earlier run ended with it on.
+pub(crate) async fn without_stored_reports(
+    app: &TestApp,
+) -> tokio::sync::RwLockReadGuard<'static, ()> {
+    WORK_SETTINGS_RESET
+        .get_or_init(|| async {
+            let _changing = WORK_SETTINGS_LOCK.write().await;
+            remove_work_settings(app).await;
+        })
+        .await;
+    WORK_SETTINGS_LOCK.read().await
+}
+
+pub(crate) async fn remove_work_settings(app: &TestApp) {
+    sqlx::query("DELETE FROM platform_settings WHERE key = 'work'")
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+}
+
 /// Four-eyes off, and held off until the guard is dropped. Tests that take this run
 /// side by side. The policy is reset once per process, in case an earlier run ended
 /// with it on; the test that turns it on turns it off again before it lets go.
