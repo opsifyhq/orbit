@@ -9,6 +9,34 @@ const AUDIT_PRUNE_BATCH: i64 = 5000;
 /// Advisory lock key ("audit" in ASCII) so only one replica prunes at a time.
 const AUDIT_PRUNE_LOCK_KEY: i64 = 0x0061_7564_6974;
 
+/// One entry, on the pool or in the transaction of the change it is about.
+pub(crate) async fn insert_audit_log<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    org_id: Uuid,
+    entry: &AuditLogEntry,
+) -> StoreResult<()> {
+    sqlx::query(
+        r#"
+        INSERT INTO audit_logs (org_id, actor_type, actor_id, actor_email, action,
+                                target_type, target_id, metadata, request_id, ip_address)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        "#,
+    )
+    .bind(org_id)
+    .bind(&entry.actor_type)
+    .bind(entry.actor_id)
+    .bind(&entry.actor_email)
+    .bind(&entry.action)
+    .bind(&entry.target_type)
+    .bind(entry.target_id)
+    .bind(&entry.metadata)
+    .bind(&entry.request_id)
+    .bind(&entry.ip_address)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
 impl Store {
     pub async fn count_audit_logs_for_actor_since(
         &self,
@@ -47,42 +75,22 @@ impl Store {
         request_id: Option<&str>,
         ip_address: Option<&str>,
     ) -> StoreResult<()> {
-        sqlx::query(
-            r#"
-            INSERT INTO audit_logs (org_id, actor_type, actor_id, actor_email, action,
-                                    target_type, target_id, metadata, request_id, ip_address)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-            "#,
-        )
-        .bind(org_id)
-        .bind(actor_type)
-        .bind(actor_id)
-        .bind(actor_email)
-        .bind(action)
-        .bind(target_type)
-        .bind(target_id)
-        .bind(metadata)
-        .bind(request_id)
-        .bind(ip_address)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        let entry = AuditLogEntry {
+            actor_type: actor_type.into(),
+            actor_id,
+            actor_email: actor_email.map(Into::into),
+            action: action.into(),
+            target_type: target_type.map(Into::into),
+            target_id,
+            metadata,
+            request_id: request_id.map(Into::into),
+            ip_address: ip_address.map(Into::into),
+        };
+        insert_audit_log(&self.pool, org_id, &entry).await
     }
 
     pub async fn record_audit(&self, org_id: Uuid, entry: AuditLogEntry) -> StoreResult<()> {
-        self.append_audit_log(
-            org_id,
-            &entry.actor_type,
-            entry.actor_id,
-            entry.actor_email.as_deref(),
-            &entry.action,
-            entry.target_type.as_deref(),
-            entry.target_id,
-            entry.metadata,
-            entry.request_id.as_deref(),
-            entry.ip_address.as_deref(),
-        )
-        .await
+        insert_audit_log(&self.pool, org_id, &entry).await
     }
 
     /// Audit logs use a bigserial id cursor (append-only, monotonic).

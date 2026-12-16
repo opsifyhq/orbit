@@ -50,6 +50,7 @@ pub mod identity;
 pub mod in_use;
 pub mod incidents;
 pub mod intake;
+pub mod intake_control;
 pub mod issue_sync;
 pub mod measures;
 pub mod metrics;
