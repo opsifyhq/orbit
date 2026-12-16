@@ -1,0 +1,106 @@
+#!/usr/bin/env node
+// The scripted agent of ../artifacts.cjs (#740). It stands in for Claude Code: the real
+// worker starts it in the execution's workspace and it calls the real broker. What it
+// does is fixed by the word `role-…` in its instructions. It writes what it saw to the
+// journal directory named in the team's task.
+if (process.argv.includes("--version")) {
+  console.log("2.1.337 (fixture)");
+  process.exit(0);
+}
+const fs = require("node:fs");
+const path = require("node:path");
+const text = process.argv.join("\n");
+const role = text.match(/role-(web|api|verifier)/)?.[1];
+const journal = text.match(/journal=(\S+)/)?.[1];
+const note = (name, value) => {
+  fs.writeFileSync(path.join(journal, name + ".tmp"), JSON.stringify(value));
+  fs.renameSync(path.join(journal, name + ".tmp"), path.join(journal, name));
+};
+async function appeared(name) {
+  for (let i = 0; i < 600; i++) {
+    const file = path.join(journal, name);
+    if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, "utf8"));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw Error("no " + name);
+}
+async function call(name, args) {
+  const response = await fetch(process.env.ORBIT_BROKER_URL + "/tools/call", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + process.env.ORBIT_BROKER_TOKEN,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ name, arguments: args }),
+  });
+  const said = await response.text();
+  let answer = null;
+  try {
+    answer = JSON.parse(said);
+  } catch {
+    /* Not JSON. */
+  }
+  return { ok: response.ok && answer !== null && !answer.isError, status: response.status, text: answer?.content?.[0]?.text ?? said };
+}
+
+const findings = (subject) => ({
+  findings: [{ id: "F1", title: "Finding of " + subject, severity: "high", subject, detail: "Seen by role-" + subject }],
+});
+
+async function specialist() {
+  const other = role === "web" ? "api" : "web";
+  const own = path.join(process.cwd(), role + "-only.txt");
+  fs.writeFileSync(own, "kept in the workspace of " + role);
+  // Both are running before either goes on, so one worker cannot have run both.
+  note(role + ".started", { cwd: process.cwd(), own });
+  const sibling = await appeared(other + ".started");
+  const refused = {
+    malformed: await call("store_artifact", { name: "findings", content: { findings: [{ id: "F1", title: "no severity" }] } }),
+    oversized: await call("store_artifact", {
+      name: "findings",
+      content: {
+        findings: Array.from({ length: 16 }, (_, i) => ({ id: "F" + i, title: "big", severity: "low", detail: "x".repeat(19000) })),
+      },
+    }),
+    undeclared: await call("store_artifact", { name: "other", content: findings(role) }),
+    // It was handed nothing, so it has no tool to read with.
+    read: await call("read_artifact", { id: "01900000-0000-7000-8000-000000000000" }),
+  };
+  const stored = await call("store_artifact", { name: "findings", content: findings(role) });
+  note(role + ".done", { cwd: process.cwd(), refused, stored, siblingFileHere: fs.existsSync(path.basename(sibling.own)) });
+  // Stay until the other stored too: neither is done while the other still works.
+  await appeared(other + ".done");
+  if (!stored.ok) throw Error("not stored");
+}
+
+async function verifier() {
+  const seen = {};
+  for (const name of ["web", "api"]) {
+    const { own, cwd } = await appeared(name + ".started");
+    // The worker removes it once the run is reported, which may be a moment after this starts.
+    for (let i = 0; i < 100 && fs.existsSync(cwd); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+    seen[name] = { workspaceLeft: fs.existsSync(cwd), fileHere: fs.existsSync(path.basename(own)) };
+  }
+  const files = fs.readdirSync(process.cwd());
+  note("verifier.started", { cwd: process.cwd() });
+  const plan = await appeared("plan");
+  const reads = {};
+  for (const id of plan.read) reads[id] = await call("read_artifact", { id });
+  const passed = Object.values(reads).every((read) => read.ok);
+  const stored = await call("store_artifact", {
+    name: "verdict",
+    content: {
+      subject: "the findings of two specialists",
+      checks: plan.read.map((id) => ({ name: "read " + id, result: reads[id].ok ? "passed" : "failed" })),
+    },
+  });
+  note("verifier.done", { cwd: process.cwd(), seen, files, reads, passed, stored, prompt: text });
+  if (!stored.ok) throw Error("not stored");
+}
+
+(role === "verifier" ? verifier() : specialist())
+  .then(() => console.log(JSON.stringify({ type: "result", subtype: "success", result: "Finished " + role })))
+  .catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });

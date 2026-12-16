@@ -253,7 +253,10 @@ do not roll the API back while such a team has runs. Nothing gates this.
 - **The web app only reads.** A run's page shows what the run stored and where it
   came from. Revoking is in the API only, and the editor has no field for a step's
   artifacts.
-- **No run with two specialists and a verifier** in separate workspaces.
+- **Separate workspaces are not contained ones.** The run with two specialists and a
+  verifier (see Evidence) shows that a handoff needs no shared directory. Its three
+  workers are one user on one machine: an agent with a shell could open another
+  workspace by its path (#703). The agent there is scripted, not a model.
 - A stored artifact is not evidence of anything outside itself.
 
 ## Consequences
@@ -267,6 +270,14 @@ do not roll the API back while such a team has runs. Nothing gates this.
 
 ## Evidence
 
+- `node scripts/review/artifacts.cjs` (CI, the `conformance` group of the review
+  journey): the API and three real workers, each with its own workspace root, and a
+  scripted agent. Two specialists run at once on two workers; the verifier runs on
+  the third after their workspaces are gone, and reads both findings through the
+  broker. Refused: a malformed, an oversized and an undeclared store, a read by a
+  step that was handed nothing, an artifact of an earlier run, and one revoked
+  after it was handed over. The run's page shows the artifact at 360 and 1280 px,
+  opened by keyboard.
 - `opencode_reads_and_stores_artifacts_through_this_broker_with_a_real_model`
   (`orbit-worker`, ignored by default, spends model credits): one run; see
   [the runtime contract](../architecture/runtime-contract.md). The harness's own

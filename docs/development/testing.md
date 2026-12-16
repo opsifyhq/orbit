@@ -85,7 +85,11 @@ test binary of its own.
 - **Journeys that cross areas** are not in this suite. They run the built API, a
   worker, the web app and stand-ins for the code hosts in a browser, from
   `scripts/review/` (`./scripts/review/test.sh [board|gitlab|conformance]`); the
-  [conformance page](provider-conformance.md) lists them.
+  [conformance page](provider-conformance.md) lists those for the code hosts. One is
+  not about a code host: `artifacts.cjs` runs two specialists and a verifier on three
+  workers with separate workspaces
+  ([ADR 0029](../decisions/0029-typed-artifacts.md#evidence)). It runs in the
+  `conformance` group.
 - **An operator's check writes nothing.** `github_delivery_is_verified_against_the_remote_before_it_counts`
   asserts that `delivery/verify` sends GitHub one read and no write. No other test
   writes for its run in between: the passes that write to a code host (outcomes,
