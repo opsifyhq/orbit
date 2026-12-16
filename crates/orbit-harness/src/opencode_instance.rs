@@ -76,6 +76,9 @@ const PLUGINS_PATIENCE: Duration = Duration::from_secs(30);
 /// How long the policy plugin may take to wrap the tools once OpenCode calls it active.
 const PROOF_PATIENCE: Duration = Duration::from_secs(10);
 const PLUGINS_STEP: Duration = Duration::from_millis(100);
+/// How long OpenCode may take to connect to ORBIT's tool bridge before a turn.
+const BRIDGE_PATIENCE: Duration = Duration::from_secs(30);
+const BRIDGE_STEP: Duration = Duration::from_millis(50);
 /// Variables that would set the server's password. Set from outside they would be
 /// known to whoever set them, and OpenCode hands its environment to the agent's shell.
 const PASSWORD_VARIABLES: &[&str] = &["OPENCODE_SERVER_PASSWORD", "OPENCODE_PASSWORD"];
@@ -107,6 +110,10 @@ struct Api {
     client: reqwest::Client,
     base: String,
     password: String,
+    /// The session's directory, spelled as the session has it. OpenCode keeps plugins,
+    /// tool servers and pending requests per directory, and two spellings of one
+    /// directory (a symlink) are two of them.
+    directory: String,
 }
 
 impl Api {
@@ -146,13 +153,42 @@ impl Api {
         .await
     }
 
-    async fn get_with(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, ApiError> {
+    /// `GET` of something OpenCode keeps per directory, for the session's directory.
+    /// Without the parameter the server answers for the directory it was started in; a
+    /// plain `directory=` is ignored.
+    async fn get_here(&self, path: &str) -> Result<Value, ApiError> {
         self.send(
             self.request(reqwest::Method::GET, path)
-                .query(query)
+                .query(&[("location[directory]", self.directory.as_str())])
                 .timeout(CALL_TIMEOUT),
         )
         .await
+    }
+
+    /// What OpenCode says about its connection to ORBIT's tool bridge. `None`: it does
+    /// not list the bridge (yet).
+    async fn bridge_status(&self) -> Result<Option<Value>, ApiError> {
+        let body = self.get_here("/api/mcp").await?;
+        Ok(body
+            .get("data")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|server| server.get("name").and_then(Value::as_str) == Some("orbit"))
+            .and_then(|server| server.get("status"))
+            .cloned())
+    }
+
+    /// Ask OpenCode to connect to the tool bridge again.
+    async fn connect_bridge(&self) -> Result<(), ApiError> {
+        self.send(
+            self.request(reqwest::Method::POST, "/api/experimental/mcp/orbit/connect")
+                .query(&[("location[directory]", self.directory.as_str())])
+                .timeout(CALL_TIMEOUT)
+                .json(&json!({})),
+        )
+        .await
+        .map(|_| ())
     }
 
     async fn post(&self, path: &str, body: Value) -> Result<Value, ApiError> {
@@ -507,13 +543,12 @@ async fn policy_plugin_in_effect(
     workspace: &Path,
     proof: &PolicyProof,
 ) -> Result<(), String> {
-    let directory = workspace.to_string_lossy();
     let started = Instant::now();
     let mut active_since = None;
     let mut absent = false;
     loop {
         let list = api
-            .get_with("/api/plugin", &[("directory", directory.as_ref())])
+            .get_here("/api/plugin")
             .await
             .map_err(|error| format!("OpenCode does not say which plugins it loaded: {error}"))?;
         match policy_plugin_state(&list, workspace) {
@@ -541,6 +576,55 @@ async fn policy_plugin_in_effect(
             }
         }
         tokio::time::sleep(PLUGINS_STEP).await;
+    }
+}
+
+/// Wait until OpenCode has connected to ORBIT's tool bridge. It connects in the
+/// background, and a prompt sent before that runs without ORBIT's tools: the model is
+/// told that they do not exist.
+///
+/// `Ok(Some(reason))`: OpenCode tried and has no connection. That is also the answer in a
+/// turn without a broker, where the bridge is refused, so it does not end the turn.
+/// `Err`: it is not known, so the turn must not start.
+async fn bridge_connected(api: &Api, patience: Duration) -> Result<Option<String>, String> {
+    let started = Instant::now();
+    let mut connected_again = false;
+    loop {
+        let status = api
+            .bridge_status()
+            .await
+            .map_err(|error| format!("OpenCode does not say whether it is connected: {error}"))?;
+        match status
+            .as_ref()
+            .and_then(|status| status.get("status"))
+            .and_then(Value::as_str)
+        {
+            Some("connected") => return Ok(None),
+            // Not listed yet, or still connecting.
+            None | Some("pending") => {}
+            // OpenCode asks the bridge for its tools once. If that failed (it is answered
+            // only during a turn), connect it again now that a turn is bound.
+            Some("failed") if !connected_again => {
+                connected_again = true;
+                let _ = api.connect_bridge().await;
+                continue;
+            }
+            Some(other) => {
+                let error = status
+                    .as_ref()
+                    .and_then(|status| status.get("error"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("no reason given");
+                return Ok(Some(format!("{other}: {}", truncate(error, 300))));
+            }
+        }
+        if started.elapsed() >= patience {
+            return Err(format!(
+                "OpenCode did not connect within {} seconds",
+                patience.as_secs()
+            ));
+        }
+        tokio::time::sleep(BRIDGE_STEP).await;
     }
 }
 
@@ -774,7 +858,7 @@ impl Shared {
     /// Answer what would otherwise wait for a person: permission requests get the answer
     /// the autonomy level allows, questions are turned away.
     async fn answer_pending(&self, approve: bool, events: &EventSender) {
-        if let Ok(body) = self.api.get("/api/permission/request").await {
+        if let Ok(body) = self.api.get_here("/api/permission/request").await {
             for request in body
                 .get("data")
                 .and_then(Value::as_array)
@@ -819,7 +903,7 @@ impl Shared {
                 }
             }
         }
-        if let Ok(body) = self.api.get("/api/form").await {
+        if let Ok(body) = self.api.get_here("/api/form").await {
             for form in body
                 .get("data")
                 .and_then(Value::as_array)
@@ -1287,10 +1371,15 @@ pub(crate) async fn start(
                 format!("could not build the HTTP client for the OpenCode server: {error}"),
             )
         })?;
-    let api = Api {
+    let mut api = Api {
         client,
         base: url.trim_end_matches('/').to_string(),
         password,
+        // Resolved, as OpenCode resolves the directory it is started in.
+        directory: std::fs::canonicalize(&prepared.dir)
+            .unwrap_or_else(|_| prepared.dir.clone())
+            .to_string_lossy()
+            .into_owned(),
     };
 
     let protocol = |what: &str, error: ApiError| {
@@ -1299,13 +1388,6 @@ pub(crate) async fn start(
             format!("OpenCode server: {what}: {error}"),
         )
     };
-    // Before anything is asked of a model: without the policy plugin the tools would run
-    // unchecked. Returning drops the server, which ends it.
-    if let Some(proof) = &prepared.policy_proof {
-        policy_plugin_in_effect(&api, &prepared.dir, proof)
-            .await
-            .map_err(|reason| policy_plugin_missing(&reason))?;
-    }
     // Continue the given session when this server has it and it belongs to this
     // workspace: configuration and the policy plugin are bound to the directory.
     let mut session = None;
@@ -1318,30 +1400,17 @@ pub(crate) async fn start(
                     .and_then(|data| data.get("location"))
                     .and_then(|location| location.get("directory"))
                     .and_then(Value::as_str)
-                    .is_some_and(|directory| same_directory(directory, &prepared.dir)),
-                Err(ApiError::Status(404, _)) => false,
+                    .filter(|directory| same_directory(directory, &prepared.dir))
+                    .map(str::to_string),
+                Err(ApiError::Status(404, _)) => None,
                 Err(error) => return Err(protocol("could not look up the session", error)),
             }
         } else {
-            false
+            None
         };
-        if found {
-            if let Some(model) = &model {
-                api.post(
-                    &format!("/api/session/{wanted}/model"),
-                    json!({ "model": model }),
-                )
-                .await
-                .map_err(|error| protocol("could not select the model", error))?;
-            }
-            if let Some(agent) = &settings.agent {
-                api.post(
-                    &format!("/api/session/{wanted}/agent"),
-                    json!({ "agent": agent }),
-                )
-                .await
-                .map_err(|error| protocol("could not select the agent", error))?;
-            }
+        if let Some(directory) = found {
+            // A session keeps the spelling it was opened with.
+            api.directory = directory;
             session = Some(wanted.to_string());
         } else {
             note = Some(format!(
@@ -1350,12 +1419,37 @@ pub(crate) async fn start(
             ));
         }
     }
+    // Before anything is asked of a model: without the policy plugin the tools would run
+    // unchecked. Returning drops the server, which ends it.
+    if let Some(proof) = &prepared.policy_proof {
+        policy_plugin_in_effect(&api, &prepared.dir, proof)
+            .await
+            .map_err(|reason| policy_plugin_missing(&reason))?;
+    }
     let session = match session {
-        Some(session) => session,
+        Some(session) => {
+            if let Some(model) = &model {
+                api.post(
+                    &format!("/api/session/{session}/model"),
+                    json!({ "model": model }),
+                )
+                .await
+                .map_err(|error| protocol("could not select the model", error))?;
+            }
+            if let Some(agent) = &settings.agent {
+                api.post(
+                    &format!("/api/session/{session}/agent"),
+                    json!({ "agent": agent }),
+                )
+                .await
+                .map_err(|error| protocol("could not select the agent", error))?;
+            }
+            session
+        }
         None => {
             let mut body = json!({
                 "title": format!("ORBIT {}", truncate(&request.agent_name, 80)),
-                "location": { "directory": prepared.dir.to_string_lossy() },
+                "location": { "directory": api.directory.as_str() },
             });
             if let Some(model) = &model {
                 body["model"] = model.clone();
@@ -1490,30 +1584,56 @@ impl OpenCodeInstance {
                     .await);
             }
         }
-        // OpenCode asks the tool bridge for its tools once. If that failed (it is
-        // answered only during a turn), connect it again now that a turn is bound.
-        if let Ok(body) = shared.api.get("/api/mcp").await {
-            for server in body
-                .get("data")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                let failed = server
-                    .get("status")
-                    .and_then(|status| status.get("status"))
-                    .and_then(Value::as_str)
-                    == Some("failed");
-                if failed && server.get("name").and_then(Value::as_str) == Some("orbit") {
-                    let _ = shared
-                        .api
-                        .post("/api/experimental/mcp/orbit/connect", json!({}))
-                        .await;
+        // The bridge is configured together with the policy plugin.
+        let mut without_tools = None;
+        if shared.policy_proof.is_some() {
+            let patience = BRIDGE_PATIENCE.min(Duration::from_secs(turn.timeout_seconds.max(1)));
+            let connected = tokio::select! {
+                biased;
+                _ = shared.shutdown.cancelled() => None,
+                _ = turn.cancel.cancelled() => None,
+                _ = server_ended(shared.server.exited.clone()) => {
+                    return Err(self
+                        .give_up("the OpenCode server ended before the turn".into())
+                        .await);
                 }
+                connected = bridge_connected(&shared.api, patience) => Some(connected),
+            };
+            match connected {
+                // Nothing was asked of the model yet, so there is nothing to interrupt.
+                None => {
+                    return Ok(self.outcome(
+                        ExecutionOutcome::failed(HarnessError::cancelled()),
+                        ExecutionStatus::Cancelled,
+                        Usage::default(),
+                        started,
+                    ))
+                }
+                Some(Err(reason)) => {
+                    return Ok(self.outcome(
+                        ExecutionOutcome::failed(HarnessError::unavailable(format!(
+                            "ORBIT's tools are not available to OpenCode ({reason}); the turn was not started"
+                        ))),
+                        ExecutionStatus::Failed,
+                        Usage::default(),
+                        started,
+                    ))
+                }
+                Some(Ok(reason)) => without_tools = reason,
             }
         }
 
         emit(&turn.events, HarnessEvent::started(&session)).await;
+        if let Some(reason) = without_tools {
+            emit(
+                &turn.events,
+                HarnessEvent::log(
+                    LogLevel::Warn,
+                    format!("this turn runs without ORBIT's tools: OpenCode has no connection to them ({reason})"),
+                ),
+            )
+            .await;
+        }
         let prompt = build_input_prompt(&turn.input);
         if let Some((kept, original)) = prompt.payload_shortened {
             emit(

@@ -899,6 +899,18 @@ What is enforced for native tools today:
   `crates/orbit-harness/tests/opencode_instance.rs`, and against the real broker at
   every autonomy level in `opencode_code_fetch_obeys_this_broker_at_every_autonomy_level`
   (`services/worker/src/broker.rs`).
+- OpenCode connects to the tool bridge in the background. A prompt that arrives earlier
+  runs without ORBIT's tools, and the turn still succeeds. An instance therefore asks
+  `GET /api/mcp` before every turn until the bridge is connected. Not connected within 30
+  seconds (or the turn's timeout, if shorter): the turn fails as `unavailable` and the
+  model is not asked. If OpenCode tried and was refused, as in a turn without a broker, it
+  is connected again once; if that fails too, the turn runs and a warning on the timeline
+  says that it has no ORBIT tools. `opencode run` has no such wait yet (#843).
+- OpenCode keeps plugins, tool servers, permission requests and questions per directory,
+  and takes two spellings of one directory (a symlink) for two. The adapter opens a
+  session under the resolved path, and asks for these with `location[directory]` set to
+  the session's own spelling. A plain `directory=` is ignored, and without the parameter
+  the server answers for the directory it was started in (2.3.0).
 - OpenCode skips a plugin that does not load and runs on without it, saying nothing
   (2.3.0: a `setup` that throws, a file that does not parse, a missing file, a pass over
   the tools that throws). The tools then run unchecked, so the adapter does not let a
@@ -906,7 +918,7 @@ What is enforced for native tools today:
   (`ORBIT_POLICY_PROOF_FILE`: new for every OpenCode process, outside the workspace)
   once it has registered its checks and wrapped the tools.
   - **Instance.** Before the session is opened the adapter asks the server
-    (`GET /api/plugin?directory=…`, which also makes it load the directory's plugins)
+    (`GET /api/plugin`, which also makes it load the directory's plugins)
     until ORBIT's own plugin file is listed as `active` and the proof is there. Listed
     as failed, not listed, or not in time: `start_instance` fails and the server is
     ended; no model was asked. The same is asked before every turn, so an instance
