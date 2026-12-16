@@ -42,6 +42,17 @@ whether a change can be merged:
 
 ## Test it
 
+For a first pass, install dependencies with `pnpm install --frozen-lockfile`,
+then run `cargo test --workspace --locked` and `pnpm --filter @orbit/web test`.
+Leave `ORBIT_TEST_DATABASE_URL` unset for this pass. You can contribute without
+a personal cluster, code host account or inference service.
+
+Reproduce defects with a small local fixture. If you also supply a live test,
+make it opt-in and document the inputs, effects, cleanup and evidence needed.
+Use a disposable target you are authorized to change. Keep private configuration
+and raw results outside the checkout, issues and PRs. In your PR, list what ran,
+what was skipped and what still needs an authorized site.
+
 Which tests a change needs is listed under "Testing expectations for a change" in
 `AGENTS.md`; how to run them is in [testing](./docs/development/testing.md). At minimum,
 run what CI runs:

@@ -67,8 +67,7 @@ fn request(model: &str) -> ExecutionRequest {
 #[ignore = "requires OpenCode CLI + provider auth"]
 async fn opencode_executes_a_task_and_streams_events() {
     if std::env::var("ORBIT_OPENCODE_E2E").ok().as_deref() != Some("1") {
-        eprintln!("set ORBIT_OPENCODE_E2E=1 to run");
-        return;
+        panic!("set ORBIT_OPENCODE_E2E=1 to run");
     }
     let model = std::env::var("ORBIT_OPENCODE_TEST_MODEL")
         .unwrap_or_else(|_| "opencode-go/deepseek-v4-pro".to_string());

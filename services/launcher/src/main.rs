@@ -1565,13 +1565,13 @@ mod tests {
     fn image_aliases_accept_an_empty_target() {
         assert_eq!(
             parse_image_aliases(
-                " ghcr.io/opsifyhq/orbit/= , 192.168.1.201:5000/=registry.mdk.local:5000/,=x,junk"
+                " ghcr.io/opsifyhq/orbit/= , 192.0.2.10:5000/=registry.example.test:5000/,=x,junk"
             ),
             vec![
                 ("ghcr.io/opsifyhq/orbit/".to_string(), String::new()),
                 (
-                    "192.168.1.201:5000/".to_string(),
-                    "registry.mdk.local:5000/".to_string()
+                    "192.0.2.10:5000/".to_string(),
+                    "registry.example.test:5000/".to_string()
                 ),
             ]
         );
