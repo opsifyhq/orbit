@@ -15043,3 +15043,65 @@ async fn task_measures_prices_and_verdicts_over_the_api() {
     assert!(until <= chrono::Utc::now());
     assert_eq!(body["total"]["tasks"], 1);
 }
+
+#[tokio::test]
+async fn gitlab_profile_requires_opt_in_and_matching_server_at_capture() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let fixture = GitlabIntentFixture::start().await;
+    let project = GitlabIntentFixture::PROJECT;
+    let policy = json!({"version":"v1","goal":{"kind":"tested_pull_request","baseBranch":"main",
+        "headPrefix":"orbit/","requiredChecks":["node-test-v1"]}});
+    let (team, connection) = fixture.team(&app, Some(&policy)).await;
+    give_credential(&app, connection, "fixture-access").await;
+    {
+        let mut state = fixture.state.lock().unwrap();
+        state.project_extra = Some(json!({"visibility":"private","issues_enabled":true,
+          "merge_requests_enabled":true,"archived":false,
+          "permissions":{"project_access":{"access_level":30},"group_access":null}}));
+        state.version = Some(json!({"version":"19.6.4","enterprise":false}));
+    }
+    let ready = || async {
+        let (status, view) = send(
+            &app.router,
+            get(&format!("/api/v1/agent-teams/{team}/readiness")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        view["verifiable"].clone()
+    };
+    assert_eq!(ready().await, false);
+    sqlx::query("UPDATE connections SET config = config || $1 WHERE id = $2")
+        .bind(json!({"deliveryProfile":"gitlab-ce-19.6.4-project-v1"}))
+        .bind(connection)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    assert_eq!(ready().await, true);
+    let (run, _) = start_policy_item(&app, team, &format!("{project}#7")).await;
+    let input = app.store.get_team_run(app.org_id, run).await.unwrap().input;
+    assert_eq!(
+        input["gitlabDeliveryProfile"],
+        "gitlab-ce-19.6.4-project-v1"
+    );
+    fixture.state.lock().unwrap().version = Some(json!({"version":"19.6.5","enterprise":false}));
+    assert_eq!(ready().await, false);
+    let (status, body, _) = run_queue_item(
+        &app,
+        team,
+        &format!("{project}#8"),
+        json!({"gitlabDeliveryProfile":"gitlab-ce-19.6.4-project-v1"}),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+    let other = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let input = app
+        .store
+        .get_team_run(app.org_id, other)
+        .await
+        .unwrap()
+        .input;
+    assert!(input.get("gitlabDeliveryProfile").is_none());
+    assert!(fixture.writes().is_empty());
+}

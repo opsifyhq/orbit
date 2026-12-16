@@ -262,6 +262,11 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
                 "properties": {
                     "baseUrl": { "type": "string", "default": "https://gitlab.com/api/v4" },
                     "cloneBaseUrl": { "type": "string", "default": "https://gitlab.com" },
+                    "deliveryProfile": {
+                        "type": "string",
+                        "enum": ["gitlab-ce-19.6.4-project-v1"],
+                        "description": "Optional GitLab CE project qualification under ADR 0020. Omit to keep deliveries unverified."
+                    },
                     "allowedProjects": {
                         "type": "array",
                         "items": { "type": "string" },

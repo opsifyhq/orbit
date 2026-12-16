@@ -207,7 +207,7 @@ the queue's own run, retry and requeue refuse a finished item.
 
 Whether a finished item should be startable this way is a product decision. The
 code path is the same for both code hosts; it is shown on GitHub only, because
-no GitLab run completes.
+the default GitLab profile cannot complete a delivery.
 
 A second thing the suite found and did not change: when GitLab refuses the
 credential before an approved push, the run's error reads "Approval stale,
@@ -232,10 +232,50 @@ Version limits:
 
 What remains, and where it is tracked:
 
-- GitLab's adapter guarantees, on an authorized disposable project of a real
-  self-managed instance with a GitHub.com control: #762. Until it qualifies them,
-  every GitLab result stays capped at `unverified`.
+- The default GitLab profile stays capped at `unverified`. The opt-in profile
+  described in [ADR 0020](../decisions/0020-shared-delivery-contracts.md)
+  has separate live evidence below (#762).
 - Live GitHub and a disconnected self-managed GitLab, fresh installs and upgrades,
   on one frozen candidate: #679.
 - Load, contention, several API replicas and workers, and an interruption at each
   durable boundary under load: #674.
+
+## Live project qualification (#762, #701)
+
+These checks use a connected integration installation. Use an isolated database,
+a broker-only worker with a clean home, Git and Node, and the scripted Claude Code
+adapter. The script creates a dependency-free test change. No inference or cluster
+qualification follows from this exercise. Use disposable private repositories only.
+Keep all tokens, request bodies, identifiers, private links and logs outside reports.
+
+1. Use GitLab CE 19.6.4 and a dedicated project Developer token with `api` and
+   `write_repository`. Enable issues, merge requests and automatic issue closing.
+   Use an unarchived private project and a single-project source. Use GitHub.com
+   with repository-scoped Contents, Issues and Pull requests write access as the
+   control. Set an explicit GitLab API address and a project allowlist.
+2. Start with the profile omitted. Use a v1 tested pull request goal with base
+   `main`, prefix `orbit/` and required check `node-test-v1`. Review the commit
+   tree, push revision, change request and operator check. Compare the stored
+   receipts against the remote ref, source and target projects, head SHA and
+   closing issue. Query the host independently for counts by branch and issue.
+3. For the opt-in cases add `deliveryProfile` set to
+   `gitlab-ce-19.6.4-project-v1` on the GitLab connection. Start a fresh item for
+   each case. Drop only the specified response after the host accepts a request
+   using a controlled relay. Keep credentials confined to the authorized host.
+   Inspect both operations at the run's `issue-sync` endpoint before and after
+   invoking `issue-sync/retry`. Compare the note ID, marker and author with the host.
+4. Close each test issue and change request, delete only test branches with the
+   expected head, revoke temporary credentials and discard the test databases.
+
+| Live case | Observation |
+|---|---|
+| GitHub.com control | One approved push and one linked PR completed. Direct rerun refused with HTTP 409 on the rerun guard candidate. |
+| GitLab default, including a lost MR response | One linked MR and a passing check bound to the reviewed revision. Result stayed unverified. |
+| Pagination and competing claims | With 50 existing items, the next page yielded one new claim. Two credentials competing for one issue produced one claim. Cancellation preserved other labels. |
+| GitLab opt-in, normal and lost MR response | Each run completed with one MR, one note and a synchronized outcome label. |
+| Lost note response or refused note | Labels synchronized independently. Repair left exactly one note from the expected author with the recorded ID and marker. |
+| Lost label response | Comment synchronized independently. Repair confirmed the outcome label and left the original note intact. |
+| Rejected push or credential revoked at review | No branch or MR was created. Neither attempt completed. |
+
+No qualification extends to a different edition, version, group source, goal,
+role or disconnected installation. The frozen release exercise remains in #679.

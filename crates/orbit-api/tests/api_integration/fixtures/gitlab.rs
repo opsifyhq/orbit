@@ -24,6 +24,7 @@ pub(crate) struct GitlabIntentState {
     pub(crate) lookup_status: Option<u16>,
     /// #698: fields of the project answer to replace; a null removes the field. By
     /// default the default branch is `main` and referenced issues close automatically.
+    pub(crate) version: Option<Value>,
     pub(crate) project_extra: Option<Value>,
     /// Branch heads, merge requests as the list returns them, and the issues each
     /// merge request would close.
@@ -69,6 +70,10 @@ impl GitlabIntentFixture {
                     .unwrap_or_default();
                 let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
                 let mut state = shared.lock().unwrap();
+                if path == "/api/v4/version" && method == axum::http::Method::GET && sent.is_some()
+                {
+                    return axum::Json(state.version.clone().unwrap_or_default()).into_response();
+                }
                 let missing = || {
                     (
                         StatusCode::NOT_FOUND,
