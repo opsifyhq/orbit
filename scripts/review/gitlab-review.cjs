@@ -15,7 +15,9 @@
 //
 // Nothing here talks to a real GitLab. It shows what ORBIT asks a reviewer, what the
 // worker then does, and what reaches the stand-in, not that GitLab accepts anything.
-const { chromium } = require("playwright-core");
+// For the mixed-version negative control only, pass a pinned pre-#697 API
+// binary as the sole argument (see ADR 0019). No browser build needed.
+const olderApi = process.argv[2];
 const { execFileSync, spawn } = require("node:child_process");
 const { createServer } = require("node:http");
 const { mkdtempSync, rmSync, writeFileSync, existsSync } = require("node:fs");
@@ -33,6 +35,7 @@ const children = [];
 const home = require("node:fs").mkdtempSync(require("node:os").tmpdir() + "/orbit-journey-home-");
 process.on("exit", () => require("node:fs").rmSync(home, { recursive: true, force: true }));
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
+if (olderApi && !existsSync(olderApi)) throw Error("Missing older API binary");
 const db = docker("run", "--rm", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=fixture", "postgres:17-alpine");
 const sql = (query) => docker("exec", db, "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-c", query);
 
@@ -196,7 +199,7 @@ async function main() {
     }
   }, "postgres");
   const apiStart = () =>
-    start("target/debug/orbit-api", [], {
+    start(olderApi || "target/debug/orbit-api", [], {
       ORBIT_HTTP_ADDR: api.slice(7),
       ORBIT_DATABASE_URL: "postgres://postgres:fixture@127.0.0.1:" + port + "/postgres",
       ORBIT_DEV_AUTH_ALLOW_ANONYMOUS: "true",
@@ -258,11 +261,6 @@ async function main() {
     },
   });
   const queue = "agent-teams/" + team.id + "/queue";
-  start("apps/web/node_modules/.bin/next", ["start", "apps/web", "-H", "127.0.0.1", "-p", "13297"], {
-    ORBIT_API_INTERNAL_URL: api,
-  });
-  await until(() => fetch(web + "/approvals").then((r) => r.ok).catch(() => false), "web");
-
   // One queue item per case. The run is held to a delivery binding for the project.
   let issue = 0;
   const begin = async (task) => {
@@ -310,7 +308,8 @@ async function main() {
       [proposal.version, proposal.repositoryId, proposal.instance, proposal.change.repository, proposal.change.operation],
       [2, PROJECT_ID, { kind: "gitlab", origin }, PROJECT, capability],
     );
-    assert.match(proposal.attemptDigest, /^[0-9a-f]{64}$/);
+    if (olderApi) assert.equal(proposal.attemptDigest, null);
+    else assert.match(proposal.attemptDigest, /^[0-9a-f]{64}$/);
     return { id, proposal, change: proposal.change };
   };
   const approve = async (request_, object) => {
@@ -336,6 +335,31 @@ async function main() {
   const used = (id) => sql("select requested_action ? 'consumedAt' from approvals where id='" + id + "'") === "t";
   const receives = () => paths.filter((path) => path.endsWith("/git-receive-pack")).length;
 
+  if (olderApi) {
+    const branch = "orbit/pre-697-api";
+    const run = await begin("case-mr-open mr-branch=" + branch);
+    const push = await asked(run, "repo.push");
+    await approve(push, push.change.head);
+    await ended(run);
+    assert.equal(statusOf(push.id), "approved");
+    assert.ok(!used(push.id));
+    assert.equal(sql("select status from executions where team_run_id='" + run + "'"), "failed");
+    assert.equal(
+      sql("select count(*) from execution_events ev join executions e on e.id=ev.execution_id where e.team_run_id='" +
+        run + "' and ev.message like 'repo.push failed:%'"),
+      "1",
+    );
+    assert.equal(head(branch), null);
+    assert.equal(receives(), 0);
+    assert.equal(merges.length, 0);
+    return;
+  }
+  start("apps/web/node_modules/.bin/next", ["start", "apps/web", "-H", "127.0.0.1", "-p", "13297"], {
+    ORBIT_API_INTERNAL_URL: api,
+  });
+  await until(() => fetch(web + "/approvals").then((r) => r.ok).catch(() => false), "web");
+
+  const { chromium } = require("playwright-core");
   const browser = await chromium.launch({ executablePath: process.env.CHROME });
   try {
     for (const width of [1280, 360]) {
