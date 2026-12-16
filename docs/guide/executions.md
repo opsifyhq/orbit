@@ -40,6 +40,13 @@ cancellation), the card shows "Last message from the agent". Other cards are **I
 **Error detail** and a details list: Trigger, Harness, Model, Duration, Tokens (in and
 out), Created, Started, Finished, Timeout, Worker, Session and Idempotency key.
 
+A run that stored **typed artifacts** also has a **Stored artifacts** card. Open a row to
+read the findings, inventory, report, plan or checks, and where it came from: the agent,
+the team run and step, the work and attempt, and whether the content still has the digest
+it was stored with. Content that does not is not shown, and a revoked artifact shows when
+and why instead. It is text an agent wrote: ORBIT does not check that it is true, and it
+does not load images the text points to. Artifacts are revoked through the API.
+
 To narrow the timeline:
 
 - **Event detail**: **Story** shows the key events; **Everything** shows all of them.
@@ -143,6 +150,9 @@ was stopped".
 - `GET /api/v1/executions/{id}`, `.../events` (query `afterSeq`, `kind`, `tool`, `q`,
   `limit`) and `.../events/stream` (server-sent events).
 - `POST /api/v1/executions/{id}/cancel`, `POST /api/v1/executions/{id}/rerun`.
+- `GET /api/v1/executions/{id}/artifacts`, `GET /api/v1/artifacts/{id}` (with its
+  content) and `POST /api/v1/artifacts/{id}/revoke` with a `reason`, which removes the
+  content and cannot be undone.
 - `GET /api/v1/team-runs` (query `teamId`, `archived`, `q`, `limit`, `cursor`): returns
   `{ items, nextCursor, total }`; pass `nextCursor` back for older runs.
   `GET /api/v1/team-runs/{id}` returns one run with its steps.

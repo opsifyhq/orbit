@@ -250,8 +250,9 @@ do not roll the API back while such a team has runs. Nothing gates this.
 - **No retention by age.** Content is removed by revocation, or with its
   execution. Nothing expires it.
 - **No protected references.** Content is stored inline or not at all.
-- **No page.** Provenance is in the API only, and the editor has no field for a
-  step's artifacts.
+- **The web app only reads.** A run's page shows what the run stored and where it
+  came from. Revoking is in the API only, and the editor has no field for a step's
+  artifacts.
 - **No run with two specialists and a verifier** in separate workspaces.
 - A stored artifact is not evidence of anything outside itself.
 
