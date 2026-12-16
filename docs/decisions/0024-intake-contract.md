@@ -111,6 +111,10 @@ contracts (ADR 0023).
   ever.
 - **An id has no control characters.** This was so for keys and holds for delivery and
   snapshot ids as well: such a batch is refused.
+- **A new lease does not end a picture in progress.** A reader whose lease was granted
+  again goes on with its parts, and ending the picture would call the earlier ones gone.
+  So a reader that starts over must use a new id, as rule 7 says: under the old id, what
+  the stopped attempt named still counts as seen.
 - **A failure of storage says only that.** The reader or the sender is told to try
   again; the database's words go to the log.
 

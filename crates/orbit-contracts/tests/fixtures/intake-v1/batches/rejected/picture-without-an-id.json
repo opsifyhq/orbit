@@ -1,6 +1,6 @@
 {
   "source": "kubernetes.watch",
-  "refusal": "malformed batch: the snapshot id is empty or too long",
+  "refusal": "malformed batch: the snapshot id is empty, too long or has control characters",
   "batch": {
     "contract": 1,
     "tenant": "018f3c1e-7b2a-7c44-9d2e-3a5b6c7d8e9f",

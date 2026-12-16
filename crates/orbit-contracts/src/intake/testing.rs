@@ -1994,4 +1994,76 @@ mod tests {
         assert_eq!(admission.picture(source).events.len(), 30);
         assert_eq!(admission.picture(source).checkpoint.sequence, 3);
     }
+
+    /// Whether a state says something new, for both kinds of revision. Every admission
+    /// asks this one function, so a comparison between two of them does not see it.
+    #[test]
+    fn a_state_is_known_when_it_says_nothing_new() {
+        let ordered = |value| Revision::Ordered { value };
+        let opaque = |value: &str| Revision::Opaque {
+            value: value.into(),
+        };
+        for (stored, new, known) in [
+            ((ordered(2), true), (ordered(1), true), true),
+            ((ordered(2), true), (ordered(1), false), true),
+            ((ordered(2), true), (ordered(2), true), true),
+            ((ordered(2), true), (ordered(2), false), true),
+            ((ordered(2), false), (ordered(2), false), true),
+            // Found gone, and there again at the revision it had.
+            ((ordered(2), false), (ordered(2), true), false),
+            ((ordered(2), true), (ordered(3), true), false),
+            // A token has no order: the same one is known, any other is new.
+            ((opaque("b"), true), (opaque("b"), true), true),
+            ((opaque("b"), true), (opaque("a"), true), false),
+            ((opaque("b"), true), (opaque("b"), false), false),
+            ((opaque("b"), false), (opaque("b"), true), false),
+        ] {
+            assert_eq!(
+                state_is_known((&stored.0, stored.1), (&new.0, new.1)),
+                known,
+                "{stored:?} {new:?}"
+            );
+        }
+    }
+
+    /// The limit counts characters, and holds for ids of every kind.
+    #[test]
+    fn an_id_has_a_length() {
+        use crate::intake::{is_id, MAX_KEY_CHARS};
+        assert!(is_id(&"é".repeat(MAX_KEY_CHARS)));
+        assert!(!is_id(&"x".repeat(MAX_KEY_CHARS + 1)));
+        assert!(!is_id(""));
+    }
+
+    /// A source that nobody was granted has generation 0, which is nobody's lease.
+    #[tokio::test]
+    async fn nobody_admits_before_the_first_lease() {
+        let admission = ReferenceAdmission::new();
+        let tenant = Uuid::now_v7();
+        let source = admission.add_source(tenant, shapes::kafka()).unwrap();
+        let nobody = Lease {
+            tenant,
+            source,
+            generation: 0,
+        };
+        assert_eq!(admission.checkpoint(&nobody).await.unwrap(), None);
+        let batch = Batch {
+            contract: INTAKE_CONTRACT_VERSION,
+            tenant,
+            source,
+            order: Order::Reader {
+                generation: 0,
+                after: 0,
+            },
+            scope: Scope::Changes,
+            checkpoint: Some(Position("1".into())),
+            gap: None,
+            records: vec![],
+        };
+        assert_eq!(
+            admission.admit(batch).await.unwrap(),
+            Admitted::Fenced { generation: 0 }
+        );
+        assert_eq!(admission.picture(source), Picture::default());
+    }
 }
