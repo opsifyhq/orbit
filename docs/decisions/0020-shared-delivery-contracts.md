@@ -332,7 +332,7 @@ worker is now also a condition for being claimed.
 - The permission read uses each provider's documented fields
   (`permissions.pull/push`; `permissions.project_access` and `group_access`).
   The shapes were read from documentation and exercised against stand-ins, not
-  against a live instance. A group source is not checked.
+  against a live instance. A group lookup checks visibility and identity within the connection scope. Each project still needs its own access check.
 - Other callers still fall back to the public host when a connection names
   none: the worker's GitHub and GitLab clients and Git remotes, the
   dispatcher's source scans, issue synchronization and delivery reads. The
