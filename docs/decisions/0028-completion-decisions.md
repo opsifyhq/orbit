@@ -85,7 +85,7 @@ the record alone.
 | Evaluator | Reads | States it gives |
 | --- | --- | --- |
 | `output_delivered.v1` | the delivery loop's records of this run | `satisfied` (one delivery succeeded), `denied` (a delivery ended and its receiver had answered with a refusal), `uncertain` (deliveries ended with no answer from a receiver: the report may have arrived), `insufficient` (none was made, or all were skipped), `expired` (only records from before the attempt), pending while one is being made |
-| `artifact_stored.v1` (not turned on, see below) | the artifacts this run stored ([ADR 0029](0029-typed-artifacts.md)) | `satisfied` (the artifact is there as it was stored), `denied` (it was revoked), `uncertain` (its content is missing or does not have its digest), `insufficient` (none was stored under that name and kind), `expired` (only one from before the attempt). Never pending: only a running execution stores |
+| `artifact_stored.v1` | the artifacts this run stored ([ADR 0029](0029-typed-artifacts.md)) | `satisfied` (the artifact is there as it was stored), `denied` (it was revoked), `uncertain` (its content is missing or does not have its digest), `insufficient` (none was stored under that name and kind), `expired` (only one from before the attempt). Never pending: only a running execution stores |
 
 `artifact_stored.v1` looks for one artifact: its name is the requirement's id, and
 its kind is the one the goal asks for. A report asks for a `report`; no other goal
@@ -93,11 +93,16 @@ has a kind yet, and gives `unsupported`. A name that an artifact cannot have (an
 with `.` or `:`) is never satisfied. What the artifact says is not judged, and a
 decision that was stored stays what it is when the artifact is revoked later.
 
-**It is a rule and nothing uses it yet.** `Support::of_this_build()` does not name
-it, so a contract that requires it is still not run. Turning it on needs a tool for
-the run to store its report with, a worker that has that tool, and a way to keep
-release 0.42.0 from ending such work: that release refuses it for good when it
-claims it, and settles a finished run as failed. That is a change of its own.
+The facts are the artifact's own record: its organization, work, attempt and run
+were written by the control plane when it was stored. Its content is read to compare
+it with its digest and is not part of the decision. Only what a contract requires is
+read, so a report that has to be stored does not wait for an output that also
+delivers it.
+
+`Support::of_this_build()` names both evaluators: this build decides them. Whether
+work that requires `artifact_stored.v1` is **started** is a setting of the
+installation, off by default ([ADR 0029](0029-typed-artifacts.md)). A run that was
+started is decided whatever the setting says when it ends.
 
 Every other evaluator of ADR 0023 gives `unsupported`. That includes
 `code_delivery.v1`: a code goal keeps its own stored delivery result and is not
@@ -128,16 +133,15 @@ decided here.
 
 ## What it does not do
 
-- **One evaluator that runs.** Observation (`resource_read.v1`), a bounded change with its
-  postcondition (`approval_recorded.v1`, `effect_receipt.v1`, `resource_read.v1`)
-  have no code, and the stored artifact (`artifact_stored.v1`, #740) has a rule
-  that nothing runs. Nothing in
+- **Two evaluators that run**, both for a report. Observation (`resource_read.v1`)
+  and a bounded change with its postcondition (`approval_recorded.v1`,
+  `effect_receipt.v1`, `resource_read.v1`) have no code. Nothing in
   the control plane reads a subject yet. There is no goal kind for "nothing had to
   be done"; it needs a contract change.
 - **It does not judge the report.** A delivered empty report is delivered.
 - **Code goals are not moved.** Their delivery result stays where it is; bringing
   it under this record is open.
-- **`partial` is named and not produced** by the one evaluator there is.
+- **`partial` is named and not produced** by the evaluators there are.
 - **The ledger has no outcome for "not known".** Work whose decision is
   `uncertain` settles as `failed`, as it did before; the decision says which it
   was. It is not run again: a second run is a second report.

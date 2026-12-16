@@ -455,6 +455,7 @@ pub async fn dispatch_occurrence(
     pending: orbit_store::responsibilities::PendingOccurrence,
 ) -> anyhow::Result<&'static str> {
     let (responsibility, version) = (pending.responsibility_id, pending.version);
+    let stored_reports = crate::work_runs::stored_reports(state).await?;
     let (reason, work) = match crate::responsibilities::occurrence_decision(
         state,
         pending.org_id,
@@ -470,6 +471,7 @@ pub async fn dispatch_occurrence(
             responsibility,
             version,
             pending.scheduled_at,
+            stored_reports,
         ) {
             Some(work) => (reason, work),
             None => ("responsibility_unreadable", Vec::new()),

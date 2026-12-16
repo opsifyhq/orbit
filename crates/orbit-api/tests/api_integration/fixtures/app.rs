@@ -235,6 +235,11 @@ pub(crate) static APPROVAL_SETTINGS_LOCK: tokio::sync::RwLock<()> =
 pub(crate) static APPROVAL_POLICY_RESET: tokio::sync::OnceCell<()> =
     tokio::sync::OnceCell::const_new();
 
+/// Whether work that requires its stored report is started is a platform-wide setting
+/// (#740). The test that turns it on holds the write lock and turns it off before it
+/// lets go; a test that expects such work to be refused holds the read lock.
+pub(crate) static WORK_SETTINGS_LOCK: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
 /// Four-eyes off, and held off until the guard is dropped. Tests that take this run
 /// side by side. The policy is reset once per process, in case an earlier run ended
 /// with it on; the test that turns it on turns it off again before it lets go.

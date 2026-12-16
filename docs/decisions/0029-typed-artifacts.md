@@ -177,8 +177,27 @@ The API reads the requirement from the contract the run carries and refuses any
 other name or kind (`artifact_not_declared`). A team's run gets no such tool: its
 steps declare their own.
 
-**No such run is started yet.** The evaluator is not turned on, so the work is
-refused before a run exists. This is the part that has to be on every worker first:
+**Such work is started only when the installation says so.** The setting
+`runStoredReports` (`GET/PUT /api/v1/settings/work`, changed by an Owner, audited)
+is off by default. While it is off, the work is refused with
+`work_contracts_not_run`, as before. It is off by default for two reasons: a
+responsibility saved earlier that requires its stored report would otherwise start
+to run, and to cost model calls, after an upgrade; and release 0.42.0 refuses such
+work for good when it claims it and settles a finished run of it as failed.
+
+- **Turn it on when every API replica has this setting, and turn it off before
+  rolling back.** Nothing checks this. With an older replica left, work ends as
+  failed that should not; it is never given more than its contract.
+- Turning it on starts nothing that was refused before. Turning it off refuses work
+  that waited to start (it settles as `failed` and a person can reopen it). A run
+  that was started is finished and decided.
+- A contract whose run could not store what is required is refused before it runs,
+  also while the setting is on: a team's work, and a requirement whose id is no
+  artifact name (an id with `.` or `:`).
+- The run's task names the artifact to store. An enabled output is needed only when
+  the contract also requires `output_delivered.v1`.
+
+What a worker and an older API replica do with such a run:
 
 - A run of one agent that carries such a contract requires `worker:stores-evidence`. A worker
   declares it in `serves`, beside its guarantees. A worker of 0.42.0 or earlier
@@ -225,10 +244,9 @@ do not roll the API back while such a team has runs. Nothing gates this.
   on is left out of the references, or refused on read; the next step still runs.
 - **Only direct handoff**, and only in workflow teams. Other team modes and single
   agents have no declaration.
-- **The evaluator is not turned on.** `artifact_stored.v1` has its rule
-  ([ADR 0028](0028-completion-decisions.md)); no contract that requires it is
-  run. Turning it on changes which work runs after an upgrade, so it comes with
-  its own gate.
+- **No real model has written a contract's report.** The runs in the tests are
+  completed by a scripted worker, and release 0.42.0 was read, not run.
+- **No switch in the web app.** The setting is in the API only.
 - **No retention by age.** Content is removed by revocation, or with its
   execution. Nothing expires it.
 - **No protected references.** Content is stored inline or not at all.

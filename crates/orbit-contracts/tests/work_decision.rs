@@ -432,7 +432,17 @@ fn a_report_that_needs_both_its_artifact_and_its_delivery_is_not_completed_by_on
 }
 
 #[test]
-fn code_for_the_stored_report_does_not_make_this_build_run_it() {
-    let value = serde_json::to_value(contract("scheduled-report")).unwrap();
-    assert!(admit(&value, &Support::of_this_build()).is_err());
+fn this_build_names_exactly_the_evaluators_it_has_code_for() {
+    // Every evaluator this build says it can decide has a rule: none of them answers
+    // "unsupported" for the goal it runs.
+    let named = Support::of_this_build().evaluators;
+    let contract = contract("scheduled-report");
+    let decided: Vec<_> = contract.evidence.iter().map(|r| r.evaluator).collect();
+    assert_eq!(named.len(), decided.len());
+    assert!(decided.iter().all(|evaluator| named.contains(evaluator)));
+    let none = final_of(decide(&contract, &bound(&contract), &[], at(300)));
+    assert!(none
+        .requirements
+        .iter()
+        .all(|requirement| requirement.state != EvidenceState::Unsupported));
 }

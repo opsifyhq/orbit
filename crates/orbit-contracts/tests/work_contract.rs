@@ -276,13 +276,13 @@ fn unknown_versions_and_kinds_are_unsupported_and_broken_contracts_are_malformed
 
 #[test]
 fn a_build_accepts_only_what_it_declares_and_this_one_runs_a_delivered_report() {
-    // This build runs one thing: a report whose evidence is a delivered output, on a
-    // responsibility's cadence or asked for once (#739). Every other example is
+    // This build runs one thing: a report whose evidence is a delivered output or its
+    // stored artifact (#740), on a responsibility's cadence or asked for once (#739). Every other example is
     // refused by the name of the first thing the build does not know.
     let this_build = Support::of_this_build();
     for name in EXAMPLES {
         let admitted = admit(&example(name), &this_build);
-        if name == "delivered-report" || name == "asked-report" {
+        if ["delivered-report", "asked-report", "scheduled-report"].contains(&name) {
             assert!(admitted.is_ok(), "{name}: {admitted:?}");
         } else {
             assert!(
@@ -291,12 +291,14 @@ fn a_build_accepts_only_what_it_declares_and_this_one_runs_a_delivered_report() 
             );
         }
     }
-    // Nothing stores an artifact yet (#740), so a report that needs one is not run.
+    // An evaluator with no code is refused by its name.
+    let mut read = example("scheduled-report");
+    read["evidence"][0]["evaluator"] = json!("resource_read.v1");
     assert_eq!(
-        admit(&example("scheduled-report"), &this_build),
+        admit(&read, &this_build),
         Err(Refusal::Unsupported {
             what: "evaluator",
-            value: "artifact_stored.v1".into()
+            value: "resource_read.v1".into()
         })
     );
     // The same report asked for by a schedule trigger is not run either.
@@ -620,7 +622,7 @@ fn todays_readers_refuse_a_run_that_carries_a_work_contract() {
 #[test]
 fn the_task_of_a_report_is_derived_from_its_goal_and_nothing_else() {
     let contract = admit(&example("delivered-report"), &Support::of_contract_v1()).unwrap();
-    let task = contract.goal.task().expect("a report says what to do");
+    let task = contract.task().expect("a report says what to do");
     assert_eq!(
         task,
         "Write the report \"Daily failed runs\" about the last 24 hours.\n\n\
@@ -631,14 +633,23 @@ fn the_task_of_a_report_is_derived_from_its_goal_and_nothing_else() {
          to report. Change nothing: this run may only read. Your final answer is the \
          report; it is delivered as written."
     );
+    // One that has to be stored says so, and says "delivered" only when it is.
+    let mut stored = admit(&example("scheduled-report"), &Support::of_contract_v1()).unwrap();
+    assert!(stored.task().unwrap().ends_with(
+        "it is delivered as written. Before that, store the same report as the artifact 'report'."
+    ));
+    stored.evidence.truncate(1);
+    assert!(stored.task().unwrap().ends_with(
+        "Your final answer is the report. Before that, store the same report as the artifact 'report'."
+    ));
     // The same goal gives the same task; no other goal kind gives one.
-    assert_eq!(contract.goal.task(), Some(task));
+    assert_eq!(contract.task(), Some(task));
     for name in [
         "health-investigation",
         "approved-recovery",
         "code-tested-change",
     ] {
         let other = admit(&example(name), &Support::of_contract_v1()).unwrap();
-        assert_eq!(other.goal.task(), None, "{name}");
+        assert_eq!(other.task(), None, "{name}");
     }
 }

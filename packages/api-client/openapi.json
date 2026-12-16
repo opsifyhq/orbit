@@ -8332,6 +8332,94 @@
         }
       }
     },
+    "/api/v1/settings/work": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "operationId": "get_work",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "operationId": "update_work",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/sharing/{resource}/bulk": {
       "patch": {
         "tags": [
@@ -22785,7 +22873,7 @@
           },
           "runsWork": {
             "type": "boolean",
-            "description": "Whether occurrences of the current version start work that this release runs\n(ADR 0026): today a report by one agent or one team whose only evidence is a delivered\noutput. When false, occurrences are recorded with the version they froze and\ntheir work is refused."
+            "description": "Whether occurrences of the current version start work that this release runs\n(ADR 0026): a report by one agent or one team whose evidence is a delivered\noutput, and a report by one agent that requires its stored artifact while the\ninstallation runs those (`GET /api/v1/settings/work`). When false, occurrences are recorded with the version they froze and\ntheir work is refused."
           }
         }
       },
@@ -25741,6 +25829,19 @@
             "format": "date-time"
           }
         }
+      },
+      "WorkSettings": {
+        "type": "object",
+        "required": [
+          "runStoredReports"
+        ],
+        "properties": {
+          "runStoredReports": {
+            "type": "boolean",
+            "description": "Start work whose contract requires its stored report (`artifact_stored.v1`).\nDefault `false`. Turn it on only when every API replica runs a release that has\nthis setting: an earlier one ends such work as refused or failed. Turning it off\nstarts no more of it; a run that was started is finished and decided."
+          }
+        },
+        "additionalProperties": false
       },
       "WorkSourceDefinition": {
         "type": "object",

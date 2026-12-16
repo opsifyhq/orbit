@@ -142,7 +142,8 @@ A closed list. The name carries the version.
 
 This change names them and fixes who produces their evidence. `code_delivery.v1`
 is the evaluator of ADR 0019 and 0020. `output_delivered.v1` is decided and kept
-as [ADR 0028](0028-completion-decisions.md) describes; the others have no code
+as [ADR 0028](0028-completion-decisions.md) describes, and so is
+`artifact_stored.v1`; the others have no code
 yet (#741).
 
 There is no evaluator that runs a user's script, calls a model or reads the
@@ -167,12 +168,14 @@ one, with the name of what it lacks, and is never taken for a broken record.
 ## What this build runs
 
 One thing: a report on a responsibility's cadence, done by one agent or by a team
-(a team needs an enabled output of its own), whose only
-evidence is `output_delivered.v1` (#739, [ADR 0026](0026-work-ledger.md)).
+(a team needs an enabled output of its own), whose
+evidence is `output_delivered.v1` (#739, [ADR 0026](0026-work-ledger.md)). For one
+agent it may also be `artifact_stored.v1`, when the installation has turned that on
+(#740, [ADR 0029](0029-typed-artifacts.md)).
 `Support::of_this_build()` lists version 1, the goal `report`, the subject
-`none`, the source `cadence` and that one evaluator. Every other contract is
+`none`, the sources `cadence` and `manual`, and those two evaluators. Every other contract is
 refused by the name of the first thing the build does not know, for example "the
-evaluator artifact_stored.v1 is not supported by this build".
+evaluator resource_read.v1 is not supported by this build".
 `Support::of_contract_v1()` is everything version 1 defines; it is for reading
 and checking contracts and says nothing about what runs.
 
