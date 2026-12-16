@@ -11,8 +11,8 @@
 //! restart. A final decision is stored once with the facts it read, and is read back
 //! afterwards instead of being made again.
 //!
-//! This build has the code for two evaluators, `output_delivered.v1` and
-//! `artifact_stored.v1`. A requirement that names another is recorded as
+//! This build has the code for three evaluators: `output_delivered.v1`,
+//! `artifact_stored.v1` and, for an investigation, `resource_read.v1`. A requirement that names another is recorded as
 //! [`EvidenceState::Unsupported`]: it is not guessed, and it does not complete
 //! anything. Code for an evaluator does not make its work run: that is
 //! [`Support::of_this_build`](crate::work_contract::Support::of_this_build).
@@ -95,6 +95,27 @@ pub enum ArtifactCondition {
     Damaged,
 }
 
+/// What the other side answered when the control plane asked for the subject.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ReadAnswer {
+    /// There is an object at that place. `observed` is the object that answered, with
+    /// the ids it has, never a copy of what was asked for: one that was deleted and
+    /// created again has another id.
+    Found {
+        observed: Box<SubjectRef>,
+        /// The other side's own name for the state that was read, as it gave it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+    },
+    /// The other side answered that there is nothing at that place.
+    Absent,
+    /// The other side answered and did not let the control plane read.
+    Refused,
+    /// No usable answer: no connection, a time-out, an error of the other side.
+    Unanswered,
+}
+
 /// What a fact found. One variant for each evaluator this build has the code for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -123,6 +144,10 @@ pub enum Finding {
         size: i32,
         condition: ArtifactCondition,
     },
+    /// One request of the control plane for the subject, made by itself and not by the
+    /// run. The fact's own subject is what was asked for. What the object said about
+    /// its health is not part of it.
+    Read { read: Uuid, answer: ReadAnswer },
 }
 
 impl Finding {
@@ -131,6 +156,7 @@ impl Finding {
         match self {
             Self::Delivery { .. } => Evaluator::OutputDelivered,
             Self::Artifact { .. } => Evaluator::ArtifactStored,
+            Self::Read { .. } => Evaluator::ResourceRead,
         }
     }
 
@@ -139,6 +165,7 @@ impl Finding {
         match self {
             Self::Delivery { delivery, .. } => format!("output_delivery:{delivery}"),
             Self::Artifact { artifact, .. } => format!("artifact:{artifact}"),
+            Self::Read { read, .. } => format!("resource_read:{read}"),
         }
     }
 }
@@ -397,6 +424,7 @@ fn output_delivered(facts: &[&Fact], bound: &Bound, now: DateTime<Utc>) -> Read 
 pub fn evidence_artifact(goal: &GoalSpec) -> Option<ArtifactKind> {
     match goal {
         GoalSpec::Report { .. } => Some(ArtifactKind::Report),
+        GoalSpec::HealthInvestigation { .. } => Some(ArtifactKind::FindingSet),
         _ => None,
     }
 }
@@ -481,6 +509,134 @@ fn artifact_stored(facts: &[&Fact], required: &str, goal: &GoalSpec, bound: &Bou
     )
 }
 
+/// `resource_read.v1` for an investigation: the control plane asked for the subject
+/// itself during the attempt, and the object that answered is the subject. It shows
+/// that the investigation was about something that was there. It judges neither the
+/// object's health nor what the agent found.
+///
+/// Only an investigation is decided. After a change, a read counts only when it comes
+/// after the change, and this evaluator is given no record of one.
+fn resource_read(
+    facts: &[&Fact],
+    subject: &SubjectRef,
+    goal: &GoalSpec,
+    bound: &Bound,
+    now: DateTime<Utc>,
+) -> Read {
+    if !matches!(goal, GoalSpec::HealthInvestigation { .. }) {
+        return Read::Done(
+            EvidenceState::Unsupported,
+            format!(
+                "this build has no code for resource_read.v1 on a goal of kind {}",
+                goal.kind()
+            ),
+            Vec::new(),
+        );
+    }
+    // A subject known only by its place is not known to be the same as itself.
+    if subject.same(subject) != Sameness::Same {
+        return Read::Done(
+            EvidenceState::Uncertain,
+            "the contract names its subject by place only: whether what is there is the \
+             subject cannot be established"
+                .into(),
+            Vec::new(),
+        );
+    }
+    let reads: Vec<(&Fact, &ReadAnswer)> = facts
+        .iter()
+        .filter_map(|fact| match &fact.finding {
+            Finding::Read { answer, .. } => Some((*fact, answer)),
+            _ => None,
+        })
+        .collect();
+    let of = |wanted: &dyn Fn(&ReadAnswer) -> bool| {
+        reads
+            .iter()
+            .filter(|(fact, answer)| fact.observed_at >= bound.from && wanted(answer))
+            .map(|(fact, _)| fact.finding.reference())
+            .collect::<Vec<_>>()
+    };
+    let found = |sameness: Sameness| {
+        of(
+            &|answer| matches!(answer, ReadAnswer::Found { observed, .. } if observed.same(subject) == sameness),
+        )
+    };
+    let is = |kind: ReadAnswer| of(&|answer| *answer == kind);
+
+    let (same, other) = (found(Sameness::Same), found(Sameness::Different));
+    let (absent, unknown) = (is(ReadAnswer::Absent), found(Sameness::Unknown));
+    let gone: Vec<String> = absent.iter().chain(&other).cloned().collect();
+    if !same.is_empty() && !gone.is_empty() {
+        return Read::Done(
+            EvidenceState::Uncertain,
+            "the reads disagree: the subject was there in one and not in another".into(),
+            same.into_iter().chain(gone).collect(),
+        );
+    }
+    if !same.is_empty() {
+        return Read::Done(
+            EvidenceState::Satisfied,
+            "resource_read.v1: the control plane read the subject during the attempt".into(),
+            same,
+        );
+    }
+    if !gone.is_empty() {
+        return Read::Done(
+            EvidenceState::Insufficient,
+            if other.is_empty() {
+                "the subject was not there when the control plane read it"
+            } else {
+                "another object was at the subject's place when the control plane read it"
+            }
+            .into(),
+            gone,
+        );
+    }
+    if !unknown.is_empty() {
+        return Read::Done(
+            EvidenceState::Uncertain,
+            "an object was read and whether it is the subject cannot be established".into(),
+            unknown,
+        );
+    }
+    // Nothing read says anything about the subject yet, and the control plane may ask
+    // again.
+    if now < bound.quiet_until {
+        return Read::Pending("the control plane has not read the subject yet".into());
+    }
+    let (refused, unanswered) = (is(ReadAnswer::Refused), is(ReadAnswer::Unanswered));
+    if !refused.is_empty() {
+        return Read::Done(
+            EvidenceState::Denied,
+            "the control plane asked for the subject and was refused".into(),
+            refused,
+        );
+    }
+    if !unanswered.is_empty() {
+        return Read::Done(
+            EvidenceState::Uncertain,
+            "the control plane asked for the subject and got no usable answer".into(),
+            unanswered,
+        );
+    }
+    if !reads.is_empty() {
+        return Read::Done(
+            EvidenceState::Expired,
+            "the only reads of the subject are from before the attempt".into(),
+            reads
+                .iter()
+                .map(|(fact, _)| fact.finding.reference())
+                .collect(),
+        );
+    }
+    Read::Done(
+        EvidenceState::Insufficient,
+        "the control plane did not read the subject".into(),
+        Vec::new(),
+    )
+}
+
 /// Decide whether the attempt `bound` names met `contract`, from `facts`, at `now`.
 ///
 /// A fact that is not bound to exactly this tenant, work, attempt, run and subject is
@@ -515,6 +671,9 @@ pub fn decide(
             Evaluator::OutputDelivered => output_delivered(&own, bound, now),
             Evaluator::ArtifactStored => {
                 artifact_stored(&own, &requirement.id, &contract.goal, bound)
+            }
+            Evaluator::ResourceRead => {
+                resource_read(&own, &contract.subject, &contract.goal, bound, now)
             }
             other => Read::Done(
                 EvidenceState::Unsupported,
