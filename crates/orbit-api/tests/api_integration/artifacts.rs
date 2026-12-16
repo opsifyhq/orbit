@@ -460,6 +460,32 @@ async fn a_step_stores_typed_artifacts_bound_to_what_produced_them() {
     assert_eq!(status, StatusCode::OK, "{detail}");
     assert_eq!(detail["artifact"]["revokedAt"], Value::Null);
 
+    // An artifact of no work names no responsibility, and the database holds to it.
+    let (status, body) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/artifacts/{id}"), &user),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["artifact"]["responsibilityId"], Value::Null, "{body}");
+    for columns in ["1", "NULL"] {
+        let refused = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO artifacts (id, org_id, execution_id, agent_id, name, kind, version, \
+                 digest, size_bytes, responsibility_id, responsibility_version) \
+             SELECT gen_random_uuid(), org_id, execution_id, agent_id, 'unbound', kind, version, \
+                 digest, size_bytes, gen_random_uuid(), {columns} FROM artifacts WHERE id = $1",
+        )))
+        .bind(id.parse::<Uuid>().unwrap())
+        .execute(app.store.pool())
+        .await;
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("artifacts_responsibility_is")),
+            "{refused:?}"
+        );
+    }
+
     // The database keeps all of it as it is.
     let artifact: Uuid = id.parse().unwrap();
     let kept: Uuid = of[0].parse().unwrap();

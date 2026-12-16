@@ -29,6 +29,10 @@ pub struct Artifact {
     pub work_id: Option<Uuid>,
     /// The work contract's attempt, with `workId`.
     pub work_attempt: Option<Uuid>,
+    /// The responsibility the work was held to, when one started it.
+    pub responsibility_id: Option<Uuid>,
+    /// The version of that responsibility the work ran under, with `responsibilityId`.
+    pub responsibility_version: Option<i32>,
     pub name: String,
     pub kind: String,
     pub version: i32,
@@ -51,13 +55,22 @@ pub struct NewArtifact<'a> {
     pub team_run_id: Option<Uuid>,
     pub step_node: Option<&'a str>,
     pub step_attempt: Option<i32>,
-    pub work_id: Option<Uuid>,
-    pub work_attempt: Option<Uuid>,
+    /// The work and its contract's attempt.
+    pub work: Option<(WorkOfRun, Uuid)>,
     pub name: &'a str,
     pub kind: &'a str,
     pub version: i32,
     pub digest: &'a str,
     pub content: &'a str,
+}
+
+/// The piece of work a run belongs to, and the version of the responsibility that
+/// the work is held to when one started it. Both are the ledger's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRow)]
+pub struct WorkOfRun {
+    pub work_id: Uuid,
+    pub responsibility_id: Option<Uuid>,
+    pub responsibility_version: Option<i32>,
 }
 
 /// What became of a request to store an artifact.
@@ -84,7 +97,8 @@ macro_rules! select {
     ($tail:literal) => {
         concat!(
             "SELECT a.id, a.org_id, a.execution_id, a.agent_id, a.team_run_id, ",
-            "a.step_node, a.step_attempt, a.work_id, a.work_attempt, a.name, a.kind, ",
+            "a.step_node, a.step_attempt, a.work_id, a.work_attempt, a.responsibility_id, ",
+            "a.responsibility_version, a.name, a.kind, ",
             "a.version, a.digest, a.size_bytes, a.created_at, r.revoked_at, r.revoked_by, ",
             "r.reason AS revoked_reason ",
             "FROM artifacts a LEFT JOIN artifact_revocations r ON r.artifact_id = a.id ",
@@ -143,8 +157,9 @@ impl Store {
         sqlx::query(
             "INSERT INTO artifacts \
                  (id, org_id, execution_id, agent_id, team_run_id, step_node, step_attempt, \
-                  work_id, work_attempt, name, kind, version, digest, size_bytes) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+                  work_id, work_attempt, name, kind, version, digest, size_bytes, \
+                  responsibility_id, responsibility_version) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
         )
         .bind(id)
         .bind(new.org_id)
@@ -153,13 +168,15 @@ impl Store {
         .bind(new.team_run_id)
         .bind(new.step_node)
         .bind(new.step_attempt)
-        .bind(new.work_id)
-        .bind(new.work_attempt)
+        .bind(new.work.map(|(work, _)| work.work_id))
+        .bind(new.work.map(|(_, attempt)| attempt))
         .bind(new.name)
         .bind(new.kind)
         .bind(new.version)
         .bind(new.digest)
         .bind(size as i32)
+        .bind(new.work.and_then(|(work, _)| work.responsibility_id))
+        .bind(new.work.and_then(|(work, _)| work.responsibility_version))
         .execute(&mut *tx)
         .await?;
         sqlx::query("INSERT INTO artifact_contents (artifact_id, content) VALUES ($1, $2)")
@@ -257,9 +274,10 @@ impl Store {
 
     /// The piece of work an execution is an attempt of, when it was started from a
     /// work contract: directly, or as a step of a team's run.
-    pub async fn work_of_execution(&self, execution_id: Uuid) -> StoreResult<Option<Uuid>> {
-        Ok(sqlx::query_scalar(
-            "SELECT a.work_id FROM work_attempts a \
+    pub async fn work_of_execution(&self, execution_id: Uuid) -> StoreResult<Option<WorkOfRun>> {
+        Ok(sqlx::query_as(
+            "SELECT a.work_id, w.responsibility_id, w.responsibility_version \
+             FROM work_attempts a JOIN work_items w ON w.id = a.work_id \
              WHERE a.execution_id = $1 \
                 OR a.team_run_id = (SELECT s.run_id FROM team_steps s WHERE s.execution_id = $1) \
              ORDER BY a.seq DESC LIMIT 1",

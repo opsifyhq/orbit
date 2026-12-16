@@ -56,13 +56,26 @@ Every object refuses unknown fields. Lists hold 1 to 500 entries, short texts
 | team run, step try | the team step of the execution | for a step of a team's run |
 | workflow node | the same | when the team has a workflow |
 | work, work attempt | the ledger's attempt for the run, and the `attempt` of the contract the run carries | when the run was started from a work contract, and both agree |
+| responsibility, its version | the ledger's work | with the work, when a responsibility started it |
 
 Typed handoffs and joins exist in workflow teams, and a workflow team is not yet
 run from a work contract (ADR 0026). So today an artifact has a step and a node,
 or work and an attempt, and only a plain team's contract run has both.
 
-#740 also asks for a binding to a "revision". No tracker says what that names, so
-there is no such field. It is an open question on the issue.
+The "revision" #740 asks for is the **version of the responsibility** the work runs
+under (decided 2026-12-16). It is stored beside the work, as the ledger holds it:
+work keeps the version it was admitted with, so a responsibility changed while its
+work runs does not change what the artifact is bound to. It is absent for
+
+- an artifact of no work, and work that no responsibility started (a request, a
+  queue item);
+- an artifact stored before migration `0117`, or by an API replica that does not
+  know the columns. An artifact is never changed, so nothing is filled in later;
+  one that names its work leads to the version there;
+- a report stored before the ledger had recorded its run, which names no work
+  either.
+
+It is not the commit an agent worked on: contracts hold no code goals yet.
 
 ### Stored form and digest
 
@@ -89,7 +102,8 @@ an organization.
 
 ### What can change
 
-Migration `0116`, three tables:
+Migration `0116`, three tables (`0117` adds the responsibility's version to the
+first):
 
 - `artifacts`: what it is and where it came from. The database refuses every
   UPDATE, and a DELETE while its execution exists.
@@ -263,7 +277,9 @@ do not roll the API back while such a team has runs. Nothing gates this.
 
 - An older API replica answers the store route with 404. A worker that got one
   must treat the artifact as not stored.
-- Rolling back past migration `0116` needs a database restore.
+- Rolling back past migration `0116` needs a database restore, and so does rolling
+  back past `0117`. Both are additions: an older API replica beside a newer one
+  goes on storing artifacts, without the responsibility's version.
 - Deleting an execution deletes its artifacts, and that is the only way one is
   deleted: `artifacts` has no reference to the organization, so deleting an
   organization removes them through its executions.

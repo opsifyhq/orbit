@@ -3667,6 +3667,16 @@ export interface components {
             id: string;
             kind: string;
             name: string;
+            /**
+             * Format: uuid
+             * @description The responsibility the work was held to, when one started it.
+             */
+            responsibilityId?: string | null;
+            /**
+             * Format: int32
+             * @description The version of that responsibility the work ran under, with `responsibilityId`.
+             */
+            responsibilityVersion?: number | null;
             /** Format: date-time */
             revokedAt?: string | null;
             /** Format: uuid */

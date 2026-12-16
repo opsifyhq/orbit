@@ -3846,8 +3846,9 @@ async fn a_completion_decision_is_kept_with_the_attempt_and_is_not_made_again() 
 }
 
 /// #740 (ADR 0029): an artifact stored by a run that was started from a work
-/// contract is bound to the piece of work and to the contract's attempt. Both are
-/// read from the ledger and the run, not from the worker.
+/// contract is bound to the piece of work, to the contract's attempt, and to the
+/// version of the responsibility the work runs under. All are read from the ledger and
+/// the run, not from the worker.
 #[tokio::test]
 async fn an_artifact_of_contract_work_is_bound_to_the_work_and_its_attempt() {
     let Some(app) = delivery_app().await else {
@@ -3881,6 +3882,24 @@ async fn an_artifact_of_contract_work_is_bound_to_the_work_and_its_attempt() {
     )
     .await;
     assert!(status.is_success(), "{status}: {body}");
+    // The responsibility is changed while its work runs. The work goes on under the
+    // version it was admitted with, and so does what it stores.
+    let responsibility = format!("/api/v1/responsibilities/{}", duty.id);
+    let (status, body) = send(&app.router, auth_get(&responsibility, &duty.token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut spec = body["current"]["spec"].clone();
+    spec["budgets"]["attemptsPerOccurrence"] = json!(3);
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("{responsibility}/versions"),
+            &duty.token,
+            json!({ "expectedVersion": 1, "spec": spec }),
+        ),
+    )
+    .await;
+    assert!(status.is_success(), "{status}: {body}");
+    assert_eq!(body["current"]["version"], 2, "{body}");
     let (status, body) = send(
         &app.router,
         worker_request(
@@ -3916,6 +3935,16 @@ async fn an_artifact_of_contract_work_is_bound_to_the_work_and_its_attempt() {
     assert_eq!(detail["artifact"]["workId"], work, "{detail}");
     assert_eq!(detail["artifact"]["workAttempt"], attempt, "{detail}");
     assert_eq!(detail["artifact"]["teamRunId"], Value::Null);
+    let held_to: Value = sqlx::query_scalar(
+        "SELECT input->'workContract'->'authority'->'responsibility' FROM executions WHERE id = $1",
+    )
+    .bind(execution)
+    .fetch_one(app.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(held_to, json!({ "id": duty.id, "version": 1 }));
+    assert_eq!(detail["artifact"]["responsibilityId"], json!(duty.id));
+    assert_eq!(detail["artifact"]["responsibilityVersion"], 1, "{detail}");
 
     // A contract that requires a stored report (the rows are made here; starting one
     // is tested below). Its run stores that one artifact and no other.
@@ -4133,6 +4162,14 @@ async fn an_artifact_of_contract_work_is_bound_to_the_work_and_its_attempt() {
     assert_eq!(stored.0.map(|id| json!(id)), Some(work));
     assert_eq!(stored.1.map(|id| id.to_string()), Some(carried));
     assert_eq!((stored.2, stored.3), (Some(run), Some(1)));
+    let under: (Option<Uuid>, Option<i32>) = sqlx::query_as(
+        "SELECT responsibility_id, responsibility_version FROM artifacts WHERE id = $1::uuid",
+    )
+    .bind(body["artifact"]["id"].as_str().unwrap())
+    .fetch_one(app.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(under, (Some(duty.id), Some(1)));
     end_execution(app.store.pool(), execution, "failed").await;
     turn(&app, run).await;
     tick(&app.state).await.unwrap();

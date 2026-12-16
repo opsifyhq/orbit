@@ -42,7 +42,7 @@ out), Created, Started, Finished, Timeout, Worker, Session and Idempotency key.
 
 A run that stored **typed artifacts** also has a **Stored artifacts** card. Open a row to
 read the findings, inventory, report, plan or checks, and where it came from: the agent,
-the team run and step, the work and attempt, and whether the content still has the digest
+the team run and step, the responsibility's version, the work and attempt, and whether the content still has the digest
 it was stored with. Content that does not is not shown, and a revoked artifact shows when
 and why instead. It is text an agent wrote: ORBIT does not check that it is true, and it
 does not load images the text points to. Artifacts are revoked through the API.

@@ -175,6 +175,15 @@ function ArtifactDetail({ artifact: listed }: { artifact: Artifact }) {
               label: "Step",
               value: `${artifact.stepNode}${artifact.stepAttempt ? `, run ${artifact.stepAttempt}` : ""}`,
             },
+            artifact.responsibilityId && {
+              label: "Responsibility",
+              value: artifact.responsibilityId,
+              mono: true,
+            },
+            artifact.responsibilityVersion && {
+              label: "Responsibility version",
+              value: artifact.responsibilityVersion,
+            },
             artifact.workId && { label: "Work", value: artifact.workId, mono: true },
             artifact.workAttempt && { label: "Work attempt", value: artifact.workAttempt, mono: true },
             detail.data && {
