@@ -74,3 +74,21 @@ the ephemeral leaf public key for this process only. This exercises the
 configured edge, without certifying browser trust stores, a real ingress
 controller or site policy. Run `node --test scripts/helm/ingress.test.mjs`
 for invalid origins, TLS configuration and path refusals.
+
+## Certificate rotation
+
+Run `python3 scripts/helm/trust.py` with the same repeat flags. Use an
+OpenSSL with `x509 -not_before` and `-not_after` for the expired leaf.
+The fixture creates synthetic GitLab connections and temporary private CAs.
+
+| Mounted roots | Old endpoint | New endpoint | Wrong hostname or expired leaf |
+| --- | --- | --- | --- |
+| Old, including after Secret replacement before rollout | pass | refuse | refuse |
+| Overlap after rollout | pass | pass | refuse |
+| Malformed after rollout | refuse | refuse | refuse |
+| New after recovery rollout | refuse | pass | refuse |
+
+Check each row through the API connection test and the fixed worker's
+Git and curl clients. A mock task proves worker recovery independently.
+These checks leave broker calls inside launcher-created Jobs to a separate
+exercise. Use only a disposable release and synthetic endpoints.
