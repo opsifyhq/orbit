@@ -156,6 +156,46 @@ pub async fn team_card(
     ))
 }
 
+#[utoipa::path(get, path = "/a2a/agents/{agent_id}/.well-known/agent.json", tag = "a2a", responses((status = 200)))]
+pub async fn agent_card_legacy(
+    state: State<AppState>,
+    auth: Extension<AuthContext>,
+    agent_id: Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    agent_card(state, auth, agent_id, headers).await
+}
+
+#[utoipa::path(get, path = "/a2a/agents/{agent_id}/invoke/.well-known/agent.json", tag = "a2a", responses((status = 200)))]
+pub async fn agent_card_invoke_legacy(
+    state: State<AppState>,
+    auth: Extension<AuthContext>,
+    agent_id: Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    agent_card(state, auth, agent_id, headers).await
+}
+
+#[utoipa::path(get, path = "/a2a/teams/{team_id}/.well-known/agent.json", tag = "a2a", responses((status = 200)))]
+pub async fn team_card_legacy(
+    state: State<AppState>,
+    auth: Extension<AuthContext>,
+    team_id: Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    team_card(state, auth, team_id, headers).await
+}
+
+#[utoipa::path(get, path = "/a2a/teams/{team_id}/invoke/.well-known/agent.json", tag = "a2a", responses((status = 200)))]
+pub async fn team_card_invoke_legacy(
+    state: State<AppState>,
+    auth: Extension<AuthContext>,
+    team_id: Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    team_card(state, auth, team_id, headers).await
+}
+
 #[utoipa::path(post, path = "/a2a/agents/{agent_id}", tag = "a2a", responses((status = 200)))]
 pub async fn agent_rpc(
     State(state): State<AppState>,
