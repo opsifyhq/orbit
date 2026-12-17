@@ -26,7 +26,7 @@
 //! reader holds the connection's secret, and nothing in a batch may repeat it.
 //!
 //! The store implements [`Admission`] on PostgreSQL, and workers reach it through the worker
-//! API (#743). [`SourceReader`] is a target contract: this release has no adapter. #745 reads
+//! API (#743). [`SourceReader`] has a namespaced Kubernetes implementation. #745 reads
 //! Kubernetes, #746 receives webhooks.
 //! [`testing`] has a reference admission in memory and the suite an adapter must pass.
 

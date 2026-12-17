@@ -114,3 +114,59 @@ async fn namespace_scan_finds_failed_pod_warning_event_and_logs() {
         ])
         .status();
 }
+
+#[tokio::test]
+#[ignore = "uses an existing approved namespace and scoped observer token"]
+async fn observe_existing_namespace() {
+    use orbit_contracts::intake::{Read, Scope, SourceReader};
+    use orbit_contracts::work_decision::ReadAnswer;
+    use orbit_kubernetes::observation::{NamespaceReader, Resource};
+    let ns = required("ORBIT_TEST_NAMESPACE");
+    let client=orbit_kubernetes::KubernetesClientConfig::from_connection(&serde_json::json!({"apiServer":required("ORBIT_TEST_API"),"caCert":required("ORBIT_TEST_CA"),"namespaces":[ns],"allowedResources":["pods","deployments","events"]}),Some(required("ORBIT_TEST_OBSERVER"))).unwrap();
+    let connection = uuid::Uuid::now_v7();
+    for resource in [Resource::Pods, Resource::Deployments, Resource::Warnings] {
+        let mut reader =
+            NamespaceReader::new(client.clone(), connection, &ns, resource, "").unwrap();
+        let mut position = None;
+        let mut count = 0;
+        let mut finished = false;
+        for _ in 0..100 {
+            let Read::Records {
+                scope: Scope::Snapshot { last, .. },
+                records,
+                checkpoint,
+            } = reader.read(position.as_ref(), 2).await.expect("snapshot")
+            else {
+                panic!("expected snapshot")
+            };
+            count += records.len();
+            position = checkpoint;
+            if last {
+                finished = true;
+                break;
+            }
+        }
+        assert!(finished);
+        println!("{resource:?} count {count}");
+        if resource == Resource::Pods {
+            assert_eq!(
+                count,
+                required("ORBIT_EXPECT_PODS").parse::<usize>().unwrap()
+            );
+            assert!(matches!(
+                reader
+                    .read_identity(uuid::Uuid::now_v7(), &required("ORBIT_TEST_POD"))
+                    .await,
+                ReadAnswer::Found { .. }
+            ));
+        }
+        assert!(matches!(
+            reader.read(position.as_ref(), 2).await.unwrap(),
+            Read::Idle
+                | Read::Records {
+                    scope: Scope::Changes,
+                    ..
+                }
+        ));
+    }
+}
