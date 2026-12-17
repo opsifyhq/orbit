@@ -27,6 +27,8 @@ parser.add_argument("--nats-image")
 args = parser.parse_args()
 if not args.namespace.strip() or not args.context.strip() or not args.package.is_file():
     parser.error("provide a context and chart archive")
+if os.environ.get("HELM_DRIVER", "") not in ("", "secret", "secrets"):
+    parser.error("these drills require Helm release storage in namespace Secrets")
 ns = "orbit-ci-" + secrets.token_hex(5)
 k = ["kubectl", "--context", args.context, "-n", args.namespace]
 h = ["helm", "--kube-context", args.context, "-n", args.namespace]
@@ -269,6 +271,16 @@ def exercise():
     release_test()
 
 
+def uninstall(release):
+    # Helm 3.12 lacks uninstall --ignore-not-found. Use the same namespace
+    # inventory used by the collision check even for failed installations.
+    labels = "owner=helm,name=" + release
+    inventory = k + ["get", "secret", "-l", labels, "-o", "name"]
+    if run(inventory):
+        run(h + ["uninstall", release, "--wait", "--timeout", "120s"], timeout=150)
+    check(not run(inventory), "release history remains")
+
+
 def cycle(exercise_case=exercise):
     # The namespace belongs to the operator. Reserve only a random release name.
     lock = ns + "-owner"
@@ -300,7 +312,7 @@ def cycle(exercise_case=exercise):
             "release ownership changed",
         )
         report("uninstall")
-        run(h + ["uninstall", ns, "--ignore-not-found", "--wait", "--timeout", "120s"], timeout=150)
+        uninstall(ns)
         for _ in range(90):
             if not get(kinds + ",pods,replicasets"):
                 break
