@@ -8,6 +8,14 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- Worker launches no longer get stuck as `failed` while their Kubernetes pod keeps running:
+  startup `CreateContainerConfigError` is treated as transient during a short grace period,
+  failed launches revoke their worker token and remove the workload, leaked failed launches
+  are cleaned up, and platform-follow profiles recover once on the desired image when their
+  last old-version launch failed.
+
 ## [0.42.0] - 2026-12-15
 
 ### Added
