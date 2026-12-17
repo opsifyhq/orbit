@@ -142,7 +142,9 @@ def policies(update=False):
             "-f",
             chart + "/values-offline.example.yaml",
             "--set",
-            "postgresql.password=test,launcher.enabled=false",
+            "postgresql.password=test",
+            "-f",
+            chart + "/values-namespace.yaml",
             *(
                 [
                     "--set-json",
