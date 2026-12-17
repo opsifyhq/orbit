@@ -4056,6 +4056,68 @@
         }
       }
     },
+    "/api/v1/artifacts/{artifact_id}/accept-report": {
+      "post": {
+        "tags": [
+          "artifacts"
+        ],
+        "summary": "Acknowledge one exact internal report as the current recipient.",
+        "operationId": "accept_report",
+        "parameters": [
+          {
+            "name": "artifact_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptReport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportAcceptance"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/artifacts/{artifact_id}/revoke": {
       "post": {
         "tags": [
@@ -14042,6 +14104,19 @@
   },
   "components": {
     "schemas": {
+      "AcceptReport": {
+        "type": "object",
+        "description": "Only the authenticated recipient can acknowledge this exact report.",
+        "required": [
+          "digest"
+        ],
+        "properties": {
+          "digest": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "AccessSettings": {
         "type": "object",
         "required": [
@@ -24304,6 +24379,33 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "ReportAcceptance": {
+        "type": "object",
+        "description": "Internal acceptance carries no report content and proves no external effect.",
+        "required": [
+          "artifactId",
+          "recipientId",
+          "digest",
+          "acceptedAt"
+        ],
+        "properties": {
+          "acceptedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "artifactId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "recipientId": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },

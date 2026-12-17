@@ -1064,3 +1064,19 @@ independently verified platform until matched with external platform evidence.
 An opaque runtime image ID cannot establish manifest compliance. Compare only
 known manifest identities against a trusted baseline for the same repository
 and platform. No inferred version ordering or deployment authority.
+
+### Internal report acceptance
+
+Creating a report artifact leaves it stored. An authenticated recipient can
+acknowledge a report they can read and use with
+`POST /api/v1/artifacts/{artifact_id}/accept-report` and the exact `digest`
+from the artifact detail. This requires execution read and create permissions
+and an active account. The caller cannot supply a recipient or destination.
+The receipt identifies the artifact, recipient, digest and first acceptance
+time. Retrying after a lost response returns the same receipt while access
+and the stored bytes remain valid. Revocation and expiry block retries.
+Receipts contain no report content and disappear with the artifact.
+
+This records an explicit acknowledgement by the caller. It neither grants
+access nor establishes delivery to an external output, satisfaction of a
+work contract, or the accuracy of an agent's claims.
