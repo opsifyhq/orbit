@@ -939,6 +939,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/artifacts/{artifact_id}/accept-report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Acknowledge one exact internal report as the current recipient. */
+        post: operations["accept_report"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/artifacts/{artifact_id}/revoke": {
         parameters: {
             query?: never;
@@ -3354,6 +3371,10 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description Only the authenticated recipient can acknowledge this exact report. */
+        AcceptReport: {
+            digest: string;
+        };
         AccessSettings: {
             /** @description Non-admins only see resources owned by their access teams. */
             teamIsolation: boolean;
@@ -6983,6 +7004,16 @@ export interface components {
             pull?: number | null;
             repository: string;
             sha?: string | null;
+        };
+        /** @description Internal acceptance carries no report content and proves no external effect. */
+        ReportAcceptance: {
+            /** Format: date-time */
+            acceptedAt: string;
+            /** Format: uuid */
+            artifactId: string;
+            digest: string;
+            /** Format: uuid */
+            recipientId: string;
         };
         RepositorySpec: {
             branch?: string | null;
@@ -10717,6 +10748,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ArtifactDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    accept_report: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                artifact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcceptReport"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportAcceptance"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

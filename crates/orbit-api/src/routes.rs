@@ -182,6 +182,10 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::artifacts::get_artifact),
         )
         .route(
+            "/api/v1/artifacts/{artifact_id}/accept-report",
+            post(handlers::artifacts::accept_report),
+        )
+        .route(
             "/api/v1/artifacts/{artifact_id}/revoke",
             post(handlers::artifacts::revoke_artifact),
         )
