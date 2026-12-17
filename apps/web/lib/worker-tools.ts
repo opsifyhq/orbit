@@ -136,8 +136,8 @@ export function isHarnessImage(image: string, harness: string): boolean {
 }
 
 /**
- * Tools that skills on a worker profile, or the agents it is limited to, require but the
- * profile does not add. The installation's OpenCode and Pi images count as having the
+ * Tools that skills of the agents a worker profile is limited to require but the profile
+ * does not add. The installation's OpenCode and Pi images count as having the
  * core tools; for any other image nothing is assumed (`imageKnown` is false), since only
  * a running worker can say what its image contains.
  */
@@ -146,8 +146,6 @@ export function profileToolGaps(input: {
   image: string;
   tools: readonly string[];
   skills: ReadonlyArray<{ slug: string; name: string; requiredTools?: readonly string[] | null }>;
-  /** Slugs of the skills on the profile. */
-  skillSlugs: readonly string[];
   /** The agents the profile is limited to; empty when it serves every agent. */
   agents: ReadonlyArray<{ name: string; skills: readonly string[]; requiredTools?: readonly string[] | null }>;
 }): { gaps: ToolGap[]; imageKnown: boolean } {
@@ -163,10 +161,6 @@ export function profileToolGaps(input: {
     }
   };
   const skill = (slug: string) => input.skills.find((item) => item.slug === slug);
-  for (const slug of input.skillSlugs) {
-    const found = skill(slug);
-    if (found) need(found.requiredTools, `skill ${found.name}`);
-  }
   for (const agent of input.agents) {
     need(agent.requiredTools, `agent ${agent.name}`);
     for (const slug of agent.skills) {

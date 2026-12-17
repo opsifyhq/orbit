@@ -14,9 +14,9 @@ worker workspace for an execution.
 
 ## Materialization
 
-At execution start the worker copies assigned skills (agent-level, execution-level and
-worker-profile skills) into the workspace, makes validated script files executable, and
-references them in the prompt. Script allowlisting rejects unsupported extensions and
+At execution start the worker copies the skills assigned to the agent, team or execution
+into the workspace, makes validated script files executable, and references them in the
+prompt. Script allowlisting rejects unsupported extensions and
 path traversal. Skills never run with control-plane credentials.
 
 A file counts as a script when its path starts with `scripts/` or contains `/scripts/`.
@@ -48,10 +48,9 @@ kept as text but does not gate runs. Use the Required tools section instead.
 
 ## Assignment
 
-Attach skills to an agent (Agent Studio, "Connectors and skills"), an agent team, an
-execution request (`skills` in `POST /agents/{id}/executions`) or a worker profile
-("Agents and skills" in the worker editor). [Start work](start-work.md) does not offer a
-skill choice. Skill content is trusted configuration; task input remains untrusted and is
+Attach skills to an agent (Agent Studio, "Connectors and skills"), an agent team or an
+execution request (`skills` in `POST /agents/{id}/executions`). [Start work](start-work.md)
+does not offer a skill choice. Worker profiles do not assign or materialize skills. Skill content is trusted configuration; task input remains untrusted and is
 kept separate from instructions.
 
 ## Screens
@@ -60,7 +59,7 @@ kept separate from instructions.
   bulk **Delete** and a bulk access change, **Import** and **New skill**. Skills cannot be
   archived.
 - A skill page (`/skills/<id>`) shows Instructions as formatted Markdown, Bundled files,
-  "Used by" (agents, teams and worker profiles that use the skill) and Details. It warns
+  "Used by" (agents and teams that use the skill) and Details. It warns
   when the stored SKILL.md does not match the name, slug and description.
 - Skill Studio (`/skills/new`, `/skills/<id>/edit`) has the sections Identity (Name, Slug,
   Description), Instructions (with a Markdown preview and "Other frontmatter" for extra
@@ -76,8 +75,8 @@ kept separate from instructions.
 with 409. Version history, restore and proposals are described in
 [Versions and change review](change-review.md).
 
-A skill that an agent, an agent team or a worker profile still uses cannot be deleted
+A skill that an agent or an agent team still uses cannot be deleted
 (409, naming up to five users): agents refer to skills by slug, so a freed slug could be
 registered again by someone else. Remove the skill from those first. When a run starts,
 the user who requested it (for a background run, the agent's owner) must be able to use
-every skill the agent or the run names.
+every skill the agent, team or run names.

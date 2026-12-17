@@ -5,7 +5,7 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Bot, ChevronRight, Download, Ellipsis, FileText, Pencil, Server, Trash2, Workflow } from "lucide-react";
+import { Bot, ChevronRight, Download, Ellipsis, FileText, Pencil, Trash2, Workflow } from "lucide-react";
 import { toast } from "sonner";
 
 import { VersionHistory } from "@/components/changes/version-history";
@@ -41,12 +41,10 @@ import { errorMessage } from "@orbit/api-client";
 const USER_ICON: Record<SkillUser["kind"], React.ReactNode> = {
   agent: <Bot className="h-4 w-4" />,
   team: <Workflow className="h-4 w-4" />,
-  profile: <Server className="h-4 w-4" />,
 };
 const USER_LABEL: Record<SkillUser["kind"], string> = {
   agent: "Agent",
   team: "Agent team",
-  profile: "Worker profile",
 };
 
 function bundled(files: unknown): Array<{ path: string; content: string }> {
@@ -298,8 +296,7 @@ export default function SkillPage() {
               ) : (
                 <p className="text-[13px] text-muted-foreground">
                   Nothing uses it yet. Attach it in an agent&apos;s{" "}
-                  <span className="font-medium text-foreground">Connectors and skills</span>, a team&apos;s Skills, or a
-                  worker profile.
+                  <span className="font-medium text-foreground">Connectors and skills</span> or a team&apos;s Skills.
                 </p>
               )}
             </CardContent>

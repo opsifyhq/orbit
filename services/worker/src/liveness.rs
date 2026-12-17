@@ -107,7 +107,6 @@ mod tests {
             execution_driver: "process".into(),
             target: "docker".into(),
             profile_agent_ids: vec![],
-            profile_skill_slugs: vec![],
             allow_web_search: false,
             allow_web_fetch: false,
             native_tool_permissions: serde_json::Value::Null,

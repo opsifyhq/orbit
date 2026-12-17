@@ -12,7 +12,7 @@ Enforced by `crates/orbit-api/src/access.rs` (`AccessScope`). Invisible resource
 | Change proposals (`/change-proposals`, `/agents/{id}/proposals`, `/skills/{id}/proposals`) | view of the agent or skill, filtered in SQL | same (404) | propose: `agents:write` + manage; approve/reject: `approvals:decide` + `agents:write` + manage, no API token while review is on, not the author when a different reviewer is required; withdraw: the author only | approval is refused (409) once the resource moved past the proposal's base version |
 | Agent export / agent executions list | — | parent visibility (404) | — | — |
 | Agent runtime / activate / pause | — | manage (404 if invisible) | manage | — |
-| Skills | yes | yes | yes | the run principal needs **use** of every skill the agent or the run names (the worker profile's own skills excepted); a skill that agents or worker profiles reference cannot be deleted |
+| Skills | yes | yes | yes | the run principal needs **use** of every skill the agent, team or run names; a skill that agents or teams reference cannot be deleted |
 | Connections | yes | yes | yes | **use** required on every run path (see preflight) |
 | Connection test (`POST /api/v1/connections/{connection_id}/test`) | — | — | `connections:write` + `require_use` on the connection (404 if invisible); the stored credential is sent upstream and the result is recorded | — |
 | Providers | yes | yes | yes | **use** required when an agent binds it, in both platform- and harness-managed models (incl. team subagents); the worker context re-checks the run principal before returning the credential |

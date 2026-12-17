@@ -22,7 +22,7 @@ export const SECTION_ORDER: SectionId[] = [
 
 export const SECTION_TITLES: Record<SectionId, string> = {
   runtime: "Runtime",
-  scope: "Agents and skills",
+  scope: "Agents",
   permissions: "Permissions",
   environment: "Environment",
   resources: "Resources",
@@ -31,7 +31,7 @@ export const SECTION_TITLES: Record<SectionId, string> = {
 
 export const SECTION_DESCRIPTIONS: Record<SectionId, string> = {
   runtime: "What the worker is, where it runs, which image it starts from and how its harness signs in.",
-  scope: "Which agents this worker may claim, and the skills it prepares at startup.",
+  scope: "Which agents this worker may claim.",
   permissions: "Which tools the worker may use. The switches here are off until you turn them on.",
   environment: "Credentials the worker fetches at startup and injects into its process and every script it spawns.",
   resources: "Requests and limits for the worker container.",
@@ -80,12 +80,10 @@ export function sectionSummaries(
       missing: !values.name.trim() || !values.harness,
     },
     scope: {
-      value: [
+      value:
         values.agentScope === "all"
           ? "All agents"
-          : `${values.agentIds.length} ${values.agentIds.length === 1 ? "agent" : "agents"}`,
-        `${values.skillSlugs.length} ${values.skillSlugs.length === 1 ? "skill" : "skills"}`,
-      ].join(" · "),
+          : `${values.agentIds.length} ${values.agentIds.length === 1 ? "agent" : "agents"}`, 
       missing: selectedNone,
     },
     permissions: { value: permissionParts.length ? permissionParts.join(" · ") : "Nothing extra allowed" },

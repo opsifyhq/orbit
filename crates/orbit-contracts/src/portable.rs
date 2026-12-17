@@ -271,7 +271,9 @@ pub struct WorkerProfileSpec {
     /// Agent names the profile is restricted to.
     #[serde(default)]
     pub agents: Vec<String>,
-    #[serde(default)]
+    /// Deprecated: accepted and ignored for older exports. Skills are assigned to agents
+    /// and teams, not worker profiles.
+    #[serde(default, skip_serializing)]
     pub skills: Vec<String>,
     #[serde(default)]
     pub provider: Option<String>,

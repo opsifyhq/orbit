@@ -35,8 +35,6 @@ pub struct CreateWorkerProfileRequest {
     #[serde(default)]
     pub agent_ids: Vec<Uuid>,
     #[serde(default)]
-    pub skill_slugs: Vec<String>,
-    #[serde(default)]
     pub auth_secret_name: Option<String>,
     /// Variable name -> value. A string sets or replaces the value; `null` keeps the
     /// stored value (422 when none is stored); a name left out is removed. Responses never
@@ -708,21 +706,6 @@ pub async fn create_profile(
         issues.push(ValidationIssue::new("name", "name is required"));
     }
     issues.extend(orbit_domain::name_length_issue("name", &body.name));
-    for slug in &body.skill_slugs {
-        match state.store.get_skill_by_slug(auth.org_id, slug).await? {
-            Some(skill)
-                if access.can_view(skill.owner_user_id, skill.owner_team_id, &skill.visibility) => {
-            }
-            Some(_) => issues.push(ValidationIssue::new(
-                "skillSlugs",
-                format!("skill '{slug}' is not visible to you"),
-            )),
-            None => issues.push(ValidationIssue::new(
-                "skillSlugs",
-                format!("unknown skill '{slug}'"),
-            )),
-        }
-    }
     for agent_id in &body.agent_ids {
         match state.store.get_agent(auth.org_id, *agent_id).await {
             Ok(agent)
@@ -762,7 +745,6 @@ pub async fn create_profile(
             &image_tag,
             &agent_scope,
             &body.agent_ids,
-            &body.skill_slugs,
             None,
             None,
             body.auth_secret_name.as_deref(),
@@ -821,7 +803,6 @@ fn stored_profile_request(profile: &WorkerProfile, env_mapping_ids: &[Uuid]) -> 
         "imageTag": profile.image_tag,
         "agentScope": profile.agent_scope,
         "agentIds": profile.agent_ids,
-        "skillSlugs": profile.skill_slugs,
         "authSecretName": profile.auth_secret_name,
         "env": env,
         "envMappings": profile.env_mappings,
@@ -910,21 +891,6 @@ pub async fn update_profile(
         issues.push(ValidationIssue::new("name", "name is required"));
     }
     issues.extend(orbit_domain::name_length_issue("name", &body.name));
-    for slug in &body.skill_slugs {
-        match state.store.get_skill_by_slug(auth.org_id, slug).await? {
-            Some(skill)
-                if access.can_view(skill.owner_user_id, skill.owner_team_id, &skill.visibility) => {
-            }
-            Some(_) => issues.push(ValidationIssue::new(
-                "skillSlugs",
-                format!("skill '{slug}' is not visible to you"),
-            )),
-            None => issues.push(ValidationIssue::new(
-                "skillSlugs",
-                format!("unknown skill '{slug}'"),
-            )),
-        }
-    }
     for agent_id in &body.agent_ids {
         match state.store.get_agent(auth.org_id, *agent_id).await {
             Ok(agent)
@@ -965,7 +931,6 @@ pub async fn update_profile(
             &image_tag,
             &agent_scope,
             &body.agent_ids,
-            &body.skill_slugs,
             None,
             None,
             body.auth_secret_name.as_deref(),
@@ -1003,7 +968,6 @@ pub async fn update_profile(
         || existing.image_tag != profile.image_tag
         || existing.agent_scope != profile.agent_scope
         || existing.agent_ids != profile.agent_ids
-        || existing.skill_slugs != profile.skill_slugs
         || existing.auth_secret_name != profile.auth_secret_name
         || existing.env != profile.env
         || existing.env_mappings != profile.env_mappings
@@ -1291,7 +1255,7 @@ spec:
     );
 
     let mut notes = vec![
-        "The worker loads its agent allowlist and skills from the profile at startup.".into(),
+        "The worker loads its agent allowlist from the profile at startup.".into(),
         "The worker receives only ORBIT_API_URL and a scoped, revocable ORBIT_WORKER_TOKEN; no database, NATS or master key.".into(),
         "Each generation issues a new worker token for this profile and leaves existing workers running; revoke tokens you no longer use.".into(),
         "Credentials are never included here; mount the harness auth Secret/volume.".into(),

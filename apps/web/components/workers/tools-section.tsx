@@ -36,8 +36,8 @@ import type { WorkerFormApi } from "./worker-form";
 const CORE_TOOLS = joinTools(CORE_IMAGE_TOOLS);
 
 /**
- * Tools that skills on this profile, or the agents it is limited to, require but the
- * profile does not provide. Runs that need them stay queued on this worker (ADR 0018).
+ * Tools that skills of the agents this profile is limited to require but the profile does
+ * not provide. Runs that need them stay queued on this worker (ADR 0018).
  */
 export function ToolRequirementGaps({ form }: { form: WorkerFormApi }) {
   const { values } = form;
@@ -52,7 +52,6 @@ export function ToolRequirementGaps({ form }: { form: WorkerFormApi }) {
     image: values.image,
     tools: values.tools,
     skills: skills.data ?? [],
-    skillSlugs: values.skillSlugs,
     agents: selectedAgents,
   });
   if (!gaps.length) return null;

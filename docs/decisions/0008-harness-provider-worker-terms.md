@@ -19,7 +19,7 @@ and UI ambiguous. Provider and model are also conflated in the Models screen.
 | **Model** | Model id + capabilities exposed by a provider or harness |
 | **Execution** | One invocation of an agent version |
 | **Placement/target** | Where a worker runs: local, docker, kubernetes |
-| **Worker profile** | Declarative bootstrap spec (harness, image, target, agents, skills, auth) |
+| **Worker profile** | Declarative bootstrap spec (harness, image, target, agents, auth) |
 
 Never use "runtime" for a harness in user-facing text or new APIs. Use "sandbox" or
 "execution environment" for the container/process boundary.

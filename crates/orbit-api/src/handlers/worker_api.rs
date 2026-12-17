@@ -122,7 +122,6 @@ pub struct WorkerSession {
     pub target: Option<String>,
     pub execution_driver: Option<String>,
     pub agent_ids: Vec<Uuid>,
-    pub skill_slugs: Vec<String>,
     pub allow_web_search: bool,
     pub allow_web_fetch: bool,
     pub native_tool_permissions: serde_json::Value,
@@ -419,7 +418,6 @@ pub async fn session(
         target,
         execution_driver,
         agent_ids,
-        skill_slugs,
         profile_name,
         allow_web_search,
         allow_web_fetch,
@@ -430,7 +428,6 @@ pub async fn session(
             Some(profile.target.clone()),
             Some(profile.execution_driver.clone()),
             profile_agent_ids(profile),
-            profile.skill_slugs.clone(),
             Some(profile.name.clone()),
             profile.allow_web_search,
             profile.allow_web_fetch,
@@ -440,7 +437,6 @@ pub async fn session(
             auth.harnesses.clone(),
             None,
             None,
-            Vec::new(),
             Vec::new(),
             None,
             false,
@@ -461,7 +457,6 @@ pub async fn session(
         target,
         execution_driver,
         agent_ids,
-        skill_slugs,
         allow_web_search,
         allow_web_fetch,
         native_tool_permissions,
@@ -827,21 +822,15 @@ async fn build_context(
     let grants = resolve_grants(&state.store, org_id, &spec).await;
     let mut slugs = spec.skills.clone();
     slugs.extend(execution.skills.iter().cloned());
-    let profile_slugs: std::collections::BTreeSet<String> = profile
-        .map(|profile| profile.skill_slugs.iter().cloned().collect())
-        .unwrap_or_default();
-    slugs.extend(profile_slugs.iter().cloned());
     slugs.sort();
     slugs.dedup();
     let skills = state.store.skills_by_slugs(org_id, &slugs).await?;
     // Skills are referenced by slug, and a slug can name a different skill than the one
     // the agent author chose. The run principal must be able to use every skill the
-    // agent or the run asks for; the worker profile's own skills are the profile
-    // manager's choice (#322).
+    // agent or the run asks for (#322).
     if let Some(access) = access.as_ref() {
         if let Some(skill) = skills.iter().find(|skill| {
-            !profile_slugs.contains(&skill.slug)
-                && !access.can_use(skill.owner_user_id, skill.owner_team_id, &skill.visibility)
+            !access.can_use(skill.owner_user_id, skill.owner_team_id, &skill.visibility)
         }) {
             return Err(ApiError::forbidden(format!(
                 "the run's principal cannot use skill '{}'",

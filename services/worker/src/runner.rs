@@ -33,8 +33,6 @@ pub struct WorkerState {
     pub target: String,
     /// Agents this worker is scoped to (empty = all).
     pub profile_agent_ids: Vec<Uuid>,
-    /// Skills materialized for every execution handled by this worker.
-    pub profile_skill_slugs: Vec<String>,
     pub allow_web_search: bool,
     pub allow_web_fetch: bool,
     pub native_tool_permissions: serde_json::Value,
@@ -893,28 +891,23 @@ async fn run_execution_inner(
         )
         .await;
     }
-    let materialized_skills = match crate::skills::materialize(
-        &spec,
-        &execution.skills,
-        &state.profile_skill_slugs,
-        &context.skills,
-        &workspace,
-    )
-    .await
-    {
-        Ok(skills) => skills,
-        Err(error) => {
-            return fail_execution(
-                &state,
-                &execution,
-                HarnessError::new(
-                    HarnessErrorKind::Internal,
-                    format!("skill materialization failed: {error:#}"),
-                ),
-            )
-            .await;
-        }
-    };
+    let materialized_skills =
+        match crate::skills::materialize(&spec, &execution.skills, &context.skills, &workspace)
+            .await
+        {
+            Ok(skills) => skills,
+            Err(error) => {
+                return fail_execution(
+                    &state,
+                    &execution,
+                    HarnessError::new(
+                        HarnessErrorKind::Internal,
+                        format!("skill materialization failed: {error:#}"),
+                    ),
+                )
+                .await;
+            }
+        };
     if !materialized_skills.is_empty() {
         append_event(
             &state,
@@ -1783,7 +1776,6 @@ mod tests {
             execution_driver: "process".into(),
             target: "local".into(),
             profile_agent_ids: vec![],
-            profile_skill_slugs: vec![],
             allow_web_search: false,
             allow_web_fetch: false,
             native_tool_permissions: serde_json::Value::Null,
@@ -2215,7 +2207,6 @@ mod cleanup_tests {
             execution_driver: "process".into(),
             target: "local".into(),
             profile_agent_ids: Vec::new(),
-            profile_skill_slugs: Vec::new(),
             allow_web_search: false,
             allow_web_fetch: false,
             native_tool_permissions: serde_json::json!({}),
@@ -2425,7 +2416,6 @@ mod lifecycle_tests {
             execution_driver: "process".into(),
             target: "local".into(),
             profile_agent_ids: vec![],
-            profile_skill_slugs: vec![],
             allow_web_search: false,
             allow_web_fetch: false,
             native_tool_permissions: Value::Null,

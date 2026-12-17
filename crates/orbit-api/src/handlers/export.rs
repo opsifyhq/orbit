@@ -317,7 +317,6 @@ pub(crate) async fn build_document(
                 "imageTag": profile.image_tag,
                 "agentScope": profile.agent_scope,
                 "agents": agents,
-                "skills": profile.skill_slugs,
                 "envMappings": env_mappings,
                 "resources": profile.resources,
                 "allowWebSearch": profile.allow_web_search,

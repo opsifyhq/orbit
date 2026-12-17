@@ -115,7 +115,6 @@ export function WorkerCard({
   const tagState = pinnedTagState(profile.imageTag, platformVersion);
   const shownTag = profile.imageTag || platformVersion || "platform tag";
   const lastFailed = !runningCount && lastLaunch?.status === "failed" ? lastLaunch : undefined;
-  const skillCount = profile.skillSlugs.length;
 
   return (
     <li className="border-b px-4 py-3.5 last:border-b-0 sm:px-5">
@@ -179,11 +178,6 @@ export function WorkerCard({
               {scoped ? `${profile.agentIds.length} ${profile.agentIds.length === 1 ? "agent" : "agents"}` : "All agents"}
             </Badge>
             <ResourceAccess inline ownerTeamId={profile.ownerTeamId} visibility={profile.visibility} />
-            {skillCount ? (
-              <Badge variant="secondary">
-                {skillCount} {skillCount === 1 ? "skill" : "skills"}
-              </Badge>
-            ) : null}
           </div>
         </div>
 

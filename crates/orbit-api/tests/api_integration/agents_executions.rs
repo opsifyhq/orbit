@@ -928,7 +928,6 @@ async fn github_preview_distinguishes_broker_and_cli_for_agent_and_team() {
                 "dev",
                 "all",
                 &[],
-                &[],
                 None,
                 None,
                 None,

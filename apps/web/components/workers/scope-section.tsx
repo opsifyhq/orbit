@@ -54,24 +54,3 @@ export function AgentScopeFields({ form, agents }: { form: WorkerFormApi; agents
     </>
   );
 }
-
-/** Shared skills the worker prepares at startup. */
-export function SkillFields({
-  form,
-  skills,
-}: {
-  form: WorkerFormApi;
-  skills: Array<{ slug: string; name: string; description?: string | null }>;
-}) {
-  return (
-    <>
-      <SkillPicker
-        skills={skills}
-        value={form.values.skillSlugs}
-        onChange={(skillSlugs) => form.set({ skillSlugs })}
-        empty="There are no skills to select yet."
-      />
-      <FieldError id="wp-skills-error" message={form.errors.skills} />
-    </>
-  );
-}

@@ -1,23 +1,22 @@
 import { useCallback, useMemo } from "react";
 
-import { useAgentTeams, useAllAgents, useWorkerProfiles } from "@/lib/queries";
+import { useAgentTeams, useAllAgents } from "@/lib/queries";
 import { plural } from "./plural.ts";
 
 export interface SkillUser {
-  kind: "agent" | "team" | "profile";
+  kind: "agent" | "team";
   id: string;
   name: string;
   href: string;
 }
 
 /**
- * Who uses each skill, by slug: agents (current version), agent teams and worker
- * profiles. Only resources the viewer can see are counted.
+ * Who uses each skill, by slug: agents (current version) and agent teams. Only resources
+ * the viewer can see are counted.
  */
 export function useSkillUsage() {
   const agents = useAllAgents();
   const teams = useAgentTeams();
-  const profiles = useWorkerProfiles();
 
   const usage = useMemo(() => {
     const map = new Map<string, SkillUser[]>();
@@ -33,28 +32,22 @@ export function useSkillUsage() {
         add(slug, { kind: "team", id: team.id, name: team.name, href: `/agent-teams/${team.id}` });
       }
     }
-    for (const profile of profiles.data ?? []) {
-      for (const slug of profile.skillSlugs ?? []) {
-        add(slug, { kind: "profile", id: profile.id, name: profile.name, href: `/workers` });
-      }
-    }
     return map;
-  }, [agents.data, teams.data, profiles.data]);
+  }, [agents.data, teams.data]);
 
   const usersOf = useCallback((slug: string) => usage.get(slug) ?? [], [usage]);
 
   return {
     usage,
     usersOf,
-    isLoading: agents.isLoading || teams.isLoading || profiles.isLoading,
+    isLoading: agents.isLoading || teams.isLoading,
     /** False while loading or after a failed load: "no users" cannot be claimed then. */
-    isKnown: agents.isSuccess && teams.isSuccess && profiles.isSuccess,
-    isError: agents.isError || teams.isError || profiles.isError,
-    isRefetching: agents.isFetching || teams.isFetching || profiles.isFetching,
+    isKnown: agents.isSuccess && teams.isSuccess,
+    isError: agents.isError || teams.isError,
+    isRefetching: agents.isFetching || teams.isFetching,
     refetch: () => {
       if (agents.isError) void agents.refetch();
       if (teams.isError) void teams.refetch();
-      if (profiles.isError) void profiles.refetch();
     },
   };
 }
@@ -63,11 +56,9 @@ export function useSkillUsage() {
 export function usageSummary(users: SkillUser[]): string {
   const agents = users.filter((user) => user.kind === "agent").length;
   const teams = users.filter((user) => user.kind === "team").length;
-  const profiles = users.filter((user) => user.kind === "profile").length;
   const parts = [
     agents ? plural(agents, "agent") : null,
     teams ? plural(teams, "team") : null,
-    profiles ? plural(profiles, "worker profile") : null,
   ].filter(Boolean);
   return parts.length ? parts.join(", ") : "Not used";
 }

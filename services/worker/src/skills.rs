@@ -13,13 +13,11 @@ use orbit_store::Skill;
 pub async fn materialize(
     spec: &AgentSpec,
     execution_skill_slugs: &[String],
-    profile_skill_slugs: &[String],
     skills: &[Skill],
     workspace: &Path,
 ) -> anyhow::Result<Vec<String>> {
     let mut slugs: Vec<String> = spec.skills.clone();
     slugs.extend(execution_skill_slugs.iter().cloned());
-    slugs.extend(profile_skill_slugs.iter().cloned());
     slugs.sort();
     slugs.dedup();
     if slugs.is_empty() {
@@ -119,7 +117,7 @@ mod tests {
             .await
             .unwrap();
 
-        let error = materialize(&spec(), &[], &[], &[skill()], workspace.path())
+        let error = materialize(&spec(), &[], &[skill()], workspace.path())
             .await
             .unwrap_err();
 
@@ -133,7 +131,7 @@ mod tests {
     async fn reports_skill_only_after_all_files_are_written() {
         let workspace = tempfile::tempdir().unwrap();
 
-        let written = materialize(&spec(), &[], &[], &[skill()], workspace.path())
+        let written = materialize(&spec(), &[], &[skill()], workspace.path())
             .await
             .unwrap();
 
@@ -167,7 +165,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), workspace.path().join(".opencode/skills"))
             .unwrap();
 
-        let error = materialize(&spec(), &[], &[], &[skill()], workspace.path())
+        let error = materialize(&spec(), &[], &[skill()], workspace.path())
             .await
             .unwrap_err();
 

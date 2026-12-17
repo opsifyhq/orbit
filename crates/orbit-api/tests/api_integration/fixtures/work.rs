@@ -460,7 +460,6 @@ pub(crate) async fn d2_profile(app: &TestApp, name: &str) -> Uuid {
             "test",
             "all",
             &[],
-            &[],
             None,
             None,
             None,

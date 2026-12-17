@@ -1540,7 +1540,6 @@ async fn skills_profiles_and_agent_scoped_claims() {
             "0.3.0",
             "selected",
             &[agent_a.id],
-            &["issue-triage".into()],
             Some("opencode-go"),
             Some("deepseek-v4-pro"),
             Some("orbit-pi-auth"),
@@ -1557,7 +1556,6 @@ async fn skills_profiles_and_agent_scoped_claims() {
         .unwrap();
     assert_eq!(profile.agent_ids, vec![agent_a.id]);
     assert_eq!(profile.agent_scope, "selected");
-    assert_eq!(profile.skill_slugs, vec!["issue-triage"]);
     assert!(
         !store
             .set_worker_profile_enabled(org, profile.id, false)
@@ -2675,7 +2673,6 @@ async fn single_execution_launch_tokens_are_revoked_when_execution_is_terminal()
             "0.1.0",
             "all",
             &[],
-            &[],
             None,
             None,
             None,
@@ -2801,7 +2798,6 @@ async fn launch_profile_fixture(store: &Store, org: uuid::Uuid, name: &str) -> W
             "orbit-worker-pi",
             "0.3.0",
             "all",
-            &[],
             &[],
             None,
             None,

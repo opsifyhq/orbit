@@ -328,7 +328,6 @@ export default function WorkPage() {
                   image: "",
                   imageTag: "",
                   agentIds: [who],
-                  skillSlugs: [],
                   env: {},
                   resources: {},
                 },

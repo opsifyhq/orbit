@@ -175,6 +175,5 @@ test("server issues map to form fields", () => {
   );
   assert.equal(fieldForServerIssue({ path: "authSecretName", message: "not allowed" }), "authSecret");
   assert.equal(fieldForServerIssue({ path: "env.FOO", message: "x" }), "envMappings");
-  assert.equal(fieldForServerIssue({ path: "skillSlugs", message: "unknown skill" }), "skills");
   assert.equal(fieldForServerIssue({ path: "somethingElse", message: "x" }), null);
 });
