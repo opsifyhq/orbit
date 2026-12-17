@@ -54,8 +54,10 @@ export function SelfLearningProposals({ resourceType, resourceId }: { resourceTy
                 <details className="text-[13px]">
                   <summary className="cursor-pointer font-medium">Evidence and proposed text</summary>
                   <pre className="mt-2 max-h-40 overflow-auto rounded border bg-muted/40 p-2 text-xs">{JSON.stringify(p.evidence)}</pre>
-                  <p className="mt-2 text-xs font-medium text-muted-foreground">Proposed addition/changed text</p>
-                  <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap rounded border bg-muted/40 p-2 text-xs">{p.afterText}</pre>
+                  <div className="mt-2 grid gap-2 md:grid-cols-2">
+                    <div><p className="text-xs font-medium text-muted-foreground">Before</p><pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap rounded border bg-muted/40 p-2 text-xs">{p.beforeText}</pre></div>
+                    <div><p className="text-xs font-medium text-muted-foreground">After</p><pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap rounded border bg-muted/40 p-2 text-xs">{p.afterText}</pre></div>
+                  </div>
                 </details>
                 {p.status === "proposed" ? (
                   <div className="flex flex-wrap gap-2">

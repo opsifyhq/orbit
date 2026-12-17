@@ -390,6 +390,11 @@ async fn create_proposal_for_agent(
         provider_id: settings.provider_id,
         model: settings.model.as_deref(),
     }).await.map_err(|e| e.to_string())?;
+    audit_system(state, execution.org_id, "self_learning.proposal_created", Some(self_proposal.id), json!({
+        "resourceType": "agent", "resourceId": agent.id, "sourceExecutionId": execution.id,
+        "baseVersion": version.version, "estimatedToolCallsSaved": signals.estimated_tool_calls_saved(),
+        "estimatedTokensSaved": signals.estimated_tokens_saved(), "confidence": "medium", "risk": "low"
+    })).await;
     if settings.mode == "auto_apply_instructions" {
         if let Some(approver) = approver_for(state, execution.org_id, execution.requested_by).await
         {
@@ -406,6 +411,7 @@ async fn create_proposal_for_agent(
                 .await
             {
                 Ok((_, written)) => {
+                    audit_system(state, execution.org_id, "self_learning.proposal_applied", Some(self_proposal.id), json!({"resourceType":"agent","resourceId":agent.id,"version":written.version,"mode":"auto_apply_instructions"})).await;
                     return Ok(Some((
                         self_proposal.id,
                         version.version,
@@ -529,6 +535,33 @@ async fn create_proposal_for_skill(
     Ok(Some((self_proposal.id, skill.version, None, None)))
 }
 
+async fn audit_system(
+    state: &AppState,
+    org_id: Uuid,
+    action: &str,
+    target_id: Option<Uuid>,
+    metadata: Value,
+) {
+    if let Err(error) = state
+        .store
+        .append_audit_log(
+            org_id,
+            "system",
+            None,
+            None,
+            action,
+            Some("self_learning"),
+            target_id,
+            metadata,
+            None,
+            None,
+        )
+        .await
+    {
+        tracing::warn!(%error, %action, "could not write self-learning audit entry");
+    }
+}
+
 pub async fn analyze_one(
     state: &AppState,
     execution: &orbit_store::ExecutionRecord,
@@ -639,6 +672,14 @@ pub async fn analyze_pending(state: &AppState) -> anyhow::Result<usize> {
         .await?;
     let mut processed = 0usize;
     for execution in pending {
+        audit_system(
+            state,
+            execution.org_id,
+            "self_learning.analysis_started",
+            Some(execution.id),
+            json!({"executionId": execution.id}),
+        )
+        .await;
         let result = analyze_one(state, &execution).await;
         match result {
             Ok(status) => {
@@ -646,6 +687,14 @@ pub async fn analyze_pending(state: &AppState) -> anyhow::Result<usize> {
                     .store
                     .record_self_learning_analysis(execution.id, execution.org_id, status, None)
                     .await?;
+                audit_system(
+                    state,
+                    execution.org_id,
+                    "self_learning.analysis_completed",
+                    Some(execution.id),
+                    json!({"executionId": execution.id, "status": status}),
+                )
+                .await;
             }
             Err(error) => {
                 tracing::warn!(execution_id = %execution.id, %error, "self-learning analysis failed");
@@ -658,6 +707,14 @@ pub async fn analyze_pending(state: &AppState) -> anyhow::Result<usize> {
                         Some(&error),
                     )
                     .await?;
+                audit_system(
+                    state,
+                    execution.org_id,
+                    "self_learning.analysis_failed",
+                    Some(execution.id),
+                    json!({"executionId": execution.id, "error": error}),
+                )
+                .await;
             }
         }
         processed += 1;

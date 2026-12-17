@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
+import { useRouter } from "next/navigation";
 import { Sparkles } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -26,6 +27,7 @@ type ComposeResponse = {
 
 export default function ComposerPage() {
   const providers = useProviders();
+  const router = useRouter();
   const [resource, setResource] = useState<"agent" | "skill" | "team">("agent");
   const [providerId, setProviderId] = useState("");
   const [model, setModel] = useState("");
@@ -102,12 +104,18 @@ export default function ComposerPage() {
         <Card className="space-y-3 p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold">Draft preview</h2>
-            <Button type="button" size="sm" variant="outline" onClick={async () => { if (await copyText(JSON.stringify(result.rendered, null, 2))) toast.success("Copied"); }}>Copy JSON</Button>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" size="sm" variant="outline" onClick={async () => { if (await copyText(JSON.stringify(result.rendered, null, 2))) toast.success("Copied"); }}>Copy JSON</Button>
+              <Button type="button" size="sm" onClick={() => {
+                window.sessionStorage.setItem(`orbit:composer:${resource}`, JSON.stringify(result.rendered));
+                router.push(resource === "agent" ? "/agents/new?composer=1" : resource === "skill" ? "/skills/new?composer=1" : "/agent-teams/new?composer=1");
+              }}>Apply to editor</Button>
+            </div>
           </div>
           <p className="text-xs text-muted-foreground">Template v{result.provenance.templateVersion} · {result.provenance.fallback ? "deterministic fallback" : `AI ${result.provenance.model ?? ""}`} · {result.provenance.tokens} tokens · {result.provenance.latencyMs} ms.</p>
           {result.warnings.length ? <Callout tone="warning" title="Review warnings"><ul className="list-disc pl-4">{result.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></Callout> : null}
           <pre className="max-h-[520px] overflow-auto rounded-md border bg-muted/40 p-3 text-xs">{JSON.stringify(result.rendered, null, 2)}</pre>
-          <p className="text-[13px] text-muted-foreground">Copy this draft into Agent Studio, Skill Studio or Team Studio and review it before saving. Composer drafts never grant connectors, tools, credentials or autonomy.</p>
+          <p className="text-[13px] text-muted-foreground">Apply opens the normal Studio with a prefilled draft for review. Nothing is saved until you press Create. Composer drafts never grant connectors, tools, credentials or autonomy.</p>
         </Card>
       ) : null}
     </div>

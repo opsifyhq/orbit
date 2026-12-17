@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -18,6 +18,18 @@ export default function NewSkillPage() {
   const queryClient = useQueryClient();
   const [submitting, setSubmitting] = useState(false);
   const [serverIssues, setServerIssues] = useState<Array<{ path: string; message: string }>>([]);
+  const [prefill, setPrefill] = useState<{ name: string; description: string; content: string; requiredTools?: string[] } | undefined>();
+
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("composer") !== "1") return;
+    try {
+      const raw = window.sessionStorage.getItem("orbit:composer:skill");
+      if (raw) {
+        const parsed = JSON.parse(raw) as { name?: string; description?: string; content?: string; requiredTools?: string[] };
+        setPrefill({ name: parsed.name ?? "", description: parsed.description ?? "", content: parsed.content ?? "", requiredTools: parsed.requiredTools });
+      }
+    } catch { /* ignore malformed draft */ }
+  }, []);
 
   async function handleSubmit(input: SkillInput, commitAccess: CommitAccess) {
     setSubmitting(true);
@@ -50,6 +62,8 @@ export default function NewSkillPage() {
         description="A SKILL.md package agents load when its description matches their task. Name it, say when to use it and write the instructions; files are optional."
       />
       <SkillForm
+        key={prefill ? "composer-skill" : "new-skill"}
+        initial={prefill}
         submitLabel="Create skill"
         submitting={submitting}
         onSubmit={handleSubmit}
