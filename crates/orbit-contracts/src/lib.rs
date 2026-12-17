@@ -18,6 +18,7 @@ pub mod output;
 pub mod portable;
 pub mod proposal;
 pub mod provider;
+pub mod reporting;
 pub mod responsibility;
 pub mod review;
 pub mod source_claim;
