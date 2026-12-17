@@ -37,6 +37,7 @@ spec:
         {{- include "orbit.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: nats
     spec:
+      automountServiceAccountToken: false
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}

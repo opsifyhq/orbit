@@ -41,6 +41,8 @@ spec:
         - name: import-opencode-auth
           image: {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.opencodeWorker.image "tag" .Values.opencodeWorker.tag "digest" .Values.opencodeWorker.digest) | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
+          resources:
+            {{- toYaml .Values.opencodeWorker.resources | nindent 12 }}
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           command: ["/bin/sh", "-c"]
