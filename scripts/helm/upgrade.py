@@ -4,10 +4,14 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
+import delivery
 import lifecycle as lab
+import trust
 from durable import seed
 from fixed_release import fixed
 
@@ -157,9 +161,39 @@ def forward_upgrade(values, agent, before, claims, verify):
         )
     ]
     lab.check(len(ready) == 2, "candidate replicas not ready")
-    values["worker"] = worker
-    change("upgrade", lab.args.package, values)
-    lab.verify(agent)
+    # Exercise version skew with intake closed. No task is submitted until
+    # every old worker is gone and the new worker has checked in.
+    for version in ("0.42.0", "0.43.0"):
+        cutoff = sql("SELECT clock_timestamp()")
+        values["worker"] = worker | {"tag": version}
+        change("upgrade", lab.args.package, values)
+        for _ in range(60):
+            pods = [
+                p
+                for p in lab.get("pods")
+                if p["metadata"]["labels"]["app.kubernetes.io/component"] == "worker"
+            ]
+            if (
+                len(pods) == 1
+                and not pods[0]["metadata"].get("deletionTimestamp")
+                and pods[0]["spec"]["containers"][0]["image"].endswith(":" + version)
+                and sql(
+                    f"SELECT count(*) FROM worker_heartbeats WHERE version='{version}' AND last_heartbeat_at > '{cutoff}'::timestamptz"
+                )
+                == "1"
+            ):
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError(
+                "expected exclusive worker and fresh versioned heartbeat"
+            )
+        lab.check(inventory() == "|".join(current), "work changed during skew")
+        verify()
+        lab.report(f"worker {version} heartbeat with intake held")
+    delivery.verify(sql, 1)
+    lab.verify(agent, replay=True)
+    delivery.verify(sql, 2)
     lab.check(
         sql("SELECT count(*) FROM executions WHERE status='succeeded'") == "2",
         "unexpected effect count",
@@ -172,11 +206,23 @@ def forward_upgrade(values, agent, before, claims, verify):
 def exercise():
     values = fixed()
     del values["namespaceOnly"]
+    if mode == "forward":
+        roots, trust.material = trust.certificates(Path(directory), expired=False)
+        trust.create("Secret", trust.bundle, stringData={"roots.pem": roots["old"]})
+        values["caCertificates"] = {
+            "enabled": True,
+            "secretName": trust.bundle,
+            "key": "roots.pem",
+        }
     change("install", previous, values)
     agent, issued = lab.verify()
+    if mode == "forward":
+        delivery.register(agent)
     values["worker"] = {"enabled": True, "token": issued}
     change("upgrade", previous, values)
     lab.verify(agent)
+    if mode == "forward":
+        delivery.verify(sql, 1)
     previous_images = running_images()
     verify = seed(sql)
     before = inventory()
@@ -296,4 +342,7 @@ if __name__ == "__main__":
     lab.report(
         "candidate SHA256 " + hashlib.sha256(lab.args.package.read_bytes()).hexdigest()
     )
-    lab.cycle(exercise)
+    with ExitStack() as stack:
+        trust.cleanup = stack
+        directory = stack.enter_context(tempfile.TemporaryDirectory())
+        lab.cycle(exercise)
