@@ -332,6 +332,7 @@ async function created(path, sent) {
 }
 const encoded = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 
+let browser;
 async function main() {
   await new Promise((resolve) => gitlab.listen(0, "127.0.0.1", resolve));
   await new Promise((resolve) => github.listen(0, "127.0.0.1", resolve));
@@ -527,7 +528,7 @@ async function main() {
   console.log("   the run waits: " + view.problems.find((problem) => problem.code === "no_worker").message);
 
   await until(() => fetch(web + "/workers").then((r) => r.ok).catch(() => false), "web");
-  const browser = await chromium.launch({ executablePath: process.env.CHROME });
+  browser = await chromium.launch({ executablePath: process.env.CHROME });
   const shot = async (page, name) => {
     if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + "/broker-only-" + name + ".png", fullPage: true });
   };
@@ -795,22 +796,24 @@ async function main() {
   assert.match(carriedStart.body.error.message, /sets DEPLOY_KEY to the credential of a GitLab connection/);
   assert.equal(sql("select count(*) from team_runs where team_id='" + carrying.id + "'"), "0");
   console.log("   a mapped credential: " + carriedStart.body.error.message);
+  // Keep the host diagnostic independent of the overlapping-source check.
+  const hostlessProject = "sample/platform/hostless";
   const unnamed = await created("connections", {
     name: "GitLab without a host",
     connectorSlug: "gitlab",
     credential: GITLAB_TOKEN,
-    config: { allowedProjects: [PROJECT] },
+    config: { allowedProjects: [hostlessProject] },
   });
   const hostless = await team("GitLab without a host", writer.id, {
     provider: "gitlab",
     connectionId: unnamed.id,
-    project: PROJECT,
+    project: hostlessProject,
     completionPolicy: change,
   });
   view = await readiness(hostless.id);
   assert.deepEqual([view.hostConfigured, view.host, view.permission.status], [false, null, "not_checked"]);
   assert.ok(codes(view).includes("host_default!"), JSON.stringify(view.problems));
-  const hostlessStart = await begin(hostless, 4, "case-mr-full mr-branch=orbit/issue-4");
+  const hostlessStart = await begin(hostless, 4, "case-mr-full mr-branch=orbit/issue-4", hostlessProject);
   assert.ok(hostlessStart.status >= 400, JSON.stringify(hostlessStart.body));
   assert.match(hostlessStart.body.error.message, /sets no baseUrl/);
   console.log("   no host on the connection: " + hostlessStart.body.error.message);
@@ -889,6 +892,7 @@ async function main() {
     ],
   );
   await browser.close();
+  browser = undefined;
 
   // 7. The credentials are in no log, event, stored record a person reads, or answer.
   console.log("7. the credential is nowhere it can be read");
@@ -920,7 +924,8 @@ main()
     console.error(error);
     process.exitCode = 1;
   })
-  .finally(() => {
+  .finally(async () => {
+    await browser?.close().catch(() => {});
     for (const child of children.reverse()) child.kill();
     gitlab.close();
     github.close();

@@ -11631,6 +11631,10 @@ impl ClaimFixture {
                 let mut state = shared.lock().unwrap();
                 let repository_id = state.repository_id.unwrap_or(4242);
                 let hide_web_url = state.hide_web_url;
+                let site = (!hide_web_url).then_some("https://example.test/acme/app");
+                if gitlab && method == axum::http::Method::GET && path.eq_ignore_ascii_case("/projects/acme%2Fapp") {
+                    return (StatusCode::OK, axum::Json(json!({"id":repository_id,"web_url":site})));
+                }
                 // GitHub: the repository itself, read once per poll that claims (#700).
                 if !gitlab && method == axum::http::Method::GET && path == "/repos/acme/app" {
                     state.repository_reads += 1;
@@ -11642,7 +11646,7 @@ impl ClaimFixture {
                     }
                     return (
                         StatusCode::OK,
-                        axum::Json(json!({"id": repository_id, "full_name": Self::TARGET})),
+                        axum::Json(json!({"id": repository_id, "full_name": Self::TARGET, "html_url":site})),
                     );
                 }
                 let record = |number: u64, labels: &[String], closed: bool| {
@@ -15042,4 +15046,50 @@ async fn task_measures_prices_and_verdicts_over_the_api() {
     let until: chrono::DateTime<chrono::Utc> = body["until"].as_str().unwrap().parse().unwrap();
     assert!(until <= chrono::Utc::now());
     assert_eq!(body["total"]["tasks"], 1);
+}
+
+#[tokio::test]
+async fn saving_overlapping_sources_checks_the_reported_instance() {
+    for provider in ["gitlab", "github"] {
+        let Some(mut app) = test_app_allowing_loopback().await else {
+            return;
+        };
+        app.state.outbound = orbit_security::OutboundPolicy::new(true, "127.0.0.1,localhost");
+        let fixture = ClaimFixture::start(provider).await;
+        let first = fixture
+            .connection_at(&app, app.org_id, Some("read-a"), "127.0.0.1")
+            .await;
+        let second = fixture
+            .connection_at(&app, app.org_id, Some("read-b"), "localhost")
+            .await;
+        fixture.team(&app, first, false).await;
+        let key = if provider == "gitlab" {
+            "project"
+        } else {
+            "repository"
+        };
+        let save = |connection: Uuid, enabled: bool| {
+            post(
+                "/api/v1/agent-teams",
+                json!({
+                    "name":format!("guard-{}",Uuid::now_v7()),"mode":"pipeline","instructions":"Read",
+                    "steps":[{"agentId":app.agent_id}],"workSource":{"enabled":enabled,"provider":provider,"connectionId":connection,key:ClaimFixture::TARGET,"labels":["ready"]}
+                }),
+            )
+        };
+        for missing in [false, true] {
+            fixture.state.lock().unwrap().hide_web_url = missing;
+            let (status, body) = send(&app.router, save(second, true)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert!(
+                body.to_string().contains("overlapping work sources"),
+                "{body}"
+            );
+            assert!(!body.to_string().contains("example.test"));
+        }
+        for request in [save(first, true), save(second, false)] {
+            let (status, body) = send(&app.router, request).await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+        }
+    }
 }
