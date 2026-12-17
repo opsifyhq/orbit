@@ -1,0 +1,6 @@
+# Fixed mock worker. Supply enabled and a scoped token after bootstrap.
+worker:
+  concurrency: 1
+  resources:
+    requests: { ephemeral-storage: 64Mi }
+    limits: { ephemeral-storage: 2Gi }
