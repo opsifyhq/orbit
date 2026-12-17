@@ -288,7 +288,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        version: [v3.12.3, v3.16.3]
+        version: [v3.12.3, v3.16.3, v4.3.3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: git fetch --no-tags origin refs/tags/v0.42.0:refs/tags/v0.42.0

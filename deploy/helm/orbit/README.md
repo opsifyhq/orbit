@@ -341,3 +341,4 @@ CLI overrides. Use `--set-string` for string tags and annotation values.
   digest admission, outbound restrictions and metrics exposure without a schema.
 
 Run `node --test scripts/helm/values.test.mjs` with the v0.42.0 Git tag available.
+The values suite targets Helm 3.12.3, 3.16.3 and 4.3.3.
