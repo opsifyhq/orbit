@@ -544,15 +544,19 @@ const table = [
       return { branch: arrived ? "arrived once" : "never arrived", consistent: true, changeRequestsSent: seen.changeRequestsSent <= 1 ? "at most one" : seen.changeRequestsSent };
     },
   },
-  {
-    id: "note-lost",
+  ...[
+    ["note-lost", "after", "The completion note is stored and its answer is lost: one note exists, and a repair adds no second"],
+    ["note-unsent", "before", "A dropped note is repaired exactly once"],
+    ["note-refused", "refuse", "A refused note is repaired exactly once"],
+  ].map(([id, fault, title]) => ({
+    id,
     area: "sync, write boundary",
-    title: "The completion note is stored and its answer is lost: one note exists, and a repair adds no second",
+    title,
     skip: {
       gitlab: "No completion note is written while a GitLab result is capped at unverified. Recognising ORBIT's own note on GitLab is in the API tests of #701.",
     },
     async run(p) {
-      p.f.lose("note", "after");
+      p.f.lose("note", fault);
       const t = await begin(p, p.automatic);
       const delivery = await ended(t);
       await settled(t);
@@ -572,7 +576,7 @@ const table = [
       seen.noteWritesSent = written(p.f).note - t.before.note;
       return seen;
     },
-  },
+  })),
   {
     id: "sync-fault",
     area: "sync, write boundary",
@@ -612,13 +616,16 @@ const table = [
       return seen;
     },
   },
-  {
-    id: "label-lost",
+  ...[
+    ["label-lost", "after", "The outcome label is applied and its answer is lost: the update stays open, and one repair settles it without a second label"],
+    ["label-unsent", "before", "A dropped outcome update is repaired without duplicate labels"],
+  ].map(([id, fault, title]) => ({
+    id,
     area: "sync, write boundary",
-    title: "The outcome label is applied and its answer is lost: the update stays open, and one repair settles it without a second label",
+    title,
     async run(p) {
       const t = await begin(p, p.reviewed);
-      p.f.lose("label", "after");
+      p.f.lose("label", fault);
       await decide(t, "repo.push", "reject");
       const delivery = await ended(t);
       await settled(t);
@@ -627,7 +634,6 @@ const table = [
       const sent = () => written(p.f).label - t.before.label;
       const seen = {
         result: delivery.result,
-        // The code host has the label; ORBIT has no answer and does not count it done.
         labelsAfterLoss: outcome().sort(),
         operation: (await operations()).filter((entry) => entry.operation === "labels").map((entry) => entry.state),
       };
@@ -646,7 +652,7 @@ const table = [
       seen.secondRepair = (await request("team-runs/" + t.run + "/issue-sync/retry", {})).status;
       return seen;
     },
-  },
+  })),
   {
     id: "claim-refused",
     area: "claims, write boundary",
@@ -670,6 +676,30 @@ const table = [
       seen.afterLaterPolls = { labels: labels(), items: (await items()).length, runs: runs() };
       const cancelled = await request(team.queue + "/" + (await items())[0].id + "/cancel", {});
       seen.release = [cancelled.body.status, cancelled.body.releaseState];
+      sql("update agent_teams set definition = jsonb_set(definition, '{workSource,enabled}', 'false') where id='" + team.id + "'");
+      return seen;
+    },
+  },
+  {
+    id: "release-lost",
+    area: "claims, write boundary",
+    title: "Losing the release response leaves cancellation pending until a poll confirms it",
+    async run(p) {
+      const issue = ++p.issue;
+      p.f.offer(issue);
+      const team = await p.team(p.f.name + " release", { level: 1 }, { labels: ["ready"], pollSeconds: 5, maxItems: 5 });
+      const item = async () => (await request(team.queue + "?limit=200")).body.items.find((entry) => entry.externalKey === p.f.key(issue));
+      await until(async () => (await item())?.claimState === "claimed", "the claim");
+      const id = (await item()).id;
+      const before = written(p.f).label;
+      p.f.lose("label", "after");
+      const cancelled = await request(team.queue + "/" + id + "/cancel", {});
+      const seen = { initial: [cancelled.body.status, cancelled.body.releaseState], labels: p.f.labels(issue).sort() };
+      // Only advance the retry clock. The dispatcher must read the remote labels.
+      sql("update team_queue_items set release_next_at = now() where id='" + id + "'");
+      await until(async () => (await item())?.releaseState === "released", "the reconciled release");
+      seen.writes = written(p.f).label - before;
+      seen.runs = Number(sql("select count(*) from team_runs where team_id='" + team.id + "'"));
       sql("update agent_teams set definition = jsonb_set(definition, '{workSource,enabled}', 'false') where id='" + team.id + "'");
       return seen;
     },
@@ -985,6 +1015,13 @@ const EXPECT = {
     // Two owners of one key text: the instance is part of who owns an issue.
     owners: "2",
   }),
+  "release-lost": () => ({ initial: ["cancelled", "pending"], labels: [], writes: 1, runs: 0 }),
+  "label-unsent": (kind) => ({
+    result: "rejected", labelsAfterLoss: ["agent-in-progress"], operation: ["pending"], repair: 200,
+    labelWritesOfRepair: perChange(kind), labels: ["agent-failed"], duplicates: 0, secondRepair: 409,
+  }),
+  "note-unsent": () => ({ result: "completed", notes: 0, operation: ["pending"], repair: 200, notesAfterRepair: 1, noteWritesSent: 2 }),
+  "note-refused": () => ({ result: "completed", notes: 0, operation: ["pending"], repair: 200, notesAfterRepair: 1, noteWritesSent: 2 }),
   "note-lost": () => ({ result: "completed", notes: 1, operation: ["pending"], repair: 200, notesAfterRepair: 1, noteWritesSent: 1 }),
   "sync-fault": (kind) => ({
     result: "rejected",
