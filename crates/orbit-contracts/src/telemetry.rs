@@ -124,3 +124,68 @@ impl Rule {
         })
     }
 }
+
+/// Runtime identity used only for equality across a log read. Never forward
+/// container IDs or untrusted Kubernetes metadata as log evidence.
+#[derive(PartialEq, Eq)]
+pub struct LogIdentity {
+    container_id: String,
+    restart_count: u64,
+}
+impl LogIdentity {
+    pub fn checked(pod: &serde_json::Value, args: &serde_json::Value) -> Option<Self> {
+        let metadata = &pod["metadata"];
+        let labels = &metadata["labels"];
+        let revision = labels
+            .get("controller-revision-hash")
+            .or_else(|| labels.get("pod-template-hash"))?;
+        for (observed, key) in [
+            (&metadata["name"], "name"),
+            (&metadata["namespace"], "namespace"),
+            (&metadata["uid"], "podUid"),
+            (revision, "revision"),
+        ] {
+            let expected = args[key].as_str()?;
+            if expected.is_empty() || expected.len() > 253 || observed != expected {
+                return None;
+            }
+        }
+        let name = args["container"].as_str()?;
+        let mut matches = ["containerStatuses", "initContainerStatuses"]
+            .into_iter()
+            .filter_map(|k| pod["status"][k].as_array())
+            .flatten()
+            .filter(|row| row["name"] == name);
+        let status = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        let id = if args["previous"] == true {
+            &status["lastState"]["terminated"]["containerID"]
+        } else {
+            &status["containerID"]
+        };
+        Some(Self {
+            container_id: id.as_str().filter(|s| !s.is_empty())?.into(),
+            restart_count: status["restartCount"].as_u64()?,
+        })
+    }
+}
+
+#[test]
+fn log_identity_fences_replacements_and_restarts() {
+    use serde_json::json;
+    let mut args =
+        json!({"name":"api","namespace":"demo","podUid":"one","revision":"v1","container":"main"});
+    let mut pod = json!({"metadata":{"name":"api","namespace":"demo","uid":"one","labels":{"pod-template-hash":"v1"}},
+        "status":{"containerStatuses":[{"name":"main","restartCount":0,"containerID":"a"}]}});
+    let first = LogIdentity::checked(&pod, &args).unwrap();
+    pod["status"]["containerStatuses"][0]["restartCount"] = json!(1);
+    assert!(LogIdentity::checked(&pod, &args).unwrap() != first);
+    args["previous"] = json!(true);
+    assert!(LogIdentity::checked(&pod, &args).is_none());
+    pod["status"]["containerStatuses"][0]["lastState"] = json!({"terminated":{"containerID":"a"}});
+    assert!(LogIdentity::checked(&pod, &args).is_some());
+    pod["metadata"]["uid"] = json!("two");
+    assert!(LogIdentity::checked(&pod, &args).is_none());
+}

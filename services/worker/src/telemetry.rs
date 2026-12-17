@@ -32,6 +32,45 @@ fn selector(key: &str, value: &str) -> Result<String> {
     }
     Ok(format!(r#"{{{key}="{value}"}}"#))
 }
+/// A fixed mapping from an authorized source, never model-provided query text.
+pub struct RevisionLabels<'a> {
+    pub namespace: &'a str,
+    pub pod_uid: &'a str,
+    pub revision: &'a str,
+}
+
+struct Selection<'a>(Vec<(&'a str, &'a str)>);
+impl<'a> Selection<'a> {
+    fn revision(
+        keys: RevisionLabels<'a>,
+        subject: &'a orbit_contracts::reporting::diagnosis::Subject,
+    ) -> Result<Self> {
+        if subject.connection.is_nil()
+            || keys.namespace == keys.pod_uid
+            || keys.namespace == keys.revision
+            || keys.pod_uid == keys.revision
+        {
+            return Err("invalid workload mapping");
+        }
+        Ok(Self(vec![
+            (keys.namespace, &subject.namespace),
+            (keys.pod_uid, &subject.pod_uid),
+            (keys.revision, &subject.revision),
+        ]))
+    }
+    fn expression(&self) -> Result<String> {
+        let mut pairs = vec![];
+        for (key, value) in &self.0 {
+            let item = selector(key, value)?;
+            pairs.push(item[1..item.len() - 1].to_owned());
+        }
+        Ok(format!("{{{}}}", pairs.join(",")))
+    }
+    fn matches(&self, labels: &Value) -> bool {
+        self.0.iter().all(|(key, value)| labels[*key] == *value)
+    }
+}
+
 impl Reader<'_> {
     async fn query(&self, path: &str, params: &[(&str, String)]) -> Result<Value> {
         let mut url = reqwest::Url::parse(self.origin).map_err(|_| "invalid origin")?;
@@ -78,12 +117,24 @@ impl Reader<'_> {
     }
 
     pub async fn loki(&self, label: (&str, &str), w: Window) -> Result<Logs> {
+        self.logs(Selection(vec![label]), w).await
+    }
+
+    pub async fn revision_logs(
+        &self,
+        keys: RevisionLabels<'_>,
+        subject: &orbit_contracts::reporting::diagnosis::Subject,
+        w: Window,
+    ) -> Result<Logs> {
+        self.logs(Selection::revision(keys, subject)?, w).await
+    }
+    async fn logs(&self, selection: Selection<'_>, w: Window) -> Result<Logs> {
         w.validate()?;
         let v = self
             .query(
                 "/loki/api/v1/query_range",
                 &[
-                    ("query", selector(label.0, label.1)?),
+                    ("query", selection.expression()?),
                     ("start", (w.start * 1_000_000_000).to_string()),
                     ("end", (w.end * 1_000_000_000).to_string()),
                     ("limit", "200".into()),
@@ -99,7 +150,7 @@ impl Reader<'_> {
             partial: false,
         };
         for stream in v["result"].as_array().ok_or("missing streams")? {
-            if stream["stream"][label.0] != label.1 {
+            if !selection.matches(&stream["stream"]) {
                 return Err("unexpected stream");
             }
             for pair in stream["values"].as_array().ok_or("missing values")? {
@@ -122,6 +173,27 @@ impl Reader<'_> {
         w: Window,
         rule: Rule,
     ) -> Result<Metric> {
+        self.series(metric, Selection(vec![label]), w, rule).await
+    }
+
+    pub async fn revision_metric(
+        &self,
+        metric: &str,
+        keys: RevisionLabels<'_>,
+        subject: &orbit_contracts::reporting::diagnosis::Subject,
+        w: Window,
+        rule: Rule,
+    ) -> Result<Metric> {
+        self.series(metric, Selection::revision(keys, subject)?, w, rule)
+            .await
+    }
+    async fn series(
+        &self,
+        metric: &str,
+        selection: Selection<'_>,
+        w: Window,
+        rule: Rule,
+    ) -> Result<Metric> {
         w.validate()?;
         if !identifier(metric)
             || metric.contains(['.', '-'])
@@ -130,7 +202,7 @@ impl Reader<'_> {
             return Err("invalid metric");
         }
         // Read original scrape timestamps alongside values so lookback cannot fill gaps silently.
-        let expr = format!("{metric}{}", selector(label.0, label.1)?);
+        let expr = format!("{metric}{}", selection.expression()?);
         let mut results = vec![];
         let mut identity = None;
         if w.end - w.start < 120 || (w.end - w.start) % 60 != 0 {
@@ -156,7 +228,7 @@ impl Reader<'_> {
             if series.is_empty() {
                 return rule.assess(w, &[]);
             }
-            if series.len() != 1 || series[0]["metric"][label.0] != label.1 {
+            if series.len() != 1 || !selection.matches(&series[0]["metric"]) {
                 return Err("ambiguous series");
             }
             let mut labels = series[0]["metric"]
@@ -304,11 +376,102 @@ pub async fn pod_signals(
     )
 }
 
+/// Use both resource allowlists. No data leaves this function if the pod
+/// was replaced, the selected container restarted or either read failed.
+pub async fn revision_signals(
+    client: &orbit_kubernetes::KubernetesClientConfig,
+    connection: uuid::Uuid,
+    args: &Value,
+) -> Result<Value> {
+    use orbit_contracts::telemetry::LogIdentity;
+    let mut scoped = args.clone();
+    let map = scoped.as_object_mut().ok_or("invalid log scope")?;
+    let uid = map.remove("podUid").ok_or("missing pod UID")?;
+    let revision = map.remove("revision").ok_or("missing revision")?;
+    if ["namespace", "name", "container", "podUid", "revision"]
+        .iter()
+        .any(|k| args[*k].as_str().is_none_or(str::is_empty))
+    {
+        return Err("invalid log scope");
+    }
+    let check = || async {
+        let pod = client
+            .invoke("pods.get", &scoped)
+            .await
+            .map_err(|_| "pod identity unavailable")?;
+        LogIdentity::checked(&pod, args).ok_or("unconfirmed log identity")
+    };
+    let before = check().await?;
+    let mut signals = pod_signals(client, connection, &scoped).await?;
+    if check().await? != before {
+        return Err("container changed during log read");
+    }
+    signals["podUid"] = uid;
+    signals["revision"] = revision;
+    Ok(signals)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use orbit_contracts::telemetry::{Condition::*, Signal};
     use std::io::Write;
+
+    #[test]
+    fn exact_revision_requires_all_labels() {
+        use serde_json::json;
+        let subject = orbit_contracts::reporting::diagnosis::Subject {
+            connection: uuid::Uuid::now_v7(),
+            namespace: "demo".into(),
+            pod_uid: "pod-1".into(),
+            revision: "v2".into(),
+        };
+        let keys = RevisionLabels {
+            namespace: "ns",
+            pod_uid: "uid",
+            revision: "rev",
+        };
+        let selection = Selection::revision(keys, &subject).unwrap();
+        assert_eq!(
+            selection.expression().unwrap(),
+            r#"{ns="demo",uid="pod-1",rev="v2"}"#
+        );
+        let labels = json!({"ns":"demo","uid":"pod-1","rev":"v2"});
+        assert!(selection.matches(&labels));
+        for key in ["ns", "uid", "rev"] {
+            let mut other = labels.clone();
+            other[key] = json!("other");
+            assert!(!selection.matches(&other));
+            other.as_object_mut().unwrap().remove(key);
+            assert!(!selection.matches(&other));
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a scoped pod and log reader"]
+    async fn live_revision_signals() {
+        let get = |key| std::env::var(key).unwrap();
+        let ns = get("ORBIT_TEST_NAMESPACE");
+        let client = orbit_kubernetes::KubernetesClientConfig::from_connection(
+            &serde_json::json!({
+                "apiServer":get("ORBIT_TEST_API"),"caCert":get("ORBIT_TEST_CA"),
+                "namespaces":[ns],"allowedResources":["pods","pods/log"]
+            }),
+            Some(get("ORBIT_TEST_OBSERVER")),
+        )
+        .unwrap();
+        let mut args: Value = serde_json::from_str(&get("ORBIT_TEST_LOG_ARGS")).unwrap();
+        let connection = uuid::Uuid::now_v7();
+        let answer = revision_signals(&client, connection, &args).await.unwrap();
+        assert_eq!(answer["podUid"], args["podUid"]);
+        assert!(!answer["signals"]["records"].as_array().unwrap().is_empty());
+        assert!(answer.get("logs").is_none());
+        args["podUid"] = serde_json::json!("replacement");
+        assert_eq!(
+            revision_signals(&client, connection, &args).await,
+            Err("unconfirmed log identity")
+        );
+    }
 
     #[test]
     fn rejects_queries_and_drops_untrusted_content() {

@@ -1045,6 +1045,19 @@ an explicit namespace, pod and container. It uses the pod log allowlist and
 returns only timestamped signal categories. The legacy `pods.logs` capability
 exposes untrusted text and should be withheld from signal-only roles.
 
+Grant `pods.revision_signals` separately for incident correlation. It requires
+both pod and pod log resource access. Supply the inventory pod UID and
+revision along with namespace, pod and container. The reader checks the pod
+identity, template hash, container ID and restart count before and after the
+log read. Previous logs require the last terminated container ID. Missing
+or changed identity discards the result. These checks detect observed changes
+across a read. Kubernetes does not offer an atomic pod and log snapshot.
+Name-only signals cannot establish workload identity.
+
+For revision-bound Prometheus and Loki reads, configure exact labels for
+namespace, pod UID and revision. Responses missing any requested match are
+refused. Do not silently downgrade to a broader selector.
+
 Scoped log readers emit typed signals and timestamps. Messages and labels are
 untrusted and excluded. A log window is half open. A metrics window samples
 one series at one-minute intervals through its end, for at most an hour.
