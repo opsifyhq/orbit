@@ -1,0 +1,6 @@
+# Fixed worker with two slots. Verify storage expansion against the site quota.
+worker:
+  concurrency: 2
+  resources:
+    requests: { cpu: 250m, memory: 256Mi, ephemeral-storage: 256Mi }
+    limits: { cpu: "1", memory: 1Gi, ephemeral-storage: 3Gi }
