@@ -264,6 +264,22 @@ tables are not these.
 - The original proposal's `orbit-source` service, `WorkSource` resource, task
   templates and dead-letter handling. They stay in #568 as future scope.
 
+## Incident history
+
+For Kubernetes state sources, a new attention opening has one incident
+identifier, scoped to the tenant, source, resource key and occurrence. Its
+first transition commits with admission. Retrying admission or observing the
+same open condition does not start another investigation. Silent, healthy,
+deleted or inaccessible observations never close an incident on their own.
+
+A transition supplies the expected incident version and current source
+sequence. The store serializes with admission and rejects a stale decision.
+The calling service remains responsible for operator authorization. Resolution
+requires an explicit decision after observation and a present resource without
+attention. Source gaps and missing resources require further investigation.
+A new occurrence gets its own timeline. Recording mitigation grants no write
+permission and no transition implies a notification was delivered.
+
 ## Consequences
 
 - An adapter is two functions, `read` and `acknowledge`, and a descriptor. It cannot

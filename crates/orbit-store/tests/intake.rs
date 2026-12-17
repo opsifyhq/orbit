@@ -789,3 +789,107 @@ async fn a_delivery_while_a_picture_is_drawn_is_not_removed_by_it() {
         .collect();
     assert_eq!(present, ["a", "b", "new"]);
 }
+
+#[tokio::test]
+async fn incidents_are_fenced_per_opening_and_survive_a_reader_restart() {
+    use orbit_contracts::incident::{Advance, Phase, Severity};
+    let Some(db) = store().await else { return };
+    let real = Stored::new(db.clone());
+    let tenant = real.tenant().await;
+    let other = real.tenant().await;
+    let owner = db
+        .ensure_user(
+            tenant,
+            "owner@example.test",
+            "Owner",
+            orbit_domain::UserRole::Owner,
+        )
+        .await
+        .unwrap();
+    let source = real.add_source(tenant, &shapes::kubernetes()).await;
+    let lease = real.take_lease(source).await;
+    let observe = |after: u64, attention: bool| {
+        batch(
+            &lease,
+            after,
+            &after.to_string(),
+            vec![Record::State {
+                key: "pod-uid".into(),
+                revision: Revision::Opaque {
+                    value: after.to_string(),
+                },
+                present: true,
+                attention,
+                payload: Value::Null,
+            }],
+        )
+    };
+    let first = observe(0, true);
+    let (a, b) = tokio::join!(real.admit(first.clone()), real.admit(first));
+    assert!(a.unwrap().durable() && b.unwrap().durable());
+    let ids = || async {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM incidents WHERE org_id=$1 AND source_id=$2 ORDER BY occurrence",
+        )
+        .bind(tenant)
+        .bind(source)
+        .fetch_all(db.pool())
+        .await
+        .unwrap()
+    };
+    let id = ids().await;
+    assert_eq!(id.len(), 1);
+    let id = id[0];
+    assert!(db.incident_history(other, id).await.unwrap().is_empty());
+    let investigate = Advance {
+        owner: owner.id,
+        expected_version: 1,
+        observed_sequence: 1,
+        phase: Phase::Investigating,
+        severity: Severity::Warning,
+    };
+    assert!(matches!(
+        db.advance_incident(other, id, &investigate).await,
+        Err(StoreError::NotFound(_))
+    ));
+    let replica = store().await.unwrap();
+    let (a, b) = tokio::join!(
+        db.advance_incident(tenant, id, &investigate),
+        replica.advance_incident(tenant, id, &investigate)
+    );
+    assert!(matches!(
+        (a, b),
+        (Ok(2), Err(StoreError::Conflict(_))) | (Err(StoreError::Conflict(_)), Ok(2))
+    ));
+    let observing = Advance {
+        expected_version: 2,
+        phase: Phase::Observing,
+        ..investigate
+    };
+    replica
+        .advance_incident(tenant, id, &observing)
+        .await
+        .unwrap();
+    let mut resolve = Advance {
+        expected_version: 3,
+        phase: Phase::Resolved,
+        ..observing
+    };
+    assert!(db.advance_incident(tenant, id, &resolve).await.is_err());
+    assert!(real.admit(observe(1, false)).await.unwrap().durable());
+    assert!(db.advance_incident(tenant, id, &resolve).await.is_err());
+    resolve.observed_sequence = 2;
+    assert_eq!(db.advance_incident(tenant, id, &resolve).await.unwrap(), 4);
+    let history = replica.incident_history(tenant, id).await.unwrap();
+    assert_eq!(
+        history.iter().map(|t| t.phase.as_str()).collect::<Vec<_>>(),
+        ["open", "investigating", "observing", "resolved"]
+    );
+    assert!(real.admit(observe(2, true)).await.unwrap().durable());
+    let both = ids().await;
+    assert_eq!(both.len(), 2);
+    assert_eq!(
+        db.incident_history(tenant, both[1]).await.unwrap()[0].phase,
+        "reopened"
+    );
+}

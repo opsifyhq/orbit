@@ -499,6 +499,27 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         }
+        if descriptor.kind == "kubernetes.watch" && sequence.is_some() && !open.is_empty() {
+            // Include existing openings so a new replica can catch up after a
+            // previous build admitted the first warning during a rolling upgrade.
+            sqlx::query(
+                "WITH inserted AS (
+                    INSERT INTO incidents(org_id, source_id, key, occurrence)
+                    SELECT $1, source_id, key, occurrence FROM intake_openings
+                    WHERE source_id = $2 AND key = ANY($3) AND closed_at IS NULL
+                    ON CONFLICT (source_id, key, occurrence) DO NOTHING RETURNING id, occurrence
+                )
+                INSERT INTO incident_transitions(incident_id, version, observed_sequence, phase, severity)
+                SELECT id, 1, $4, CASE WHEN occurrence = 1 THEN 'open' ELSE 'reopened' END, 'warning'
+                FROM inserted",
+            )
+            .bind(source.org_id)
+            .bind(batch.source)
+            .bind(open.into_iter().collect::<Vec<_>>())
+            .bind(sequence)
+            .execute(&mut *tx)
+            .await?;
+        }
         if !stored.rejected.is_empty() {
             let places: Vec<i32> = stored
                 .rejected

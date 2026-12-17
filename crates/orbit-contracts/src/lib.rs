@@ -13,6 +13,7 @@ pub mod delivery;
 pub mod events;
 pub mod harness;
 pub mod image_policy;
+pub mod incident;
 pub mod intake;
 pub mod issue_sync;
 pub mod output;
