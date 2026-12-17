@@ -1,9 +1,11 @@
 # ORBIT Helm values (local / test cluster).
-# Usage: helm upgrade --install orbit ./deploy/helm/orbit -n orbit --create-namespace -f values.yaml
+# Usage: helm upgrade --install orbit ./deploy/helm/orbit -n orbit -f values.yaml
 #
 # Default values for the ORBIT Helm chart.
 # Production: copy values-prod.example.yaml and use an external database + OIDC.
 
+# Use values-namespace.yaml for installations without cluster permissions.
+namespaceOnly: false
 nameOverride: ""
 fullnameOverride: ""
 

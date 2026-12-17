@@ -8,11 +8,34 @@ launch and revokes it on stop, so a normal install needs **no worker token**. Fi
 worker Deployments are opt-in and are only needed when you run a worker outside that
 path.
 
+## Install with namespace permissions
+
+Choose **P5** when you cannot manage cluster resources. Use a pre-created namespace.
+The last values file disables the launcher, generated Jobs, launcher RBAC and
+admission objects. It also rejects cross-namespace monitoring. For a restricted
+installation apply the site equivalents of the offline profile and generated
+image overrides before the namespace overlay. Keep network controls, private
+trust, OIDC, existing Secrets and digest requirements in place.
+
+```sh
+helm upgrade --install orbit "$CHART" --kube-context "$CONTEXT" -n "$NAMESPACE" \
+  -f "$SITE_VALUES" -f "$IMAGE_VALUES" -f "$NAMESPACE_VALUES" --wait --timeout 10m
+```
+
+Set `NAMESPACE_VALUES` to [values-namespace.yaml](values-namespace.yaml) from the
+matching chart. Provision the API first. Issue a scoped worker token, put it in
+the corresponding key in the externally managed platform Secret and enable a
+fixed worker in the site values. Repeat the command with the same release name.
+Keep workload access to other namespaces separate from installation rights.
+This path does not require the installer to provision policies, use impersonation
+or inspect cluster resources. A release previously owning admission objects needs
+a platform-coordinated migration before a restricted account can take over.
+
 ## Choose a deployment profile
 
 Matrix v1 applies to the matching chart and application versions in [Chart.yaml](Chart.yaml).
 From the repository root run `helm show chart deploy/helm/orbit` to identify the pair
-and `node scripts/check-helm-profiles.mjs` to render all four cases. CI uses Helm
+and `node scripts/check-helm-profiles.mjs` to render all five cases. CI uses Helm
 3.16.3 and checks that the versions, values files, Kubernetes targets, deployment
 names, launcher policy and [inventory IDs](../../offline/bill-of-materials.json)
 below still agree. Helm 3.12 is the documented minimum.
@@ -24,6 +47,7 @@ below still agree. Helm 3.12 is the documented minimum.
 | P2 | 1.27.0 | values.yaml | ingress.enabled=false,launcher.enabled=false,worker.enabled=true,worker.token=render-only,nats.enabled=false,externalNats.enabled=true,externalNats.url=nats://nats.example.org:4222,mcp.enabled=true | api web postgresql worker mcp | I1 I2 I8 |
 | P3 | 1.30.0 | values-prod.example.yaml | - | api web launcher | I5 I6 I7 I8 F1 F3 |
 | P4 | 1.30.0 | values-offline.example.yaml | postgresql.password=render-only | api web postgresql nats launcher | I1 I2 I3 I4 I5 I6 I7 I8 F2 |
+| P5 | 1.30.0 | values-namespace.yaml | ingress.enabled=false,worker.enabled=true,worker.token=render-only | api web postgresql nats worker | I1 I2 I3 I4 |
 <!-- profiles:end -->
 
 These are **render targets**. Kubernetes 1.27 is the lower render target for P2.
@@ -33,6 +57,10 @@ constraints. On older clusters use fixed workers or arrange equivalent administr
 enforcement before disabling chart admission. Strict digest enforcement has its
 own admission guard. A successful render cannot prove an alternate policy works.
 
+- **P5, namespace only.** The row renders a mock fixed worker to check the shape
+  of the release. Replace it with the required fixed harness and token. Check
+  actual task output. Missing permissions should fail without escalating access.
+  P4 by itself assumes platform privileges. Use P5 as the final overlay instead.
 - **P1, disposable development.** Use a private namespace, dev auth, no ingress
   and no public routing to the UI. Supply a fresh master key and database password.
   The release creates the bundled services and launcher. Check the seeded mock
@@ -102,7 +130,7 @@ operation remain unqualified by these examples.
 
 ```bash
 helm upgrade --install orbit deploy/helm/orbit \
-  --namespace orbit --create-namespace \
+  --namespace orbit \
   --set ingress.host=orbit.example.com \
   --set auth.acknowledgeInsecureDev=true
 ```

@@ -1,0 +1,16 @@
+{{- /* Explicit registry restrictions must never silently disappear during rendering. */ -}}
+{{- if and .Values.launcher.enabled .Values.launcher.admissionPolicy.enabled .Values.images.allowedPrefixes -}}
+{{- if not (or (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") (semverCompare ">=1.30-0" .Capabilities.KubeVersion.Version)) -}}
+{{- fail "images.allowedPrefixes requires the v1 ValidatingAdmissionPolicy API. Supply --kube-version 1.30.0 or later only for a compatible cluster" -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.namespaceOnly -}}
+{{- if or .Values.launcher.enabled .Values.launcher.admissionPolicy.enabled .Values.platform.seedWorkerProfile -}}
+{{- fail "namespaceOnly requires launcher.enabled=false, launcher.admissionPolicy.enabled=false and platform.seedWorkerProfile=false. Apply values-namespace.yaml last" -}}
+{{- end -}}
+{{- with .Values.monitoring.serviceMonitor -}}
+{{- if and .enabled .namespace (ne .namespace $.Release.Namespace) -}}
+{{- fail "namespaceOnly requires monitoring.serviceMonitor.namespace to be empty or the release namespace" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
