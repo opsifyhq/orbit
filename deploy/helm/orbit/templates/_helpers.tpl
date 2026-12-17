@@ -201,6 +201,41 @@ only in allowlist mode, so open-mode renders are unchanged. */ -}}
 {{- end -}}
 
 {{- define "orbit.validate" -}}
+{{- $v := .Values -}}
+{{- $db := $v.externalDatabase -}}
+{{- if not (has $v.auth.mode (list "dev" "oidc")) -}}
+{{- fail "auth.mode must be dev or oidc" -}}
+{{- end -}}
+{{- if eq $v.secrets.create (not (empty $v.secrets.existingSecret)) -}}
+{{- fail "secrets.create must be false with secrets.existingSecret, or true without it" -}}
+{{- end -}}
+{{- if and $v.license.existingSecret $v.license.value -}}
+{{- fail "license.existingSecret conflicts with license.value. Supply only one source" -}}
+{{- end -}}
+{{- if eq $v.nats.enabled $v.externalNats.enabled -}}
+{{- fail "enable exactly one of nats.enabled and externalNats.enabled" -}}
+{{- end -}}
+{{- if and $v.postgresql.enabled $db.enabled -}}
+{{- fail "disable postgresql.enabled before enabling externalDatabase.enabled" -}}
+{{- end -}}
+{{- if and (not $v.postgresql.enabled) (not $db.enabled) $v.secrets.create (not $v.secrets.databaseUrl) -}}
+{{- fail "enable postgresql.enabled or externalDatabase.enabled, or supply secrets.databaseUrl" -}}
+{{- end -}}
+{{- if and $db.enabled (or (and $db.url $db.existingSecret) $v.secrets.databaseUrl (and $db.url (not $v.secrets.create))) -}}
+{{- fail "externalDatabase.enabled requires one source. Use externalDatabase.existingSecret, externalDatabase.url with secrets.create, or database-url in secrets.existingSecret. Clear secrets.databaseUrl" -}}
+{{- end -}}
+{{- if and (not $v.secrets.create) (or $v.secrets.databaseUrl $v.secrets.oidcClientSecret $v.launcher.token $v.worker.token $v.opencodeWorker.token $v.piWorker.token) -}}
+{{- fail "secrets.create=false ignores inline credentials. Put database-url, client secret and tokens in secrets.existingSecret instead" -}}
+{{- end -}}
+{{- if and $v.monitoring.port (eq (int $v.monitoring.port) (int $v.api.port)) -}}
+{{- fail "monitoring.port must differ from api.port. Use zero to share the API listener" -}}
+{{- end -}}
+{{- range $name := list "worker" "opencodeWorker" "piWorker" -}}
+{{- $worker := index $v $name -}}
+{{- if and $worker.enabled (not (trim $worker.harnesses)) -}}
+{{- fail (printf "set %s.harnesses or disable this worker" $name) -}}
+{{- end -}}
+{{- end -}}
 {{- if not (has .Values.outbound.mode (list "open" "allowlist")) -}}
 {{- fail (printf "outbound.mode is %q: use open or allowlist" .Values.outbound.mode) -}}
 {{- end -}}
