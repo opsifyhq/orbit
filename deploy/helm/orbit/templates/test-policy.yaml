@@ -1,0 +1,27 @@
+{{- if and .Values.releaseTest.enabled .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "orbit.fullname" . }}-release-test
+  labels:
+    {{- include "orbit.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "orbit.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: release-test
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    {{- include "orbit.dnsEgress" . | nindent 4 }}
+    {{- range $component := list "api" "web" }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "orbit.selectorLabels" $ | nindent 14 }}
+              app.kubernetes.io/component: {{ $component }}
+      ports:
+        - protocol: TCP
+          port: {{ (index $.Values $component).port }}
+    {{- end }}
+{{- end }}

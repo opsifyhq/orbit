@@ -1,51 +1,32 @@
-ORBIT is being installed.
-
+ORBIT release {{ .Release.Name }} in {{ .Release.Namespace }}
+Authentication mode: {{ .Values.auth.mode }}
 {{- if .Values.ingress.enabled }}
-Web UI:      http://{{ .Values.ingress.host }}/
-API:         http://{{ .Values.ingress.host }}/api/v1
-API docs:    http://{{ .Values.ingress.host }}/docs
+{{- $scheme := ternary "https" "http" .Values.ingress.tls.enabled }}
+Web: {{ $scheme }}://{{ .Values.ingress.host }}/
+API through web: {{ $scheme }}://{{ .Values.ingress.host }}/api/v1
+{{- if and .Values.mcp.enabled .Values.mcp.ingress }}
+MCP: {{ $scheme }}://{{ .Values.ingress.host }}/mcp
+{{- end }}
 {{- else }}
-Port-forward the web UI:
-  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "orbit.webHost" . }} 3000:80
-Port-forward the API:
-  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "orbit.apiHost" . }} 8080:{{ .Values.api.port }}
+Ingress disabled. With the intended context, forward the web Service to loopback:
+  kubectl -n {{ .Release.Namespace }} port-forward --address 127.0.0.1 svc/{{ include "orbit.webHost" . }} 3000:80
 {{- end }}
-
-Auth mode:   {{ .Values.auth.mode }}
-Registry:    {{ .Values.imageRegistry }}
-
-Images:
-  {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.api.image "tag" .Values.api.tag "digest" .Values.api.digest) }}
-{{- if .Values.worker.enabled }}
-  {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.worker.image "tag" .Values.worker.tag "digest" .Values.worker.digest) }}
-{{- end }}
-  {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.web.image "tag" .Values.web.tag "digest" .Values.web.digest) }}
-
-{{- if .Values.secrets.create }}
-The chart created a secret. Replace ORBIT_MASTER_KEY and the database URL for real
-deployments, or set secrets.create=false and secrets.existingSecret.
-{{- end }}
-
-Workers:
 {{- if .Values.launcher.enabled }}
-  Launcher enabled: create/launch a worker profile under Workers. The API mints a
-  scoped worker token per launch and revokes it on stop; no token handling needed.
+Launcher configured. Verify a launch and its final output before relying on dynamic workers.
 {{- else }}
-  Launcher disabled: run a fixed worker with worker.enabled=true (needs
-  worker.token), start one from a worker profile's bootstrap output, or enable
-  launcher.enabled=true.
+Launcher disabled. Only independently registered or fixed workers can claim work.
 {{- end }}
-  Tokens for external/custom workers: POST /api/v1/worker-tokens
-
-Check readiness:
-  kubectl -n {{ .Release.Namespace }} get pods
-  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "orbit.apiHost" . }}
-
-Fixed workers (optional):
-  base worker     -> mock harness (ORBIT_WORKER_HARNESSES=mock)
-  Workers use ORBIT_API_URL + ORBIT_WORKER_TOKEN; no database/NATS/master key.
-  opencode worker -> OpenCode CLI, tested with v2.3.0 (enabled when auth is configured)
-
-OpenCode credentials are imported from an `opencode auth export` Secret by an init
-container (see opencodeWorker.auth in values.yaml). The CLI is never bundled into the
-control-plane image.
+{{- if or .Values.worker.enabled .Values.opencodeWorker.enabled .Values.piWorker.enabled }}
+Fixed workers configured. Verify registration and a scoped task result.
+{{- else }}
+No fixed workers configured.
+{{- end }}
+{{- if .Values.releaseTest.enabled }}
+Read-only Service and dependency check:
+  helm test {{ .Release.Name }} -n {{ .Release.Namespace }} --timeout 90s
+If it fails, check pod conditions, DNS, policy, image availability and API readiness.
+{{- else }}
+Release test disabled. Enable releaseTest.enabled before running helm test.
+{{- end }}
+Check the API rollout:
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "orbit.apiHost" . }} --timeout=120s

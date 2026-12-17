@@ -61,6 +61,10 @@ def preflight(values):
     rendered = run(h + ["template", ns, str(args.package.resolve()), "-f", "-"], json.dumps(values))
     kinds = set(re.findall(r"^kind: (.+)$", rendered, re.MULTILINE))
     allowed = {"Deployment", "Service", "ServiceAccount", "Secret", "PersistentVolumeClaim"}
+    if values.get("releaseTest", {}).get("enabled"):
+        pods = [doc for doc in rendered.split("---\n") if "\nkind: Pod\n" in doc]
+        check(len(pods) == 1 and "helm.sh/hook: test" in pods[0] and "automountServiceAccountToken: false" in pods[0], "unexpected test hook")
+        allowed.add("Pod")
     check(kinds and kinds <= allowed, "unexpected resources in fixed worker profile")
 
 
@@ -205,6 +209,8 @@ def exercise():
     for component, image in [("postgresql", args.postgres_image), ("nats", args.nats_image)]:
         if image:
             values.setdefault(component, {})["image"] = image
+    if args.case == "repeat":
+        values["releaseTest"] = {"enabled": True}
     if args.case == "broken":
         values.update(imagePullPolicy="Never", api={"image": "intentionally-missing-" + ns})
 
@@ -243,6 +249,14 @@ def exercise():
         injected = True
         report("injecting SIGTERM")
         os.kill(os.getpid(), signal.SIGTERM)
+
+    def release_test():
+        run(h + ["test", ns, "--timeout", "90s"], timeout=110)
+        check(not any(p["metadata"]["labels"].get("app.kubernetes.io/component") == "release-test" for p in get("pods")), "hook remains")
+        report("release test and hook cleanup passed")
+
+    release_test()
+    release_test()
     marker, issued = verify()
     values["worker"] = {"enabled": True, "token": issued}
     apply("upgrade")
@@ -252,6 +266,7 @@ def exercise():
     values["worker"]["concurrency"] = 2
     apply("upgrade")
     verify(marker, 2)
+    release_test()
 
 
 def cycle(exercise_case=exercise):
