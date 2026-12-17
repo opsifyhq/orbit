@@ -402,7 +402,7 @@ fn kubernetes_tool_specs(
                 .unwrap_or(CapabilityEffect::Read);
             let input_schema = match capability.as_str() {
                 "namespaces.list" => json!({ "type": "object", "properties": {} }),
-                "workloads.inventory" => json!({"type":"object","properties":{"namespace":{"type":"string"},"artifactName":{"type":"string"},"compareWith":{"type":"string","format":"uuid"}},"additionalProperties":false}),
+                "workloads.inventory" | "deployments.inventory" => json!({"type":"object","properties":{"namespace":{"type":"string"},"artifactName":{"type":"string"},"compareWith":{"type":"string","format":"uuid"}},"additionalProperties":false}),
                 "pods.list" => json!({
                     "type": "object",
                     "properties": {
@@ -1503,8 +1503,20 @@ async fn call_tool(
                     gitlab::invoke(&state.http, config, &tool.capability, &call.arguments).await
                 }
             },
-            ConnectorClient::Kubernetes(config) if tool.capability == "workloads.inventory" => {
-                workload_inventory(&state, config, connection.id, &call.arguments).await
+            ConnectorClient::Kubernetes(config)
+                if matches!(
+                    tool.capability.as_str(),
+                    "workloads.inventory" | "deployments.inventory"
+                ) =>
+            {
+                workload_inventory(
+                    &state,
+                    config,
+                    connection.id,
+                    &call.arguments,
+                    tool.capability == "deployments.inventory",
+                )
+                .await
             }
             ConnectorClient::Kubernetes(config) => {
                 if tool.capability == "pods.log_signals" {
@@ -2141,8 +2153,12 @@ async fn workload_inventory(
     config: &KubernetesClientConfig,
     connection: Uuid,
     args: &Value,
+    deployments: bool,
 ) -> Result<Value, String> {
-    use orbit_contracts::{artifact::StoreArtifact, operations::inventory::Snapshot};
+    use orbit_contracts::{
+        artifact::StoreArtifact,
+        operations::inventory::{DeploymentSnapshot, Snapshot},
+    };
     let output = match args.get("artifactName") {
         None => None,
         Some(value) => Some(
@@ -2171,22 +2187,49 @@ async fn workload_inventory(
                 .read_artifact(state.execution.id, id)
                 .await
                 .map_err(|_| "inventory is no longer readable")?;
-            Some(Snapshot::from_artifact(read.content).ok_or("invalid inventory artifact")?)
+            Some(read.content)
         }
     };
-    let snapshot = config.inventory(connection.to_string(), args).await?;
-    let mut result = json!(&snapshot);
-    if let Some(previous) = prior {
-        result["advisoryChanges"] = json!(snapshot
-            .compare(&previous)
-            .ok_or("incompatible inventory scope")?);
+    let (mut result, changes, content) = if deployments {
+        let snapshot = config
+            .deployment_inventory(connection.to_string(), args)
+            .await?;
+        let changes = prior
+            .map(|value| {
+                DeploymentSnapshot::from_artifact(value)
+                    .and_then(|old| snapshot.compare(&old))
+                    .ok_or("incompatible deployment inventory")
+            })
+            .transpose()?;
+        (
+            json!(&snapshot),
+            changes,
+            output.map(|_| snapshot.artifact()).transpose()?,
+        )
+    } else {
+        let snapshot = config.inventory(connection.to_string(), args).await?;
+        let changes = prior
+            .map(|value| {
+                Snapshot::from_artifact(value)
+                    .and_then(|old| snapshot.compare(&old))
+                    .ok_or("incompatible inventory scope")
+            })
+            .transpose()?;
+        (
+            json!(&snapshot),
+            changes,
+            output.map(|_| snapshot.artifact()).transpose()?,
+        )
+    };
+    if let Some(diff) = changes {
+        result["advisoryChanges"] = json!(diff);
     }
-    if let Some(declared) = output {
+    if let (Some(declared), Some(content)) = (output, content) {
         let request = StoreArtifact {
             name: declared.name.clone(),
             kind: declared.kind.clone(),
             version: 1,
-            content: snapshot.artifact()?,
+            content,
         };
         let stored = state
             .client
@@ -7080,6 +7123,7 @@ mod event_result_tests {
             "configmaps.get",
             "events.list",
             "workloads.inventory",
+            "deployments.inventory",
         ] {
             assert!(event_result(capability, &secret)["redacted"].is_string());
         }

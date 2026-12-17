@@ -1502,6 +1502,54 @@ users:
     }
 
     #[tokio::test]
+    async fn deployment_inventory_includes_zero_replicas_and_fences_partial_comparisons() {
+        use orbit_contracts::operations::inventory::{DeploymentSnapshot, Snapshot};
+        let (server,client)=MockApiServer::start(|line| {
+            assert!(line.contains("/apis/apps/v1/namespaces/demo/deployments"));
+            if line.contains("continue="){return (410,json!({}))}
+            (200,json!({"kind":"DeploymentList","metadata":{"resourceVersion":"14","continue":"next"},"items":[{
+                "metadata":{"namespace":"demo","uid":"a","name":"api","annotations":{"deployment.kubernetes.io/revision":"4","other":"private"}},
+                "spec":{"replicas":0,"template":{"spec":{"initContainers":[{"name":"init","image":"init:2"}],"containers":[{"name":"app","image":"app:1","env":[{"value":"private"}]}]}}}
+            }]}))
+        },json!({"allowedResources":["deployments"],"namespaces":["demo"]})).await;
+        assert!(client
+            .deployment_inventory("id".into(), &json!({"namespace":"other"}))
+            .await
+            .is_err());
+        assert!(client
+            .inventory("id".into(), &json!({"namespace":"demo"}))
+            .await
+            .is_err());
+        let current = client
+            .deployment_inventory("id".into(), &json!({"namespace":"demo"}))
+            .await
+            .unwrap();
+        assert_eq!(server.requests().len(), 2);
+        assert!(!current.complete);
+        assert_eq!(current.deployment_count, 1);
+        assert_eq!(current.templates.len(), 2);
+        assert!(current.templates[0].init);
+        assert_eq!(current.templates[1].replicas, 0);
+        assert_eq!(current.templates[1].revision.as_deref(), Some("4"));
+        let saved = current.artifact().unwrap();
+        assert!(!saved.to_string().contains("private"));
+        assert!(Snapshot::from_artifact(saved.clone()).is_none());
+        let mut old = DeploymentSnapshot::from_artifact(saved).unwrap();
+        assert_eq!(old.templates, current.templates);
+        old.complete = true;
+        old.templates[1].image = "app:0".into();
+        let delta = current.compare(&old).unwrap();
+        assert_eq!(delta.changed, 1);
+        assert_eq!(delta.removed, None);
+        for row in &mut old.templates {
+            row.uid = "replaced".into();
+        }
+        assert_eq!(current.compare(&old).unwrap().added, Some(2));
+        old.namespace = "other".into();
+        assert!(current.compare(&old).is_none());
+    }
+
+    #[tokio::test]
     async fn watch_observes_replacement_and_reconciles_after_a_gap() {
         use crate::observation::{NamespaceReader, Resource};
         use orbit_contracts::intake::{testing::ReferenceAdmission, turn, SourceReader, Turn};

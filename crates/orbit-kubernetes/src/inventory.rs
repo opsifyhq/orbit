@@ -1,5 +1,7 @@
 use super::*;
-use orbit_contracts::operations::inventory::{Container, Snapshot};
+use orbit_contracts::operations::inventory::{
+    Container, DeploymentSnapshot, Snapshot, TemplateImage,
+};
 use std::collections::BTreeSet;
 
 fn field(object: &Value, key: &str) -> Option<String> {
@@ -54,6 +56,43 @@ fn project(pod: &Value, ns: &str) -> Option<Vec<Container>> {
     Some(rows)
 }
 
+fn project_template(item: &Value, ns: &str) -> Option<Vec<TemplateImage>> {
+    let m = &item["metadata"];
+    if m["namespace"].as_str() != Some(ns) || item.get("kind").is_some_and(|k| k != "Deployment") {
+        return None;
+    }
+    let spec = &item["spec"];
+    let replicas = u32::try_from(spec.get("replicas").map_or(Some(1), Value::as_u64)?).ok()?;
+    let template = &spec["template"]["spec"];
+    let mut rows = vec![];
+    let mut names = BTreeSet::new();
+    for (init, key) in [(true, "initContainers"), (false, "containers")] {
+        if init && template[key].is_null() {
+            continue;
+        }
+        let list = template[key].as_array()?;
+        if !init && list.is_empty() {
+            return None;
+        }
+        for c in list {
+            let name = field(c, "name")?;
+            if !names.insert(name.clone()) {
+                return None;
+            }
+            rows.push(TemplateImage {
+                deployment: field(m, "name")?,
+                uid: field(m, "uid")?,
+                revision: field(&m["annotations"], "deployment.kubernetes.io/revision"),
+                replicas,
+                init,
+                name,
+                image: field(c, "image")?,
+            });
+        }
+    }
+    Some(rows)
+}
+
 impl KubernetesClientConfig {
     pub async fn inventory(&self, connection_id: String, args: &Value) -> Result<Snapshot, String> {
         if !self.resource_allowed("pods") {
@@ -61,15 +100,68 @@ impl KubernetesClientConfig {
         }
         let namespace = self.namespace(args)?;
         let path = format!("/api/v1/namespaces/{namespace}/pods");
-        let mut out = Snapshot {
+        let mut containers = vec![];
+        let (resource_version, pod_count, complete) = self
+            .inventory_pages(&path, "PodList", |pod| {
+                let rows = project(pod, &namespace)?;
+                if containers.len() + rows.len() > 500 {
+                    return None;
+                }
+                containers.extend(rows);
+                Some(())
+            })
+            .await?;
+        Ok(Snapshot {
             version: 1,
             connection_id,
             namespace,
-            resource_version: String::new(),
-            complete: false,
-            pod_count: 0,
-            containers: vec![],
-        };
+            resource_version,
+            pod_count,
+            complete,
+            containers,
+        })
+    }
+
+    pub async fn deployment_inventory(
+        &self,
+        connection_id: String,
+        args: &Value,
+    ) -> Result<DeploymentSnapshot, String> {
+        if !self.resource_allowed("deployments") {
+            return Err("deployments access required".into());
+        }
+        let namespace = self.namespace(args)?;
+        let path = format!("/apis/apps/v1/namespaces/{namespace}/deployments");
+        let mut templates = vec![];
+        let (resource_version, deployment_count, complete) = self
+            .inventory_pages(&path, "DeploymentList", |item| {
+                let rows = project_template(item, &namespace)?;
+                if templates.len() + rows.len() >= orbit_contracts::artifact::MAX_ENTRIES {
+                    return None;
+                }
+                templates.extend(rows);
+                Some(())
+            })
+            .await?;
+        Ok(DeploymentSnapshot {
+            connection_id,
+            namespace,
+            resource_version,
+            deployment_count,
+            complete,
+            templates,
+        })
+    }
+
+    async fn inventory_pages(
+        &self,
+        path: &str,
+        kind: &str,
+        mut accept: impl FnMut(&Value) -> Option<()>,
+    ) -> Result<(String, usize, bool), String> {
+        let mut rv_seen = String::new();
+        let mut count = 0;
+        let mut complete = false;
         let mut seen = BTreeSet::new();
         let mut cursor = String::new();
         for _ in 0..10 {
@@ -77,46 +169,46 @@ impl KubernetesClientConfig {
             if !cursor.is_empty() {
                 query.push(("continue", cursor));
             }
-            let page = match self.inventory_page(&path, &query).await {
+            let page = match self.inventory_page(path, &query).await {
                 Ok(v) => v,
-                Err(_) if out.pod_count > 0 => break,
+                Err(_) if count > 0 => break,
                 Err(e) => return Err(e),
             };
+            if page.get("kind").is_some_and(|k| k != kind) {
+                break;
+            }
             let Some(rv) = field(&page["metadata"], "resourceVersion") else {
                 break;
             };
-            if !out.resource_version.is_empty() && out.resource_version != rv {
+            if !rv_seen.is_empty() && rv_seen != rv {
                 break;
             }
-            out.resource_version = rv;
+            rv_seen = rv;
             let Some(items) = page["items"].as_array() else {
                 break;
             };
-            for pod in items {
-                let Some(rows) = project(pod, &out.namespace) else {
-                    return Ok(out);
-                };
-                if out.containers.len() + rows.len() > 500 || !seen.insert(rows[0].pod_uid.clone())
+            for item in items {
+                if !field(&item["metadata"], "uid").is_some_and(|uid| seen.insert(uid))
+                    || accept(item).is_none()
                 {
-                    return Ok(out);
+                    return Ok((rv_seen, count, false));
                 }
-                out.pod_count += 1;
-                out.containers.extend(rows);
+                count += 1;
             }
             match page["metadata"].get("continue") {
                 None => {
-                    out.complete = true;
+                    complete = true;
                     break;
                 }
                 Some(Value::String(s)) if s.is_empty() => {
-                    out.complete = true;
+                    complete = true;
                     break;
                 }
                 Some(Value::String(s)) if s.len() <= 8192 => cursor = s.clone(),
                 _ => break,
             }
         }
-        Ok(out)
+        Ok((rv_seen, count, complete))
     }
 
     async fn inventory_page(&self, path: &str, query: &[(&str, String)]) -> Result<Value, String> {

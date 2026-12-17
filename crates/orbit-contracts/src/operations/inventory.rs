@@ -178,3 +178,125 @@ impl Snapshot {
         })
     }
 }
+
+/// Desired state has no runtime identity. Keep it separate from pod observations.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TemplateImage {
+    pub deployment: String,
+    pub uid: String,
+    pub revision: Option<String>,
+    pub replicas: u32,
+    pub init: bool,
+    pub name: String,
+    pub image: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentSnapshot {
+    pub connection_id: String,
+    pub namespace: String,
+    pub resource_version: String,
+    pub deployment_count: usize,
+    pub complete: bool,
+    pub templates: Vec<TemplateImage>,
+}
+
+impl DeploymentSnapshot {
+    fn index(&self) -> Option<BTreeMap<(&str, bool, &str), &TemplateImage>> {
+        let mut rows = BTreeMap::new();
+        let mut deployments = BTreeMap::new();
+        for row in &self.templates {
+            let identity = (&row.deployment, row.replicas, &row.revision);
+            if row.uid.is_empty()
+                || row.name.is_empty()
+                || row.deployment.is_empty()
+                || row.image.is_empty()
+                || deployments
+                    .insert(&row.uid, identity)
+                    .is_some_and(|prior| prior != identity)
+                || rows
+                    .insert((row.uid.as_str(), row.init, row.name.as_str()), row)
+                    .is_some()
+            {
+                return None;
+            }
+        }
+        (deployments.len() == self.deployment_count).then_some(rows)
+    }
+    pub fn compare(&self, older: &Self) -> Option<Changes> {
+        if self.connection_id != older.connection_id || self.namespace != older.namespace {
+            return None;
+        }
+        let a = older.index()?;
+        let b = self.index()?;
+        Some(Changes {
+            added: older
+                .complete
+                .then(|| b.keys().filter(|k| !a.contains_key(*k)).count()),
+            removed: self
+                .complete
+                .then(|| a.keys().filter(|k| !b.contains_key(*k)).count()),
+            changed: b
+                .iter()
+                .filter(|(k, v)| a.get(*k).is_some_and(|old| old != *v))
+                .count(),
+        })
+    }
+
+    pub fn artifact(&self) -> Result<serde_json::Value, String> {
+        self.index().ok_or("invalid deployment inventory")?;
+        let mut items = vec![
+            serde_json::json!({"kind":"deployment-list-v1","name":self.namespace,"attributes":{
+                "connection":self.connection_id,"resourceVersion":self.resource_version,"deploymentCount":self.deployment_count.to_string(),"complete":self.complete.to_string()
+            }}),
+        ];
+        for row in &self.templates {
+            let mut attrs = serde_json::json!({"deployment":row.deployment,"uid":row.uid,"replicas":row.replicas.to_string(),"image":row.image});
+            if let Some(rev) = &row.revision {
+                attrs["revision"] = serde_json::json!(rev);
+            }
+            items.push(serde_json::json!({"kind":if row.init{"init"}else{"container"},"name":row.name,"attributes":attrs}));
+        }
+        let content = serde_json::json!({"items":items});
+        crate::artifact::admit("inventory", 1, &content).map_err(|e| e.to_string())?;
+        Ok(content)
+    }
+    pub fn from_artifact(value: serde_json::Value) -> Option<Self> {
+        let inventory: crate::artifact::Inventory = serde_json::from_value(value).ok()?;
+        let mut items = inventory.items.into_iter();
+        let header = items.next()?;
+        if header.kind != "deployment-list-v1" {
+            return None;
+        }
+        let mut h = header.attributes;
+        let mut templates = vec![];
+        for item in items {
+            let mut f = item.attributes;
+            templates.push(TemplateImage {
+                deployment: f.remove("deployment")?,
+                uid: f.remove("uid")?,
+                revision: f.remove("revision"),
+                replicas: f.remove("replicas")?.parse().ok()?,
+                image: f.remove("image")?,
+                name: item.name,
+                init: match item.kind.as_str() {
+                    "init" => true,
+                    "container" => false,
+                    _ => return None,
+                },
+            });
+        }
+        let snapshot = Self {
+            connection_id: h.remove("connection")?,
+            namespace: header.name,
+            resource_version: h.remove("resourceVersion")?,
+            deployment_count: h.remove("deploymentCount")?.parse().ok()?,
+            complete: h.remove("complete")?.parse().ok()?,
+            templates,
+        };
+        snapshot.index()?;
+        Some(snapshot)
+    }
+}
