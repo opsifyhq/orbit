@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise a packaged chart in a new disposable namespace. Requires Python 3.10+."""
+"""Exercise a packaged chart in an existing test namespace. Requires Python 3.10+."""
 
 import argparse
 import base64
@@ -61,6 +61,8 @@ def preflight(values):
     rendered = run(h + ["template", ns, str(args.package.resolve()), "-f", "-"], json.dumps(values))
     kinds = set(re.findall(r"^kind: (.+)$", rendered, re.MULTILINE))
     allowed = {"Deployment", "Service", "ServiceAccount", "Secret", "PersistentVolumeClaim"}
+    if values.get("api", {}).get("podDisruptionBudget", {}).get("enabled"):
+        allowed.add("PodDisruptionBudget")
     check(kinds and kinds <= allowed, "unexpected resources in fixed worker profile")
 
 
