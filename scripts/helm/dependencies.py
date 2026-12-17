@@ -124,7 +124,11 @@ def negative_startup(client, external):
                         == "CreateContainerConfigError"
                     )
                 elif state["restartCount"]:
-                    logs = run(k + ["logs", pod["metadata"]["name"], "--previous", "--tail=30"])
+                    # A restart count can be visible before the previous log is available.
+                    try:
+                        logs = run(k + ["logs", pod["metadata"]["name"], "--previous", "--tail=30"])
+                    except RuntimeError:
+                        continue
                     found = "authentication failed" in logs.lower()
                 if found:
                     break
