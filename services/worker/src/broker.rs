@@ -416,11 +416,21 @@ fn kubernetes_tool_specs(
                     "properties": { "namespace": { "type": "string" }, "name": { "type": "string" } },
                     "required": ["name"]
                 }),
+                "pods.log_signals" => json!({
+                    "type":"object","additionalProperties":false,
+                    "required":["namespace","name","container"],
+                    "properties":{
+                      "namespace":{"type":"string"},"name":{"type":"string"},"container":{"type":"string"},
+                      "sinceSeconds":{"type":"integer","minimum":1,"maximum":3600},"previous":{"type":"boolean"}
+                    }
+                }),
                 "pods.logs" => json!({
                     "type": "object",
                     "properties": {
                         "namespace": { "type": "string" },
                         "name": { "type": "string" },
+                        "container": {"type":"string"},
+                        "sinceSeconds": {"type":"integer","minimum":1,"maximum":3600},
                         "tailLines": { "type": "integer" },
                         "previous": { "type": "boolean" }
                     },
@@ -467,6 +477,7 @@ fn kubernetes_tool_specs(
                 _ => json!({ "type": "object" }),
             };
             let description = match capability.as_str() {
+                "pods.log_signals" => "Read container signal categories and coverage without raw log text.",
                 "deployments.restart" => "Restart a deployment with a rolling update.",
                 "pods.delete" => "Delete one pod so its controller recreates it. Without gracePeriodSeconds the pod's own grace period applies; 0 force-deletes.",
                 "secrets.list" => "List secret names and metadata in a namespace; the secret data is not included.",
@@ -1496,7 +1507,13 @@ async fn call_tool(
                 workload_inventory(&state, config, connection.id, &call.arguments).await
             }
             ConnectorClient::Kubernetes(config) => {
-                config.invoke(&tool.capability, &call.arguments).await
+                if tool.capability == "pods.log_signals" {
+                    orbit_worker::telemetry::pod_signals(config, connection.id, &call.arguments)
+                        .await
+                        .map_err(String::from)
+                } else {
+                    config.invoke(&tool.capability, &call.arguments).await
+                }
             }
             ConnectorClient::X(config) => {
                 x::invoke(&state.http, config, &tool.capability, &call.arguments).await

@@ -1012,3 +1012,19 @@ The manifest describes what the API resolved at dispatch. A harness may select
 a model internally. Unreported versions and image digests are null. A mutable
 image tag or a harness release tested in CI cannot establish binary identity.
 Older runs have no backfilled manifest. Reruns resolve current permissions again.
+
+### Telemetry evidence
+
+The separately granted Kubernetes read capability `pods.log_signals` requires
+an explicit namespace, pod and container. It uses the pod log allowlist and
+returns only timestamped signal categories. The legacy `pods.logs` capability
+exposes untrusted text and should be withheld from signal-only roles.
+
+Scoped log readers emit typed signals and timestamps. Messages and labels are
+untrusted and excluded. A log window is half open. A metrics window samples
+one series at one-minute intervals through its end, for at most an hour.
+Minimum (service health), maximum (pressure) and counter increase (restarts)
+are operator rules. Empty, delayed, discontinuous or reset evidence cannot
+establish recovery. The reader accepts a fixed metric or stream selector from
+trusted configuration. The caller must reauthorize every read. No general
+query, host path or shell is an agent input.

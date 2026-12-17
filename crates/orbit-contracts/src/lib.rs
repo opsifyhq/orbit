@@ -23,6 +23,7 @@ pub mod review;
 pub mod source_claim;
 pub mod step_result;
 pub mod task_request;
+pub mod telemetry;
 pub mod tools;
 pub mod work;
 pub mod work_contract;
