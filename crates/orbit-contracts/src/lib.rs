@@ -12,6 +12,7 @@ pub mod decision;
 pub mod delivery;
 pub mod events;
 pub mod harness;
+pub mod image_policy;
 pub mod intake;
 pub mod issue_sync;
 pub mod output;
