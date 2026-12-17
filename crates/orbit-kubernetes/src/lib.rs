@@ -394,6 +394,22 @@ impl KubernetesClientConfig {
                     .clamp(1, 5000)
                     .to_string();
                 query.push(("tailLines", tail));
+                query.push(("limitBytes", self.max_log_bytes.to_string()));
+                if let Some(value) = args.get("container") {
+                    let name = value.as_str().ok_or("invalid container")?;
+                    if !is_dns_name(name, 63, false) {
+                        return Err("invalid container".into());
+                    }
+                    query.push(("container", name.to_owned()));
+                }
+                if let Some(value) = args.get("sinceSeconds") {
+                    let seconds = value
+                        .as_u64()
+                        .filter(|s| (1..=3600).contains(s))
+                        .ok_or("invalid log window")?;
+                    query.push(("sinceSeconds", seconds.to_string()));
+                    query.push(("timestamps", "true".into()));
+                }
                 if args
                     .get("previous")
                     .and_then(Value::as_bool)
@@ -413,7 +429,9 @@ impl KubernetesClientConfig {
                     return Err(error_message(status, &body));
                 }
                 let (text, truncated) = read_tail(response, self.max_log_bytes).await?;
-                return Ok(json!({ "logs": text, "truncated": truncated }));
+                return Ok(
+                    json!({ "logs": text, "truncated": truncated || text.len()>=self.max_log_bytes, "untrusted":true }),
+                );
             }
             "deployments.list" => {
                 let namespace = self.namespace(args)?;

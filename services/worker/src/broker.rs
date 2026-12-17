@@ -420,6 +420,8 @@ fn kubernetes_tool_specs(
                     "properties": {
                         "namespace": { "type": "string" },
                         "name": { "type": "string" },
+                        "container": {"type":"string"},
+                        "sinceSeconds": {"type":"integer","minimum":1,"maximum":3600},
                         "tailLines": { "type": "integer" },
                         "previous": { "type": "boolean" }
                     },
