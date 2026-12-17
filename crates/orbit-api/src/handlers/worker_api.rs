@@ -3076,6 +3076,9 @@ pub struct ListMemoryRequest {
     /// Accepted for backward compatibility; must match the execution's agent if sent.
     #[serde(default)]
     pub agent_id: Option<uuid::Uuid>,
+    /// Task text used to rank the most relevant memory entries.
+    #[serde(default)]
+    pub query: Option<String>,
     /// Ignored: retention comes from the execution's agent version, not the caller.
     #[serde(default)]
     pub retention_days: Option<u32>,
@@ -3102,7 +3105,7 @@ async fn memory_agent(
     auth: &WorkerAuth,
     execution_id: Uuid,
     claimed_agent: Option<Uuid>,
-) -> Result<(Uuid, Option<i64>), ApiError> {
+) -> Result<(Uuid, crate::memory::MemoryConfig), ApiError> {
     let execution = ensure_execution(state, auth, execution_id).await?;
     if claimed_agent.is_some_and(|agent_id| agent_id != execution.agent_id) {
         return Err(ApiError::forbidden(
@@ -3113,12 +3116,8 @@ async fn memory_agent(
         .store
         .get_agent_version_by_id(auth.org_id, execution.agent_version_id)
         .await?;
-    let retention_days = version
-        .spec
-        .pointer("/memory/retentionDays")
-        .and_then(serde_json::Value::as_i64)
-        .filter(|days| *days > 0);
-    Ok((execution.agent_id, retention_days))
+    let config = crate::memory::MemoryConfig::from_spec_value(&version.spec);
+    Ok((execution.agent_id, config))
 }
 
 pub async fn list_memory(
@@ -3126,18 +3125,24 @@ pub async fn list_memory(
     auth: WorkerAuth,
     crate::extract::ApiJson(body): crate::extract::ApiJson<ListMemoryRequest>,
 ) -> Result<Json<Vec<MemoryEntry>>, ApiError> {
-    let (agent_id, retention_days) =
-        memory_agent(&state, &auth, body.execution_id, body.agent_id).await?;
-    let entries = state
+    let (agent_id, config) = memory_agent(&state, &auth, body.execution_id, body.agent_id).await?;
+    let mut entries = state
         .store
-        .list_memory(auth.org_id, agent_id, None, 20)
+        .list_memory(auth.org_id, agent_id, None, 500)
         .await?;
-    // Entries are newest first, so filtering after the limit drops exactly the stale tail.
-    let cutoff = retention_days.map(|days| Utc::now() - chrono::Duration::days(days));
+    if let Some(days) = config.retention_days {
+        let cutoff = Utc::now() - chrono::Duration::days(days);
+        entries.retain(|entry| entry.created_at >= cutoff);
+    }
+    let entries = crate::memory::select_memory(
+        entries,
+        body.query.as_deref(),
+        config.max_entries,
+        config.max_context_bytes,
+    );
     Ok(Json(
         entries
             .into_iter()
-            .filter(|e| cutoff.is_none_or(|cutoff| e.created_at >= cutoff))
             .map(|e| MemoryEntry {
                 id: e.id,
                 kind: e.kind,
@@ -3160,15 +3165,22 @@ pub async fn store_memory(
             format!("memory content exceeds {MAX_MEMORY_CONTENT_BYTES} bytes"),
         ));
     }
-    let (agent_id, retention_days) =
-        memory_agent(&state, &auth, body.execution_id, body.agent_id).await?;
+    let (agent_id, config) = memory_agent(&state, &auth, body.execution_id, body.agent_id).await?;
     // After the ownership check, so an unbound execution is a 404 whatever the body says.
-    if !matches!(body.kind.as_str(), "short_term" | "summary") {
+    if !crate::memory::is_memory_kind(&body.kind) {
         return Err(ApiError::validation(vec![
-            orbit_domain::ValidationIssue::new("kind", "memory kind must be short_term or summary"),
+            orbit_domain::ValidationIssue::new(
+                "kind",
+                format!(
+                    "memory kind must be one of {}",
+                    crate::memory::MEMORY_KINDS.join(", ")
+                ),
+            ),
         ]));
     }
-    let expires_at = retention_days.map(|days| Utc::now() + chrono::Duration::days(days));
+    let expires_at = config
+        .retention_days
+        .map(|days| Utc::now() + chrono::Duration::days(days));
     state
         .store
         .store_memory(

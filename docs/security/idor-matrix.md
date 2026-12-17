@@ -7,6 +7,7 @@ Enforced by `crates/orbit-api/src/access.rs` (`AccessScope`). Invisible resource
 |---|---|---|---|---|
 | Agents | yes | yes | yes | parent visibility |
 | Agent versions (`/agents/{id}/versions`, `/versions/compare`) | — | parent visibility (404) | restore: `agents:write` + manage, and the review policy (403 `review_required`) | — |
+| Agent memory (`/agents/{id}/memory`, `/memory/{memoryId}`) | via agent visibility | via agent visibility (404) | add/edit/delete/clear: `agents:write` + manage the agent | worker endpoints are bound to the claimed execution and its agent |
 | Skill versions (`/skills/{id}/versions`, `/versions/{v}`, `/versions/compare`) | — | parent visibility (404) | restore: `agents:write` + manage, and the review policy | — |
 | Change proposals (`/change-proposals`, `/agents/{id}/proposals`, `/skills/{id}/proposals`) | view of the agent or skill, filtered in SQL | same (404) | propose: `agents:write` + manage; approve/reject: `approvals:decide` + `agents:write` + manage, no API token while review is on, not the author when a different reviewer is required; withdraw: the author only | approval is refused (409) once the resource moved past the proposal's base version |
 | Agent export / agent executions list | — | parent visibility (404) | — | — |
