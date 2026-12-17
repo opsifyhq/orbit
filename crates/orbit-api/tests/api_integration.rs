@@ -50,6 +50,8 @@ mod agents_executions;
 mod artifacts;
 #[path = "api_integration/auto_mode.rs"]
 mod auto_mode;
+#[path = "api_integration/memory.rs"]
+mod memory;
 
 #[path = "api_integration/catalog_permissions.rs"]
 mod catalog_permissions;

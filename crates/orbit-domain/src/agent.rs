@@ -291,6 +291,26 @@ pub struct MemorySpec {
     pub strategy: MemoryStrategy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention_days: Option<u32>,
+    /// Maximum memory entries retrieved into a run (default 8, 1..=50).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_entries: Option<u32>,
+    /// Maximum bytes of memory context injected into a run (default 16,000, 512..=65,536).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_context_bytes: Option<u32>,
+}
+
+impl MemorySpec {
+    pub const DEFAULT_MAX_ENTRIES: u32 = 8;
+    pub const DEFAULT_MAX_CONTEXT_BYTES: u32 = 16_000;
+
+    pub fn max_entries_or_default(&self) -> u32 {
+        self.max_entries.unwrap_or(Self::DEFAULT_MAX_ENTRIES)
+    }
+
+    pub fn max_context_bytes_or_default(&self) -> u32 {
+        self.max_context_bytes
+            .unwrap_or(Self::DEFAULT_MAX_CONTEXT_BYTES)
+    }
 }
 
 impl Default for MemorySpec {
@@ -299,6 +319,8 @@ impl Default for MemorySpec {
             enabled: false,
             strategy: MemoryStrategy::None,
             retention_days: None,
+            max_entries: None,
+            max_context_bytes: None,
         }
     }
 }
@@ -598,6 +620,16 @@ impl AgentSpec {
         if let Some(days) = self.memory.retention_days {
             if days == 0 || days > 3650 {
                 report.push("spec.memory.retentionDays", "must be 1..=3650");
+            }
+        }
+        if let Some(entries) = self.memory.max_entries {
+            if entries == 0 || entries > 50 {
+                report.push("spec.memory.maxEntries", "must be 1..=50");
+            }
+        }
+        if let Some(bytes) = self.memory.max_context_bytes {
+            if !(512..=65_536).contains(&bytes) {
+                report.push("spec.memory.maxContextBytes", "must be 512..=65536");
             }
         }
 

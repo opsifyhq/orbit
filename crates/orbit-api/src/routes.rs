@@ -79,6 +79,16 @@ pub fn build_router(state: AppState) -> Router {
                 .delete(handlers::agents::delete_agent),
         )
         .route(
+            "/api/v1/agents/{agent_id}/memory",
+            get(handlers::memory::list_memory)
+                .post(handlers::memory::create_memory)
+                .delete(handlers::memory::clear_memory),
+        )
+        .route(
+            "/api/v1/agents/{agent_id}/memory/{memory_id}",
+            patch(handlers::memory::update_memory).delete(handlers::memory::delete_memory),
+        )
+        .route(
             "/api/v1/agents/{agent_id}/a2a",
             post(handlers::a2a::publish_agent),
         )
