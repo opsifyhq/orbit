@@ -102,7 +102,7 @@ it does not know), so going back needs the database restored.
 | Owner, actor, connections | Enforced when written, on resume and for every occurrence |
 | Cadence | Enforced: it is the schedule |
 | Subjects, goal, evidence, actions | Validated as a work contract when written. Enforced for the one kind that runs, a delivered report (ADR 0026); otherwise nothing runs |
-| Budgets, escalation, retention | Validated and stored. Attempts for each occurrence and minutes for each attempt are applied to work that runs. Nothing else is enforced: occurrences for each day are not counted, nobody is told and nothing is removed. Escalation targets must exist when a version is written |
+| Budgets, escalation, retention | Validated and stored. Attempts for each occurrence and minutes for each attempt are applied to work that runs. Admission counts started occurrences across versions by scheduled date in the frozen cadence timezone (UTC by default). One occurrence consumes one slot across all scopes and retries. Missed and refused ticks consume none. Concurrent dispatchers serialize the check per responsibility. Excess ticks are skipped with `daily_budget_exhausted`. Notifications and history removal remain unimplemented. Escalation targets must exist when a version is written |
 | Occurs by a source | Validated and stored. No source exists, so it cannot occur |
 
 ## API
@@ -117,8 +117,7 @@ owner. An edit that leaves `owner` out keeps the current owner. With team isolat
 
 ## Not decided here
 
-- Running an occurrence, and with it "recheck on use", budgets, escalation and
-  retention.
+- Escalation delivery and history removal.
 - Transferring a responsibility whose owner is gone. Today an owner or admin
   writes a new version that names another owner.
 - A responsibility owned by a team.

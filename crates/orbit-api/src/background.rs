@@ -497,7 +497,7 @@ pub async fn responsibility_tick(state: &AppState, org: Option<Uuid>) -> anyhow:
 /// the occurrence is left as it is and decided on a later tick.
 pub async fn dispatch_occurrence(
     state: &AppState,
-    pending: orbit_store::responsibilities::PendingOccurrence,
+    mut pending: orbit_store::responsibilities::PendingOccurrence,
 ) -> anyhow::Result<&'static str> {
     let (responsibility, version) = (pending.responsibility_id, pending.version);
     let stored_reports = crate::work_runs::stored_reports(state).await?;
@@ -518,6 +518,17 @@ pub async fn dispatch_occurrence(
             pending.scheduled_at,
             stored_reports,
         ) {
+            Some(work)
+                if work.iter().any(|piece| piece.attempts.is_some())
+                    && pending
+                        .daily_limit_reached(
+                            spec.cadence().and_then(|(_, tz)| tz),
+                            spec.budgets.occurrences_per_day,
+                        )
+                        .await? =>
+            {
+                ("daily_budget_exhausted", Vec::new())
+            }
             Some(work) => (reason, work),
             None => ("responsibility_unreadable", Vec::new()),
         },
