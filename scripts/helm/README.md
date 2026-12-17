@@ -11,7 +11,7 @@ PVCs and a ConfigMap for ownership. Keep production credentials out of this scop
 
 Use Python 3.10+, kubectl and Helm with the default Secret storage driver.
 CI exercises Helm 3.12.3, 3.16.3 and 4.3.3 on
-Kubernetes 1.32.2. The earlier Helm 3.12.3 target is for rendering.
+Kubernetes 1.32.2.
 Run from the root with a new empty directory and an explicit context:
 
 ```sh
