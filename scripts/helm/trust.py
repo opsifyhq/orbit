@@ -1,20 +1,20 @@
 """Namespace-only private trust rehearsal with synthetic TLS servers and a fixed worker."""
 
-import base64
 import json
-import secrets
 import subprocess as sp
 import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
 import lifecycle as lab
+from fixed_release import fixed
+from probe import credential, probe
 
 name, k, run, check = lab.ns, lab.k, lab.run, lab.check
 host = name + "-tls"
 bundle = name + "-trust"
 server = """const fs=require('fs'),https=require('https')
-for (const [i,id] of ['old','new','wrong'].entries()) {
+for (const [i,id] of ['old','new','wrong','expired'].entries()) {
   https.createServer({key:fs.readFileSync('/tls/'+id+'.key'),cert:fs.readFileSync('/tls/'+id+'.crt')},(req,res)=>{
     res.setHeader('content-type','text/plain')
     res.end(req.url.startsWith('/repo/info/refs')?'1111111111111111111111111111111111111111\\trefs/heads/main\\n':'ok')
@@ -23,14 +23,14 @@ for (const [i,id] of ['old','new','wrong'].entries()) {
 """
 
 
-def certificates(directory):
+def certificates(directory, expired=True):
     def generate(*args):
         run(["openssl", *args])
 
     roots = {}
     material = {}
-    for index in ("old", "new", "wrong"):
-        ca = "new" if index == "wrong" else index
+    for index in ["old", "new", "wrong"] + (["expired"] if expired else []):
+        ca = "new" if index in ("wrong", "expired") else index
         root = str(directory / ca)
         if ca not in roots:
             generate(
@@ -46,6 +46,10 @@ def certificates(directory):
                 "/CN=" + ca,
                 "-addext",
                 "basicConstraints=critical,CA:TRUE",
+                "-addext",
+                "keyUsage=critical,keyCertSign,cRLSign",
+                "-addext",
+                "subjectKeyIdentifier=hash",
                 "-keyout",
                 root + ".ca.key",
                 "-out",
@@ -68,7 +72,9 @@ def certificates(directory):
             leaf + ".csr",
         )
         Path(leaf + ".ext").write_text(
-            "subjectAltName=DNS:" + dns + "\nextendedKeyUsage=serverAuth\n"
+            "subjectAltName=DNS:"
+            + dns
+            + "\nauthorityKeyIdentifier=keyid:always\nextendedKeyUsage=serverAuth\n"
         )
         generate(
             "x509",
@@ -80,13 +86,26 @@ def certificates(directory):
             "-CAkey",
             root + ".ca.key",
             "-CAcreateserial",
-            "-days",
-            "1",
+            *(
+                ["-not_before", "200101000000Z", "-not_after", "200102000000Z"]
+                if index == "expired"
+                else ["-days", "1"]
+            ),
             "-extfile",
             leaf + ".ext",
             "-out",
             leaf + ".crt",
         )
+        if index == "expired":
+            result = sp.run(
+                ["openssl", "x509", "-in", leaf + ".crt", "-checkend", "0", "-noout"],
+                capture_output=True,
+                timeout=10,
+            )
+            check(
+                result.returncode == 1 and b"will expire" in result.stdout,
+                "expected expired leaf",
+            )
         for suffix in [".key", ".crt"]:
             material[index + suffix] = Path(leaf + suffix).read_text()
     return roots, material
@@ -119,7 +138,10 @@ def deploy_server(image):
         host,
         spec={
             "selector": {"fixture": host},
-            "ports": [{"port": port, "name": "tls-" + str(port)} for port in (8443, 8444, 8445)],
+            "ports": [
+                {"port": port, "name": "tls-" + str(port)}
+                for port in (8443, 8444, 8445, 8446)
+            ],
         },
     )
     create(
@@ -140,13 +162,17 @@ def deploy_server(image):
                     "name": "server",
                     "image": image,
                     "command": ["node", "-e", server],
-                    "imagePullPolicy": "Never" if lab.args.preloaded else "IfNotPresent",
+                    "imagePullPolicy": "Never"
+                    if lab.args.preloaded
+                    else "IfNotPresent",
                     "securityContext": {
                         "readOnlyRootFilesystem": True,
                         "allowPrivilegeEscalation": False,
                         "capabilities": {"drop": ["ALL"]},
                     },
-                    "volumeMounts": [{"name": "tls", "mountPath": "/tls", "readOnly": True}],
+                    "volumeMounts": [
+                        {"name": "tls", "mountPath": "/tls", "readOnly": True}
+                    ],
                     "resources": {"limits": {"cpu": "300m", "memory": "192Mi"}},
                 }
             ],
@@ -156,9 +182,12 @@ def deploy_server(image):
 
 
 def connections(outcomes):
-    for port, allowed in zip([8443, 8444, 8445], outcomes, strict=True):
+    for port, allowed in zip([8443, 8444, 8445, 8446], outcomes + [False], strict=True):
         url = f"https://{host}:{port}/repo"
-        for command in [["git", "ls-remote", url], ["curl", "--max-time", "6", "-fsS", url]]:
+        for command in [
+            ["git", "ls-remote", url],
+            ["curl", "--max-time", "6", "-fsS", url],
+        ]:
             result = sp.run(
                 k + ["exec", "deployment/" + name + "-worker", "--", *command],
                 capture_output=True,
@@ -169,7 +198,8 @@ def connections(outcomes):
             if allowed:
                 check(
                     not result.returncode
-                    and ("refs/heads/main" if command[0] == "git" else "ok") in result.stdout,
+                    and ("refs/heads/main" if command[0] == "git" else "ok")
+                    in result.stdout,
                     "expected trusted connection",
                 )
             else:
@@ -177,7 +207,12 @@ def connections(outcomes):
                     result.returncode
                     and any(
                         s in result.stderr.lower()
-                        for s in ("certificate", "issuer", "subject name")
+                        for s in (
+                            "certificate",
+                            "issuer",
+                            "subject name",
+                            "error setting certificate",
+                        )
                     ),
                     "expected certificate refusal",
                 )
@@ -186,24 +221,12 @@ def connections(outcomes):
 
 def exercise():
     uid = create("Secret", bundle, stringData={"roots.pem": roots["old"]})
-    values = {
-        "auth": {"dev": {"allowAnonymous": False, "token": lab.token}},
-        "ingress": {"enabled": False},
-        "namespaceOnly": True,
-        "launcher": {"enabled": False, "admissionPolicy": {"enabled": False}},
-        "secrets": {"masterKey": base64.b64encode(secrets.token_bytes(32)).decode()},
-        "platform": {"seedDemo": False, "seedWorkerProfile": False},
-        "caCertificates": {"enabled": True, "secretName": bundle, "key": "roots.pem"},
-        "postgresql": {"password": secrets.token_hex(16)},
+    values = fixed()
+    values["caCertificates"] = {
+        "enabled": True,
+        "secretName": bundle,
+        "key": "roots.pem",
     }
-    if lab.args.preloaded:
-        values["imagePullPolicy"] = "Never"
-    for component, image in [
-        ("postgresql", lab.args.postgres_image),
-        ("nats", lab.args.nats_image),
-    ]:
-        if image:
-            values.setdefault(component, {})["image"] = image
 
     def apply(verb):
         lab.preflight(values)
@@ -224,17 +247,26 @@ def exercise():
         )
 
     apply("install")
-    image = json.loads(run(k + ["get", "deployment", name + "-web", "-o", "json"]))["spec"][
-        "template"
-    ]["spec"]["containers"][0]["image"]
+    image = json.loads(run(k + ["get", "deployment", name + "-web", "-o", "json"]))[
+        "spec"
+    ]["template"]["spec"]["containers"][0]["image"]
     deploy_server(image)
     marker, issued = lab.verify()
-    values["worker"] = {"enabled": True, "token": issued}
+    values.setdefault("worker", {}).update(enabled=True, token=issued)
     apply("upgrade")
     lab.verify(marker)
-    connections([True, False, False])
+    clients = [credential(host, port) for port in range(8443, 8447)]
+
+    def verify(outcomes):
+        connections(outcomes)
+        for client, expected in zip(clients, outcomes + [False], strict=True):
+            probe(client, expected)
+        lab.report("verified API GitLab probes")
+
+    verify([True, False, False])
     for step, pem, outcomes in [
         ("overlap", roots["old"] + roots["new"], [True, True, False]),
+        ("malformed", "INVALID CA\n", [False, False, False]),
         ("new", roots["new"], [False, True, False]),
     ]:
         current = json.loads(run(k + ["get", "secret", bundle, "-o", "json"]))
@@ -242,15 +274,16 @@ def exercise():
         current["stringData"] = {"roots.pem": pem}
         run(k + ["replace", "-f", "-"], json.dumps(current))
         if step == "overlap":
-            connections([True, False, False])
+            verify([True, False, False])
         values["podAnnotations"] = {"orbit.io/trust-revision": step}
         apply("upgrade")
         lab.verify(marker)
-        connections(outcomes)
+        verify(outcomes)
 
 
-with ExitStack() as cleanup:
-    directory = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
-    roots, material = certificates(directory)
-    lab.cycle(exercise)
-lab.report("PASS trust")
+if __name__ == "__main__":
+    with ExitStack() as cleanup:
+        directory = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
+        roots, material = certificates(directory)
+        lab.cycle(exercise)
+    lab.report("PASS trust")
