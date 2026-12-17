@@ -25,6 +25,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
+      {{- include "orbit.placement" . | nindent 6 }}
       # The MCP server calls the public API only; it needs no Kubernetes API access.
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
@@ -63,7 +64,7 @@ spec:
           volumeMounts:
             - name: ca-bundle
               mountPath: /etc/ssl/certs/ca-bundle.crt
-              subPath: {{ .Values.caCertificates.key }}
+              subPath: {{ .Values.caCertificates.key | quote }}
               readOnly: true
           {{- end }}
           readinessProbe:
@@ -84,19 +85,10 @@ spec:
       volumes:
         - name: ca-bundle
           secret:
-            secretName: {{ .Values.caCertificates.secretName }}
-      {{- end }}
-      {{- with .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.affinity }}
-      affinity:
-        {{- toYaml . | nindent 8 }}
+            secretName: {{ .Values.caCertificates.secretName | quote }}
+            items:
+              - key: {{ .Values.caCertificates.key | quote }}
+                path: {{ .Values.caCertificates.key | quote }}
       {{- end }}
 ---
 apiVersion: v1

@@ -1,0 +1,30 @@
+# Apply after values-prod.example.yaml and before values-namespace.yaml.
+# Only references. Supply service endpoints, public host and digest pins separately.
+auth:
+  dev:
+    token: ""
+secrets:
+  create: false
+  existingSecret: orbit-platform
+  masterKey: ""
+postgresql:
+  enabled: false
+  password: ""
+externalDatabase:
+  enabled: true
+  existingSecret: database-connection
+  urlKey: uri
+nats:
+  enabled: false
+externalNats:
+  enabled: true
+  url: ""
+  existingSecret: event-connection
+  urlKey: url
+license:
+  existingSecret: orbit-license
+monitoring:
+  token:
+    existingSecret: metrics-auth
+imagePullSecrets:
+  - name: registry-reader

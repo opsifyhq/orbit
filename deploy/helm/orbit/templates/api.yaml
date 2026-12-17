@@ -33,6 +33,7 @@ spec:
         {{- end }}
       {{- end }}
     spec:
+      {{- include "orbit.placement" . | nindent 6 }}
       automountServiceAccountToken: false
       serviceAccountName: {{ include "orbit.serviceAccountName" . }}
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
@@ -287,7 +288,7 @@ spec:
             {{- if .Values.caCertificates.enabled }}
             - name: ca-bundle
               mountPath: /etc/ssl/certs/ca-bundle.crt
-              subPath: {{ .Values.caCertificates.key }}
+              subPath: {{ .Values.caCertificates.key | quote }}
               readOnly: true
             {{- end }}
             - name: tmp
@@ -327,7 +328,10 @@ spec:
         {{- if .Values.caCertificates.enabled }}
         - name: ca-bundle
           secret:
-            secretName: {{ .Values.caCertificates.secretName }}
+            secretName: {{ .Values.caCertificates.secretName | quote }}
+            items:
+              - key: {{ .Values.caCertificates.key | quote }}
+                path: {{ .Values.caCertificates.key | quote }}
         {{- end }}
         - name: tmp
           emptyDir:
@@ -342,18 +346,6 @@ spec:
                 path: {{ .key | default "license.jwt" }}
         {{- end }}
         {{- end }}
-      {{- with .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.affinity }}
-      affinity:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
 ---
 apiVersion: v1
 kind: Service

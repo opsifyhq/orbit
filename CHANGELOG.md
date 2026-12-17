@@ -8,11 +8,55 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-17
+
 ### Added
 
 - Auto mode now has a **Test connection** action and a recent-decisions list, so operators
   can verify the classifier and see when it ran. The model selector uses the provider's
   model catalog when one is available.
+- A stored artifact names the version of the responsibility its work ran under (#740), in
+  the API (`responsibilityId`, `responsibilityVersion`) and on the run's page. Artifacts
+  stored before this release do not have it.
+- The content of stored artifacts can be removed by age: set
+  `ORBIT_ARTIFACT_RETENTION_DAYS` (Helm `platform.artifactRetentionDays`). Off by default.
+  Where an artifact came from and its digest are kept, and a run's page shows it as
+  expired. Content that an unfinished run or piece of work may still need is kept.
+- A run's page shows the typed artifacts it stored (#740): the content by kind, the agent,
+  step and work it came from, and whether it still matches its digest. Revoked and changed
+  content is not shown, and images an agent's text points to are not loaded.
+- Work whose contract requires its stored report (`artifact_stored.v1`) can run, for one
+  agent (#740, #741, ADR 0029). The worker gives the run a tool to store exactly that
+  report, and the work is completed by the artifact its own run stored. It is **off by
+  default**; an Owner turns it on with `PUT /api/v1/settings/work`. Such a run waits for a
+  worker that has the tool.
+- **Upgrade:** turn `runStoredReports` on only after every API replica and worker is
+  upgraded, and turn it off before rolling back. An earlier API release ends such work as
+  failed.
+- The completion contract has a rule for a health investigation (#741, ADR 0028): it is
+  completed only when ORBIT itself read the subject during the attempt, by its ids, and
+  the findings were stored. No investigation is started yet.
+- Storage for the intake contract (#743, [ADR 0024](docs/decisions/0024-intake-contract.md)):
+  what a source reports is admitted once, under a fenced lease and in one transaction
+  with its checkpoint. Nothing reads a source yet and nothing is started from it.
+  Migration `0119` adds tables only.
+- Worker API for intake (#743,
+  [ADR 0024](docs/decisions/0024-intake-contract.md#over-the-worker-api)): a worker of a
+  source's profile can hold the source and hand over what it read. Nothing reads a source
+  yet. Migration `0120` adds two columns to `intake_sources`.
+- GitLab CE 19.6.4 can verify a narrowly scoped, explicitly enabled project delivery after checking current project settings and the evidence captured when work started. Other GitLab deliveries retain the existing limit.
+- A2A discovery also accepts the pre-0.3 `/.well-known/agent.json` path (including the
+  `/invoke` form) so older LiteLLM clients can register ORBIT agents and teams.
+- **Agent Memory v2**: curated `fact`, `preference` and `state` entries alongside compact
+  `short_term`/`summary` run memories. Runs retrieve relevant entries by task relevance,
+  kind and recency within configurable `maxEntries` and strict `maxContextBytes` limits.
+  Agent Studio now edits memory settings, and the agent page has a **Memory** tab plus
+  management API endpoints to add, edit, delete and clear entries. Worker run summaries are
+  bounded instead of storing the full output.
+
+### Changed
+
+- Direct reruns of successful queue items return HTTP 409. Start a new item for another delivery.
 
 ### Fixed
 
@@ -21,6 +65,25 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
   failed launches revoke their worker token and remove the workload, leaked failed launches
   are cleaned up, and platform-follow profiles recover once on the desired image when their
   last old-version launch failed.
+- Saving a team checks for overlapping sources behind different API addresses and refuses ambiguous instance identity.
+- GitLab readiness checks the configured group identity and visibility without assuming access to individual projects.
+- Pi now exposes broker-assigned connector tools to the model at autonomy levels 1 and 2 while keeping native tools read-only.
+- Repository checkout events now identify the connector used for each clone, including GitLab in mixed workspaces.
+- A Kubernetes launch no longer fails when its pod starts before the launcher has created the pod's env Secret. The pod waits up to 120 seconds for that Secret before the launch counts as not started.
+- Concurrent Kubernetes launches and polls now share a limit of two kubectl processes per launcher to reduce memory spikes.
+- GitLab review errors now distinguish refused credentials, changed project identity and moved branches before an approved write.
+- An OpenCode execution now waits until OpenCode has connected to ORBIT's tools before the
+  model is asked. Before, an execution on a busy worker could run without them and was
+  still reported as succeeded. If the tools do not become available, the execution fails
+  and says so.
+- A turn on a long-running OpenCode instance now waits until OpenCode has connected to
+  ORBIT's tools. Before, a turn that started too early ran without them and was still
+  reported as succeeded. If the tools do not become available in time, the turn fails and
+  says so.
+- A long-running OpenCode instance whose workspace path contains a symlink now gets ORBIT's
+  tools, and its permission requests are answered.
+- A team's readiness now names the code host also when ORBIT may not connect to it. Before,
+  it said "Not set on the connection", even when the connection sets one.
 
 ## [0.42.0] - 2026-12-15
 

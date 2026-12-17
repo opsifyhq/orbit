@@ -14,3 +14,6 @@
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- if and .Values.namespaceOnly .Values.monitoring.serviceMonitor.enabled (not (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/ServiceMonitor")) -}}
+{{- fail "namespaceOnly requires an existing monitoring.coreos.com/v1/ServiceMonitor API for monitoring.serviceMonitor.enabled. Disable discovery or confirm platform support before rendering offline with --api-versions monitoring.coreos.com/v1/ServiceMonitor" -}}
+{{- end -}}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise a packaged chart in a new disposable namespace. Requires Python 3.10+."""
+"""Exercise a packaged chart in an existing test namespace. Requires Python 3.10+."""
 
 import argparse
 import base64
@@ -27,6 +27,8 @@ parser.add_argument("--nats-image")
 args = parser.parse_args()
 if not args.namespace.strip() or not args.context.strip() or not args.package.is_file():
     parser.error("provide a context and chart archive")
+if os.environ.get("HELM_DRIVER", "") not in ("", "secret", "secrets"):
+    parser.error("these drills require Helm release storage in namespace Secrets")
 ns = "orbit-ci-" + secrets.token_hex(5)
 k = ["kubectl", "--context", args.context, "-n", args.namespace]
 h = ["helm", "--kube-context", args.context, "-n", args.namespace]
@@ -60,7 +62,13 @@ def get(kind):
 def preflight(values):
     rendered = run(h + ["template", ns, str(args.package.resolve()), "-f", "-"], json.dumps(values))
     kinds = set(re.findall(r"^kind: (.+)$", rendered, re.MULTILINE))
+    if values.get("releaseTest", {}).get("enabled"):
+        pods = [doc for doc in rendered.split("---\n") if "\nkind: Pod\n" in doc]
+        check(len(pods) == 1 and "helm.sh/hook: test" in pods[0] and "automountServiceAccountToken: false" in pods[0], "unexpected test hook")
+        kinds.discard("Pod")
     allowed = {"Deployment", "Service", "ServiceAccount", "Secret", "PersistentVolumeClaim"}
+    if values.get("api", {}).get("podDisruptionBudget", {}).get("enabled"):
+        allowed.add("PodDisruptionBudget")
     check(kinds and kinds <= allowed, "unexpected resources in fixed worker profile")
 
 
@@ -205,6 +213,8 @@ def exercise():
     for component, image in [("postgresql", args.postgres_image), ("nats", args.nats_image)]:
         if image:
             values.setdefault(component, {})["image"] = image
+    if args.case == "repeat":
+        values["releaseTest"] = {"enabled": True}
     if args.case == "broken":
         values.update(imagePullPolicy="Never", api={"image": "intentionally-missing-" + ns})
 
@@ -243,6 +253,14 @@ def exercise():
         injected = True
         report("injecting SIGTERM")
         os.kill(os.getpid(), signal.SIGTERM)
+
+    def release_test():
+        run(h + ["test", ns, "--timeout", "90s"], timeout=110)
+        check(not any(p["metadata"]["labels"].get("app.kubernetes.io/component") == "release-test" for p in get("pods")), "hook remains")
+        report("release test and hook cleanup passed")
+
+    release_test()
+    release_test()
     marker, issued = verify()
     values["worker"] = {"enabled": True, "token": issued}
     apply("upgrade")
@@ -252,6 +270,17 @@ def exercise():
     values["worker"]["concurrency"] = 2
     apply("upgrade")
     verify(marker, 2)
+    release_test()
+
+
+def uninstall(release):
+    # Helm 3.12 lacks uninstall --ignore-not-found. Use the same namespace
+    # inventory used by the collision check even for failed installations.
+    labels = "owner=helm,name=" + release
+    inventory = k + ["get", "secret", "-l", labels, "-o", "name"]
+    if run(inventory):
+        run(h + ["uninstall", release, "--wait", "--timeout", "120s"], timeout=150)
+    check(not run(inventory), "release history remains")
 
 
 def cycle(exercise_case=exercise):
@@ -285,7 +314,7 @@ def cycle(exercise_case=exercise):
             "release ownership changed",
         )
         report("uninstall")
-        run(h + ["uninstall", ns, "--ignore-not-found", "--wait", "--timeout", "120s"], timeout=150)
+        uninstall(ns)
         for _ in range(90):
             if not get(kinds + ",pods,replicasets"):
                 break

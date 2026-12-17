@@ -83,6 +83,7 @@ spec:
         {{- end }}
       {{- end }}
     spec:
+      {{- include "orbit.placement" . | nindent 6 }}
       serviceAccountName: {{ include "orbit.fullname" . }}-launcher
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:

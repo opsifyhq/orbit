@@ -244,10 +244,7 @@ def exercise():
             "unexpected client PVC",
         )
     finally:
-        run(
-            lab.h + ["uninstall", client, "--ignore-not-found", "--wait", "--timeout", "120s"],
-            timeout=150,
-        )
+        lab.uninstall(client)
         check(
             run(k + ["get", "secret", secret, "-o", "jsonpath={.metadata.uid}"]) == uid,
             "connection ownership changed",

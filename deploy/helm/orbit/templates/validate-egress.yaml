@@ -1,0 +1,29 @@
+{{- if eq .Values.outbound.mode "allowlist" -}}
+{{- $np := .Values.networkPolicy -}}
+{{- if not $np.dns.to -}}
+{{- fail "outbound.mode=allowlist requires networkPolicy.dns.to for the approved resolver" -}}
+{{- end -}}
+{{- if not $np.web.restrictEgress -}}
+{{- fail "outbound.mode=allowlist requires networkPolicy.web.restrictEgress=true and explicit sign-in endpoints" -}}
+{{- end -}}
+{{- if and .Values.launcher.enabled (not $np.launcher.restrictEgress) -}}
+{{- fail "outbound.mode=allowlist requires networkPolicy.launcher.restrictEgress=true and an explicit API endpoint" -}}
+{{- end -}}
+{{- range $component := list "api" "worker" "web" "launcher" -}}
+{{- range $rule := (index $np $component).extraEgress -}}
+{{- if or (not $rule.to) (not $rule.ports) -}}
+{{- fail (printf "networkPolicy.%s.extraEgress requires both to and ports on each allowlist rule" $component) -}}
+{{- end -}}
+{{- range $port := $rule.ports -}}
+{{- if not $port.port -}}
+{{- fail (printf "networkPolicy.%s.extraEgress requires an explicit port" $component) -}}
+{{- end -}}
+{{- end -}}
+{{- range $peer := $rule.to -}}
+{{- if or (not $peer) (and $peer.ipBlock (hasSuffix "/0" $peer.ipBlock.cidr)) (and (hasKey $peer "namespaceSelector") (not $peer.namespaceSelector)) -}}
+{{- fail (printf "networkPolicy.%s.extraEgress requires a bounded destination" $component) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

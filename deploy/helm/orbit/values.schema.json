@@ -2,6 +2,12 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "properties": {
+    "releaseTest": {
+      "type": "object",
+      "properties": { "enabled": { "type": "boolean" } },
+      "additionalProperties": false,
+      "required": ["enabled"]
+    },
     "namespaceOnly": {
       "type": "boolean"
     },
@@ -1732,6 +1738,10 @@
       "items": {
         "type": "object"
       }
+    },
+    "topologySpreadConstraints": {
+      "type": "array",
+      "items": { "type": "object" }
     },
     "affinity": {
       "type": "object"
