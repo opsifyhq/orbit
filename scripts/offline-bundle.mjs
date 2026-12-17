@@ -8,7 +8,7 @@
 //        store (it never pulls), packages the chart and writes the manifest, an SBOM,
 //        provenance and SHA256SUMS.
 //   node scripts/offline-bundle.mjs verify DIR [--platform linux/amd64] [--expect SHA256]
-//        [--registry HOST/PATH --values FILE ...]
+//        [--registry HOST/PATH --values FILE ... [--namespace-only]]
 //        Either side, no network. Fails on a missing, extra or changed file, an image
 //        whose content does not match its recorded digest or platform, a mutable tag, a
 //        missing image, and (with --values) a rendered workload that would pull an image
@@ -41,6 +41,9 @@ export const CHART_KEYS = {
   'orbit-web': 'web',
   'orbit-launcher': 'launcher',
   'orbit-worker-tools': 'launcher.tools',
+  'orbit-worker': 'worker',
+  'orbit-worker-pi': 'piWorker',
+  'orbit-worker-opencode': 'opencodeWorker',
 };
 export const FULL_REFERENCE_KEYS = { postgres: 'postgresql.image', nats: 'nats.image' };
 
@@ -128,7 +131,7 @@ export function parseSums(text) {
  * `env` holds the image references in container environment variables (the tools image
  * the launcher starts).
  */
-export function renderedProblems(manifests, bundle, registry) {
+export function renderedProblems(manifests, bundle, registry, namespaceOnly = false) {
   const problems = [];
   const byName = new Map(bundle.images.map((image) => [image.name, image]));
   const references = [...renderedImages(manifests), ...renderedEnvImages(manifests)];
@@ -143,6 +146,21 @@ export function renderedProblems(manifests, bundle, registry) {
     const digest = imageDigest(reference);
     if (!digest) problems.push(`${reference} has no digest`);
     else if (digest !== image.digest) problems.push(`${reference} has digest ${digest}; the bundle holds ${image.digest}`);
+  }
+  if (namespaceOnly) {
+    // Opt in explicitly. A missing policy is never enough to infer fixed-only mode.
+    const kinds = new Set(['Deployment', 'Service', 'Ingress', 'Secret', 'PersistentVolumeClaim', 'ServiceAccount',
+      'PodDisruptionBudget', 'NetworkPolicy', 'ServiceMonitor', 'ConfigMap']);
+    const documents = manifests.split(/^---$/m);
+    if (!documents.some(doc => /^kind: Deployment$/m.test(doc) && /- name: api$/m.test(doc))) {
+      problems.push('namespace-only verification requires the API Deployment');
+    }
+    if (documents.some(doc => /^kind:/m.test(doc) && !kinds.has(doc.match(/^kind: (.+)$/m)?.[1])) ||
+        /- name: (?:launcher|ORBIT_LAUNCHER_URL|ORBIT_LAUNCHER_TOKEN)$/m.test(manifests)) {
+      problems.push('namespace-only verification refuses launch authority or unexpected resource kinds');
+    }
+    if (!references.length) problems.push('no workload images found');
+    return problems;
   }
   if (!/name: imagePrefixes/.test(manifests)) problems.push('images.allowedPrefixes is not set: worker profiles could start images from anywhere');
   if (!/pinned by digest/.test(manifests)) problems.push('images.requireDigest is not set: worker profiles could start images without a digest');
@@ -269,6 +287,7 @@ function options(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (!arg.startsWith('--')) result._.push(arg);
+    else if (arg === '--namespace-only') result.namespaceOnly = true;
     else if (arg === '--dry-run') result.dryRun = true;
     else {
       const key = arg.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -416,13 +435,14 @@ export async function verifyBundle(dir, opts) {
     if (!image.archive || !existsSync(archive)) problems.push(`${image.name}: archive ${image.archive} is missing`);
     else problems.push(...archiveProblems(archive, image));
   }
+  if (opts.namespaceOnly && !opts.values.length) problems.push('--namespace-only requires --values');
   if (opts.values.length) {
     if (!opts.registry) problems.push('--values needs --registry, the site registry the values point at');
     else {
       const args = ['template', 'orbit', path.join(dir, manifest.chart.archive), '-n', 'orbit', '--kube-version', opts.kubeVersion ?? '1.31.0'];
       for (const file of opts.values) args.push('-f', file);
       try {
-        problems.push(...renderedProblems(run('helm', args), manifest, opts.registry.replace(/\/$/, '')));
+        problems.push(...renderedProblems(run('helm', args), manifest, opts.registry.replace(/\/$/, ''), opts.namespaceOnly));
       } catch (error) {
         problems.push(`the chart does not render with these values: ${String(error.stderr || error.message).trim()}`);
       }

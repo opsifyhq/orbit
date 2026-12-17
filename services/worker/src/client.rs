@@ -726,13 +726,17 @@ impl WorkerClient {
         &self,
         execution_id: uuid::Uuid,
         agent_id: uuid::Uuid,
-        _retention_days: Option<u32>,
+        query: Option<&str>,
     ) -> anyhow::Result<Vec<WorkerMemoryEntry>> {
         let response = self
             .http
             .post(format!("{}/api/v1/worker/memory/list", self.base_url))
             .bearer_auth(&self.token)
-            .json(&serde_json::json!({ "executionId": execution_id, "agentId": agent_id }))
+            .json(&serde_json::json!({
+                "executionId": execution_id,
+                "agentId": agent_id,
+                "query": query,
+            }))
             .send()
             .await?;
         if !response.status().is_success() {
@@ -747,8 +751,9 @@ impl WorkerClient {
         agent_id: uuid::Uuid,
         kind: &str,
         content: &str,
+        metadata: &serde_json::Value,
     ) -> anyhow::Result<()> {
-        let _ = self
+        let response = self
             .http
             .post(format!("{}/api/v1/worker/memory/store", self.base_url))
             .bearer_auth(&self.token)
@@ -757,10 +762,13 @@ impl WorkerClient {
                 "agentId": agent_id,
                 "kind": kind,
                 "content": content,
-                "metadata": {},
+                "metadata": metadata,
             }))
             .send()
-            .await;
+            .await?;
+        if !response.status().is_success() {
+            return Err(Self::error(response).await);
+        }
         Ok(())
     }
 }

@@ -81,6 +81,20 @@ content: the reference becomes `<registry>/<image>:<tag>@<digest>` (#706). With
 `images.requireDigest` an image without one refuses to render.
 Call with: dict "root" $ "image" .Values.api.image "registry" .Values.imageRegistry "tag" .Values.api.tag "digest" .Values.api.digest
 */}}
+{{- define "orbit.requireMirror" -}}
+{{- if .root.Values.images.requireDigest -}}
+{{- $allowed := false -}}
+{{- range .root.Values.images.allowedPrefixes -}}
+{{- if and (hasSuffix "/" .) (hasPrefix . $.reference) -}}
+{{- $allowed = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $allowed -}}
+{{- fail "images.requireDigest requires each rendered image to match images.allowedPrefixes. Use the approved registry path with a trailing slash" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "orbit.image" -}}
 {{- $registry := trimSuffix "/" .registry -}}
 {{- $tag := .tag -}}
@@ -95,6 +109,7 @@ Call with: dict "root" $ "image" .Values.api.image "registry" .Values.imageRegis
 {{- fail (printf "images.requireDigest is set and %s has no digest: set its digest from the bundle" .image) -}}
 {{- end -}}
 {{- $reference := ternary (printf "%s/%s:%s" $registry .image $tag) (printf "%s:%s" .image $tag) (ne $registry "") -}}
+{{- include "orbit.requireMirror" (dict "root" .root "reference" $reference) -}}
 {{- if $digest -}}
 {{- printf "%s@%s" $reference $digest -}}
 {{- else -}}
@@ -111,6 +126,7 @@ Call with: dict "root" $ "name" "postgresql.image" "image" .Values.postgresql.im
 {{- if and .root.Values.images.requireDigest (not (regexMatch "@sha256:[a-f0-9]{64}$" .image)) -}}
 {{- fail (printf "images.requireDigest is set and %s (%s) has no @sha256: digest" .name .image) -}}
 {{- end -}}
+{{- include "orbit.requireMirror" (dict "root" .root "reference" .image) -}}
 {{- .image -}}
 {{- end -}}
 

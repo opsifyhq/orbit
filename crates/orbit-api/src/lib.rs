@@ -27,6 +27,7 @@ pub mod handlers;
 pub mod images;
 pub mod issue_sync;
 pub mod launches;
+pub mod memory;
 pub mod metrics;
 pub mod openapi;
 pub mod output_delivery;

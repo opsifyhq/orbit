@@ -7,7 +7,7 @@
 #
 # Usage:
 #   helm upgrade --install orbit ./deploy/helm/orbit \
-#     --namespace orbit --create-namespace \
+#     --namespace orbit \
 #     -f deploy/helm/orbit/values-prod.example.yaml
 #
 # Image tags: this file sets no `tag:` for any component. An empty tag follows
@@ -142,7 +142,8 @@ auth:
     requireVerifiedEmail: true
 
 # Manage secrets externally (Vault, External Secrets, sealed-secrets, …).
-# Required keys: database-url, master-key, launcher-token when the launcher is enabled,
+# Required keys: master-key, database-url unless supplied by externalDatabase,
+# launcher-token when the launcher is enabled,
 # plus worker-token / opencode-worker-token / pi-worker-token for any fixed worker that
 # is enabled (the chart cannot generate them into an existing Secret).
 secrets:

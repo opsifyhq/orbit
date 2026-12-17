@@ -79,6 +79,16 @@ pub fn build_router(state: AppState) -> Router {
                 .delete(handlers::agents::delete_agent),
         )
         .route(
+            "/api/v1/agents/{agent_id}/memory",
+            get(handlers::memory::list_memory)
+                .post(handlers::memory::create_memory)
+                .delete(handlers::memory::clear_memory),
+        )
+        .route(
+            "/api/v1/agents/{agent_id}/memory/{memory_id}",
+            patch(handlers::memory::update_memory).delete(handlers::memory::delete_memory),
+        )
+        .route(
             "/api/v1/agents/{agent_id}/a2a",
             post(handlers::a2a::publish_agent),
         )
@@ -573,6 +583,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/settings/auto-mode",
             get(handlers::auto_mode::get_auto_mode).put(handlers::auto_mode::update_auto_mode),
+        )
+        .route(
+            "/api/v1/settings/auto-mode/status",
+            get(handlers::auto_mode::get_auto_mode_status),
+        )
+        .route(
+            "/api/v1/settings/auto-mode/test",
+            post(handlers::auto_mode::test_auto_mode),
         )
         .route(
             "/api/v1/settings/oidc",

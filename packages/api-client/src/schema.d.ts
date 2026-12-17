@@ -595,6 +595,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agents/{agent_id}/memory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_memory"];
+        put?: never;
+        post: operations["create_memory"];
+        delete: operations["clear_memory"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agent_id}/memory/{memory_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_memory"];
+        options?: never;
+        head?: never;
+        patch: operations["update_memory"];
+        trace?: never;
+    };
     "/api/v1/agents/{agent_id}/pause": {
         parameters: {
             query?: never;
@@ -1913,6 +1945,38 @@ export interface paths {
         get: operations["get_auto_mode"];
         put: operations["update_auto_mode"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/auto-mode/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_auto_mode_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/auto-mode/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["test_auto_mode"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3259,6 +3323,18 @@ export interface components {
             id: string;
             status: string;
         };
+        AgentMemoryConfigView: {
+            enabled: boolean;
+            maxContextBytes: number;
+            maxEntries: number;
+            /** Format: int64 */
+            retentionDays?: number | null;
+            strategy: string;
+        };
+        AgentMemoryPage: {
+            config: components["schemas"]["AgentMemoryConfigView"];
+            items: components["schemas"]["MemoryEntryView"][];
+        };
         AgentMetadata: {
             description?: string;
             labels?: {
@@ -3762,6 +3838,24 @@ export interface components {
             targetId?: string | null;
             targetType?: string | null;
         };
+        AutoModeDecisionView: {
+            /** Format: date-time */
+            createdAt: string;
+            decision?: string | null;
+            /** Format: uuid */
+            executionId?: string | null;
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            latencyMs: number;
+            model?: string | null;
+            protocol?: string | null;
+            reason?: string | null;
+            risk?: string | null;
+            source?: string | null;
+            /** Format: int64 */
+            tokens: number;
+        };
         AutoModeSettings: {
             enabled?: boolean;
             fallback?: components["schemas"]["DecisionFallback"];
@@ -3777,6 +3871,26 @@ export interface components {
             providerId?: string | null;
             /** Format: int32 */
             timeoutSeconds?: number;
+        };
+        AutoModeStatusResponse: {
+            enabled: boolean;
+            recent: components["schemas"]["AutoModeDecisionView"][];
+        };
+        AutoModeTestResponse: {
+            decision?: components["schemas"]["DecisionOutcome"] | null;
+            error?: string | null;
+            fallback?: components["schemas"]["DecisionFallback"] | null;
+            /** Format: int64 */
+            latencyMs: number;
+            model?: string | null;
+            ok: boolean;
+            protocol?: string | null;
+            providerRequestId?: string | null;
+            reason?: string | null;
+            risk?: string | null;
+            source?: string | null;
+            /** Format: int64 */
+            tokens: number;
         };
         /**
          * @description The part of an autonomy spec that decides what may run without a human: the level and
@@ -3968,6 +4082,10 @@ export interface components {
              *     start.
              */
             action: components["schemas"]["ClaimAction"];
+        };
+        ClearMemoryResponse: {
+            /** Format: int64 */
+            deleted: number;
         };
         Connection: {
             config: unknown;
@@ -4169,6 +4287,11 @@ export interface components {
             skills?: string[];
             /** @description The task or message for the agent. */
             task: string;
+        };
+        CreateMemoryRequest: {
+            content: string;
+            kind: string;
+            metadata?: unknown;
         };
         CreateProviderRequest: {
             config: unknown;
@@ -5030,8 +5153,29 @@ export interface components {
             scopes: string[];
             user: components["schemas"]["User"];
         };
+        MemoryEntryView: {
+            content: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            expiresAt?: string | null;
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            metadata: unknown;
+        };
         MemorySpec: {
             enabled?: boolean;
+            /**
+             * Format: int32
+             * @description Maximum bytes of memory context injected into a run (default 16,000, 512..=65,536).
+             */
+            maxContextBytes?: number | null;
+            /**
+             * Format: int32
+             * @description Maximum memory entries retrieved into a run (default 8, 1..=50).
+             */
+            maxEntries?: number | null;
             /** Format: int32 */
             retentionDays?: number | null;
             strategy?: components["schemas"]["MemoryStrategy"];
@@ -7439,6 +7583,9 @@ export interface components {
             agentId: string;
             model?: components["schemas"]["TeamModelOverride"] | null;
         };
+        TestAutoModeRequest: {
+            settings?: components["schemas"]["AutoModeSettings"] | null;
+        };
         /**
          * @description Fields a rule can match on. Every configured field must match (AND). An empty matcher
          *     matches every tool call and is useful for a default `require_approval` policy.
@@ -7593,6 +7740,11 @@ export interface components {
             credential?: string | null;
             name?: string | null;
             scopes?: string[] | null;
+        };
+        UpdateMemoryRequest: {
+            content?: string | null;
+            kind?: string | null;
+            metadata?: unknown;
         };
         UpdateOidcRequest: {
             /**
@@ -9454,6 +9606,158 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    list_memory: {
+        parameters: {
+            query?: {
+                kind?: string | null;
+                q?: string | null;
+                limit?: number | null;
+            };
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentMemoryPage"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    create_memory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMemoryRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryEntryView"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    clear_memory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClearMemoryResponse"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    delete_memory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+                memory_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    update_memory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+                memory_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMemoryRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryEntryView"];
+                };
             };
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
@@ -12446,6 +12750,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AutoModeSettings"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_auto_mode_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoModeStatusResponse"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    test_auto_mode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestAutoModeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoModeTestResponse"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
