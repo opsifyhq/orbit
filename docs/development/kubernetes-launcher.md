@@ -70,9 +70,52 @@ Kubernetes 1.30 and later):
 | `<ns>-<release>-launcher-names` | Pods, Deployments and Jobs named `orbit-worker-<launch>` (create and delete) |
 | `<ns>-<release>-launcher-workloads` | Pod specs whose `secretKeyRef`s name the workload's own `-env` Secret, whose Secret volumes are harness auth Secrets allowed by `launcher.authSecrets` or the CA bundle (never the platform Secret), with no `envFrom` Secrets, projected Secrets or tokens, hostPath, host namespaces, privileged containers or privilege escalation, and the default ServiceAccount without a mounted token |
 
-The policies and bindings are cluster-scoped. If the installer may only create
-namespaced resources, set `launcher.admissionPolicy.enabled=false` and enforce the same
-rules with your own admission controller (Kyverno, Gatekeeper).
+### Installation ownership and permissions
+
+Use one dedicated namespace per trust boundary. Anyone who can create arbitrary
+pods there can typically access the namespace's Secrets. The launcher policy
+only matches the named launcher's identity, not the installer or other workloads.
+
+| Identity | Create and change | Inspect | Remove |
+|---|---|---|---|
+| Cluster administrator | Provision namespace, installer binding, admission policies and bindings | Discover admissionregistration.k8s.io/v1, inspect policy status and test enforcement with authorized impersonation | Remove administrator-owned bindings and policies only after the launcher is gone |
+| Namespace installer | Create, patch and update Helm release Secrets, accounts, Roles and bindings, Services, Deployments, PVCs and enabled optional resources in the namespace | Get, list and watch those resources and pods for rollout | Delete release resources, including bundled PVCs. Check backups first |
+| Combined installer | Both scopes above when Helm owns admission | Both scopes | Helm also deletes release policies |
+| API, web and fixed workers | No Kubernetes writes required | No Kubernetes reads required | None |
+| Launcher | Create worker pods, Jobs, Deployments and per-launch Secrets, no update or patch | Get, list and watch workloads, get pod logs, no read of Secrets | Delete only permitted worker resources |
+| Generated Jobs | No Kubernetes permissions by default | No mounted service account token | None |
+
+The namespace installer must be allowed to delegate the launcher's exact Role
+permissions. A namespaced binding to the built-in admin role is sufficient for
+the test. Narrow it to installed resource kinds and verbs for the site. Optional
+cross-namespace ServiceMonitor resources require separate authorization.
+
+### Namespace-only installation
+
+Use the namespace overlay `deploy/helm/orbit/values-namespace.yaml` last on
+every install and upgrade. This path requires no Role or RoleBinding creation,
+cluster policy access or impersonation by the installer. Provide only the
+namespaced permissions needed for the enabled chart resources. Use fixed
+workers. Checking PVC deletion does not establish backing volume disposal.
+
+Dynamic Jobs are a separate option when the platform already enforces equivalent
+controls. Disabling chart-managed policies alone proves nothing about enforcement.
+An independent platform owner can render only `templates/launcher-admission.yaml`
+using the exact release, namespace, chart, policy inputs and Kubernetes version.
+The owner manages those six resources separately and must verify the namespace
+selector, launcher identity and Deny action. Never give these rights to the
+namespace installer. With an enabled launcher the strict digest guard refuses
+to rely on external controls it cannot verify. Keep the launcher disabled for
+this restricted path.
+
+For the optional platform-managed path, check a compliant Job and require
+specific admission denials for an outside image, unexpected Secret and privileged
+container with authorized server-side dry runs under the actual launcher
+identity. A generic RBAC refusal does not establish policy enforcement. Recheck
+on every change. Stop launches if proof is unavailable. Preserve ownership on
+upgrade and uninstall. Long policy names previously truncated at 50 characters
+now include a hash of namespace and release name. Coordinate replacements with
+the platform owner before resuming launches.
 
 ## Image pull secrets
 

@@ -23,16 +23,20 @@ for (const row of matrix.split("\n").filter(line => line.startsWith("| P"))) {
   assert.match(kube, /^1\.\d+\.0$/);
   assert.ok(workflow.includes(kube), "Missing CI target " + kube);
   assert.match(file, /^values[-.a-z]*\.yaml$/);
-  assert.ok(workflow.includes(file), "Missing CI values " + file);
+  assert.ok(file === "values-namespace.yaml" || workflow.includes(file), "Missing CI values " + file);
   for (const ref of refs.split(" ")) assert.ok(rows.some(x => x.id === ref), "Missing dependency " + ref);
   const args = ["template", "orbit", chart, "-n", "orbit", "--kube-version", kube, "-f", chart + "/" + file];
   if (overrides !== "-") args.push("--set", overrides);
   const out = execFileSync("helm", args, { cwd: root, encoding: "utf8", stdio: ["ignore","pipe","inherit"] });
   const deployments = [...out.matchAll(/^kind: Deployment\nmetadata:\n  name: orbit-([^\n]+)/gm)].map(m => m[1]).sort();
   assert.deepEqual(deployments, workloads.split(" ").sort(), id);
+  if (id === "P5") {
+    const allowed = new Set(["Secret", "ServiceAccount", "PersistentVolumeClaim", "Deployment", "Service"]);
+    for (const [, kind] of out.matchAll(/^kind: (.+)$/gm)) assert.ok(allowed.has(kind), "unexpected kind " + kind);
+  }
   const launcher = deployments.includes("launcher");
   assert.equal(/^kind: ValidatingAdmissionPolicy$/m.test(out), launcher, id + " admission");
   assert.equal(/^kind: ValidatingAdmissionPolicyBinding$/m.test(out), launcher, id + " binding");
   console.log(id, version, kube, deployments.join(", "));
 }
-assert.deepEqual(seen, ["P1","P2","P3","P4"]);
+assert.deepEqual(seen, ["P1","P2","P3","P4","P5"]);

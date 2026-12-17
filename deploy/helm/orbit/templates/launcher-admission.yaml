@@ -24,7 +24,12 @@ and enforce the same rules with your own admission controller.
 {{- if and .Values.launcher.enabled .Values.launcher.admissionPolicy.enabled }}
 {{- if or (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") (semverCompare ">=1.30-0" .Capabilities.KubeVersion.Version) }}
 {{- $fullname := include "orbit.fullname" . }}
-{{- $policyName := printf "%s-%s-launcher" .Release.Namespace $fullname | trunc 50 | trimSuffix "-" }}
+{{- $policyName := printf "%s-%s-launcher" .Release.Namespace $fullname }}
+{{- /* Preserve short existing names. A truncated prefix alone can collide across namespaces. */}}
+{{- if gt (len $policyName) 50 }}
+{{- $key := printf "%s/%s" .Release.Namespace $fullname }}
+{{- $policyName = printf "%s-%s" ($policyName | trunc 37 | trimSuffix "-") (sha256sum $key | trunc 12) }}
+{{- end }}
 {{- $launcherUser := printf "system:serviceaccount:%s:%s-launcher" .Release.Namespace $fullname }}
 {{- $exact := list }}
 {{- $prefixes := list }}
