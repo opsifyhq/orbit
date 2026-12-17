@@ -221,7 +221,7 @@ exports.github = () => {
     const base = "/repos/" + PATH;
     if (req.method === "GET" && url.pathname === "/user") return json(res, 200, { id: WRITER, login: "fixture" });
     if (req.method === "GET" && url.pathname === base)
-      return json(res, 200, { id: 1, full_name: repository.nameWithOwner, default_branch: "main", permissions: { pull: true, push: true } });
+      return json(res, 200, { id: 1, html_url: state.origin + "/" + repository.nameWithOwner, full_name: repository.nameWithOwner, default_branch: "main", permissions: { pull: true, push: true } });
     if (req.method === "POST" && url.pathname === "/graphql") {
       const { branch } = body.variables;
       const head = state.repo.head(branch);
@@ -420,6 +420,7 @@ exports.gitlab = (site = "gitlab.example") => {
       return json(res, 200, {
         id: ID,
         path_with_namespace: now.path,
+        web_url: "https://" + site + "/" + now.path,
         default_branch: "main",
         autoclose_referenced_issues: true,
         permissions: { project_access: { access_level: 30 }, group_access: null },

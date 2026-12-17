@@ -1139,15 +1139,16 @@ mod tests {
     #[tokio::test]
     async fn allowlist_mode_refuses_a_repository_off_the_list_before_git_runs() {
         let listed = orbit_security::OutboundPolicy::new(true, "192.0.2.10").allowlist_only();
-        // Left on the default, GitLab and GitHub both go to a public host: refused.
+        // A literal outside the list reaches the policy decision even without
+        // DNS. The URL construction tests cover the two default hostnames.
         for slug in ["gitlab", "github"] {
-            let error = repository_url(
-                &test_connection(slug, serde_json::json!({})),
-                "acme/app",
-                &listed,
-            )
-            .await
-            .unwrap_err();
+            let unlisted = test_connection(
+                slug,
+                serde_json::json!({ "cloneBaseUrl": "https://192.0.2.11" }),
+            );
+            let error = repository_url(&unlisted, "acme/app", &listed)
+                .await
+                .unwrap_err();
             assert!(error.to_string().contains("not listed"), "{error}");
         }
         // A listed internal host on a subpath passes and keeps the path.

@@ -345,7 +345,7 @@ pub(crate) fn encode_segment(value: &str) -> String {
     encode_gitlab_segment(value)
 }
 
-fn encode_gitlab_segment(value: &str) -> String {
+pub(crate) fn encode_gitlab_segment(value: &str) -> String {
     value
         .bytes()
         .map(|byte| {
@@ -362,7 +362,7 @@ fn labels_to_string(labels: &[String]) -> String {
     labels.join(",")
 }
 
-async fn http_json(
+pub(crate) async fn http_json(
     client: &reqwest::Client,
     method: reqwest::Method,
     url: &str,
@@ -467,6 +467,21 @@ pub(crate) fn work_source_allows_target(
         _ => false,
     };
     in_source && connection_allows_target(connection_config, target)
+}
+
+/// A group metadata read must stay inside the connection's explicit group scope.
+pub(crate) fn connection_allows_group(config: &serde_json::Value, group: &str) -> bool {
+    config["groupId"]
+        .as_str()
+        .into_iter()
+        .chain(
+            config["allowedGroups"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str),
+        )
+        .any(|allowed| allowed.trim().trim_matches('/').eq_ignore_ascii_case(group))
 }
 
 /// The connection allowlist rule shared with the worker (`allowedRepositories`, or

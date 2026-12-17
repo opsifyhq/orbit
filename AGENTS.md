@@ -63,25 +63,19 @@ pnpm docs:check              # links, navigation.yaml and repository paths in do
 ./scripts/check-versions.sh  # Rust, Node and chart versions must match (CI gate)
 cargo audit                  # CI also runs pnpm audit --audit-level=high
 
-# containers + Kubernetes (mkd.local conventions)
+# containers + Kubernetes (set the registry and target explicitly)
 # Compose needs --env-file .env and ORBIT_WORKER_TOKEN; see docs/development/local.md
 docker compose --env-file .env -f deploy/compose/compose.yaml up --build
-TAG=0.1.0 ./scripts/build-images.sh
-PUSH_REGISTRY=registry.mdk.local:5000 TAG=0.1.0 ./scripts/push-images.sh
-KUBE_CONTEXT=microk8s NAMESPACE=orbit TAG=0.1.0 ./scripts/deploy.sh
+REGISTRY="${REGISTRY:?}" TAG=0.1.0 ./scripts/build-images.sh
+REGISTRY="${REGISTRY:?}" TAG=0.1.0 ./scripts/push-images.sh
+KUBE_CONTEXT="${KUBE_CONTEXT:?}" REGISTRY="${REGISTRY:?}" INGRESS_HOST="${INGRESS_HOST:?}" NAMESPACE=orbit TAG=0.1.0 ./scripts/deploy.sh
 helm lint deploy/helm/orbit
 helm template orbit deploy/helm/orbit -f deploy/helm/orbit/values.yaml
 ```
 
-- Registry: `192.168.1.201:5000` (reachable as `registry.mdk.local:5000` for Docker).
-  Cluster image references use the IP form; repository paths are identical.
-- Target cluster: microk8s context, ingress `orbit.mdk.local`, ingress class `nginx`,
-  namespace `orbit`. Images must be `linux/amd64`.
-- If `kubectl` reports `dial tcp 192.168.1.6:16443: connect: no route to host` while
-  `curl https://192.168.1.6:16443/version` works, macOS Local Network privacy is blocking
-  the kubectl binary. Enable it in System Settings → Privacy & Security → Local Network
-  (or deploy from an allowed terminal). See `docs/development/deployment.md` for a
-  loopback-relay workaround. Do not improvise a different cluster.
+Use only explicitly authorized targets. Check the context, namespace, registry
+and ingress before deployment. Never infer a deployment target from a test
+command or a developer's default context.
 
 ## Non-negotiable rules
 
@@ -107,7 +101,7 @@ helm template orbit deploy/helm/orbit -f deploy/helm/orbit/values.yaml
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0 | Foundation, contracts, DB, API, worker, docs, containers, Helm | Complete (deployed and smoke-tested on microk8s at http://orbit.mdk.local) |
+| 0 | Foundation, contracts, DB, API, worker, docs, containers, Helm | Complete (deployment smoke-tested) |
 | 1 | Agent CRUD/Studio, OpenCode adapter verified, executions | OpenCode v2.3.0 + Pi v1.5.2 verified; platform-provider mapping done |
 | 2 | Connectors invocation, Telegram/GitLab, webhooks, approvals, Claude Code | GitHub, GitLab and Kubernetes run through the tool broker with approvals; GitHub commit, push and pull request creation ran once against a live repository (#618, `docs/development/github-smoke.md`), other GitHub writes need live verification; X `posts.search` hydrates run context and `posts.create` posts through the broker (#265); Telegram **output delivery** works (#268), but Telegram connector tools are not implemented; webhook outputs deliver, while the generic webhook connector is manifest-only; inbound webhooks not started; Claude Code adapter and policy hook verified against Claude Code 2.1.337 (#41: policy, approval and resume with a scripted model; a real-model run on macOS arm64) |
 | 3 | Long-running agents, Pi, memory, scheduling hardening | Pi + skills + worker profiles + memory + scheduling hardening + K8s Jobs mode done; long-running harness instances (#88, opt-in with `ORBIT_WORKER_INSTANCES`) work for mock and OpenCode 2.3.0, with runtime restart, phases and failover between workers (tested with the mock harness); Pi not started |
@@ -156,6 +150,21 @@ third-party connectors; the built-in connectors are not trait objects.
 4. Store credentials only as encrypted `secret_ref` handles.
 5. Enforce capability allowlists and autonomy in the platform (the broker), not in the client.
 6. Add mock/webhook tests in `crates/orbit-api/tests`; never commit real credentials.
+
+## Test portability
+
+- Default tests must run on a clean checkout with the documented toolchain and
+  dependencies. Use temporary files, loopback servers, scripted models and fake
+  connectors. Never assume a cluster, a running stack, personal credentials or
+  a particular developer machine.
+- Turn live defects into portable regressions. If a failure needs a real system,
+  explain the gap and provide a configurable, explicitly selected test.
+- Keep live tests ignored by default. Require explicit targets for external
+  writes. Fail selected tests on missing inputs before contacting a service.
+  Never convert a missing prerequisite into a passing assertion.
+- Keep personal setup, credentials and raw evidence outside version control and
+  public reports. Report automated results, live observations and outstanding
+  site qualification separately. See [testing](docs/development/testing.md).
 
 ## Testing expectations for a change
 

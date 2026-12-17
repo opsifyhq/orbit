@@ -200,7 +200,7 @@ test('a field outside the format is refused wherever it is', () => {
 
 test('only public names and addresses are listed as destinations', () => {
   const at = (value) => changed((s) => (s.publicDestinations = ['registry.npmjs.org', value]));
-  for (const internal of ['10.1.2.3', '172.20.0.9', '192.168.1.6', '100.64.3.1', '169.254.169.254', '127.0.0.1', 'fd00::12', 'fe80::1', '203.0.113.0/24']) {
+  for (const internal of ['10.1.2.3', '172.20.0.9', '192.168.2.10', '100.64.3.1', '169.254.169.254', '127.0.0.1', 'fd00::12', 'fe80::1', '203.0.113.0/24']) {
     assert.deepEqual(at(internal), ['publicDestinations[1]: not a public address'], internal);
   }
   for (const internal of ['gitlab.corp', 'registry.site.internal', 'orbit-api.orbit.svc', 'nas.local', 'git.site.example']) {

@@ -3471,8 +3471,7 @@ mod tests {
         use orbit_harness::testing::anthropic::{ScriptedModel, Step};
 
         if std::env::var("ORBIT_CLAUDE_CLI_E2E").ok().as_deref() != Some("1") {
-            eprintln!("set ORBIT_CLAUDE_CLI_E2E=1 to run");
-            return;
+            panic!("set ORBIT_CLAUDE_CLI_E2E=1 to run");
         }
         let worker = std::env::var("ORBIT_HOOK_BIN").expect(
             "set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)",
@@ -3630,8 +3629,7 @@ mod tests {
         use orbit_harness::testing::anthropic::{serve, Reply, Rule, ScriptedModel};
 
         if std::env::var("ORBIT_OPENCODE_SERVE_E2E").ok().as_deref() != Some("1") {
-            eprintln!("set ORBIT_OPENCODE_SERVE_E2E=1 to run");
-            return;
+            panic!("set ORBIT_OPENCODE_SERVE_E2E=1 to run");
         }
         let worker = std::env::var("ORBIT_HOOK_BIN").expect(
             "set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)",
@@ -6334,9 +6332,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the OpenCode CLI, provider auth and ORBIT_HOOK_BIN; spends model credits"]
     async fn opencode_reports_a_step_outcome_through_this_broker_with_a_real_model() {
-        let Some((model, sent, refused)) = real_opencode_report(None).await else {
-            return;
-        };
+        let (model, sent, refused) = real_opencode_report(None).await;
         assert!(sent[0].get("data").is_none(), "{sent:?}");
         eprintln!(
             "model {model}: report {}; {refused} refused call(s) before it",
@@ -6368,9 +6364,7 @@ mod tests {
             },
             "required": ["verdict", "findings", "change"]
         });
-        let Some((model, sent, refused)) = real_opencode_report(Some(schema.clone())).await else {
-            return;
-        };
+        let (model, sent, refused) = real_opencode_report(Some(schema.clone())).await;
         let data = &sent[0]["data"];
         orbit_domain::step_data::check_data(&schema, data).expect("data of the declared shape");
         assert!(data["change"]["function"].is_string(), "{data}");
@@ -6381,12 +6375,10 @@ mod tests {
     }
 
     /// One real OpenCode run of a review step. Returns the model, the reports the
-    /// control plane was sent and how many calls the broker refused; `None` when the
-    /// run is not enabled.
-    async fn real_opencode_report(schema: Option<Value>) -> Option<(String, Vec<Value>, usize)> {
+    /// control plane was sent and how many calls the broker refused.
+    async fn real_opencode_report(schema: Option<Value>) -> (String, Vec<Value>, usize) {
         if std::env::var("ORBIT_OPENCODE_E2E").ok().as_deref() != Some("1") {
-            eprintln!("set ORBIT_OPENCODE_E2E=1 to run");
-            return None;
+            panic!("set ORBIT_OPENCODE_E2E=1 to run");
         }
         let worker = std::env::var("ORBIT_HOOK_BIN").expect(
             "set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)",
@@ -6502,7 +6494,7 @@ mod tests {
             .iter()
             .filter(|row| row["action"] == "tool.call.failed")
             .count();
-        Some((model, sent, refused))
+        (model, sent, refused)
     }
 
     /// A real OpenCode run with a real model reads the artifact its step was handed
@@ -6518,8 +6510,7 @@ mod tests {
     #[ignore = "requires the OpenCode CLI, provider auth and ORBIT_HOOK_BIN; spends model credits"]
     async fn opencode_reads_and_stores_artifacts_through_this_broker_with_a_real_model() {
         if std::env::var("ORBIT_OPENCODE_E2E").ok().as_deref() != Some("1") {
-            eprintln!("set ORBIT_OPENCODE_E2E=1 to run");
-            return;
+            panic!("set ORBIT_OPENCODE_E2E=1 to run");
         }
         let worker = std::env::var("ORBIT_HOOK_BIN").expect(
             "set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)",

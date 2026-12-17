@@ -13,8 +13,7 @@ use orbit_harness::PiHarnessAdapter;
 #[ignore = "requires Pi CLI + provider auth"]
 async fn pi_executes_a_task_and_streams_events() {
     if std::env::var("ORBIT_PI_E2E").ok().as_deref() != Some("1") {
-        eprintln!("set ORBIT_PI_E2E=1 to run");
-        return;
+        panic!("set ORBIT_PI_E2E=1 to run");
     }
     let model = std::env::var("ORBIT_PI_TEST_MODEL")
         .unwrap_or_else(|_| "opencode-go/deepseek-v4-pro".to_string());

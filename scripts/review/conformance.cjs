@@ -33,7 +33,7 @@ const api = "http://127.0.0.1:18304";
 const web = "http://127.0.0.1:13304";
 const CHECK = "node-test-v1";
 // ONLY=row,row runs those rows (for looking at one; the full table is the suite).
-const ONLY = process.env.ONLY ? ["delivered", ...process.env.ONLY.split(",")] : null;
+const ONLY = process.env.ONLY ? ["delivered", ...(process.env.ONLY.includes("run-again-unreviewed") ? ["double-start"] : []), ...process.env.ONLY.split(",")] : null;
 const OBSERVE = !!process.env.OBSERVE;
 const children = [];
 // Every process gets an empty home. A worker whose home holds a code-host login
@@ -544,15 +544,19 @@ const table = [
       return { branch: arrived ? "arrived once" : "never arrived", consistent: true, changeRequestsSent: seen.changeRequestsSent <= 1 ? "at most one" : seen.changeRequestsSent };
     },
   },
-  {
-    id: "note-lost",
+  ...[
+    ["note-lost", "after", "The completion note is stored and its answer is lost: one note exists, and a repair adds no second"],
+    ["note-unsent", "before", "A dropped note is repaired exactly once"],
+    ["note-refused", "refuse", "A refused note is repaired exactly once"],
+  ].map(([id, fault, title]) => ({
+    id,
     area: "sync, write boundary",
-    title: "The completion note is stored and its answer is lost: one note exists, and a repair adds no second",
+    title,
     skip: {
       gitlab: "No completion note is written while a GitLab result is capped at unverified. Recognising ORBIT's own note on GitLab is in the API tests of #701.",
     },
     async run(p) {
-      p.f.lose("note", "after");
+      p.f.lose("note", fault);
       const t = await begin(p, p.automatic);
       const delivery = await ended(t);
       await settled(t);
@@ -572,7 +576,7 @@ const table = [
       seen.noteWritesSent = written(p.f).note - t.before.note;
       return seen;
     },
-  },
+  })),
   {
     id: "sync-fault",
     area: "sync, write boundary",
@@ -612,13 +616,16 @@ const table = [
       return seen;
     },
   },
-  {
-    id: "label-lost",
+  ...[
+    ["label-lost", "after", "The outcome label is applied and its answer is lost: the update stays open, and one repair settles it without a second label"],
+    ["label-unsent", "before", "A dropped outcome update is repaired without duplicate labels"],
+  ].map(([id, fault, title]) => ({
+    id,
     area: "sync, write boundary",
-    title: "The outcome label is applied and its answer is lost: the update stays open, and one repair settles it without a second label",
+    title,
     async run(p) {
       const t = await begin(p, p.reviewed);
-      p.f.lose("label", "after");
+      p.f.lose("label", fault);
       await decide(t, "repo.push", "reject");
       const delivery = await ended(t);
       await settled(t);
@@ -627,7 +634,6 @@ const table = [
       const sent = () => written(p.f).label - t.before.label;
       const seen = {
         result: delivery.result,
-        // The code host has the label; ORBIT has no answer and does not count it done.
         labelsAfterLoss: outcome().sort(),
         operation: (await operations()).filter((entry) => entry.operation === "labels").map((entry) => entry.state),
       };
@@ -646,7 +652,7 @@ const table = [
       seen.secondRepair = (await request("team-runs/" + t.run + "/issue-sync/retry", {})).status;
       return seen;
     },
-  },
+  })),
   {
     id: "claim-refused",
     area: "claims, write boundary",
@@ -670,6 +676,30 @@ const table = [
       seen.afterLaterPolls = { labels: labels(), items: (await items()).length, runs: runs() };
       const cancelled = await request(team.queue + "/" + (await items())[0].id + "/cancel", {});
       seen.release = [cancelled.body.status, cancelled.body.releaseState];
+      sql("update agent_teams set definition = jsonb_set(definition, '{workSource,enabled}', 'false') where id='" + team.id + "'");
+      return seen;
+    },
+  },
+  {
+    id: "release-lost",
+    area: "claims, write boundary",
+    title: "Losing the release response leaves cancellation pending until a poll confirms it",
+    async run(p) {
+      const issue = ++p.issue;
+      p.f.offer(issue);
+      const team = await p.team(p.f.name + " release", { level: 1 }, { labels: ["ready"], pollSeconds: 5, maxItems: 5 });
+      const item = async () => (await request(team.queue + "?limit=200")).body.items.find((entry) => entry.externalKey === p.f.key(issue));
+      await until(async () => (await item())?.claimState === "claimed", "the claim");
+      const id = (await item()).id;
+      const before = written(p.f).label;
+      p.f.lose("label", "after");
+      const cancelled = await request(team.queue + "/" + id + "/cancel", {});
+      const seen = { initial: [cancelled.body.status, cancelled.body.releaseState], labels: p.f.labels(issue).sort() };
+      // Only advance the retry clock. The dispatcher must read the remote labels.
+      sql("update team_queue_items set release_next_at = now() where id='" + id + "'");
+      await until(async () => (await item())?.releaseState === "released", "the reconciled release");
+      seen.writes = written(p.f).label - before;
+      seen.runs = Number(sql("select count(*) from team_runs where team_id='" + team.id + "'"));
       sql("update agent_teams set definition = jsonb_set(definition, '{workSource,enabled}', 'false') where id='" + team.id + "'");
       return seen;
     },
@@ -699,63 +729,26 @@ const table = [
       return seen;
     },
   },
-  {
-    id: "run-again",
+  ...["run-again", "run-again-unreviewed"].map((id) => ({
+    id,
     area: "recovery",
-    title: "A person runs a completed run again: the new attempt asks for its own review, and rejected it writes nothing and leaves the completed work as it was",
-    skip: { gitlab: "No GitLab run completes while its result is capped." },
+    title: "Refuse a direct rerun of a completed or held item without another write or run",
     async run(p) {
-      const t = p.delivered;
+      const t = id === "run-again" ? p.delivered : p.unreviewed;
       const before = written(p.f);
-      const again = await request("team-runs/" + t.run + "/rerun", {});
-      const seen = { status: again.status };
-      if (again.status >= 300) return seen;
-      const next = { ...t, run: again.body.run?.id ?? again.body.id, before };
-      // The new attempt asks for its own review before it writes.
-      seen.writesBeforeReview = JSON.stringify(await decide(next, "repo.push", "reject").then(() => written(p.f))) === JSON.stringify(before) ? "none" : "some";
-      const delivery = await ended(next);
-      await settled(next);
-      const now = written(p.f);
-      seen.result = delivery.result;
-      seen.pushes = now.push - before.push;
-      seen.changeRequestsSent = now.change - before.change;
-      seen.changeRequests = p.f.changes(t.branch).length;
-      seen.labelWrites = now.label - before.label;
-      seen.noteWrites = now.note - before.note;
-      seen.labels = p.f.labels(t.issue).filter((label) => label.startsWith("agent-"));
-      seen.item = (await row(t)).status;
-      seen.runsOfItem = Number(sql("select count(*) from team_runs where input->>'queueItemId'='" + t.item + "'"));
-      return seen;
-    },
-  },
-  {
-    id: "run-again-unreviewed",
-    area: "recovery",
-    title: "A person runs a completed run again on a team that approves its own writes: the new attempt sends one push, which changes nothing, and the issue and the item stay completed",
-    skip: { gitlab: "No GitLab run completes while its result is capped." },
-    async run(p) {
-      const t = p.unreviewed;
-      const before = written(p.f);
-      const head = p.f.head(t.branch);
-      const mark = p.f.log.length;
-      const again = await request("team-runs/" + t.run + "/rerun", {});
-      const seen = { status: again.status };
-      if (again.status >= 300) return seen;
-      const next = { ...t, run: again.body.run?.id ?? again.body.id, before };
-      const delivery = await ended(next);
-      await settled(next);
-      seen.result = delivery.result;
-      seen.writeRequests = p.f.log.slice(mark).filter((entry) => entry.kind).map((entry) => entry.kind);
-      seen.branchHead = p.f.head(t.branch) === head ? "unchanged" : "moved";
-      seen.changeRequests = p.f.changes(t.branch).length;
-      seen.labels = p.f.labels(t.issue).filter((label) => label.startsWith("agent-"));
-      seen.notes = p.f.notes(t.issue).length;
       const item = await row(t);
-      seen.item = [item.status, item.recoveryHold?.kind ?? item.recoveryHold ?? null];
-      seen.requirements = Object.fromEntries(delivery.requirements.map((requirement) => [requirement.id, requirement.state]));
-      return seen;
+      const again = await request("team-runs/" + t.run + "/rerun", {});
+      assert.equal(again.status, 409);
+      if (item.status === "succeeded") assert.match(again.body.error.message, /new work item/);
+      else assert.ok(item.recoveryHold);
+      assert.deepEqual(written(p.f), before);
+      assert.equal((await row(t)).status, item.status);
+      return {
+        status: again.status,
+        runs: Number(sql("select count(*) from team_runs where input->>'queueItemId'='" + t.item + "'")),
+      };
     },
-  },
+  })),
   {
     id: "twin-claim",
     area: "identity, claims",
@@ -1010,35 +1003,8 @@ const EXPECT = {
   }),
   // ORBIT recorded one push, and it is the one without a confirmed result.
   "push-lost": () => ({ pushes: "arrived", changeRequestsSent: 0, changeRequests: [], branch: "on the code host", ...unconfirmed, writesRecorded: [1, 1] }),
-  // A completed run is not held, so a person may run it again. The new attempt is
-  // reviewed on its own; rejected, it writes nothing and the completed work stays.
-  "run-again": () => ({
-    status: 201,
-    writesBeforeReview: "none",
-    result: "rejected",
-    pushes: 0,
-    changeRequestsSent: 0,
-    changeRequests: 1,
-    labelWrites: 0,
-    noteWrites: 0,
-    labels: ["agent-done"],
-    item: "succeeded",
-    runsOfItem: 2,
-  }),
-  // Without a reviewer the new attempt writes. Its push is a second commit for a
-  // branch that exists, which Git refuses; the attempt ends uncertain, and what was
-  // completed is untouched. A finding of the suite: see the page.
-  "run-again-unreviewed": () => ({
-    status: 201,
-    result: "uncertain",
-    writeRequests: ["push"],
-    branchHead: "unchanged",
-    changeRequests: 1,
-    labels: ["agent-done"],
-    notes: 1,
-    item: ["succeeded", null],
-    requirements: { write_accounting: "failed" },
-  }),
+  "run-again": () => ({ status: 409, runs: 1 }),
+  "run-again-unreviewed": () => ({ status: 409, runs: 1 }),
   "twin-claim": () => ({
     rival: [],
     rivalLabelWrites: 0,
@@ -1049,6 +1015,13 @@ const EXPECT = {
     // Two owners of one key text: the instance is part of who owns an issue.
     owners: "2",
   }),
+  "release-lost": () => ({ initial: ["cancelled", "pending"], labels: [], writes: 1, runs: 0 }),
+  "label-unsent": (kind) => ({
+    result: "rejected", labelsAfterLoss: ["agent-in-progress"], operation: ["pending"], repair: 200,
+    labelWritesOfRepair: perChange(kind), labels: ["agent-failed"], duplicates: 0, secondRepair: 409,
+  }),
+  "note-unsent": () => ({ result: "completed", notes: 0, operation: ["pending"], repair: 200, notesAfterRepair: 1, noteWritesSent: 2 }),
+  "note-refused": () => ({ result: "completed", notes: 0, operation: ["pending"], repair: 200, notesAfterRepair: 1, noteWritesSent: 2 }),
   "note-lost": () => ({ result: "completed", notes: 1, operation: ["pending"], repair: 200, notesAfterRepair: 1, noteWritesSent: 1 }),
   "sync-fault": (kind) => ({
     result: "rejected",

@@ -326,9 +326,17 @@ The start is refused in the database, for the Run button, the API and auto-run a
     that reach one instance under two addresses that ORBIT does not know to be the
     same (an in-cluster service name next to the ingress host, for example) get two
     keys. For GitLab the declared key below still gives the issue one owner. For
-    GitHub (GitHub Enterprise behind two addresses) nothing detects it, and only the
-    claim label keeps the teams apart. Give every connection to one instance the
-    same `baseUrl`.
+    GitHub Enterprise the claim label is the remaining protection at poll time.
+    Give every connection to one instance the same `baseUrl`.
+  - When saving a team, enabled sources in the same organization with overlapping
+    project, repository or group paths and different API addresses require a
+    separate reported host for each instance. ORBIT reads project or group
+    metadata through the approved connections. It refuses matching hosts,
+    unavailable identity or insufficient access. The error omits other team and
+    connection details. Same-address teams can still compete under the claim rule.
+    This check sees saved teams. Simultaneous saves, connection edits and aliases
+    such as a numeric ID alongside a path can escape the path comparison. Keep
+    runtime claim checks enabled and use one address consistently.
   - Items stored by a release before #700 have no owner key. They keep the earlier
     rule (one owner per connection and issue), and their claim label keeps other
     teams away as described above.
@@ -592,6 +600,9 @@ bounded:
   without a definition snapshot, is refused with 409. It needs `executions:create` and use
   access to the team, and the same preflight as a new run; `autoApprove` is dropped unless
   the caller holds `approvals:decide`.
+  Once the queue item succeeds, rerunning any of its attempts returns 409,
+  including when the team approves its own writes. Create a new work item for
+  another delivery. It needs its own review decisions, checks and receipts.
 - **Recovery hold.** A queue item whose attempt wrote to GitHub or GitLab under a
   completion policy and did not complete is held (`team_queue_items.recovery_hold`), from
   the first write the worker records. The statements that claim, retry or requeue an item

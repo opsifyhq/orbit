@@ -6093,11 +6093,35 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     );
     assert!(writes(issue).0.iter().any(|l| l == "agent-done"));
 
-    // A direct rerun copies the snapshot, has no queue item and needs its own
-    // evidence: it gets its own result and touches no label.
-    let (status, rerun) = send(
+    // A completed item cannot acquire a second delivery through the run endpoint.
+    let (status, body) = send(
         &app.router,
         post(&format!("/api/v1/team-runs/{run}/rerun"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("new work item"));
+    // An incomplete attempt with no external writes can still be rerun and
+    // needs its own evidence. The new attempt touches no source label.
+    issue += 1;
+    let (incomplete, _) = attempt(
+        &Case {
+            push: "",
+            pull: "",
+            remote: "none",
+            ..base_like()
+        },
+        issue,
+        false,
+    )
+    .await;
+    let _ = writes(issue);
+    let (status, rerun) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{incomplete}/rerun"), json!({})),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{rerun}");
@@ -7023,9 +7047,19 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         StatusCode::CONFLICT
     );
 
-    // 4. A rerun of that completed run is not the item's attempt. When it writes and
+    // 4. A rerun of an incomplete run without writes is not the item's attempt. When it writes and
     // fails, it cannot be rerun until its own absence is recorded, and then once.
-    let (first, _) = attempt(&completed(), issue + 5000, false).await;
+    let (first, _) = attempt(
+        &Case {
+            push: "",
+            pull: "",
+            remote: "none",
+            ..base_like()
+        },
+        issue + 5000,
+        false,
+    )
+    .await;
     let (status, body) = send(
         &app.router,
         post(&format!("/api/v1/team-runs/{first}/rerun"), json!({})),
@@ -10189,6 +10223,68 @@ async fn a_policy_run_is_refused_a_code_host_credential_in_its_environment() {
     );
 }
 
+#[tokio::test]
+async fn gitlab_profile_requires_opt_in_and_matching_server_at_capture() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let fixture = GitlabIntentFixture::start().await;
+    let project = GitlabIntentFixture::PROJECT;
+    let policy = json!({"version":"v1","goal":{"kind":"tested_pull_request","baseBranch":"main",
+        "headPrefix":"orbit/","requiredChecks":["node-test-v1"]}});
+    let (team, connection) = fixture.team(&app, Some(&policy)).await;
+    give_credential(&app, connection, "fixture-access").await;
+    {
+        let mut state = fixture.state.lock().unwrap();
+        state.project_extra = Some(json!({"visibility":"private","issues_enabled":true,
+          "merge_requests_enabled":true,"archived":false,
+          "permissions":{"project_access":{"access_level":30},"group_access":null}}));
+        state.version = Some(json!({"version":"19.6.4","enterprise":false}));
+    }
+    let ready = || async {
+        let (status, view) = send(
+            &app.router,
+            get(&format!("/api/v1/agent-teams/{team}/readiness")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        view["verifiable"].clone()
+    };
+    assert_eq!(ready().await, false);
+    sqlx::query("UPDATE connections SET config = config || $1 WHERE id = $2")
+        .bind(json!({"deliveryProfile":"gitlab-ce-19.6.4-project-v1"}))
+        .bind(connection)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    assert_eq!(ready().await, true);
+    let (run, _) = start_policy_item(&app, team, &format!("{project}#7")).await;
+    let input = app.store.get_team_run(app.org_id, run).await.unwrap().input;
+    assert_eq!(
+        input["gitlabDeliveryProfile"],
+        "gitlab-ce-19.6.4-project-v1"
+    );
+    fixture.state.lock().unwrap().version = Some(json!({"version":"19.6.5","enterprise":false}));
+    assert_eq!(ready().await, false);
+    let (status, body, _) = run_queue_item(
+        &app,
+        team,
+        &format!("{project}#8"),
+        json!({"gitlabDeliveryProfile":"gitlab-ce-19.6.4-project-v1"}),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+    let other = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let input = app
+        .store
+        .get_team_run(app.org_id, other)
+        .await
+        .unwrap()
+        .input;
+    assert!(input.get("gitlabDeliveryProfile").is_none());
+    assert!(fixture.writes().is_empty());
+}
+
 /// #703: an issue-only read is offered no write to its code host, and readiness says
 /// before start what stands in the way: the instance, what the credential may do
 /// there, which check needs which runtime and which worker may take the work. It
@@ -10599,9 +10695,7 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
     );
     gitlab.state.lock().unwrap().lookup_status = None;
 
-    // A group source names no single project, so readiness reads no project and
-    // says so instead of calling the access sufficient: each project is checked when
-    // its item starts.
+    // Group visibility proves no project role. Never probe outside the configured scope.
     let lookups = gitlab.state.lock().unwrap().lookups;
     let mut grouped = definition.clone();
     grouped["workSource"]
@@ -10609,19 +10703,28 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
         .unwrap()
         .remove("project");
     grouped["workSource"]["groupId"] = json!("acme/platform");
-    save(grouped).await;
-    let view = readiness().await;
-    assert_eq!(view["target"], "acme/platform", "{view}");
-    assert_eq!(view["permission"]["status"], "not_checked", "{view}");
-    assert_eq!(view["permission"]["access"], Value::Null);
-    assert!(
-        view["permission"]["detail"]
-            .as_str()
-            .unwrap()
-            .contains("each project is checked when its item starts"),
-        "{view}"
-    );
+    save(grouped.clone()).await;
+    assert_eq!(readiness().await["permission"]["status"], "refused");
     assert_eq!(gitlab.state.lock().unwrap().lookups, lookups);
+    sqlx::query("UPDATE connections SET config = config || $1 WHERE id = $2")
+        .bind(json!({"allowedGroups":["acme/platform","42","43"]}))
+        .bind(connection)
+        .execute(&pool)
+        .await
+        .unwrap();
+    gitlab.state.lock().unwrap().token = Some(SECRET.into());
+    let view = readiness().await;
+    assert_eq!(view["permission"]["status"], "unknown", "{view}");
+    assert_eq!(view["permission"]["access"], "Group visible");
+    gitlab.state.lock().unwrap().lookup_status = Some(401);
+    assert_eq!(readiness().await["permission"]["status"], "refused");
+    gitlab.state.lock().unwrap().lookup_status = None;
+    for (group, expected) in [("42", "unknown"), ("43", "unreadable")] {
+        grouped["workSource"]["groupId"] = json!(group);
+        save(grouped.clone()).await;
+        assert_eq!(readiness().await["permission"]["status"], expected);
+    }
+    assert_eq!(gitlab.state.lock().unwrap().lookups, lookups + 4);
     save(definition.clone()).await;
 
     // A connection that names no host: nothing is resolved or sent anywhere, the
@@ -11631,6 +11734,10 @@ impl ClaimFixture {
                 let mut state = shared.lock().unwrap();
                 let repository_id = state.repository_id.unwrap_or(4242);
                 let hide_web_url = state.hide_web_url;
+                let site = (!hide_web_url).then_some("https://example.test/acme/app");
+                if gitlab && method == axum::http::Method::GET && path.eq_ignore_ascii_case("/projects/acme%2Fapp") {
+                    return (StatusCode::OK, axum::Json(json!({"id":repository_id,"web_url":site})));
+                }
                 // GitHub: the repository itself, read once per poll that claims (#700).
                 if !gitlab && method == axum::http::Method::GET && path == "/repos/acme/app" {
                     state.repository_reads += 1;
@@ -11642,7 +11749,7 @@ impl ClaimFixture {
                     }
                     return (
                         StatusCode::OK,
-                        axum::Json(json!({"id": repository_id, "full_name": Self::TARGET})),
+                        axum::Json(json!({"id": repository_id, "full_name": Self::TARGET, "html_url":site})),
                     );
                 }
                 let record = |number: u64, labels: &[String], closed: bool| {
@@ -15042,4 +15149,50 @@ async fn task_measures_prices_and_verdicts_over_the_api() {
     let until: chrono::DateTime<chrono::Utc> = body["until"].as_str().unwrap().parse().unwrap();
     assert!(until <= chrono::Utc::now());
     assert_eq!(body["total"]["tasks"], 1);
+}
+
+#[tokio::test]
+async fn saving_overlapping_sources_checks_the_reported_instance() {
+    for provider in ["gitlab", "github"] {
+        let Some(mut app) = test_app_allowing_loopback().await else {
+            return;
+        };
+        app.state.outbound = orbit_security::OutboundPolicy::new(true, "127.0.0.1,localhost");
+        let fixture = ClaimFixture::start(provider).await;
+        let first = fixture
+            .connection_at(&app, app.org_id, Some("read-a"), "127.0.0.1")
+            .await;
+        let second = fixture
+            .connection_at(&app, app.org_id, Some("read-b"), "localhost")
+            .await;
+        fixture.team(&app, first, false).await;
+        let key = if provider == "gitlab" {
+            "project"
+        } else {
+            "repository"
+        };
+        let save = |connection: Uuid, enabled: bool| {
+            post(
+                "/api/v1/agent-teams",
+                json!({
+                    "name":format!("guard-{}",Uuid::now_v7()),"mode":"pipeline","instructions":"Read",
+                    "steps":[{"agentId":app.agent_id}],"workSource":{"enabled":enabled,"provider":provider,"connectionId":connection,key:ClaimFixture::TARGET,"labels":["ready"]}
+                }),
+            )
+        };
+        for missing in [false, true] {
+            fixture.state.lock().unwrap().hide_web_url = missing;
+            let (status, body) = send(&app.router, save(second, true)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert!(
+                body.to_string().contains("overlapping work sources"),
+                "{body}"
+            );
+            assert!(!body.to_string().contains("example.test"));
+        }
+        for request in [save(first, true), save(second, false)] {
+            let (status, body) = send(&app.router, request).await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+        }
+    }
 }

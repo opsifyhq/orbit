@@ -51,10 +51,9 @@ fn pinned_version() -> String {
         .to_string()
 }
 
-fn enabled() -> bool {
+fn require_live_setup() {
     if std::env::var("ORBIT_OPENCODE_SERVE_E2E").ok().as_deref() != Some("1") {
-        eprintln!("set ORBIT_OPENCODE_SERVE_E2E=1 to run (requires the pinned OpenCode CLI and ORBIT_HOOK_BIN)");
-        return false;
+        panic!("set ORBIT_OPENCODE_SERVE_E2E=1 to run (requires the pinned OpenCode CLI and ORBIT_HOOK_BIN)");
     }
     let hook = std::env::var("ORBIT_HOOK_BIN")
         .expect("set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)");
@@ -69,7 +68,7 @@ fn enabled() -> bool {
     let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let pinned = pinned_version();
     if std::env::var("ORBIT_OPENCODE_ANY_VERSION").ok().as_deref() == Some("1") {
-        eprintln!(
+        panic!(
             "running against OpenCode {version:?}; only {pinned} counts as evidence for the adapter"
         );
     } else {
@@ -80,7 +79,6 @@ fn enabled() -> bool {
             "this suite is evidence for OpenCode {pinned} only, found {version:?}"
         );
     }
-    true
 }
 
 /// A workspace, a home directory of its own (OpenCode keeps sessions there) and the
@@ -296,9 +294,7 @@ fn tools_offered(request: &Value) -> Vec<String> {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn the_instance_contract_holds_on_real_opencode() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     let fixture = Fixture::new(
         "contract",
@@ -310,9 +306,7 @@ async fn the_instance_contract_holds_on_real_opencode() {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn turns_share_one_session_and_report_their_own_result_and_usage() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     let fixture = Fixture::new(
         "turns",
@@ -393,9 +387,7 @@ async fn turns_share_one_session_and_report_their_own_result_and_usage() {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn a_killed_server_fails_the_instance_and_the_turn_can_be_retried() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     let fixture = Fixture::new(
         "killed",
@@ -441,9 +433,7 @@ async fn a_killed_server_fails_the_instance_and_the_turn_can_be_retried() {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn a_dropped_instance_leaves_no_server_behind() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     let fixture = Fixture::new("dropped", vec![]);
     let (instance, version) = start(fixture.request(None)).await;
@@ -464,9 +454,7 @@ async fn a_dropped_instance_leaves_no_server_behind() {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn a_timed_out_turn_is_an_outcome_and_the_next_turn_runs() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     let fixture = Fixture::new(
         "timeout",
@@ -504,9 +492,7 @@ async fn a_timed_out_turn_is_an_outcome_and_the_next_turn_runs() {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn a_permission_is_answered_by_the_adapter_as_the_run_allows() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     // Prompts are kept per spelling of the directory, so one case goes through a symlink.
     for (auto_approve, symlinked) in [(false, false), (true, false), (true, true)] {
@@ -555,9 +541,7 @@ async fn a_permission_is_answered_by_the_adapter_as_the_run_allows() {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn the_agent_cannot_read_or_choose_the_server_password() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     let fixture = Fixture::new(
         "password",
@@ -633,9 +617,7 @@ fn delegating_rules(child_takes: Duration) -> Vec<Rule> {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn a_background_subagent_belongs_to_the_turn_that_started_it() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     let fixture = Fixture::new("subagent", delegating_rules(Duration::from_millis(1_500)));
     let (instance, version) = start(fixture.request(None)).await;
@@ -684,9 +666,7 @@ async fn a_background_subagent_belongs_to_the_turn_that_started_it() {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn cancelling_a_turn_stops_its_subagent_and_the_parent_it_would_wake() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     let fixture = Fixture::new("subagent-cancel", delegating_rules(Duration::from_secs(20)));
     let (instance, version) = start(fixture.request(None)).await;
@@ -738,9 +718,7 @@ async fn cancelling_a_turn_stops_its_subagent_and_the_parent_it_would_wake() {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn a_session_that_is_not_there_is_replaced_and_the_instance_says_so() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     let fixture = Fixture::new("missing-session", vec![]);
     for unknown in ["ses_0000000000000000000000000a", "../../etc/passwd"] {
@@ -827,9 +805,7 @@ fn endpoint() -> (String, Arc<Mutex<Endpoint>>) {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn orbit_tools_and_the_policy_check_reach_the_broker_of_the_current_turn() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     let call_echo = json!({ "code": "return await tools.orbit.echo({ value: 'a' })" });
     let fixture = Fixture::new(
@@ -971,9 +947,7 @@ fn echo_rule() -> Rule {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn the_first_turn_waits_for_a_tool_bridge_that_starts_late() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     // The second workspace is reached through a symlink: OpenCode keeps tool servers per
     // spelling of a directory, so the turn and the question must use the same one.
@@ -1011,9 +985,7 @@ async fn the_first_turn_waits_for_a_tool_bridge_that_starts_late() {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn a_turn_does_not_start_while_the_tool_bridge_is_not_connected() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     let fixture = Fixture::new("no-bridge", vec![echo_rule()]);
     let (url, endpoint) = endpoint();
@@ -1055,9 +1027,7 @@ async fn a_turn_does_not_start_while_the_tool_bridge_is_not_connected() {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn an_on_demand_run_waits_for_the_tool_bridge_or_does_not_start() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     for works in [true, false] {
         let fixture = Fixture::new("late-run", vec![echo_rule()]);
@@ -1275,9 +1245,7 @@ const BOTH_PATHS: [RunPath; 2] = [RunPath::OnDemand, RunPath::Instance];
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn a_fetch_from_code_is_put_to_the_broker() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     for path in BOTH_PATHS {
         // The same code also calls an ORBIT tool: that must keep working.
@@ -1314,9 +1282,7 @@ async fn a_fetch_from_code_is_put_to_the_broker() {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn a_fetch_from_code_that_the_broker_denies_is_not_made() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     for path in BOTH_PATHS {
         let code = "const page = await fetch('__TARGET__/page'); return page.status";
@@ -1334,9 +1300,7 @@ async fn a_fetch_from_code_that_the_broker_denies_is_not_made() {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn code_cannot_write_to_the_network_with_fetch() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     for path in BOTH_PATHS {
         // The request's body is not shown to the plugin, so nothing could approve it:
@@ -1359,9 +1323,7 @@ async fn code_cannot_write_to_the_network_with_fetch() {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn the_webfetch_tool_is_still_checked_once() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     for path in BOTH_PATHS {
         let input = json!({ "url": "__TARGET__/native", "format": "text" });
@@ -1382,9 +1344,7 @@ async fn the_webfetch_tool_is_still_checked_once() {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn without_web_fetch_code_cannot_fetch_at_all() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     for path in BOTH_PATHS {
         // The worker's default. OpenCode refuses the request itself; the broker is not
@@ -1414,9 +1374,7 @@ async fn without_web_fetch_code_cannot_fetch_at_all() {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn the_code_mode_catalog_is_the_one_that_was_reviewed() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     for path in BOTH_PATHS {
         let code = "const names = (o) => Object.keys(o ?? {}).sort().join(','); \
@@ -1638,9 +1596,7 @@ async fn run_with_broken_plugin(path: RunPath, how: Broken) -> Result<(), String
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn a_policy_plugin_that_is_not_in_effect_stops_the_run() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     let mut problems = Vec::new();
     for path in BOTH_PATHS {
@@ -1661,9 +1617,7 @@ async fn a_policy_plugin_that_is_not_in_effect_stops_the_run() {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn a_plugin_that_is_missing_only_in_the_run_fails_the_run() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     let (broker, asked) = policy_broker(true);
     let fixture = Fixture::new(
@@ -1712,9 +1666,7 @@ async fn a_plugin_that_is_missing_only_in_the_run_fails_the_run() {
 #[tokio::test]
 #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
 async fn an_instance_whose_policy_plugin_stops_takes_no_further_turn() {
-    if !enabled() {
-        return;
-    }
+    require_live_setup();
     let _serial = SERIAL.lock().await;
     let (broker, asked) = policy_broker(true);
     let write = |file: &str| json!({ "path": file, "content": "X" });

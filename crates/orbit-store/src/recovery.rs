@@ -263,6 +263,25 @@ impl Store {
         Ok(used.rows_affected() == 1)
     }
 
+    /// The queue points to the latest attempt. Older attempts (including
+    /// historical direct reruns) still name the same item in their frozen input.
+    pub async fn belongs_to_completed_item(&self, run: &crate::TeamRun) -> StoreResult<bool> {
+        let item = run.input["queueItemId"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok());
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM team_queue_items
+             WHERE org_id = $1 AND team_id = $2 AND status = 'succeeded'
+               AND (team_run_id = $3 OR id = $4))",
+        )
+        .bind(run.org_id)
+        .bind(run.team_id)
+        .bind(run.id)
+        .bind(item)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Whether a queue item currently answers for this run: it is the item's attempt
     /// or the attempt the item is held for. A rerun of an item's earlier run is not.
     pub async fn team_run_is_queue_attempt(&self, team_run_id: Uuid) -> StoreResult<bool> {
