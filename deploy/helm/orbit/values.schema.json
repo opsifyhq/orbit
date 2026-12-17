@@ -740,6 +740,9 @@
         "admissionPolicy": {
           "type": "object",
           "properties": {
+            "preinstalled": {
+              "type": "boolean"
+            },
             "enabled": {
               "type": "boolean"
             }

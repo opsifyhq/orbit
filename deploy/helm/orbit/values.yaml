@@ -239,6 +239,9 @@ launcher:
   # installer has only namespace rights, and enforce the same rules another way.
   admissionPolicy:
     enabled: true
+    # Opt in only with the matching launcher identity, RBAC and policies already
+    # provisioned by the platform. Startup probes require strict image pins.
+    preinstalled: false
   resources:
     requests:
       cpu: 50m
