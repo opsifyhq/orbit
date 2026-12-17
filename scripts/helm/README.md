@@ -1,0 +1,52 @@
+# Packaged chart lifecycle
+
+Use an existing, dedicated test namespace with dynamic storage and a
+namespace-restricted kubeconfig. Never run an unreviewed archive. The test
+does not create, label or delete namespaces, read PVs, install policies,
+impersonate identities or require a ClusterRole. The workflow provisions a
+short-lived identity in the disposable cluster's existing default namespace,
+then uses only that identity for the chart test. Its Role covers Deployments,
+ReplicaSets, pods, port forwarding, database exec, Secrets, Services, accounts,
+PVCs and a ConfigMap for ownership. Keep production credentials out of this scope.
+
+Use Python 3.10+, kubectl and Helm. CI exercises Helm 3.16.3 and 4.3.3 on
+Kubernetes 1.32.2. The earlier Helm 3.12.3 target is for rendering.
+Run from the root with a new empty directory and an explicit context:
+
+```sh
+set -eu
+: "${TEST_CONTEXT:?choose a disposable cluster}"
+out=$(mktemp -d)
+helm package deploy/helm/orbit -d "$out"
+for scenario in repeat broken interrupt; do
+  python3 scripts/helm/lifecycle.py --context "$TEST_CONTEXT" --namespace "${TEST_NAMESPACE:?}" \
+    --package "$out"/orbit-*.tgz --case "$scenario"
+done
+```
+
+The runner uses a random release name and a ConfigMap ownership marker with a UID check.
+It renders a fixed-worker profile and refuses unexpected resource kinds. It uses no external model or repository. Keep the printed
+archive SHA-256 with the chart, version output and elapsed results. Each case
+is independent. A missing PASS line or skipped job leaves that case unverified.
+
+- **repeat** checks launcher absence, web page, migrations and
+  API readiness, creates a marker agent and issues a scoped mock worker token.
+  It adds the fixed worker, repeats the same upgrade, then changes concurrency.
+  Each step checks the stored agent and exact result of a fresh read-only task.
+  It uninstalls, checks release objects and PVC deletion, then repeats
+  with the same names. Dynamic Jobs, admission and backing PV reclamation
+  require separate evidence. Namespace-only checks cannot attest to them.
+- **broken** requires the API pod to report the deliberately missing image.
+  An unrelated install error fails the check.
+- **interrupt** delivers SIGTERM after install and requires successful cleanup.
+  A hard kill cannot run cleanup. Use the ownership marker and Helm history to recover that release only.
+  Never remove resources based solely on a name prefix.
+
+For preloaded runs first stage the archive, tools and all system images.
+On every eligible node load the chart's exact API, web, launcher, worker,
+PostgreSQL and NATS image references for its platform. Use `--preloaded`
+to forbid application pulls. The bundled dependencies use IfNotPresent,
+so verify they are cached too. Set `--postgres-image` and `--nats-image`
+for already staged equivalents. Block registry egress at the test boundary
+for a no-download run. The runner does not fetch chart dependencies.
+Connected CI exercises chart behavior only and cannot certify a disconnected site.
