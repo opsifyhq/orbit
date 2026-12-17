@@ -60,11 +60,11 @@ def get(kind):
 def preflight(values):
     rendered = run(h + ["template", ns, str(args.package.resolve()), "-f", "-"], json.dumps(values))
     kinds = set(re.findall(r"^kind: (.+)$", rendered, re.MULTILINE))
-    allowed = {"Deployment", "Service", "ServiceAccount", "Secret", "PersistentVolumeClaim"}
     if values.get("releaseTest", {}).get("enabled"):
         pods = [doc for doc in rendered.split("---\n") if "\nkind: Pod\n" in doc]
         check(len(pods) == 1 and "helm.sh/hook: test" in pods[0] and "automountServiceAccountToken: false" in pods[0], "unexpected test hook")
-        allowed.add("Pod")
+        kinds.discard("Pod")
+    allowed = {"Deployment", "Service", "ServiceAccount", "Secret", "PersistentVolumeClaim"}
     check(kinds and kinds <= allowed, "unexpected resources in fixed worker profile")
 
 
