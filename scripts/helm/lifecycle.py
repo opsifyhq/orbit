@@ -99,18 +99,23 @@ def forward(service, port, release=None):
         raise
 
 
-def request(url, data=None):
+def request(url, data=None, key=None):
     req = Request(
         url,
-        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+        headers={
+            "Authorization": "Bearer " + token,
+            "Content-Type": "application/json",
+        },
         data=None if data is None else json.dumps(data).encode(),
     )
+    if key:
+        req.add_header("Idempotency-Key", key)
     with http.open(req, timeout=10) as res:
         raw = res.read()
         return json.loads(raw) if raw else {}
 
 
-def verify(marker=None, concurrency=4):
+def verify(marker=None, concurrency=4, replay=False):
     report("checking deployments, web, migrations and API")
     expected = {"api", "web", "postgresql", "nats"}
     if marker:
@@ -180,7 +185,9 @@ def verify(marker=None, concurrency=4):
         url = agents + "/" + marker
         check(request(url)["id"] == marker, "marker lost")
         task = secrets.token_hex(12)
-        execution = request(url + "/executions", {"task": task, "harness": "mock"})
+        key = secrets.token_hex(16) if replay else None
+        payload = {"task": task, "harness": "mock"}
+        execution = request(url + "/executions", payload, key)
         for _ in range(60):
             time.sleep(1)
             result = request(root + "/executions/" + execution["id"])
@@ -193,6 +200,12 @@ def verify(marker=None, concurrency=4):
                     == f"Mock harness processed {len(task)} characters of input for agent '{ns}'.",
                     "unexpected worker output",
                 )
+                if replay:
+                    check(
+                        request(url + "/executions", payload, key)["id"]
+                        == execution["id"],
+                        "execution replayed",
+                    )
                 report("persisted marker and exact mock output verified")
                 return
         raise RuntimeError("no successful execution")

@@ -38,8 +38,17 @@ The test removes the old worker and deliberately stalls the candidate API
 with an absent image and pull policy Never. Require ErrImageNeverPull,
 unchanged inventory and no worker before repairing forward. Record elapsed
 time through recovery. Require two ready candidate API replicas and five
-new successful migrations through 121, then enables a matching worker and
-checks the next execution. No rollback or SQL probe runs in forward mode.
+new successful migrations through 121. With intake held and only a mock
+credential available, check a fresh heartbeat from a 0.42.0 worker and then
+a 0.43.0 replacement. Require exactly one worker and unchanged records
+at each step. Only the matching version receives new work. This bounds
+the skew experiment to registration and replacement.
+
+Forward mode uses OpenSSL and an independent temporary HTTPS receiver.
+Check one delivery ID before the upgrade and again after replacing the
+worker. Submit a second task and repeat its request with the same idempotency
+key. Require the same execution ID and exactly two single-attempt delivery
+records matching the receiver. No rollback or SQL probe runs in forward mode.
 
 In chart-only mode, the drill creates a new release,
 disables the old chart's launcher and policy explicitly, seeds a user, an agent
@@ -48,7 +57,8 @@ credential reuse, rolls back to its own revision two and upgrades again.
 Both modes insert a pending approval, artifact contents and one confirmed
 write receipt directly into the synthetic database. Verify their identities,
 bytes, digest and counts independently. This tests storage preservation.
-It does not exercise a live approval or an external write.
+The approval and write receipt are synthetic. Forward mode independently
+exercises real webhook delivery inside the namespace.
 The drill refuses rollback if running image IDs change. The separate SQL probe
 runs the checkout migrations after 116, including 121, inside transactions on
 that disposable database. It cannot establish SQLx application startup,
