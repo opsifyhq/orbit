@@ -156,6 +156,8 @@ a Secret that already holds the connection fields. CloudNativePG application Sec
 directly:
 
 ```yaml
+postgresql:
+  enabled: false
 externalDatabase:
   enabled: true
   existingSecret: orbit-pg-app     # CNPG application Secret in the release namespace
@@ -313,3 +315,29 @@ catalogue and examples: `docs/development/observability.md`.
 | Executions stay `queued` | no worker for that harness/placement; launch a profile or check `GET /api/v1/workers` |
 | SSE stalls behind a proxy | keep the chart's nginx annotations (`proxy-buffering: off`) |
 | Harness auth failures | the auth Secret is missing or stale; recreate it and restart the worker |
+
+## Validate values before an upgrade
+
+Run `helm lint deploy/helm/orbit -f site.yaml` and
+`helm template orbit deploy/helm/orbit -f site.yaml --kube-version 1.30.0 >/dev/null`.
+Lint alone can downgrade template failures to informational messages. Keep rendered
+Secrets and diagnostic output private. Helm merges files left to right, then applies
+CLI overrides. Use `--set-string` for string tags and annotation values.
+
+- Start with the new defaults and replay reviewed overrides. Remove obsolete and
+  misspelled keys before upgrading. Avoid blindly reusing computed values. Null can
+  remove an optional field such as nodeSelector. Use explicit false for switches and
+  zero for a shared metrics listener. A separate metrics port must differ from api.port.
+- Choose one NATS service. Disable bundled PostgreSQL when selecting externalDatabase.
+  With a generated Secret, secrets.databaseUrl overrides the computed bundled address
+  but does not stop the bundled server. Disable it explicitly to avoid unused storage.
+  For an external database use one URL or Secret reference as described above.
+- Either create the platform Secret or reference an existing one. Put worker tokens
+  and OIDC credentials in the selected source. An existing license Secret also excludes
+  an inline license. Fixed workers and the launcher may coexist, or both can be disabled
+  for separately provisioned workers. Each enabled fixed worker needs harnesses and a token.
+- Annotation, selector and resource maps accept custom keys. Kubernetes validates native
+  scheduling and security objects. Template checks still enforce anonymous ingress,
+  digest admission, outbound restrictions and metrics exposure without a schema.
+
+Run `node --test scripts/helm/values.test.mjs` with the v0.42.0 Git tag available.
