@@ -417,6 +417,8 @@ auth:
 # For production set secrets.create=false and secrets.existingSecret to a Secret you
 # manage (Vault/External Secrets/sealed-secrets). Required keys: database-url, master-key.
 secrets:
+  # Optional pin of the unchanged base64 master key text, without a trailing newline.
+  masterKeySha256: ""
   create: true
   existingSecret: ""
   # 32-byte base64 key. Generate with: openssl rand -base64 32
