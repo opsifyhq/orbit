@@ -274,12 +274,15 @@ function CheckList({
  */
 export function TeamForm({
   team,
+  initial,
   submitLabel,
   submitting,
   onSubmit,
   cancelHref,
 }: {
   team?: AgentTeam;
+  /** Prefill from the guided composer; still reviewed and saved normally. */
+  initial?: { name?: string; description?: string; instructions?: string; mode?: "pipeline" | "native" | "workflow"; agentIds?: string[] };
   submitLabel: string;
   submitting?: boolean;
   onSubmit: ResourceSubmit<TeamInput>;
@@ -292,7 +295,20 @@ export function TeamForm({
   const workerProfiles = useWorkerProfiles();
   const harnesses = useHarnesses();
 
-  const [draft, setDraft] = useState<Draft>(() => draftFrom(team));
+  const [draft, setDraft] = useState<Draft>(() => {
+    const base = draftFrom(team);
+    if (!team && initial) {
+      return {
+        ...base,
+        name: initial.name ?? base.name,
+        description: initial.description ?? base.description,
+        instructions: initial.instructions ?? base.instructions,
+        mode: initial.mode ?? base.mode,
+        steps: initial.agentIds?.length ? initial.agentIds.map((agentId) => ({ agentId })) : base.steps,
+      };
+    }
+    return base;
+  });
   const [accessDirty, setAccessDirty] = useState(false);
   useUnsavedChanges({ draft, accessDirty });
   const accessRef = useRef<ResourceAccessHandle>(null);

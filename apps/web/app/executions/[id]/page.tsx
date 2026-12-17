@@ -51,6 +51,7 @@ import { brandName, capabilityLabel, humanizeIdentifier } from "@/lib/presentati
 import { dispatchedModel, lastAgentMessage } from "@/lib/execution-events";
 import { Markdown } from "@/components/ui/markdown";
 import { ApprovalDetails } from "@/components/approvals/approval-details";
+import { ExecutionProposals } from "@/components/execution-proposals";
 import { gitReview } from "@/lib/approval-arguments";
 import type { ExecutionEventRecord, ExecutionRecord } from "@/lib/types";
 import { joinTools, unmetRequirement, type ToolReport } from "@/lib/worker-tools";
@@ -520,6 +521,8 @@ function ExecutionDetail() {
         </div>
 
         <div className="min-w-0 space-y-5">
+          <ExecutionProposals executionId={executionId} />
+
           <Card>
             <CardHeader>
               <CardTitle as="h2">Details</CardTitle>

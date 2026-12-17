@@ -580,6 +580,36 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/settings/work",
             get(handlers::settings::get_work).put(handlers::settings::update_work),
         )
+        .route("/api/v1/composer/draft", post(handlers::composer::compose))
+        .route(
+            "/api/v1/settings/self-learning",
+            get(handlers::self_learning::get_settings)
+                .put(handlers::self_learning::update_settings),
+        )
+        .route(
+            "/api/v1/self-learning/proposals",
+            get(handlers::self_learning::list_proposals),
+        )
+        .route(
+            "/api/v1/self-learning/proposals/{proposal_id}",
+            get(handlers::self_learning::get_proposal),
+        )
+        .route(
+            "/api/v1/self-learning/proposals/{proposal_id}/approve",
+            post(handlers::self_learning::approve_proposal),
+        )
+        .route(
+            "/api/v1/self-learning/proposals/{proposal_id}/apply",
+            post(handlers::self_learning::apply_proposal),
+        )
+        .route(
+            "/api/v1/self-learning/proposals/{proposal_id}/reject",
+            post(handlers::self_learning::reject_proposal),
+        )
+        .route(
+            "/api/v1/self-learning/analyze/{execution_id}",
+            post(handlers::self_learning::analyze_execution),
+        )
         .route(
             "/api/v1/settings/auto-mode",
             get(handlers::auto_mode::get_auto_mode).put(handlers::auto_mode::update_auto_mode),

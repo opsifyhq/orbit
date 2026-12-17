@@ -28,6 +28,7 @@ import { exportResource } from "@/components/export-resource-button";
 import { RunAgentDialog } from "@/components/agents/run-agent-dialog";
 import { VersionHistory } from "@/components/changes/version-history";
 import { LinkedOutputs } from "@/components/outputs/linked-outputs";
+import { SelfLearningProposals } from "@/components/self-learning-proposals";
 import { ExecutionListHeader, ExecutionRow, executionTask } from "@/components/executions/execution-row";
 import { executionStatusMeta } from "@/components/ui/status";
 import { Badge } from "@/components/ui/badge";
@@ -644,6 +645,7 @@ export default function AgentDetailPage() {
               <A2aPublish kind="agent" id={data.id} enabled={data.a2aEnabled} />
 
               <LinkedOutputs outputs={outputs.data ?? []} scope="agent" id={agentId} />
+              <SelfLearningProposals resourceType="agent" resourceId={agentId} />
             </div>
           </div>
         </TabsContent>

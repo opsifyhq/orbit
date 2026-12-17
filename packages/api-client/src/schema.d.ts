@@ -1089,6 +1089,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/composer/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["compose"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/connections": {
         parameters: {
             query?: never;
@@ -1967,6 +1983,102 @@ export interface paths {
         patch: operations["update"];
         trace?: never;
     };
+    "/api/v1/self-learning/analyze/{execution_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["analyze_execution"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/self-learning/proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_proposals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/self-learning/proposals/{proposal_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_proposal"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/self-learning/proposals/{proposal_id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["apply_proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/self-learning/proposals/{proposal_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["approve_proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/self-learning/proposals/{proposal_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["reject_proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/access": {
         parameters: {
             query?: never;
@@ -2100,6 +2212,22 @@ export interface paths {
          *     it is stored.
          */
         put: operations["update_oidc"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/self-learning": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_settings"];
+        put: operations["update_settings"];
         post?: never;
         delete?: never;
         options?: never;
@@ -3639,6 +3767,9 @@ export interface components {
             /** Format: int64 */
             waitSeconds: number;
         };
+        AnalyzeExecutionResponse: {
+            status: string;
+        };
         ApiTokenView: {
             /** Format: date-time */
             createdAt: string;
@@ -4151,6 +4282,57 @@ export interface components {
             /** Format: int64 */
             deleted: number;
         };
+        ComposeAnswers: {
+            agentIds?: string[];
+            audience?: string;
+            capabilities?: string[];
+            constraints?: string;
+            escalation?: string;
+            examples?: string;
+            failureBehavior?: string;
+            forbiddenActions?: string;
+            inputs?: string;
+            mode?: string | null;
+            outputFormat?: string;
+            outputs?: string;
+            purpose?: string;
+            requiredTools?: string[];
+            roles?: string[];
+        };
+        ComposeRequest: {
+            answers: components["schemas"]["ComposeAnswers"];
+            model?: string | null;
+            /** Format: uuid */
+            providerId?: string | null;
+            resource: string;
+            /** Format: int32 */
+            templateVersion?: number | null;
+            /** @description Defaults to true when a provider and model are supplied. */
+            useModel?: boolean | null;
+        };
+        ComposeResponse: {
+            draft: unknown;
+            provenance: components["schemas"]["ComposerProvenance"];
+            rendered: unknown;
+            resource: string;
+            warnings: string[];
+        };
+        ComposerProvenance: {
+            fallback: boolean;
+            /** Format: date-time */
+            generatedAt: string;
+            inputHash: string;
+            /** Format: int64 */
+            latencyMs: number;
+            model?: string | null;
+            protocol?: string | null;
+            /** Format: uuid */
+            providerId?: string | null;
+            /** Format: int32 */
+            templateVersion: number;
+            /** Format: int64 */
+            tokens: number;
+        };
         Connection: {
             config: unknown;
             /** Format: uuid */
@@ -4590,6 +4772,9 @@ export interface components {
         };
         DecideChangeRequest: {
             /** @description Shown with the decision. */
+            note?: string | null;
+        };
+        DecideSelfLearningRequest: {
             note?: string | null;
         };
         /** @enum {string} */
@@ -7058,6 +7243,71 @@ export interface components {
             /** @description The instance's origin. `None` when the task's records do not name one. */
             instance?: string | null;
         };
+        SelfLearningListQuery: {
+            /** Format: uuid */
+            executionId?: string | null;
+            /** Format: int32 */
+            limit?: number | null;
+            /** Format: uuid */
+            resourceId?: string | null;
+            resourceType?: string | null;
+            status?: string | null;
+        };
+        SelfLearningProposal: {
+            afterText: string;
+            /** Format: int32 */
+            analyzerVersion: number;
+            /** Format: int32 */
+            baseVersion: number;
+            beforeText: string;
+            /** Format: uuid */
+            changeProposalId?: string | null;
+            confidence: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: int32 */
+            estimatedTokensSaved: number;
+            /** Format: int32 */
+            estimatedToolCallsSaved: number;
+            evidence: unknown;
+            /** Format: uuid */
+            id: string;
+            model?: string | null;
+            /** Format: uuid */
+            orgId: string;
+            /** Format: uuid */
+            providerId?: string | null;
+            rationale: string;
+            /** Format: uuid */
+            resourceId: string;
+            resourceType: string;
+            /** Format: int32 */
+            resultVersion?: number | null;
+            risk: string;
+            /** Format: uuid */
+            sourceExecutionId?: string | null;
+            status: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        SelfLearningSettings: {
+            enabled?: boolean;
+            /** Format: int32 */
+            maxOutputTokens?: number;
+            /** Format: int32 */
+            maxProposalsPerDay?: number;
+            /** Format: int32 */
+            minTokens?: number;
+            /** Format: int32 */
+            minToolCalls?: number;
+            mode?: string;
+            model?: string | null;
+            /** Format: uuid */
+            providerId?: string | null;
+            resources?: string[];
+            /** Format: int32 */
+            timeoutSeconds?: number;
+        };
         ShareRequest: {
             /** Format: uuid */
             ownerTeamId?: string | null;
@@ -7823,6 +8073,9 @@ export interface components {
             credential?: string | null;
             enabled?: boolean | null;
             name?: string | null;
+        };
+        UpdateSelfLearningRequest: {
+            settings: components["schemas"]["SelfLearningSettings"];
         };
         UpdateSkillRequest: {
             content?: string | null;
@@ -10771,6 +11024,36 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    compose: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ComposeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComposeResponse"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     list_connections: {
         parameters: {
             query?: {
@@ -12761,6 +13044,190 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    analyze_execution: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                execution_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalyzeExecutionResponse"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    list_proposals: {
+        parameters: {
+            query?: {
+                resourceType?: string | null;
+                resourceId?: string | null;
+                executionId?: string | null;
+                status?: string | null;
+                limit?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfLearningProposal"][];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfLearningProposal"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    apply_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideSelfLearningRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfLearningProposal"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    approve_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideSelfLearningRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfLearningProposal"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    reject_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideSelfLearningRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfLearningProposal"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     get_access: {
         parameters: {
             query?: never;
@@ -13142,6 +13609,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OidcSettings"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfLearningSettings"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    update_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSelfLearningRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfLearningSettings"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

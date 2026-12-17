@@ -13,6 +13,8 @@ Practical, task-oriented documentation. For design rationale see
 | Worker profiles, launcher, sizing, environments | [worker-profiles.md](worker-profiles.md) |
 | Harnesses, implementation status and health | [harnesses.md](harnesses.md) |
 | Skills and script materialization | [skills.md](skills.md) |
+| Guided setup / composer | [composer.md](composer.md) |
+| Self-learning proposals | [self-learning.md](self-learning.md) |
 | Settings tabs, your account and API tokens | [settings.md](settings.md) |
 | People: add, deactivate, roles, access policy | [people.md](people.md) |
 | Roles, permissions and RBAC | [rbac.md](rbac.md) |

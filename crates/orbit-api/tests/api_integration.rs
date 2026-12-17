@@ -50,6 +50,8 @@ mod agents_executions;
 mod artifacts;
 #[path = "api_integration/auto_mode.rs"]
 mod auto_mode;
+#[path = "api_integration/composer_self_learning.rs"]
+mod composer_self_learning;
 #[path = "api_integration/memory.rs"]
 mod memory;
 
