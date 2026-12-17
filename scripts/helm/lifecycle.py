@@ -68,13 +68,13 @@ def preflight(values):
     check(kinds and kinds <= allowed, "unexpected resources in fixed worker profile")
 
 
-def forward(service, port):
+def forward(service, port, release=ns):
     p = sp.Popen(
         k
         + [
             "port-forward",
             "--address=127.0.0.1",
-            "svc/" + ns + "-" + service,
+            "svc/" + release + "-" + service,
             ":" + str(port),
             "--pod-running-timeout=20s",
         ],

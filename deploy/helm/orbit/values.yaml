@@ -419,6 +419,8 @@ auth:
 # For production set secrets.create=false and secrets.existingSecret to a Secret you
 # manage (Vault/External Secrets/sealed-secrets). Required keys: database-url, master-key.
 secrets:
+  # Optional pin of the unchanged base64 master key text, without a trailing newline.
+  masterKeySha256: ""
   create: true
   existingSecret: ""
   # 32-byte base64 key. Generate with: openssl rand -base64 32
@@ -498,9 +500,13 @@ nats:
       cpu: 250m
       memory: 192Mi
 
+# Setting both NATS switches false selects memory in single-replica development only.
 externalNats:
   enabled: false
+  # Supply a credential-free URL or a Secret containing the whole connection URL.
   url: ""
+  existingSecret: ""
+  urlKey: url
 
 # ─── Platform ────────────────────────────────────────────────
 platform:

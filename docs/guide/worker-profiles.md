@@ -165,7 +165,10 @@ to suggest a harness auth secret and to say which names are allowed.
   `worker_oom` (OOMKilled, with the memory limit), `worker_evicted` (node pressure or drain),
   `worker_exited` (non-zero exit), `worker_lost` (node/pod gone) or `worker_did_not_start`
   (image pull or container config error before the container ever ran; its waiting runs
-  keep their retry). Exit code 137 alone is
+  keep their retry). A short startup grace (60 seconds) keeps a Kubernetes
+  `CreateContainerConfigError` from being terminal while the per-launch env Secret is
+  being created. When a launch becomes failed, ORBIT revokes its token and removes its
+  workload so a worker cannot keep running after its launch is failed. Exit code 137 alone is
   SIGKILL, not OOM. Every in-flight execution on that worker fails with the same reason,
   pod name, restart count, exit code and termination time; team runs are not retried
   automatically. Only executions that were still in flight are reported: one that finished

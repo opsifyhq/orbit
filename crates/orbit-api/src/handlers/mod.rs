@@ -20,6 +20,7 @@ pub mod import;
 pub mod import_portable;
 pub mod license;
 pub mod measures;
+pub mod memory;
 pub mod outputs;
 pub mod readiness;
 pub mod responsibilities;

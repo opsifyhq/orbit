@@ -60,7 +60,8 @@ app.kubernetes.io/component: {{ .component }}
 {{- else if and .Values.externalDatabase.enabled (not .Values.externalDatabase.existingSecret) -}}
 {{- required "externalDatabase.url is required when externalDatabase.enabled=true and externalDatabase.existingSecret is empty" .Values.externalDatabase.url -}}
 {{- else -}}
-{{- printf "postgres://%s:%s@%s-postgresql:5432/%s?sslmode=disable" .Values.postgresql.user .Values.postgresql.password (include "orbit.fullname" .) .Values.postgresql.database -}}
+{{- $pg := .Values.postgresql -}}
+{{- printf "postgres://%s:%s@%s-postgresql:5432/%s?sslmode=disable" ($pg.user | urlquery | replace "+" "%20") ($pg.password | urlquery | replace "+" "%20") (include "orbit.fullname" .) ($pg.database | urlquery | replace "+" "%20") -}}
 {{- end -}}
 {{- end -}}
 
@@ -80,6 +81,20 @@ content: the reference becomes `<registry>/<image>:<tag>@<digest>` (#706). With
 `images.requireDigest` an image without one refuses to render.
 Call with: dict "root" $ "image" .Values.api.image "registry" .Values.imageRegistry "tag" .Values.api.tag "digest" .Values.api.digest
 */}}
+{{- define "orbit.requireMirror" -}}
+{{- if .root.Values.images.requireDigest -}}
+{{- $allowed := false -}}
+{{- range .root.Values.images.allowedPrefixes -}}
+{{- if and (hasSuffix "/" .) (hasPrefix . $.reference) -}}
+{{- $allowed = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $allowed -}}
+{{- fail "images.requireDigest requires each rendered image to match images.allowedPrefixes. Use the approved registry path with a trailing slash" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "orbit.image" -}}
 {{- $registry := trimSuffix "/" .registry -}}
 {{- $tag := .tag -}}
@@ -94,6 +109,7 @@ Call with: dict "root" $ "image" .Values.api.image "registry" .Values.imageRegis
 {{- fail (printf "images.requireDigest is set and %s has no digest: set its digest from the bundle" .image) -}}
 {{- end -}}
 {{- $reference := ternary (printf "%s/%s:%s" $registry .image $tag) (printf "%s:%s" .image $tag) (ne $registry "") -}}
+{{- include "orbit.requireMirror" (dict "root" .root "reference" $reference) -}}
 {{- if $digest -}}
 {{- printf "%s@%s" $reference $digest -}}
 {{- else -}}
@@ -110,6 +126,7 @@ Call with: dict "root" $ "name" "postgresql.image" "image" .Values.postgresql.im
 {{- if and .root.Values.images.requireDigest (not (regexMatch "@sha256:[a-f0-9]{64}$" .image)) -}}
 {{- fail (printf "images.requireDigest is set and %s (%s) has no @sha256: digest" .name .image) -}}
 {{- end -}}
+{{- include "orbit.requireMirror" (dict "root" .root "reference" .image) -}}
 {{- .image -}}
 {{- end -}}
 
@@ -212,8 +229,27 @@ only in allowlist mode, so open-mode renders are unchanged. */ -}}
 {{- if and $v.license.existingSecret $v.license.value -}}
 {{- fail "license.existingSecret conflicts with license.value. Supply only one source" -}}
 {{- end -}}
-{{- if eq $v.nats.enabled $v.externalNats.enabled -}}
-{{- fail "enable exactly one of nats.enabled and externalNats.enabled" -}}
+{{- $bus := $v.externalNats -}}
+{{- if and $v.nats.enabled $bus.enabled -}}
+{{- fail "disable nats.enabled before enabling externalNats.enabled" -}}
+{{- end -}}
+{{- if and (not $v.nats.enabled) (not $bus.enabled) (or (ne $v.platform.environment "development") (ne (int $v.api.replicas) 1)) -}}
+{{- fail "enable nats.enabled or externalNats.enabled. Memory events require one API replica in development" -}}
+{{- end -}}
+{{- if and $bus.enabled (eq (empty $bus.existingSecret) (empty $bus.url)) -}}
+{{- fail "select exactly one of externalNats.url or externalNats.existingSecret" -}}
+{{- end -}}
+{{- if and $bus.existingSecret (or (not $bus.enabled) (not $bus.urlKey)) -}}
+{{- fail "externalNats.existingSecret requires externalNats.enabled and a non-empty externalNats.urlKey" -}}
+{{- end -}}
+{{- if and $bus.enabled $bus.url (not (regexMatch "^nats://[^@/?#[:space:]]+$" $bus.url)) -}}
+{{- fail "externalNats.url must be a credential-free nats://host:port. Use externalNats.existingSecret for credentials" -}}
+{{- end -}}
+{{- if and $db.urlKey (not $db.existingSecret) -}}
+{{- fail "externalDatabase.urlKey requires externalDatabase.existingSecret" -}}
+{{- end -}}
+{{- if and (not $db.enabled) (or $db.url $db.existingSecret) -}}
+{{- fail "set externalDatabase.enabled and disable postgresql.enabled to select external database inputs" -}}
 {{- end -}}
 {{- if and $v.postgresql.enabled $db.enabled -}}
 {{- fail "disable postgresql.enabled before enabling externalDatabase.enabled" -}}
@@ -223,6 +259,9 @@ only in allowlist mode, so open-mode renders are unchanged. */ -}}
 {{- end -}}
 {{- if and $db.enabled (or (and $db.url $db.existingSecret) $v.secrets.databaseUrl (and $db.url (not $v.secrets.create))) -}}
 {{- fail "externalDatabase.enabled requires one source. Use externalDatabase.existingSecret, externalDatabase.url with secrets.create, or database-url in secrets.existingSecret. Clear secrets.databaseUrl" -}}
+{{- end -}}
+{{- if and $db.enabled $db.url (not (regexMatch "^postgres(ql)?://[^[:space:]]+$" $db.url)) -}}
+{{- fail "externalDatabase.url requires a PostgreSQL connection URI" -}}
 {{- end -}}
 {{- if and (not $v.secrets.create) (or $v.secrets.databaseUrl $v.secrets.oidcClientSecret $v.launcher.token $v.worker.token $v.opencodeWorker.token $v.piWorker.token) -}}
 {{- fail "secrets.create=false ignores inline credentials. Put database-url, client secret and tokens in secrets.existingSecret instead" -}}

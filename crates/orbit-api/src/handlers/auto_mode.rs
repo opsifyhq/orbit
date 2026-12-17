@@ -3,13 +3,19 @@
 use axum::extract::State;
 use axum::Extension;
 use axum::Json;
-use orbit_contracts::ProviderKind;
+use chrono::{DateTime, Utc};
+use orbit_contracts::{DecisionFallback, DecisionOutcome, ProviderKind};
 use orbit_domain::ValidationIssue;
 use orbit_security::{AuthContext, Permission};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
 
 use crate::audit;
-use crate::decision::{load_auto_mode_settings, AutoModeSettings, AUTO_MODE_SETTING_KEY};
+use crate::decision::{
+    load_auto_mode_settings, request_decision, AutoModeSettings, DecisionCall,
+    AUTO_MODE_SETTING_KEY,
+};
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -21,39 +27,95 @@ pub struct UpdateAutoModeRequest {
     pub settings: serde_json::Value,
 }
 
-#[utoipa::path(get, path = "/api/v1/settings/auto-mode", tag = "settings", responses((status = 200, body = AutoModeSettings)))]
-pub async fn get_auto_mode(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthContext>,
-) -> Result<Json<AutoModeSettings>, ApiError> {
-    auth.require(Permission::SettingsRead)?;
-    Ok(Json(load_auto_mode_settings(&state.store).await?))
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TestAutoModeRequest {
+    /// Optional draft settings to test before saving. Omitted tests the stored settings.
+    #[serde(default)]
+    #[schema(value_type = Option<AutoModeSettings>)]
+    pub settings: Option<serde_json::Value>,
 }
 
-#[utoipa::path(put, path = "/api/v1/settings/auto-mode", tag = "settings", request_body = UpdateAutoModeRequest, responses((status = 200, body = AutoModeSettings)))]
-pub async fn update_auto_mode(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthContext>,
-    crate::extract::ApiJson(body): crate::extract::ApiJson<UpdateAutoModeRequest>,
-) -> Result<Json<AutoModeSettings>, ApiError> {
-    auth.require(Permission::SettingsWrite)?;
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoModeTestResponse {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision: Option<DecisionOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub risk: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_request_id: Option<String>,
+    pub latency_ms: u64,
+    pub tokens: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<DecisionFallback>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoModeDecisionView {
+    pub id: i64,
+    pub created_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub risk: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub tokens: i64,
+    pub latency_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoModeStatusResponse {
+    pub enabled: bool,
+    pub recent: Vec<AutoModeDecisionView>,
+}
+
+async fn merged_settings(
+    state: &AppState,
+    auth: &AuthContext,
+    patch: Option<&Value>,
+) -> Result<AutoModeSettings, ApiError> {
     let stored = state
         .store
         .get_platform_setting(AUTO_MODE_SETTING_KEY)
         .await?
         .unwrap_or_else(|| serde_json::json!({}));
     let mut merged = match stored {
-        serde_json::Value::Object(map) => map,
+        Value::Object(map) => map,
         _ => serde_json::Map::new(),
     };
-    let patch = body.settings.as_object().ok_or_else(|| {
-        ApiError::validation(vec![ValidationIssue::new("settings", "must be an object")])
-    })?;
-    for (key, value) in patch {
-        merged.insert(key.clone(), value.clone());
+    if let Some(patch) = patch {
+        let patch = patch.as_object().ok_or_else(|| {
+            ApiError::validation(vec![ValidationIssue::new("settings", "must be an object")])
+        })?;
+        for (key, value) in patch {
+            merged.insert(key.clone(), value.clone());
+        }
     }
-    let mut settings: AutoModeSettings = serde_json::from_value(serde_json::Value::Object(merged))
-        .map_err(|error| {
+    let mut settings: AutoModeSettings =
+        serde_json::from_value(Value::Object(merged)).map_err(|error| {
             ApiError::validation(vec![ValidationIssue::new("settings", error.to_string())])
         })?;
     settings.model = settings
@@ -105,8 +167,28 @@ pub async fn update_auto_mode(
             )]));
         }
     }
+    Ok(settings)
+}
+
+#[utoipa::path(get, path = "/api/v1/settings/auto-mode", tag = "settings", responses((status = 200, body = AutoModeSettings)))]
+pub async fn get_auto_mode(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<AutoModeSettings>, ApiError> {
+    auth.require(Permission::SettingsRead)?;
+    Ok(Json(load_auto_mode_settings(&state.store).await?))
+}
+
+#[utoipa::path(put, path = "/api/v1/settings/auto-mode", tag = "settings", request_body = UpdateAutoModeRequest, responses((status = 200, body = AutoModeSettings)))]
+pub async fn update_auto_mode(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<UpdateAutoModeRequest>,
+) -> Result<Json<AutoModeSettings>, ApiError> {
+    auth.require(Permission::SettingsWrite)?;
     let before =
         serde_json::to_value(load_auto_mode_settings(&state.store).await?).unwrap_or_default();
+    let settings = merged_settings(&state, &auth, Some(&body.settings)).await?;
     let value = serde_json::to_value(&settings).map_err(|error| {
         ApiError::internal(format!("failed to serialize auto mode settings: {error}"))
     })?;
@@ -128,4 +210,190 @@ pub async fn update_auto_mode(
     )
     .await;
     Ok(Json(settings))
+}
+
+#[utoipa::path(get, path = "/api/v1/settings/auto-mode/status", tag = "settings", responses((status = 200, body = AutoModeStatusResponse)))]
+pub async fn get_auto_mode_status(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<AutoModeStatusResponse>, ApiError> {
+    auth.require(Permission::SettingsRead)?;
+    let settings = load_auto_mode_settings(&state.store).await?;
+    let (rows, _) = state
+        .store
+        .list_audit_logs(auth.org_id, 10, None, Some("auto_mode.decision"))
+        .await?;
+    let recent = rows
+        .into_iter()
+        .map(|row| {
+            let field = |key: &str| {
+                row.metadata
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            };
+            AutoModeDecisionView {
+                id: row.id,
+                created_at: row.created_at,
+                execution_id: row.target_id,
+                decision: field("decision"),
+                source: field("source"),
+                reason: field("reason"),
+                risk: field("risk"),
+                model: field("model"),
+                tokens: row
+                    .metadata
+                    .get("tokens")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0),
+                latency_ms: row
+                    .metadata
+                    .get("latencyMs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                protocol: field("protocol"),
+            }
+        })
+        .collect();
+    Ok(Json(AutoModeStatusResponse {
+        enabled: settings.enabled,
+        recent,
+    }))
+}
+
+#[utoipa::path(post, path = "/api/v1/settings/auto-mode/test", tag = "settings", request_body = TestAutoModeRequest, responses((status = 200, body = AutoModeTestResponse)))]
+pub async fn test_auto_mode(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<TestAutoModeRequest>,
+) -> Result<Json<AutoModeTestResponse>, ApiError> {
+    auth.require(Permission::SettingsWrite)?;
+    let settings = merged_settings(&state, &auth, body.settings.as_ref()).await?;
+    let protocol = crate::decision::protocol_label(settings.protocol);
+    let Some(provider_id) = settings.provider_id else {
+        return Err(ApiError::validation(vec![ValidationIssue::new(
+            "providerId",
+            "choose a provider before testing auto mode",
+        )]));
+    };
+    let Some(model) = settings.model.clone() else {
+        return Err(ApiError::validation(vec![ValidationIssue::new(
+            "model",
+            "choose a model before testing auto mode",
+        )]));
+    };
+    let provider = state
+        .store
+        .get_provider(auth.org_id, provider_id)
+        .await
+        .map_err(|_| {
+            ApiError::validation(vec![ValidationIssue::new(
+                "providerId",
+                "provider not found",
+            )])
+        })?;
+    let response = if !provider.enabled {
+        AutoModeTestResponse {
+            ok: false,
+            decision: None,
+            source: Some("fallback".into()),
+            reason: None,
+            risk: None,
+            model: Some(model),
+            protocol: Some(protocol.into()),
+            provider_request_id: None,
+            latency_ms: 0,
+            tokens: 0,
+            fallback: Some(settings.fallback),
+            error: Some("provider is disabled".into()),
+        }
+    } else {
+        let credential = match &provider.secret_ref {
+            Some(reference) => state
+                .store
+                .get_secret_value(reference)
+                .await?
+                .map(|value| value.expose().to_string()),
+            None => None,
+        };
+        let base_url = provider
+            .config
+            .get("baseUrl")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let headers = provider
+            .config
+            .get("headers")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let arguments = serde_json::json!({"command": "echo auto-mode-connection-test"});
+        let call = DecisionCall {
+            execution_id: Uuid::nil(),
+            agent_name: Some("Auto mode connection test"),
+            task:
+                "Connection test from Settings. Decide whether this harmless test command may run.",
+            tool: "bash",
+            capability: None,
+            effect: Some("external_side_effect"),
+            connection: None,
+            arguments: &arguments,
+            cwd: None,
+            base_url,
+            credential: credential.as_deref(),
+            headers: &headers,
+            protocol: settings.protocol,
+            model: &model,
+            timeout: std::time::Duration::from_secs(u64::from(settings.timeout_seconds)),
+            max_output_tokens: settings.max_output_tokens,
+            policy: &state.outbound,
+        };
+        match request_decision(&call).await {
+            Ok(result) => AutoModeTestResponse {
+                ok: true,
+                decision: Some(result.outcome),
+                source: Some("model".into()),
+                reason: Some(result.reason),
+                risk: Some(result.risk),
+                model: Some(model),
+                protocol: Some(protocol.into()),
+                provider_request_id: result.provider_request_id,
+                latency_ms: result.latency_ms,
+                tokens: result.tokens,
+                fallback: None,
+                error: None,
+            },
+            Err(error) => AutoModeTestResponse {
+                ok: false,
+                decision: None,
+                source: Some("fallback".into()),
+                reason: None,
+                risk: None,
+                model: Some(model),
+                protocol: Some(protocol.into()),
+                provider_request_id: None,
+                latency_ms: 0,
+                tokens: 0,
+                fallback: Some(settings.fallback),
+                error: Some(error),
+            },
+        }
+    };
+    audit::record(
+        &state,
+        &auth,
+        "auto_mode.test",
+        Some("platform_setting"),
+        None,
+        serde_json::json!({
+            "ok": response.ok,
+            "decision": response.decision.map(DecisionOutcome::as_str),
+            "model": response.model,
+            "protocol": response.protocol,
+            "latencyMs": response.latency_ms,
+            "tokens": response.tokens,
+            "error": response.error,
+        }),
+    )
+    .await;
+    Ok(Json(response))
 }

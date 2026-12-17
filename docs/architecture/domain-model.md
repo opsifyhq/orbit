@@ -311,7 +311,9 @@ Reusable SKILL.md package: `slug`, `content`, JSONB `files` (path → text, incl
   and the unique `idempotency_key`.
 
 ### AgentMemory
-Short-term or summary memory for an agent, with optional `expires_at`; pruned hourly.
+Durable per-agent memory: `short_term`/`summary` episodic entries and curated `fact`,
+`preference`/`state` entries. Has optional `expires_at`; expired rows are pruned hourly.
+Runs receive a relevance-ranked, entry- and byte-bounded selection.
 
 ### ToolPolicy, CustomRole, AccessTeam, EnvMapping, Output
 - **ToolPolicy**: a rule (tool, capability, effect, connection, path and command

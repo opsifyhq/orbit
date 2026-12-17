@@ -64,6 +64,21 @@ async fn auto_mode_settings_and_worker_decision_endpoint() {
     assert_eq!(body["providerId"], provider.id.to_string());
     assert!(body.get("credential").is_none());
 
+    let (status, body) = send(
+        &app.router,
+        auth_json(
+            "POST",
+            "/api/v1/settings/auto-mode/test",
+            "test-token",
+            json!({ "settings": settings["settings"].clone() }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["decision"], "allow");
+    assert_eq!(body["model"], "reviewer");
+
     let issued = orbit_security::issue_worker_token();
     let token = app
         .store
@@ -117,6 +132,16 @@ async fn auto_mode_settings_and_worker_decision_endpoint() {
             && event.data.get("outcome").and_then(Value::as_str) == Some("allow")
             && !event.data.to_string().contains("do-not-send")
     }));
+
+    let (status, body) = send(&app.router, get("/api/v1/settings/auto-mode/status")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], true);
+    let recent = body["recent"].as_array().unwrap();
+    assert_eq!(recent.len(), 1, "{body}");
+    assert_eq!(recent[0]["executionId"], execution_id.to_string());
+    assert_eq!(recent[0]["decision"], "allow");
+    assert_eq!(recent[0]["model"], "reviewer");
+    assert_eq!(recent[0]["tokens"], 9);
     remove_auto_mode_settings(&app).await;
 }
 

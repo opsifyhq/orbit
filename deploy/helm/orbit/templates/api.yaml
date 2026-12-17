@@ -2,6 +2,10 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "orbit.apiHost" . }}
+  {{- with .Values.secrets.masterKeySha256 }}
+  annotations:
+    orbit.io/master-key-sha256: {{ . | quote }}
+  {{- end }}
   labels:
     {{- include "orbit.labels" . | nindent 4 }}
     app.kubernetes.io/component: api
@@ -120,9 +124,20 @@ spec:
             - name: ORBIT_DB_AUTO_MIGRATE
               value: {{ ne (toString .Values.api.autoMigrate) "false" | toString | quote }}
             - name: ORBIT_EVENTS_DRIVER
+            {{- if or .Values.nats.enabled .Values.externalNats.enabled }}
               value: "nats"
             - name: ORBIT_NATS_URL
+            {{- if .Values.externalNats.existingSecret }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.externalNats.existingSecret | quote }}
+                  key: {{ .Values.externalNats.urlKey | quote }}
+            {{- else }}
               value: {{ include "orbit.natsUrl" . | quote }}
+            {{- end }}
+            {{- else }}
+              value: "memory"
+            {{- end }}
             - name: ORBIT_CORS_ORIGINS
               value: {{ .Values.platform.corsOrigins | quote }}
             - name: ORBIT_PUBLIC_BASE_URL
@@ -272,7 +287,7 @@ spec:
             {{- if .Values.caCertificates.enabled }}
             - name: ca-bundle
               mountPath: /etc/ssl/certs/ca-bundle.crt
-              subPath: {{ .Values.caCertificates.key }}
+              subPath: {{ .Values.caCertificates.key | quote }}
               readOnly: true
             {{- end }}
             - name: tmp
@@ -312,7 +327,10 @@ spec:
         {{- if .Values.caCertificates.enabled }}
         - name: ca-bundle
           secret:
-            secretName: {{ .Values.caCertificates.secretName }}
+            secretName: {{ .Values.caCertificates.secretName | quote }}
+            items:
+              - key: {{ .Values.caCertificates.key | quote }}
+                path: {{ .Values.caCertificates.key | quote }}
         {{- end }}
         - name: tmp
           emptyDir:

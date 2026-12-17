@@ -4,6 +4,7 @@
 //!     cargo test -p orbit-api --test api_integration worker_approvals::
 
 use super::*;
+use std::sync::Arc;
 
 #[tokio::test]
 async fn approvals_can_be_listed_and_decided() {
@@ -6281,4 +6282,108 @@ async fn state_store_delay(app: &TestApp, runtime_id: Uuid) {
         )
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn start_config_error_is_transient_then_failed_launch_is_cleaned_up() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let worker_id = format!("config-error-{}", Uuid::now_v7());
+    let launch = live_launch_for_worker(&app, &worker_id, "kubernetes").await;
+    let issued = orbit_security::issue_worker_token();
+    let token = app
+        .store
+        .create_worker_token(
+            app.org_id,
+            Some(launch.profile_id),
+            "failed-cleanup",
+            &issued.prefix,
+            &issued.hash,
+            &["mock".to_string()],
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE worker_launches SET worker_token_id = $2 WHERE id = $1")
+        .bind(launch.id)
+        .bind(token.id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+
+    let stops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let stop_counter = stops.clone();
+    let status = json!({
+        "status": "failed",
+        "runtimeId": "orbit-worker-config-error",
+        "workerId": worker_id,
+        "error": "worker container is CreateContainerConfigError: secret not found",
+        "termination": {
+            "reason": "worker_did_not_start",
+            "workerName": "orbit-worker-config-error",
+            "detail": "CreateContainerConfigError"
+        }
+    });
+    let mock = axum::Router::new()
+        .route(
+            "/launches/{id}",
+            axum::routing::get(move || {
+                let status = status.clone();
+                async move { axum::Json(status) }
+            }),
+        )
+        .route(
+            "/launches/{id}/stop",
+            axum::routing::post(move || {
+                stop_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async { axum::Json(json!({ "status": "stopped" })) }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let mut state = app.state.clone();
+    state.launcher_url = Some(format!("http://{addr}"));
+    state.launcher_token = Some("launcher-token".into());
+
+    // Inside the startup grace period, the missing per-launch Secret is not terminal.
+    assert!(orbit_api::launches::refresh_active_launches_in(&state, Some(app.org_id)).await);
+    let still_live = app
+        .store
+        .get_worker_launch(app.org_id, launch.id)
+        .await
+        .unwrap();
+    assert_eq!(still_live.status, "running");
+    let revoked: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT revoked_at FROM worker_tokens WHERE id = $1")
+            .bind(token.id)
+            .fetch_one(app.store.pool())
+            .await
+            .unwrap();
+    assert!(revoked.is_none());
+    assert_eq!(stops.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    // After the grace window the failure is real: revoke its token and remove its workload.
+    sqlx::query(
+        "UPDATE worker_launches SET created_at = now() - interval '2 minutes' WHERE id = $1",
+    )
+    .bind(launch.id)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    assert!(orbit_api::launches::refresh_active_launches_in(&state, Some(app.org_id)).await);
+    let failed = app
+        .store
+        .get_worker_launch(app.org_id, launch.id)
+        .await
+        .unwrap();
+    assert_eq!(failed.status, "failed");
+    let revoked: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT revoked_at FROM worker_tokens WHERE id = $1")
+            .bind(token.id)
+            .fetch_one(app.store.pool())
+            .await
+            .unwrap();
+    assert!(revoked.is_some());
+    assert_eq!(stops.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
