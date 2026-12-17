@@ -12,6 +12,23 @@ Adapters: `crates/orbit-harness/src/{mock,opencode,pi,planned}.rs`, registered i
 - Adapters communicate progress only through the supplied event channel; they never
   write to `execution_events` directly.
 
+### Operational report evidence
+
+A report plan freezes the required source identities, audience, freshness,
+template and half-open UTC period. Daily boundaries use local midnights.
+An ambiguous or missing midnight requires an explicit period. The renderer
+accepts only scoped counts and references and checks artifact visibility.
+Its report is a version 1 artifact. Resolve evidence references with current
+permissions. Do not send without current audience and destination access.
+Storage, sending, uncertain acceptance, confirmed rejection and acceptance
+are distinct. Reconcile a lost response before any retry.
+
+Read-only incident correlation joins authorized facts on connection,
+namespace, pod UID, revision and time. A pair of new distinct warning
+artifacts in one window can produce a report. A caller supplies the durable
+set already handled. Conflicting or unavailable observations reduce confidence.
+A recommendation grants no mutation authority.
+
 ## Trait
 
 ```rust
