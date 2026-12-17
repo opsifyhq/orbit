@@ -1170,6 +1170,10 @@
           "type": "string",
           "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$"
         },
+        "masterKeySha256": {
+          "type": "string",
+          "pattern": "^([a-f0-9]{64})?$"
+        },
         "masterKey": {
           "type": "string"
         },
