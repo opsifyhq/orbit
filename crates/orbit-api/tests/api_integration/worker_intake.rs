@@ -4,6 +4,7 @@
 
 use super::*;
 use orbit_contracts::intake::{testing::shapes, MAX_REQUEST_BYTES};
+use orbit_store::intake_control::IntakeOperator;
 
 async fn reader_token(app: &TestApp, profile: Option<Uuid>) -> String {
     let issued = orbit_security::issue_worker_token();
@@ -59,6 +60,7 @@ async fn the_worker_intake_routes_answer_with_documented_statuses() {
     assert_eq!(status, StatusCode::OK, "{grant}");
     assert_eq!(grant["generation"], 1);
     assert_eq!(grant["tenant"], json!(app.org_id));
+    assert_eq!(grant["version"], 1);
     let (status, body) = call(&token, path("lease"), json!({ "workerId": "two" })).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     let (status, _) = call(&token, path("lease"), json!({ "workerId": " " })).await;
@@ -109,6 +111,51 @@ async fn the_worker_intake_routes_answer_with_documented_statuses() {
     let (status, body) = call(&token, batches(), json!({ "contract": 2 })).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["reason"], "unsupported_version");
+
+    // A reader says that it has read everything; without the field it says nothing.
+    let caught_up = || async {
+        let status = app.store.intake_status(app.org_id, source).await;
+        status.unwrap().caught_up_at
+    };
+    let (status, body) = call(&token, path("renew"), current()).await;
+    assert_eq!((status, &body["held"]), (StatusCode::OK, &json!(true)));
+    assert_eq!(caught_up().await, None);
+    let says = json!({ "generation": 1, "caughtUp": true });
+    let (status, body) = call(&token, path("renew"), says).await;
+    assert_eq!((status, &body["held"]), (StatusCode::OK, &json!(true)));
+    assert!(caught_up().await.is_some());
+
+    // Paused: said in the answer, at both places a reader asks. The lease stands.
+    let by = IntakeOperator {
+        reason: "maintenance".into(),
+        ..Default::default()
+    };
+    let pause = |paused: bool| {
+        app.store
+            .pause_intake_source(app.org_id, source, paused, &by)
+    };
+    assert!(pause(true).await.unwrap());
+    let place = auth_get(&path("checkpoint?generation=1"), &token);
+    let (status, body) = send(&app.router, place).await;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({ "lease": "paused" }))
+    );
+    let mut next = batch.clone();
+    next["order"]["after"] = json!(1);
+    let (status, body) = call(&token, batches(), next.clone()).await;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({ "answer": "paused" }))
+    );
+    let (status, body) = call(&token, path("renew"), current()).await;
+    assert_eq!((status, &body["held"]), (StatusCode::OK, &json!(true)));
+    assert!(pause(false).await.unwrap());
+    let (status, body) = call(&token, batches(), next).await;
+    assert_eq!(
+        (status, &body["answer"]),
+        (StatusCode::OK, &json!("stored"))
+    );
 
     // No batch: an error in the envelope.
     let broken = Request::builder()
