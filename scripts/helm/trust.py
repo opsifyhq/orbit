@@ -46,6 +46,10 @@ def certificates(directory):
                 "/CN=" + ca,
                 "-addext",
                 "basicConstraints=critical,CA:TRUE",
+                "-addext",
+                "keyUsage=critical,keyCertSign,cRLSign",
+                "-addext",
+                "subjectKeyIdentifier=hash",
                 "-keyout",
                 root + ".ca.key",
                 "-out",
@@ -68,7 +72,9 @@ def certificates(directory):
             leaf + ".csr",
         )
         Path(leaf + ".ext").write_text(
-            "subjectAltName=DNS:" + dns + "\nextendedKeyUsage=serverAuth\n"
+            "subjectAltName=DNS:"
+            + dns
+            + "\nauthorityKeyIdentifier=keyid:always\nextendedKeyUsage=serverAuth\n"
         )
         generate(
             "x509",
@@ -119,7 +125,10 @@ def deploy_server(image):
         host,
         spec={
             "selector": {"fixture": host},
-            "ports": [{"port": port, "name": "tls-" + str(port)} for port in (8443, 8444, 8445)],
+            "ports": [
+                {"port": port, "name": "tls-" + str(port)}
+                for port in (8443, 8444, 8445)
+            ],
         },
     )
     create(
@@ -140,13 +149,17 @@ def deploy_server(image):
                     "name": "server",
                     "image": image,
                     "command": ["node", "-e", server],
-                    "imagePullPolicy": "Never" if lab.args.preloaded else "IfNotPresent",
+                    "imagePullPolicy": "Never"
+                    if lab.args.preloaded
+                    else "IfNotPresent",
                     "securityContext": {
                         "readOnlyRootFilesystem": True,
                         "allowPrivilegeEscalation": False,
                         "capabilities": {"drop": ["ALL"]},
                     },
-                    "volumeMounts": [{"name": "tls", "mountPath": "/tls", "readOnly": True}],
+                    "volumeMounts": [
+                        {"name": "tls", "mountPath": "/tls", "readOnly": True}
+                    ],
                     "resources": {"limits": {"cpu": "300m", "memory": "192Mi"}},
                 }
             ],
@@ -158,7 +171,10 @@ def deploy_server(image):
 def connections(outcomes):
     for port, allowed in zip([8443, 8444, 8445], outcomes, strict=True):
         url = f"https://{host}:{port}/repo"
-        for command in [["git", "ls-remote", url], ["curl", "--max-time", "6", "-fsS", url]]:
+        for command in [
+            ["git", "ls-remote", url],
+            ["curl", "--max-time", "6", "-fsS", url],
+        ]:
             result = sp.run(
                 k + ["exec", "deployment/" + name + "-worker", "--", *command],
                 capture_output=True,
@@ -169,7 +185,8 @@ def connections(outcomes):
             if allowed:
                 check(
                     not result.returncode
-                    and ("refs/heads/main" if command[0] == "git" else "ok") in result.stdout,
+                    and ("refs/heads/main" if command[0] == "git" else "ok")
+                    in result.stdout,
                     "expected trusted connection",
                 )
             else:
@@ -224,9 +241,9 @@ def exercise():
         )
 
     apply("install")
-    image = json.loads(run(k + ["get", "deployment", name + "-web", "-o", "json"]))["spec"][
-        "template"
-    ]["spec"]["containers"][0]["image"]
+    image = json.loads(run(k + ["get", "deployment", name + "-web", "-o", "json"]))[
+        "spec"
+    ]["template"]["spec"]["containers"][0]["image"]
     deploy_server(image)
     marker, issued = lab.verify()
     values["worker"] = {"enabled": True, "token": issued}
@@ -249,8 +266,9 @@ def exercise():
         connections(outcomes)
 
 
-with ExitStack() as cleanup:
-    directory = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
-    roots, material = certificates(directory)
-    lab.cycle(exercise)
-lab.report("PASS trust")
+if __name__ == "__main__":
+    with ExitStack() as cleanup:
+        directory = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
+        roots, material = certificates(directory)
+        lab.cycle(exercise)
+    lab.report("PASS trust")
