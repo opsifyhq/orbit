@@ -287,7 +287,7 @@ spec:
             {{- if .Values.caCertificates.enabled }}
             - name: ca-bundle
               mountPath: /etc/ssl/certs/ca-bundle.crt
-              subPath: {{ .Values.caCertificates.key }}
+              subPath: {{ .Values.caCertificates.key | quote }}
               readOnly: true
             {{- end }}
             - name: tmp
@@ -327,7 +327,10 @@ spec:
         {{- if .Values.caCertificates.enabled }}
         - name: ca-bundle
           secret:
-            secretName: {{ .Values.caCertificates.secretName }}
+            secretName: {{ .Values.caCertificates.secretName | quote }}
+            items:
+              - key: {{ .Values.caCertificates.key | quote }}
+                path: {{ .Values.caCertificates.key | quote }}
         {{- end }}
         - name: tmp
           emptyDir:
