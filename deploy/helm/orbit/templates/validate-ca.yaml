@@ -1,0 +1,13 @@
+{{- with .Values.caCertificates -}}
+{{- if .enabled -}}
+{{- if not .secretName -}}
+{{- fail "caCertificates.secretName must name a dedicated public trust bundle Secret in this namespace" -}}
+{{- end -}}
+{{- if or (not .key) (not (regexMatch "^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$" .key)) -}}
+{{- fail "caCertificates.key must name a single file in the trust Secret" -}}
+{{- end -}}
+{{- if or (eq .secretName (include "orbit.secretName" $)) (eq .secretName $.Values.ingress.tls.secretName) -}}
+{{- fail "caCertificates.secretName must be separate from platform credentials and the ingress private key" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
