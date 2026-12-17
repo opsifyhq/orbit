@@ -997,6 +997,11 @@ Older runs have no backfilled manifest. Reruns resolve current permissions again
 
 ### Telemetry evidence
 
+The separately granted Kubernetes read capability `pods.log_signals` requires
+an explicit namespace, pod and container. It uses the pod log allowlist and
+returns only timestamped signal categories. The legacy `pods.logs` capability
+exposes untrusted text and should be withheld from signal-only roles.
+
 Scoped log readers emit typed signals and timestamps. Messages and labels are
 untrusted and excluded. A log window is half open. A metrics window samples
 one series at one-minute intervals through its end, for at most an hour.

@@ -296,6 +296,7 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
                 capability("namespaces.list", "List namespaces", "Lists namespaces allowed on the connection.", CapabilityEffect::Read),
                 capability("pods.list", "List pods", "Lists pods in a namespace with optional selectors.", CapabilityEffect::Read),
                 capability("pods.get", "Get pod", "Reads one pod.", CapabilityEffect::Read),
+                capability("pods.log_signals", "Pod log signals", "Classify bounded timestamped current or previous container logs without exposing raw messages.", CapabilityEffect::Read),
                 capability("pods.logs", "Pod logs", "Reads bounded pod logs (current or previous).", CapabilityEffect::Read),
                 capability("deployments.list", "List deployments", "Lists deployments in a namespace.", CapabilityEffect::Read),
                 capability("deployments.get", "Get deployment", "Reads one deployment.", CapabilityEffect::Read),

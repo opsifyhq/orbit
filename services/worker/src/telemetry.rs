@@ -254,6 +254,56 @@ pub fn timestamped(bytes: &[u8], w: Window) -> Result<Logs> {
     Ok(out)
 }
 
+/// Dedicated signal-only path. Never propagate backend messages or raw text
+/// through this tool, including when a container has already been replaced.
+pub async fn pod_signals(
+    client: &orbit_kubernetes::KubernetesClientConfig,
+    connection: uuid::Uuid,
+    args: &Value,
+) -> Result<Value> {
+    let mut request = args.as_object().cloned().ok_or("expected an object")?;
+    if request.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "namespace" | "name" | "container" | "previous" | "sinceSeconds"
+        )
+    }) || ["namespace", "name", "container"]
+        .iter()
+        .any(|key| args[*key].as_str().is_none_or(str::is_empty))
+        || request.get("previous").is_some_and(|v| !v.is_boolean())
+    {
+        return Err("invalid log scope");
+    }
+    let seconds = match request.get("sinceSeconds") {
+        None => 300,
+        Some(v) => v
+            .as_i64()
+            .filter(|n| (1..=3600).contains(n))
+            .ok_or("invalid window")?,
+    };
+    request.insert("sinceSeconds".into(), seconds.into());
+    request.insert("tailLines".into(), 201.into());
+    let end = chrono::Utc::now().timestamp() + 1;
+    let response = client
+        .invoke("pods.logs", &Value::Object(request))
+        .await
+        .map_err(|_| "pod log source unavailable")?;
+    let text = response["logs"].as_str().ok_or("invalid log response")?;
+    let mut logs = timestamped(
+        text.as_bytes(),
+        Window {
+            start: end - seconds,
+            end,
+        },
+    )?;
+    logs.partial |= response["truncated"] != false
+        || text.lines().count() > 200
+        || text.contains(char::REPLACEMENT_CHARACTER);
+    Ok(
+        serde_json::json!({"connectionId":connection,"namespace":args["namespace"],"name":args["name"],"container":args["container"],"previous":args["previous"]==true,"signals":logs}),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,6 +320,21 @@ mod tests {
         assert!(logs.partial);
         assert_eq!(logs.records, vec![(2, Signal::Error)]);
         assert!(!serde_json::to_string(&logs).unwrap().contains("secret"));
+    }
+
+    #[tokio::test]
+    async fn signals_require_explicit_scope_and_never_return_source_errors() {
+        let client=orbit_kubernetes::KubernetesClientConfig::from_connection(&serde_json::json!({"authMode":"service_account","apiServer":"https://cluster.example","namespaces":["allowed"],"allowedResources":["pods/log"]}),Some("synthetic".into())).unwrap();
+        let mut args = serde_json::json!({"namespace":"denied","name":"pod"});
+        assert_eq!(
+            pod_signals(&client, uuid::Uuid::nil(), &args).await,
+            Err("invalid log scope")
+        );
+        args["container"] = "api".into();
+        assert_eq!(
+            pod_signals(&client, uuid::Uuid::nil(), &args).await,
+            Err("pod log source unavailable")
+        );
     }
 
     #[test]
