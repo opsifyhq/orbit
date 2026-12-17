@@ -17,8 +17,8 @@ test('packaged fixed-worker profile checks imported pins without launcher permis
   const bundle = {images:names.map((name,i) => ({name,tag:'1.2.3',digest:'sha256:'+String(i).repeat(64)}))};
   const input = siteValues(bundle, registry);
   const render = flags => spawnSync('helm', ['template','orbit',archive,'--kube-version','1.30.0',
-    '-f',chart+'/values-offline.example.yaml','-f','-', '--set',
-    'launcher.enabled=false,launcher.admissionPolicy.enabled=false,piWorker.enabled=true,postgresql.password=test',
+    '-f',chart+'/values-offline.example.yaml','-f','-', '-f',chart+'/values-namespace.yaml', '--set',
+    'piWorker.enabled=true,postgresql.password=test',
     ...flags], {input,encoding:'utf8'});
   const ok = render([]);
   assert.equal(ok.status,0,ok.stderr);
