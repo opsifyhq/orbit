@@ -32,8 +32,12 @@ Run it with lifecycle.py repeat arguments and a separately packaged target.
 Record its emitted checksum. The default UPGRADE_MODE=chart explicitly pins
 API, web and worker to 0.42.0 even for a 0.43.0 chart. This isolates chart
 behavior. Keep the matching images available. For UPGRADE_MODE=forward,
-stage both versions and use a 0.43.0 target. The test removes the old worker,
-upgrades the API and web, requires the original durable inventory and five
+stage both versions and use the published orbit-0.43.0.tgz with SHA-256
+`cf55a2718274f97c1a2b05e4a53921109bde335907bd1b9a29b095f95957978d`.
+The test removes the old worker and deliberately stalls the candidate API
+with an absent image and pull policy Never. Require ErrImageNeverPull,
+unchanged inventory and no worker before repairing forward. Record elapsed
+time through recovery. Require two ready candidate API replicas and five
 new successful migrations through 121, then enables a matching worker and
 checks the next execution. No rollback or SQL probe runs in forward mode.
 
@@ -41,8 +45,11 @@ In chart-only mode, the drill creates a new release,
 disables the old chart's launcher and policy explicitly, seeds a user, an agent
 and a completed synthetic execution, compares claims and inventory, checks
 credential reuse, rolls back to its own revision two and upgrades again.
-Empty approvals and artifact inventories do not establish preservation of
-populated records. The drill refuses rollback if running image IDs change. The separate SQL probe
+Both modes insert a pending approval, artifact contents and one confirmed
+write receipt directly into the synthetic database. Verify their identities,
+bytes, digest and counts independently. This tests storage preservation.
+It does not exercise a live approval or an external write.
+The drill refuses rollback if running image IDs change. The separate SQL probe
 runs the checkout migrations after 116, including 121, inside transactions on
 that disposable database. It cannot establish SQLx application startup,
 mixed-version interoperability, or migration reversal on a deployed database.
