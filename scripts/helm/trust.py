@@ -96,6 +96,16 @@ def certificates(directory, expired=True):
             "-out",
             leaf + ".crt",
         )
+        if index == "expired":
+            result = sp.run(
+                ["openssl", "x509", "-in", leaf + ".crt", "-checkend", "0", "-noout"],
+                capture_output=True,
+                timeout=10,
+            )
+            check(
+                result.returncode == 1 and b"will expire" in result.stdout,
+                "expected expired leaf",
+            )
         for suffix in [".key", ".crt"]:
             material[index + suffix] = Path(leaf + suffix).read_text()
     return roots, material
