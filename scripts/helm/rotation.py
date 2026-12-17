@@ -60,7 +60,10 @@ def verify(active, revoked=None):
         p.wait(timeout=10)
     for command in ["manifest", "notes", "values"]:
         scan(run(h + ["get", command, ns]))
-    for pod in lab.get("pod"):
+    run(k + ["rollout", "status", "deploy/" + ns + "-api", "--timeout=90s"], timeout=110)
+    active = [p for p in lab.get("pod") if not p["metadata"].get("deletionTimestamp")]
+    check(len(active) == 4, "expected four current workload pods")
+    for pod in active:
         name = pod["metadata"]["name"]
         scan(run(k + ["logs", name, "--tail=100"]))
         scan(
