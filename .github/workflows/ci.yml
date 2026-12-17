@@ -314,6 +314,9 @@ jobs:
       - name: Check Compose port bindings and worker network
         run: ./scripts/check-compose.sh
 
+      - name: Check operator profile matrix
+        run: node scripts/check-helm-profiles.mjs
+
       - name: helm lint
         run: helm lint deploy/helm/orbit
 

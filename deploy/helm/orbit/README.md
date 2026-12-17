@@ -8,9 +8,91 @@ launch and revokes it on stop, so a normal install needs **no worker token**. Fi
 worker Deployments are opt-in and are only needed when you run a worker outside that
 path.
 
+## Choose a deployment profile
+
+Matrix v1 applies to the matching chart and application versions in [Chart.yaml](Chart.yaml).
+From the repository root run `helm show chart deploy/helm/orbit` to identify the pair
+and `node scripts/check-helm-profiles.mjs` to render all four cases. CI uses Helm
+3.16.3 and checks that the versions, values files, Kubernetes targets, deployment
+names, launcher policy and [inventory IDs](../../offline/bill-of-materials.json)
+below still agree. Helm 3.12 is the documented minimum.
+
+<!-- profiles:start -->
+| Case | Kubernetes render | Values file | Render-only overrides | Deployments | Inventory |
+|---|---|---|---|---|---|
+| P1 | 1.30.0 | values.yaml | ingress.enabled=false | api web postgresql nats launcher | I1 I2 I3 I4 F4 |
+| P2 | 1.27.0 | values.yaml | ingress.enabled=false,launcher.enabled=false,worker.enabled=true,worker.token=render-only,nats.enabled=false,mcp.enabled=true | api web postgresql worker mcp | I1 I2 I8 |
+| P3 | 1.30.0 | values-prod.example.yaml | - | api web launcher | I5 I6 I7 I8 F1 F3 |
+| P4 | 1.30.0 | values-offline.example.yaml | postgresql.password=render-only | api web postgresql nats launcher | I1 I2 I3 I4 I5 I6 I7 I8 F2 |
+<!-- profiles:end -->
+
+These are **render targets**. Kubernetes 1.27 is the lower render target for P2.
+For P1, P3 and P4 require Kubernetes 1.30+ with the v1 validating admission API,
+permission to install the cluster policies and proof they enforce the launcher's
+constraints. On older clusters use fixed workers or arrange equivalent administrator
+enforcement before disabling chart admission. Strict digest enforcement has its
+own admission guard. A successful render cannot prove an alternate policy works.
+
+- **P1, disposable development.** Use a private namespace, dev auth, no ingress
+  and no public routing to the UI. Supply a fresh master key and database password.
+  The release creates the bundled services and launcher. Check the seeded mock
+  profile can launch. Missing storage leaves claims pending.
+- **P2, fixed worker variant.** Same development limits. Provision a real worker
+  token before starting the fixed worker. Check its heartbeat and the read-only
+  MCP endpoint. No launcher, dynamic Jobs or durable NATS delivery is exercised.
+  A missing or revoked token must never yield a successful task.
+- **P3, external services.** Provide reachable PostgreSQL and NATS, migration
+  rights, OIDC issuer and callbacks, pre-created credential and TLS Secrets,
+  a matching ingress controller and private registry access. Replace example
+  URLs and network ranges. Verify sign-in and database readiness. Check failed
+  authentication with invalid credentials. Configure worker profiles explicitly.
+- **P4, restricted rehearsal.** Prepare the [offline inventory](../../../docs/development/disconnected-kubernetes.md),
+  import the selected images and apply the generated digest overrides. Provide
+  internal DNS, trusted registry pulls, internal GitLab, inference, OIDC,
+  ingress TLS, a CA bundle and approved network destinations. Verify an actual
+  Job's expected output and independently check a denied destination. Missing
+  trust or images must block the operation without public fallback.
+
+For all cases the operator provides namespace permissions, DNS, registry access
+and compatible node images. The release target is linux/amd64. Other architectures
+require separate image and runtime evidence. Bundled data needs a default or
+explicit ReadWriteOnce storage class. Budget ephemeral workspace for each Job.
+P3 and P4 need a CNI enforcing ingress and egress, including IP blocks. The
+examples assume nginx ingress and TLS for exposed endpoints. Keep development
+credentials off shared networks. Use community functionality or supply a valid
+entitlement for licensed features. The chart does not provision external services,
+issue certificates or configure node trust.
+
+For a real installation select a row, replace all placeholders and combine its
+settings with protected operator overrides. Never reuse the render-only overrides
+as credentials. Run against an authorized context and pre-created namespace.
+
+```bash
+chart=deploy/helm/orbit
+helm upgrade --install orbit "$chart" --kube-context "$CONTEXT" -n "$NAMESPACE" \
+  -f "$chart/$PROFILE" -f "$PROTECTED_VALUES" --wait --timeout 10m
+kubectl --context "$CONTEXT" -n "$NAMESPACE" get deployments,pods,jobs,pvc
+kubectl --context "$CONTEXT" -n "$NAMESPACE" rollout status deployment/orbit-api --timeout=2m
+kubectl --context "$CONTEXT" -n "$NAMESPACE" get events --field-selector type=Warning
+```
+
+Set `PROFILE` to the values filename. In `PROTECTED_VALUES` include the selected
+variant's toggles and any import overrides. Keep diagnostics private. Check
+`/readyz` on the API and compare Deployments to the row before verifying a task.
+The chart creates selected workloads and their release-scoped resources. Jobs
+appear only when requested. Preserve external Secrets and backups separately.
+
+Record **rendered**, **installed**, **fault-tested** and **independently qualified**
+as separate observations per version and platform. This table claims rendering
+only. #867 tracks real installs, #868 admission, #872 image identity, #873 and
+#874 network and trust, #875 Job lifecycle and #883 upgrades. #705 and #710
+require site evidence. #679 repeats verification on a frozen candidate. Mixed
+replicas, other ingress controllers, optional harness combinations and disconnected
+operation remain unqualified by these examples.
+
 ## Prerequisites
 
-- Kubernetes 1.27+ and `kubectl`
+- Kubernetes 1.30+ for the default launcher or 1.27+ for the fixed-worker render and `kubectl`
 - Helm 3.12+
 - A reachable image registry containing the ORBIT images (`imageRegistry`), plus
   `imagePullSecrets` if it is private
