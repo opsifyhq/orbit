@@ -1,0 +1,9 @@
+# Apply LAST to an existing namespace. No launcher, RBAC or cluster admission objects.
+# Supply fixed worker settings separately once the API has issued a scoped token.
+namespaceOnly: true
+launcher:
+  enabled: false
+  admissionPolicy:
+    enabled: false
+platform:
+  seedWorkerProfile: false
