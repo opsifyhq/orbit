@@ -35,6 +35,7 @@ disables the old chart's launcher and policy explicitly, seeds a user, an agent
 and a completed synthetic execution, compares claims and inventory, checks
 credential reuse, rolls back to its own revision two and upgrades again.
 Empty approvals and artifact inventories do not establish preservation of
-populated records. The separate SQL probe runs 117–120 inside transactions on
+populated records. The drill refuses rollback if running image IDs change. The separate SQL probe
+runs the checkout migrations after 116, including 121, inside transactions on
 that disposable database. It cannot establish SQLx application startup,
 mixed-version interoperability, or migration reversal on a deployed database.

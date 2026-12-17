@@ -59,6 +59,22 @@ def change(verb, package, values):
     lab.run(cmd, data, 340)
 
 
+def running_images():
+    images = {}
+    for pod in lab.get("pods"):
+        if pod["metadata"].get("deletionTimestamp"):
+            continue
+        component = pod["metadata"]["labels"]["app.kubernetes.io/component"]
+        for container in pod["status"]["containerStatuses"]:
+            lab.check(
+                container.get("ready") and container.get("imageID"),
+                "image evidence unavailable",
+            )
+            images[(component, container["name"])] = container["imageID"]
+    lab.check(len(images) == 5, "unexpected container inventory")
+    return images
+
+
 def exercise():
     values = fixed()
     del values["namespaceOnly"]
@@ -67,6 +83,7 @@ def exercise():
     values["worker"] = {"enabled": True, "token": issued}
     change("upgrade", previous, values)
     lab.verify(agent)
+    previous_images = running_images()
     before = inventory()
     claims = {obj["metadata"]["uid"] for obj in lab.get("pvc")}
     lab.report(
@@ -101,6 +118,7 @@ def exercise():
         "effect count",
     )
     lab.report("upgrade preserved inventory, claims and credential usability")
+    lab.check(running_images() == previous_images, "image change, refusing rollback")
     # Identical application images and migration history only.
     lab.run(lab.h + ["rollback", lab.ns, "2", "--wait"], timeout=340)
     lab.verify(agent)
@@ -113,9 +131,16 @@ def exercise():
     lab.report("chart rollback and re-upgrade verified")
     # Validate the SQL changes in a transaction without changing SQLx history.
     migrations = Path(__file__).resolve().parents[2] / "crates/orbit-store/migrations"
-    scripts = [
-        next(migrations.glob(f"{i:04d}_*.sql")).read_text() for i in range(117, 121)
-    ]
+    candidates = sorted(
+        (int(path.name.split("_", 1)[0]), path)
+        for path in migrations.glob("[0-9][0-9][0-9][0-9]_*.sql")
+        if int(path.name.split("_", 1)[0]) > 116
+    )
+    lab.check(
+        candidates and candidates[0][0] == 117 and candidates[-1][0] >= 121,
+        "incomplete SQL probe",
+    )
+    scripts = [path.read_text() for _, path in candidates]
     lab.check(
         sql("SELECT max(version) FROM _sqlx_migrations WHERE success") == "116",
         "unexpected predecessor schema",
@@ -135,7 +160,9 @@ def exercise():
         sql("SELECT to_regclass('intake_sources') IS NULL") == "t",
         "SQL probe left changes",
     )
-    lab.report("117 through 120 applied transactionally and rolled back")
+    lab.report(
+        f"117 through {candidates[-1][0]} applied transactionally and rolled back"
+    )
 
 
 if __name__ == "__main__":
