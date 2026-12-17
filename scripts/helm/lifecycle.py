@@ -18,18 +18,19 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--context", required=True)
+parser.add_argument("--namespace", required=True)
 parser.add_argument("--package", type=Path, required=True)
 parser.add_argument("--case", choices=["repeat", "broken", "interrupt"], required=True)
 parser.add_argument("--preloaded", action="store_true")
 parser.add_argument("--postgres-image")
 parser.add_argument("--nats-image")
 args = parser.parse_args()
-if not args.context.strip() or not args.package.is_file():
+if not args.namespace.strip() or not args.context.strip() or not args.package.is_file():
     parser.error("provide a context and chart archive")
 ns = "orbit-ci-" + secrets.token_hex(5)
-k = ["kubectl", "--context", args.context, "-n", ns]
-h = ["helm", "--kube-context", args.context, "-n", ns]
-admission = "validatingadmissionpolicies,validatingadmissionpolicybindings"
+k = ["kubectl", "--context", args.context, "-n", args.namespace]
+h = ["helm", "--kube-context", args.context, "-n", args.namespace]
+selector = "app.kubernetes.io/instance=" + ns
 owner = secrets.token_hex(12)
 token = secrets.token_hex(32)
 start = time.monotonic()
@@ -53,11 +54,14 @@ def run(cmd, data=None, timeout=90):
 
 
 def get(kind):
-    return json.loads(run(k + ["get", kind, "-o", "json"]))["items"]
+    return json.loads(run(k + ["get", kind, "-l", selector, "-o", "json"]))["items"]
 
 
-def policies():
-    return [x for x in get(admission) if x["metadata"]["name"].startswith(ns + "-")]
+def preflight(values):
+    rendered = run(h + ["template", ns, str(args.package.resolve()), "-f", "-"], json.dumps(values))
+    kinds = set(re.findall(r"^kind: (.+)$", rendered, re.MULTILINE))
+    allowed = {"Deployment", "Service", "ServiceAccount", "Secret", "PersistentVolumeClaim"}
+    check(kinds and kinds <= allowed, "unexpected resources in fixed worker profile")
 
 
 def forward(service, port):
@@ -97,13 +101,16 @@ def request(url, data=None):
 
 
 def verify(marker=None, concurrency=4):
-    report("checking deployments, admission, web, migrations and API")
-    expected = {"api", "web", "postgresql", "nats", "launcher"}
+    report("checking deployments, web, migrations and API")
+    expected = {"api", "web", "postgresql", "nats"}
     if marker:
         expected.add("worker")
     for component in sorted(expected):
         run(k + ["rollout", "status", f"deployment/{ns}-{component}", "--timeout=60s"])
-    check(len(policies()) == 6, "missing admission resources")
+    check(
+        not any(d["metadata"]["name"].endswith("-launcher") for d in get("deployment")),
+        "unexpected launcher",
+    )
     if marker:
         spec = json.loads(run(k + ["get", "deployment", ns + "-worker", "-o", "json"]))["spec"]
         env = spec["template"]["spec"]["containers"][0]["env"]
@@ -188,7 +195,8 @@ def exercise():
     values = {
         "auth": {"dev": {"allowAnonymous": False, "token": token}},
         "ingress": {"enabled": False},
-        "platform": {"seedDemo": False},
+        "platform": {"seedDemo": False, "seedWorkerProfile": False},
+        "launcher": {"enabled": False, "admissionPolicy": {"enabled": False}},
         "postgresql": {"password": secrets.token_hex(16)},
     }
     values["secrets"] = {"masterKey": base64.b64encode(secrets.token_bytes(32)).decode()}
@@ -201,6 +209,7 @@ def exercise():
         values.update(imagePullPolicy="Never", api={"image": "intentionally-missing-" + ns})
 
     def apply(verb, timeout=240):
+        preflight(values)
         report(verb)
         cmd = h + [
             verb,
@@ -245,43 +254,46 @@ def exercise():
     verify(marker, 2)
 
 
-def cycle():
-    check(not policies(), "admission name collision")
+def cycle(exercise_case=exercise):
+    # The namespace belongs to the operator. Reserve only a random release name.
+    lock = ns + "-owner"
+    kinds = "deploy,svc,pvc,secret,serviceaccount"
+    check(
+        not get(kinds)
+        and not run(k + ["get", "secret", "-l", "owner=helm,name=" + ns, "-o", "name"]),
+        "release name collision",
+    )
     doc = {
         "apiVersion": "v1",
-        "kind": "Namespace",
-        "metadata": {"name": ns, "labels": {"orbit-test-owner": owner}},
+        "kind": "ConfigMap",
+        "metadata": {"name": lock},
+        "data": {"owner": owner},
     }
     uid = json.loads(run(k + ["create", "-f", "-", "-o", "json"], json.dumps(doc)))["metadata"][
         "uid"
     ]
     try:
-        exercise()
+        exercise_case()
     except BaseException:
         for pod in get("pods")[:10]:
             report("pod phase " + pod["status"]["phase"])
         raise
     finally:
-        meta = json.loads(run(k + ["get", "namespace", ns, "-o", "json"]))["metadata"]
+        marker = json.loads(run(k + ["get", "configmap", lock, "-o", "json"]))
         check(
-            meta["uid"] == uid and meta["labels"]["orbit-test-owner"] == owner,
-            "namespace ownership changed",
+            marker["metadata"]["uid"] == uid and marker["data"]["owner"] == owner,
+            "release ownership changed",
         )
         report("uninstall")
         run(h + ["uninstall", ns, "--ignore-not-found", "--wait", "--timeout", "120s"], timeout=150)
-        leftovers = get("deploy,svc,job,pvc,role,rolebinding,networkpolicy,ingress,pdb")
-        leftovers.extend(
-            x for x in get("secret,serviceaccount") if x["metadata"]["name"].startswith(ns)
-        )
-        check(not leftovers and not policies(), "release objects remain")
-        run(k + ["delete", "namespace", ns, "--timeout=120s"], timeout=150)
-        for _ in range(60):
-            if not any(x["spec"].get("claimRef", {}).get("namespace") == ns for x in get("pv")):
+        for _ in range(90):
+            if not get(kinds + ",pods,replicasets"):
                 break
             time.sleep(1)
         else:
-            raise RuntimeError("volume reclamation did not complete")
-        report("cleanup verified")
+            raise RuntimeError("release objects remain")
+        run(k + ["delete", "configmap", lock, "--timeout=30s"])
+        report("namespace-scoped cleanup verified")
 
 
 class Interrupted(Exception):

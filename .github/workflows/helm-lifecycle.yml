@@ -38,16 +38,38 @@ jobs:
           chmod +x "$RUNNER_TEMP/kind"
           "$RUNNER_TEMP/kind" create cluster --name chart --wait 120s --kubeconfig "$RUNNER_TEMP/chart.config" \
             --image kindest/node:v1.32.2@sha256:f226345927d7e348497136874b6d207e0b32cc52154ad8323129352923a3142f
-      - name: Verify package
+      - name: Provision a namespace-only test identity
         env:
           KUBECONFIG: ${{ runner.temp }}/chart.config
         run: |
+          set -euo pipefail
+          umask 077
+          kubectl --context kind-chart -n default create serviceaccount chart-test
+          kubectl --context kind-chart -n default create role chart-test \
+            --verb=get,list,watch,create,update,patch,delete \
+            --resource=deployments.apps,replicasets.apps,pods,pods/exec,pods/portforward,services,secrets,configmaps,persistentvolumeclaims,serviceaccounts
+          kubectl --context kind-chart -n default create rolebinding chart-test --role=chart-test --serviceaccount=default:chart-test
+          python3 - <<'PYTHON'
+          import json, os, subprocess
+          def kube(*args):
+              return subprocess.check_output(["kubectl","--context","kind-chart","-n","default",*args],text=True)
+          config = json.loads(kube("config","view","--minify","--raw","-o","json"))
+          config["users"] = [{"name":"chart-test","user":{"token":kube("create","token","chart-test","--duration=30m").strip()}}]
+          config["contexts"][0]["context"]["user"] = "chart-test"
+          with open(os.environ["RUNNER_TEMP"] + "/test.config","x") as f:
+              json.dump(config,f)
+          PYTHON
+      - name: Verify package
+        env:
+          KUBECONFIG: ${{ runner.temp }}/test.config
+        run: |
           mkdir "$RUNNER_TEMP/package"
           helm package deploy/helm/orbit -d "$RUNNER_TEMP/package"
-          python3 scripts/helm/lifecycle.py --context kind-chart --package "$RUNNER_TEMP"/package/orbit-*.tgz --case ${{ matrix.scenario }}
+          python3 scripts/helm/lifecycle.py --context kind-chart --namespace default --package "$RUNNER_TEMP"/package/orbit-*.tgz --case ${{ matrix.scenario }}
       - name: Remove disposable cluster
         if: always()
         run: |
+          if test -f "$RUNNER_TEMP/test.config"; then unlink "$RUNNER_TEMP/test.config"; fi
           if test -x "$RUNNER_TEMP/kind"; then
             "$RUNNER_TEMP/kind" delete cluster --name chart --kubeconfig "$RUNNER_TEMP/chart.config"
           fi
