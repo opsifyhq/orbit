@@ -114,6 +114,55 @@ impl Store {
         .await?)
     }
 
+    /// The newest non-single launch of a profile (any terminal or live status), used to
+    /// recover a profile whose old-version launch failed before it could be upgraded.
+    pub async fn latest_worker_launch_for_profile(
+        &self,
+        org_id: Uuid,
+        profile_id: Uuid,
+    ) -> StoreResult<Option<WorkerLaunch>> {
+        Ok(sqlx::query_as::<_, WorkerLaunch>(
+            r#"
+            SELECT * FROM worker_launches
+            WHERE org_id = $1 AND profile_id = $2
+              AND single_execution = false
+              AND archived_at IS NULL
+            ORDER BY created_at DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(org_id)
+        .bind(profile_id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Failed launches whose worker token is still active. This is the signature of a
+    /// launcher status race that left a running workload behind; the API revokes the token
+    /// and asks the launcher to remove the workload once.
+    pub async fn failed_worker_launches_with_active_tokens(
+        &self,
+        org_id: Option<Uuid>,
+        limit: i64,
+    ) -> StoreResult<Vec<WorkerLaunch>> {
+        Ok(sqlx::query_as::<_, WorkerLaunch>(
+            r#"
+            SELECT l.* FROM worker_launches l
+            JOIN worker_tokens t ON t.id = l.worker_token_id
+            WHERE l.status = 'failed'
+              AND l.archived_at IS NULL
+              AND t.revoked_at IS NULL
+              AND ($2::uuid IS NULL OR l.org_id = $2)
+            ORDER BY l.created_at ASC
+            LIMIT $1
+            "#,
+        )
+        .bind(limit)
+        .bind(org_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// Every live (pending/starting/running, not archived) launch of a profile, including
     /// single-execution launches. Uncapped.
     pub async fn active_launches_for_profile(

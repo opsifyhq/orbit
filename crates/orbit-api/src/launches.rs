@@ -107,6 +107,47 @@ pub(crate) async fn call_launcher<T: for<'de> Deserialize<'de>>(
     })
 }
 
+/// Kubernetes can briefly report `CreateContainerConfigError` while the per-launch env
+/// Secret is being created right after its workload. Do not treat that startup window as
+/// a terminal failure; real failures still fail after this grace period.
+const LAUNCH_START_GRACE_SECONDS: i64 = 60;
+
+fn in_launch_start_grace(launch: &WorkerLaunch, status: &LauncherStatus) -> bool {
+    let transient = status.termination.as_ref().is_some_and(|termination| {
+        termination.reason == orbit_contracts::WorkerTerminationReason::WorkerDidNotStart
+    }) || status
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("CreateContainerConfigError"));
+    transient
+        && chrono::Utc::now() - launch.created_at
+            < chrono::Duration::seconds(LAUNCH_START_GRACE_SECONDS)
+}
+
+/// Stop a terminal failed workload and revoke its token. Best effort: a launcher outage
+/// must not keep a failed launch's token active, and cleanup is retried by the orphan pass.
+async fn cleanup_failed_launch(state: &AppState, launch: &WorkerLaunch) {
+    if let Some(token_id) = launch.worker_token_id {
+        if let Err(error) = state
+            .store
+            .revoke_worker_token(launch.org_id, token_id)
+            .await
+        {
+            tracing::warn!(launch_id = %launch.id, %error, "could not revoke failed launch token");
+        }
+    }
+    if let Err(error) = call_launcher::<serde_json::Value>(
+        state,
+        reqwest::Method::POST,
+        &format!("/launches/{}/stop?target={}", launch.id, launch.target),
+        Some(serde_json::json!({})),
+    )
+    .await
+    {
+        tracing::warn!(launch_id = %launch.id, %error, "could not remove failed worker workload");
+    }
+}
+
 pub(crate) async fn refresh(state: &AppState, launch: WorkerLaunch) -> WorkerLaunch {
     if !matches!(launch.status.as_str(), "pending" | "starting" | "running") {
         return launch;
@@ -136,6 +177,9 @@ pub(crate) async fn refresh(state: &AppState, launch: WorkerLaunch) -> WorkerLau
     let Ok(status) = response.json::<LauncherStatus>().await else {
         return launch;
     };
+    if status.status == "failed" && in_launch_start_grace(&launch, &status) {
+        return launch;
+    }
     let stopped = matches!(status.status.as_str(), "stopped" | "failed");
     let updated = state
         .store
@@ -155,6 +199,7 @@ pub(crate) async fn refresh(state: &AppState, launch: WorkerLaunch) -> WorkerLau
         if let Some(termination) = launch_termination(&status, &updated) {
             fail_worker_executions(state, &updated, &termination).await;
         }
+        cleanup_failed_launch(state, &updated).await;
     }
     updated
 }
@@ -316,6 +361,19 @@ pub async fn refresh_active_launches_in(state: &AppState, org_id: Option<Uuid>) 
     };
     let _ =
         futures::future::join_all(launches.into_iter().map(|launch| refresh(state, launch))).await;
+    // Old failed launches may predate the cleanup in refresh (for example the status race
+    // fixed in this release). Removal is idempotent and the active-token filter keeps it
+    // bounded to rows that still need cleanup.
+    if let Ok(orphaned) = state
+        .store
+        .failed_worker_launches_with_active_tokens(org_id, 20)
+        .await
+    {
+        for launch in orphaned {
+            tracing::warn!(launch_id = %launch.id, profile_id = %launch.profile_id, "cleaning failed worker launch");
+            cleanup_failed_launch(state, &launch).await;
+        }
+    }
     true
 }
 

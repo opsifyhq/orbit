@@ -1229,24 +1229,73 @@ async fn reconcile_worker_tags(state: &AppState) -> anyhow::Result<()> {
             continue;
         };
         let desired = format!("{}:{}", profile.image, tag);
+        let auth = orbit_security::AuthContext {
+            user_id,
+            org_id: profile.org_id,
+            email: "system@orbit.local".into(),
+            display_name: "ORBIT auto-update".into(),
+            role: orbit_domain::UserRole::Owner,
+            method: orbit_security::AuthMethod::ApiToken,
+            scopes: Vec::new(),
+            token_id: None,
+        };
         let launches = state
             .store
             .active_launches_for_profile(profile.org_id, profile.id)
             .await?;
+        if launches.is_empty() {
+            // A failed old-version launch can leave a platform-follow profile with no live
+            // launch. Relaunch it once on the desired tag; if the new launch fails too its
+            // image already equals `desired`, so this does not loop.
+            if let Some(latest) = state
+                .store
+                .latest_worker_launch_for_profile(profile.org_id, profile.id)
+                .await?
+            {
+                if latest.status == "failed" && latest.image != desired {
+                    if let Some(token_id) = latest.worker_token_id {
+                        let _ = state
+                            .store
+                            .revoke_worker_token(profile.org_id, token_id)
+                            .await;
+                    }
+                    match crate::launches::launch_profile_internal(state, &auth, profile.id, None)
+                        .await
+                    {
+                        Ok(new_launch) => {
+                            tracing::info!(
+                                profile = %profile.name,
+                                old = %latest.image,
+                                new = %new_launch.image,
+                                "failed worker auto-relaunched for platform tag"
+                            );
+                            crate::audit::record(
+                                state,
+                                &auth,
+                                "worker.auto_relaunched",
+                                Some("worker_profile"),
+                                Some(profile.id),
+                                serde_json::json!({
+                                    "oldImage": latest.image,
+                                    "newImage": new_launch.image,
+                                    "launchId": new_launch.id,
+                                    "previousLaunchId": latest.id,
+                                }),
+                            )
+                            .await;
+                        }
+                        Err(error) => {
+                            tracing::error!(profile = %profile.name, %error, "failed worker auto-relaunch failed");
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         for launch in launches
             .into_iter()
             .filter(|launch| launch.image != desired)
         {
-            let auth = orbit_security::AuthContext {
-                user_id,
-                org_id: profile.org_id,
-                email: "system@orbit.local".into(),
-                display_name: "ORBIT auto-update".into(),
-                role: orbit_domain::UserRole::Owner,
-                method: orbit_security::AuthMethod::ApiToken,
-                scopes: Vec::new(),
-                token_id: None,
-            };
             if let Some(token_id) = launch.worker_token_id {
                 let _ = state
                     .store
