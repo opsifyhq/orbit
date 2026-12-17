@@ -90,55 +90,32 @@ permissions. A namespaced binding to the built-in admin role is sufficient for
 the test. Narrow it to installed resource kinds and verbs for the site. Optional
 cross-namespace ServiceMonitor resources require separate authorization.
 
-### Two installation paths
+### Namespace-only installation
 
-1. **Helm ownership** uses the default on Kubernetes 1.30+. Check that the v1
-   policies and bindings are served and writable before installing. Keep them enabled
-   for digest enforcement. A version string alone cannot establish enforcement.
-2. **Administrator ownership** uses the same chart to render only the six prerequisites.
-   Agree on a unique namespace, release name, chart version, name overrides, allowed
-   registry prefixes and Secret names. Provide references rather than credentials in
-   the policy inputs. In a private directory, the administrator runs the following
-   against the intended cluster before allowing the namespace install.
+Use [the namespace overlay](../../deploy/helm/orbit/values-namespace.yaml) last on
+every install and upgrade. This path requires no Role or RoleBinding creation,
+cluster policy access or impersonation by the installer. Provide only the
+namespaced permissions needed for the enabled chart resources. Use fixed
+workers. Checking PVC deletion does not establish backing volume disposal.
 
-```sh
-set -eu
-: "${CTX:?}" "${NS:?}" "${RELEASE:?}" "${CHART:?}" "${KUBE_VERSION:?}"
-kubectl --context "$CTX" api-resources --api-group=admissionregistration.k8s.io
-helm template "$RELEASE" "$CHART" -n "$NS" --kube-version "$KUBE_VERSION" \
-  -f policy-inputs.yaml --set launcher.admissionPolicy.enabled=true \
-  --show-only templates/launcher-admission.yaml > admission.yaml
-test "$(grep -c '^kind: ValidatingAdmissionPolicy' admission.yaml)" -eq 6
-kubectl --context "$CTX" create --dry-run=server -f admission.yaml
-kubectl --context "$CTX" create -f admission.yaml
-kubectl --context "$CTX" get -f admission.yaml
-```
+Dynamic Jobs are a separate option when the platform already enforces equivalent
+controls. Disabling chart-managed policies alone proves nothing about enforcement.
+An independent platform owner can render only `templates/launcher-admission.yaml`
+using the exact release, namespace, chart, policy inputs and Kubernetes version.
+The owner manages those six resources separately and must verify the namespace
+selector, launcher identity and Deny action. Never give these rights to the
+namespace installer. With an enabled launcher the strict digest guard refuses
+to rely on external controls it cannot verify. Keep the launcher disabled for
+this restricted path.
 
-Check each binding has Deny, the exact namespace selector and the expected policy.
-Check each policy matches only the intended launcher ServiceAccount and inspect
-status for expression warnings. The installer uses the same inputs with
-`launcher.admissionPolicy.enabled=false` on install and every upgrade. This switch
-only suppresses resources. Helm cannot attest to external policy, so
-`images.requireDigest=true` with an enabled launcher refuses this path. When the
-admission API is unavailable or unverified keep the launcher disabled for restricted
-deployments. Other policy engines need separate equivalence tests.
-
-Before enabling worker traffic, test the actual identity with a valid server-side
-dry run, then require specific denials for an outside image, unrelated Secret and
-privileged container. A generic RBAC rejection cannot demonstrate these controls.
-Run `python3 scripts/helm/admission.py --context "$CTX"` on a disposable cluster
-with impersonation rights to reproduce both paths using two isolated namespaces.
-It tests admission without starting worker containers. Check the actual site
-separately. Do not grant the installer impersonation rights.
-
-Preserve administrator ownership across upgrades. Re-render and review the diff,
-verify existing object identities, update only those objects, and repeat the probes.
-Do not toggle ownership in place. Helm can delete its old objects during upgrade.
-Long names previously truncated at 50 characters now include a hash of namespace
-and full release name. Pause launches and verify the replacement bindings before
-resuming. On removal, uninstall the namespace release first. Verify no launcher
-remains, then have the administrator remove only the owned objects using the saved
-manifest. Never remove other releases' policies.
+For the optional platform-managed path, check a compliant Job and require
+specific admission denials for an outside image, unexpected Secret and privileged
+container with authorized server-side dry runs under the actual launcher
+identity. A generic RBAC refusal does not establish policy enforcement. Recheck
+on every change. Stop launches if proof is unavailable. Preserve ownership on
+upgrade and uninstall. Long policy names previously truncated at 50 characters
+now include a hash of namespace and release name. Coordinate replacements with
+the platform owner before resuming launches.
 
 ## Image pull secrets
 
