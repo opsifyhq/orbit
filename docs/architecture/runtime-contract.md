@@ -980,6 +980,24 @@ Approval mode therefore applies to native tools in every run of these harnesses,
 for an agent without connectors or tool policy rules (#303; previously the broker only
 started when one of those existed, see #110).
 
+### Kubernetes inventory
+
+The read capability `workloads.inventory` projects a namespace PodList to a
+version 1 snapshot of pod-backed containers. The broker supplies the connection
+identity. A revision is the controller revision hash or pod template hash when
+present. The owner is the immediate controlling object. Desired images come
+from pod specs, observed IDs from matching container statuses. Missing runtime
+IDs are unknown. Scaled-to-zero controllers are outside this projection.
+Compare authorized snapshots only within one connection and namespace.
+Incomplete scans cannot establish absence. Never use a snapshot as authority
+to change a workload.
+
+Optional `artifactName` selects a declared inventory output. The broker stores
+the projection through the existing artifact API. Limits fail explicitly.
+`compareWith` accepts only an inventory reference handed to this step.
+Differences from an earlier agent artifact are advisory. A stored artifact
+does not independently establish the truth of its contents.
+
 ## Dispatch manifests
 
 At successful worker context resolution, ORBIT records an immutable manifest for
@@ -994,15 +1012,3 @@ The manifest describes what the API resolved at dispatch. A harness may select
 a model internally. Unreported versions and image digests are null. A mutable
 image tag or a harness release tested in CI cannot establish binary identity.
 Older runs have no backfilled manifest. Reruns resolve current permissions again.
-
-### Kubernetes inventory
-
-The read capability `workloads.inventory` projects a namespace PodList to a
-version 1 snapshot of pod-backed containers. The broker supplies the connection
-identity. A revision is the controller revision hash or pod template hash when
-present. The owner is the immediate controlling object. Desired images come
-from pod specs, observed IDs from matching container statuses. Missing runtime
-IDs are unknown. Scaled-to-zero controllers are outside this projection.
-Compare authorized snapshots only within one connection and namespace.
-Incomplete scans cannot establish absence. Never use a snapshot as authority
-to change a workload.

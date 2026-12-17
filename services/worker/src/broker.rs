@@ -402,7 +402,7 @@ fn kubernetes_tool_specs(
                 .unwrap_or(CapabilityEffect::Read);
             let input_schema = match capability.as_str() {
                 "namespaces.list" => json!({ "type": "object", "properties": {} }),
-                "workloads.inventory" => json!({"type":"object","properties":{"namespace":{"type":"string"}},"additionalProperties":false}),
+                "workloads.inventory" => json!({"type":"object","properties":{"namespace":{"type":"string"},"artifactName":{"type":"string"},"compareWith":{"type":"string","format":"uuid"}},"additionalProperties":false}),
                 "pods.list" => json!({
                     "type": "object",
                     "properties": {
@@ -1493,10 +1493,7 @@ async fn call_tool(
                 }
             },
             ConnectorClient::Kubernetes(config) if tool.capability == "workloads.inventory" => {
-                config
-                    .inventory(connection.id.to_string(), &call.arguments)
-                    .await
-                    .map(|s| json!(s))
+                workload_inventory(&state, config, connection.id, &call.arguments).await
             }
             ConnectorClient::Kubernetes(config) => {
                 config.invoke(&tool.capability, &call.arguments).await
@@ -2120,6 +2117,68 @@ async fn artifact_refused(
     )
     .await;
     mcp_text(json!({ "error": message }), true)
+}
+
+async fn workload_inventory(
+    state: &BrokerState,
+    config: &KubernetesClientConfig,
+    connection: Uuid,
+    args: &Value,
+) -> Result<Value, String> {
+    use orbit_contracts::{artifact::StoreArtifact, operations::inventory::Snapshot};
+    let output = match args.get("artifactName") {
+        None => None,
+        Some(value) => Some(
+            state
+                .step_artifacts
+                .iter()
+                .find(|a| a.kind == "inventory" && value.as_str() == Some(a.name.as_str()))
+                .ok_or("declare an inventory output first")?,
+        ),
+    };
+    let prior = match args.get("compareWith") {
+        None => None,
+        Some(value) => {
+            let id = value
+                .as_str()
+                .and_then(|v| v.parse::<Uuid>().ok())
+                .filter(|id| {
+                    state.handed_artifacts.iter().any(|a| {
+                        a.artifact.id == *id
+                            && a.artifact.kind == orbit_contracts::artifact::ArtifactKind::Inventory
+                    })
+                })
+                .ok_or("expected an inventory handed to this step")?;
+            let read = state
+                .client
+                .read_artifact(state.execution.id, id)
+                .await
+                .map_err(|_| "inventory is no longer readable")?;
+            Some(Snapshot::from_artifact(read.content).ok_or("invalid inventory artifact")?)
+        }
+    };
+    let snapshot = config.inventory(connection.to_string(), args).await?;
+    let mut result = json!(&snapshot);
+    if let Some(previous) = prior {
+        result["advisoryChanges"] = json!(snapshot
+            .compare(&previous)
+            .ok_or("incompatible inventory scope")?);
+    }
+    if let Some(declared) = output {
+        let request = StoreArtifact {
+            name: declared.name.clone(),
+            kind: declared.kind.clone(),
+            version: 1,
+            content: snapshot.artifact()?,
+        };
+        let stored = state
+            .client
+            .store_artifact(state.execution.id, &request)
+            .await
+            .map_err(|_| "inventory storage unconfirmed")?;
+        result["artifactId"] = json!(stored.artifact.id);
+    }
+    Ok(result)
 }
 
 /// #740: `store_artifact`. The name is one the step declares and the kind follows

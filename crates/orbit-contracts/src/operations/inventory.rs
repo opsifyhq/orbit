@@ -89,6 +89,9 @@ fn same_tag_changed_content_and_incomplete_scans() {
             phase: None,
         }],
     };
+    let saved = Snapshot::from_artifact(a.artifact().unwrap()).unwrap();
+    assert_eq!(saved.compare(&a).unwrap().changed, 0);
+    assert_eq!(saved.containers, a.containers);
     let mut b = a.clone();
     b.containers[0].image_id = Some("new".into());
     assert_eq!(b.compare(&a).unwrap().changed, 1);
@@ -105,4 +108,73 @@ fn same_tag_changed_content_and_incomplete_scans() {
     assert_eq!(b.compare(&a).unwrap().removed, None);
     b.namespace = "other".into();
     assert_eq!(b.compare(&a), None);
+}
+
+impl Snapshot {
+    /// Inventory v1 stores short string fields. Preserve coverage even for zero rows.
+    pub fn artifact(&self) -> Result<serde_json::Value, String> {
+        let mut items = vec![
+            serde_json::json!({"kind":"pod-list-v1","name":self.namespace,"attributes":{
+            "connection":self.connection_id,"resourceVersion":self.resource_version,"podCount":self.pod_count.to_string(),"complete":self.complete.to_string()
+            }}),
+        ];
+        for c in &self.containers {
+            let mut attrs = BTreeMap::new();
+            for (key, value) in [
+                ("pod", Some(&c.pod)),
+                ("uid", Some(&c.pod_uid)),
+                ("controller", c.controller_uid.as_ref()),
+                ("revision", c.revision.as_ref()),
+                ("image", Some(&c.image)),
+                ("imageId", c.image_id.as_ref()),
+                ("phase", c.phase.as_ref()),
+            ] {
+                if let Some(v) = value {
+                    attrs.insert(key, v);
+                }
+            }
+            items.push(serde_json::json!({"kind":if c.init{"init"}else{"container"},"name":c.name,"attributes":attrs}));
+        }
+        let content = serde_json::json!({"items":items});
+        crate::artifact::admit("inventory", 1, &content).map_err(|e| e.to_string())?;
+        Ok(content)
+    }
+
+    pub fn from_artifact(value: serde_json::Value) -> Option<Self> {
+        let inventory: crate::artifact::Inventory = serde_json::from_value(value).ok()?;
+        let mut items = inventory.items.into_iter();
+        let header = items.next()?;
+        if header.kind != "pod-list-v1" {
+            return None;
+        }
+        let mut containers = vec![];
+        for item in items {
+            let mut fields = item.attributes;
+            containers.push(Container {
+                pod: fields.remove("pod")?,
+                pod_uid: fields.remove("uid")?,
+                controller_uid: fields.remove("controller"),
+                revision: fields.remove("revision"),
+                phase: fields.remove("phase"),
+                image: fields.remove("image")?,
+                image_id: fields.remove("imageId"),
+                name: item.name,
+                init: match item.kind.as_str() {
+                    "init" => true,
+                    "container" => false,
+                    _ => return None,
+                },
+            });
+        }
+        let mut h = header.attributes;
+        Some(Self {
+            version: 1,
+            connection_id: h.remove("connection")?,
+            namespace: header.name,
+            resource_version: h.remove("resourceVersion")?,
+            pod_count: h.remove("podCount")?.parse().ok()?,
+            complete: h.remove("complete")?.parse().ok()?,
+            containers,
+        })
+    }
 }
