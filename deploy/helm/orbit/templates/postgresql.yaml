@@ -37,6 +37,7 @@ spec:
         {{- include "orbit.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: postgresql
     spec:
+      {{- include "orbit.placement" . | nindent 6 }}
       automountServiceAccountToken: false
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:

@@ -571,9 +571,12 @@ caCertificates:
   enabled: false
   secretName: ""
   key: "ca-bundle.crt"
+# Global PodSpec fields for every Deployment, including bundled storage.
+# Generated Jobs cannot inherit these. Disable the launcher to require placement.
 nodeSelector: {}
 tolerations: []
 affinity: {}
+topologySpreadConstraints: []
 
 podSecurityContext:
   runAsNonRoot: true

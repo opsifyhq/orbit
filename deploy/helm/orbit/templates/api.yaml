@@ -29,6 +29,7 @@ spec:
         {{- end }}
       {{- end }}
     spec:
+      {{- include "orbit.placement" . | nindent 6 }}
       automountServiceAccountToken: false
       serviceAccountName: {{ include "orbit.serviceAccountName" . }}
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
@@ -327,18 +328,6 @@ spec:
                 path: {{ .key | default "license.jwt" }}
         {{- end }}
         {{- end }}
-      {{- with .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.affinity }}
-      affinity:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
 ---
 apiVersion: v1
 kind: Service

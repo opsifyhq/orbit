@@ -1721,6 +1721,10 @@
         "type": "object"
       }
     },
+    "topologySpreadConstraints": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
     "affinity": {
       "type": "object"
     },
