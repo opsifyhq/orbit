@@ -474,6 +474,14 @@ pub fn build_router(state: AppState) -> Router {
             patch(handlers::triggers::update_trigger).delete(handlers::triggers::delete_trigger),
         )
         .route(
+            "/api/v1/incidents",
+            get(handlers::incidents::list_incidents),
+        )
+        .route(
+            "/api/v1/incidents/{id}/history",
+            get(handlers::incidents::incident_history).post(handlers::incidents::review_incident),
+        )
+        .route(
             "/api/v1/work",
             get(handlers::work::list_work).post(handlers::work::ask_work),
         )

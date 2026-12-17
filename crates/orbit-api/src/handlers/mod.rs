@@ -19,6 +19,7 @@ pub mod github_preview;
 pub mod health;
 pub mod import;
 pub mod import_portable;
+pub mod incidents;
 pub mod license;
 pub mod measures;
 pub mod memory;

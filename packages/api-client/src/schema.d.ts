@@ -1505,6 +1505,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/incidents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_incidents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/incidents/{id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["incident_history"];
+        put?: never;
+        post: operations["review_incident"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/license": {
         parameters: {
             query?: never;
@@ -5265,6 +5297,40 @@ export interface components {
             name: string;
             warnings: string[];
         };
+        /** @enum {string} */
+        IncidentPhase: "open" | "acknowledged" | "investigating" | "mitigating" | "observing" | "resolved" | "reopened";
+        /** @enum {string} */
+        IncidentSeverity: "warning" | "critical";
+        IncidentSummary: {
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            observedSequence: number;
+            /** Format: int64 */
+            occurrence: number;
+            /** Format: uuid */
+            ownerId?: string | null;
+            phase: string;
+            /** Format: date-time */
+            recordedAt: string;
+            severity: string;
+            /** Format: uuid */
+            sourceId: string;
+            /** Format: int64 */
+            version: number;
+        };
+        IncidentTransition: {
+            /** Format: int64 */
+            observedSequence: number;
+            /** Format: uuid */
+            ownerId?: string | null;
+            phase: string;
+            /** Format: date-time */
+            recordedAt: string;
+            severity: string;
+            /** Format: int64 */
+            version: number;
+        };
         Instructions: {
             /** @description Additional operator constraints, appended to the trusted instruction block. */
             constraints?: string[];
@@ -7231,6 +7297,15 @@ export interface components {
              */
             sameContentAs?: string | null;
             withheld?: components["schemas"]["Withheld"] | null;
+        };
+        /** @description Only the authenticated operator may take responsibility for this transition. */
+        ReviewIncident: {
+            /** Format: int64 */
+            expectedVersion: number;
+            /** Format: int64 */
+            observedSequence: number;
+            phase: components["schemas"]["IncidentPhase"];
+            severity: components["schemas"]["IncidentSeverity"];
         };
         RevokeArtifact: {
             /** @description Why, in 1 to 500 characters. Kept with the revocation. */
@@ -11936,6 +12011,95 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ImportResponse"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    list_incidents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                after: string | null;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncidentSummary"][];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    incident_history: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                after: number | null;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncidentTransition"][];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    review_incident: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewIncident"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": number;
                 };
             };
             400: components["responses"]["ErrorResponse"];
