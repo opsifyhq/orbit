@@ -1144,3 +1144,44 @@ mod instance_lease_tests {
         assert_eq!(renewal.state, InstanceState::Idle);
     }
 }
+
+/// Only broker-generated references are suitable for durable artifact history.
+/// Native harness titles can contain excerpts and some adapters return results
+/// with no tool name. Treat unlabelled results as sensitive too.
+pub fn private_tool_event(data: &serde_json::Value) -> bool {
+    let tool = data["tool"].as_str().unwrap_or("").to_ascii_lowercase();
+    let raw = ["input", "output", "arguments", "error", "result"]
+        .iter()
+        .any(|key| data.get(*key).is_some());
+    raw && (tool.contains("kubernetes")
+        || tool.contains("read_artifact")
+        || tool.contains("store_artifact")
+        || (tool.is_empty() && data.get("output").is_some()))
+}
+
+pub fn private_kubernetes_result(capability: &str) -> bool {
+    matches!(
+        capability,
+        "secrets.get"
+            | "pods.logs"
+            | "configmaps.get"
+            | "configmaps.list"
+            | "events.list"
+            | "workloads.inventory"
+    )
+}
+
+#[test]
+fn private_events_include_unnamed_results_and_prefixed_calls() {
+    for data in [
+        serde_json::json!({"tool":"mcp__orbit__store_artifact","input":{"content":"sample"}}),
+        serde_json::json!({"tool":"orbit_read_artifact","output":"sample"}),
+        serde_json::json!({"tool":"kubernetes_pods_logs","arguments":{}}),
+        serde_json::json!({"status":"completed","output":"sample"}),
+    ] {
+        assert!(private_tool_event(&data));
+    }
+    assert!(!private_tool_event(
+        &serde_json::json!({"tool":"read_artifact","artifact":{"id":"reference"}})
+    ));
+}

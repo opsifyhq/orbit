@@ -304,6 +304,24 @@ team, execution or approval.
 
 The full matrix is in [idor-matrix.md](idor-matrix.md).
 
+## Operational credential boundaries
+
+| Role | Authorized access | Withhold |
+|---|---|---|
+| Launcher | Create and reconcile the configured Jobs in their namespace | Managed cluster tokens and telemetry or registry reader credentials |
+| Observer | Get, list and watch only approved pods, deployments and events | Pod logs, Secrets, exec and writes |
+| Log reader | Observer scope plus get on pods/log in approved namespaces | Other namespaces, shell, Secret reads and writes |
+| Remediation | Separate connection with only the approved action and resource scope | Launcher authority, unrestricted patch and ambient kubeconfig |
+
+In connected and disconnected installations keep the managed connection behind
+the broker. Worker and team environment mappings refuse a Kubernetes connection
+credential, including an alias of its stored secret. Use a worker identity without
+automatic service account token mounts. Check the actual admitted pod, mounts,
+environment, network access and image credentials before granting privileged
+work. A private endpoint still requires independent reader authorization.
+A user-supplied literal or another copy of a secret cannot be identified by
+reference. Keep such profiles outside the verified scope.
+
 ## Residual risks
 
 These are known gaps. They are not mitigated by ORBIT today:
@@ -319,6 +337,10 @@ These are known gaps. They are not mitigated by ORBIT today:
   and the per-launch pod.
 - **Audit log entries for tool calls carry no arguments.** Arguments and results are in
   the execution events, truncated, and subject to the execution's retention.
+  New events omit raw broker log, inventory, ConfigMap, event and Secret reads.
+  Harness artifact and Kubernetes tool payloads and unnamed tool results are
+  suppressed. This cannot remove historic copies or prevent an agent from
+  repeating content in generated text.
 - **Owners and admins see every resource.** This is intentional (ADR 0011). Team-run
   objects follow their agent team and are not independently shareable (issue #37).
 - **Secrets are only as private as the cluster's etcd and the Docker host.** Enable

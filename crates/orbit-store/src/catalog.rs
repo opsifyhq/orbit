@@ -510,6 +510,23 @@ impl Store {
             .ok_or_else(|| StoreError::NotFound("connection".into()))
     }
 
+    /// Includes aliases through a direct secret reference or another connection.
+    pub async fn is_kubernetes_credential(
+        &self,
+        org_id: Uuid,
+        reference: &str,
+    ) -> StoreResult<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM connections c
+           JOIN connectors k ON k.id=c.connector_id WHERE c.org_id=$1
+           AND c.credential_ref=$2 AND k.slug='kubernetes')",
+        )
+        .bind(org_id)
+        .bind(reference)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     pub async fn get_connection_with_connector(
         &self,
         org_id: Uuid,

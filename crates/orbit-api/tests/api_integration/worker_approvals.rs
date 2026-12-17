@@ -6387,3 +6387,109 @@ async fn start_config_error_is_transient_then_failed_launch_is_cleaned_up() {
     assert!(revoked.is_some());
     assert_eq!(stops.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn managed_kubernetes_secrets_are_never_worker_environment_values() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let reference = format!("test/managed-{}", Uuid::now_v7());
+    app.store
+        .put_secret(
+            Some(app.org_id),
+            &reference,
+            &orbit_security::SecretValue::new("synthetic-canary"),
+            "test",
+        )
+        .await
+        .unwrap();
+    let connector = app
+        .store
+        .get_connector_by_slug(app.org_id, "kubernetes")
+        .await
+        .unwrap()
+        .unwrap();
+    let connection = app
+        .store
+        .create_connection(
+            app.org_id,
+            connector.id,
+            "restricted",
+            &json!({}),
+            &[],
+            Some(&reference),
+            None,
+        )
+        .await
+        .unwrap();
+    for mapping in [
+        json!({"envVar":"OTHER","connectionId":connection.id}),
+        json!({"envVar":"ALIAS","secretKey":reference}),
+    ] {
+        let (status,profile)=send(&app.router,post("/api/v1/worker-profiles",json!({"name":format!("scope-{}",Uuid::now_v7()),"harnessKind":"mock","envMappings":[mapping]}))).await;
+        assert_eq!(status, StatusCode::CREATED);
+        let id = profile["id"].as_str().unwrap();
+        let (status, _) = send(
+            &app.router,
+            post(&format!("/api/v1/worker-profiles/{id}/enable"), json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, token) = send(
+            &app.router,
+            post(&format!("/api/v1/worker-profiles/{id}/token"), json!({})),
+        )
+        .await;
+        let (status, body) = send(
+            &app.router,
+            worker_request(
+                "GET",
+                "/api/v1/worker/env",
+                token["token"].as_str().unwrap(),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(!body.to_string().contains("synthetic-canary"));
+    }
+}
+
+#[tokio::test]
+async fn older_worker_tool_events_cannot_persist_private_content() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let token = worker_token(&app.store, app.org_id, "private-events").await;
+    queue_execution(&app, "event projection").await;
+    let id = claim_as(&app, &token, "private-events").await.unwrap();
+    let path = format!("/api/v1/worker/executions/{id}/events");
+    for data in [
+        json!({"tool":"orbit_store_artifact","input":{"content":"CANARY"}}),
+        json!({"status":"completed","output":"CANARY"}),
+        json!({"capability":"pods.logs","result":{"logs":"CANARY"}}),
+    ] {
+        let message = if data.get("capability").is_none() {
+            "title CANARY"
+        } else {
+            "tool executed"
+        };
+        let (status, response) = send(
+            &app.router,
+            worker_request(
+                "POST",
+                &path,
+                &token,
+                Some(json!({"kind":"tool_call","level":"info","message":message,"data":data})),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!response.to_string().contains("CANARY"));
+    }
+    let (status, history) =
+        send(&app.router, get(&format!("/api/v1/executions/{id}/events"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(history.to_string().contains("redacted"));
+    assert!(!history.to_string().contains("CANARY"));
+}
