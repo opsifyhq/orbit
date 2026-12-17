@@ -1,9 +1,10 @@
-"""Upgrade a known published chart while retaining its application version."""
+"""Exercise a reversible chart change or an explicitly forward-only application upgrade."""
 
 import hashlib
 import json
 import os
 import re
+import time
 from pathlib import Path
 import lifecycle as lab
 from fixed_release import fixed
@@ -75,6 +76,44 @@ def running_images():
     return images
 
 
+def forward_upgrade(values, agent, before, claims):
+    # Withdraw the old worker while the old application is still in service.
+    worker = values.pop("worker")
+    del values["namespaceOnly"]
+    change("upgrade", previous, values)
+    for _ in range(80):
+        if not any(
+            p["metadata"]["labels"]["app.kubernetes.io/component"] == "worker"
+            for p in lab.get("pods")
+        ):
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError("worker still active")
+    values["namespaceOnly"] = True
+    change("upgrade", lab.args.package, values)
+    current = inventory().split("|")
+    prior = before.split("|")
+    lab.check(current[:5] == prior[:5], "durable inventory changed")
+    lab.check(
+        int(current[5]) == int(prior[5]) + 5 and current[6] == "121",
+        "unexpected migration ledger",
+    )
+    lab.check(
+        claims == {p["metadata"]["uid"] for p in lab.get("pvc")}, "claims changed"
+    )
+    values["worker"] = worker
+    change("upgrade", lab.args.package, values)
+    lab.verify(agent)
+    lab.check(
+        sql("SELECT count(*) FROM executions WHERE status='succeeded'") == "2",
+        "unexpected effect count",
+    )
+    lab.report(
+        "forward-only migration through 121 and fresh output verified, no rollback"
+    )
+
+
 def exercise():
     values = fixed()
     del values["namespaceOnly"]
@@ -106,6 +145,11 @@ def exercise():
         refusal.returncode and "namespaceOnly" in refusal.stderr,
         "unsafe configuration accepted",
     )
+    if mode == "forward":
+        forward_upgrade(values, agent, before, claims)
+        return
+    for component in ("api", "web", "worker"):
+        values.setdefault(component, {})["tag"] = "0.42.0"
     change("upgrade", lab.args.package, values)
     lab.check(inventory() == before, "inventory changed")
     lab.verify(agent)
@@ -170,12 +214,16 @@ if __name__ == "__main__":
         hashlib.sha256(previous.read_bytes()).hexdigest() == published,
         "wrong published package",
     )
-    for package in (previous, lab.args.package):
-        chart = lab.run(["helm", "show", "chart", str(package)])
-        lab.check(
-            re.search(r'^appVersion: "?0\.42\.0"?$', chart, re.M),
-            "application version changed, rollback unsafe",
-        )
+    mode = os.environ.get("UPGRADE_MODE", "chart")
+    lab.check(mode in ("chart", "forward"), "choose chart or forward")
+    target = lab.run(["helm", "show", "chart", str(lab.args.package)])
+    version = re.search(r'^appVersion: "?([0-9.]+)"?$', target, re.M)
+    lab.check(version and version[1] in ("0.42.0", "0.43.0"), "unsupported candidate")
+    if mode == "forward":
+        lab.check(version[1] == "0.43.0", "forward requires 0.43.0")
+        lab.report("forward mode, application rollback disabled")
+    else:
+        lab.report("chart-only mode, explicitly pinning 0.42.0 application images")
     lab.report(
         "candidate SHA256 " + hashlib.sha256(lab.args.package.read_bytes()).hexdigest()
     )

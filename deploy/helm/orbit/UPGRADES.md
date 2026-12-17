@@ -29,8 +29,15 @@ Use the published orbit-0.42.0.tgz as PREVIOUS_CHART. The SHA-256 verified by
 scripts/helm/upgrade.py is
 `74549a77abf6ea441650517ffa77d748914e8a475326290562e628fb94e45933`.
 Run it with lifecycle.py repeat arguments and a separately packaged target.
-Record its emitted checksum. The drill requires matching 0.42.0 applications.
-Do not override images with different versions. It creates a new release,
+Record its emitted checksum. The default UPGRADE_MODE=chart explicitly pins
+API, web and worker to 0.42.0 even for a 0.43.0 chart. This isolates chart
+behavior. Keep the matching images available. For UPGRADE_MODE=forward,
+stage both versions and use a 0.43.0 target. The test removes the old worker,
+upgrades the API and web, requires the original durable inventory and five
+new successful migrations through 121, then enables a matching worker and
+checks the next execution. No rollback or SQL probe runs in forward mode.
+
+In chart-only mode, the drill creates a new release,
 disables the old chart's launcher and policy explicitly, seeds a user, an agent
 and a completed synthetic execution, compares claims and inventory, checks
 credential reuse, rolls back to its own revision two and upgrades again.
