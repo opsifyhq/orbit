@@ -69,3 +69,59 @@ fn distinguishes_approved_history_from_unknown_content() {
     assert_eq!(policy.classify(&[Some(&a)], false), Drift::Unknown);
     assert_eq!(policy.classify(&[None], true), Drift::Unknown);
 }
+
+/// Only a pullable repository-qualified identity can select a manifest.
+/// The repository and any mirror mapping come from operator configuration.
+pub fn runtime_manifest<'a>(repository: &str, image: &str, runtime: &'a str) -> Option<&'a str> {
+    if repository.is_empty() || repository.contains('@') || !repository.contains('/') {
+        return None;
+    }
+    let suffix = image.strip_prefix(repository)?;
+    let tag = if let Some((tag, pin)) = suffix.split_once('@') {
+        if !digest(pin) {
+            return None;
+        }
+        tag
+    } else {
+        suffix
+    };
+    if !tag.is_empty() {
+        let tag = tag.strip_prefix(':')?;
+        if tag.is_empty()
+            || tag.len() > 128
+            || tag.starts_with(['.', '-'])
+            || !tag
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return None;
+        }
+    }
+    let runtime = runtime
+        .strip_prefix("docker-pullable://")
+        .unwrap_or(runtime);
+    let id = runtime.strip_prefix(repository)?.strip_prefix('@')?;
+    digest(id).then_some(id)
+}
+
+#[test]
+fn runtime_requires_an_exact_repository_and_manifest_identity() {
+    let id = format!("sha256:{}", "b".repeat(64));
+    let repo = "registry.example:5000/group/app";
+    let tag = format!("{repo}:latest");
+    let runtime = format!("docker-pullable://{repo}@{id}");
+    assert_eq!(runtime_manifest(repo, &tag, &runtime), Some(id.as_str()));
+    assert_eq!(runtime_manifest(repo, &tag, &id), None);
+    assert_eq!(
+        runtime_manifest(repo, &format!("{repo}:bad/path"), &runtime),
+        None
+    );
+    assert_eq!(
+        runtime_manifest(repo, &tag, &format!("{repo}-other@{id}")),
+        None
+    );
+    assert_eq!(
+        runtime_manifest(repo, &format!("{repo}-other:latest"), &runtime),
+        None
+    );
+}
