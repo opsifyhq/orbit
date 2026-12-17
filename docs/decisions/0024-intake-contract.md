@@ -275,3 +275,19 @@ tables are not these.
   do not wait for each other.
 - Nothing in this release reads a source through this contract. It is stored here and
   can be handed over by a worker, and is used once #745 and #746 land.
+
+## Kubernetes namespace reader
+
+One source binds one approved connection, namespace, resource kind and selector.
+Start a new source when those inputs change. The reader pages through one list
+snapshot and watches from its opaque resource version. A partial list cannot
+establish deletion. Expiration records a gap before a new snapshot. Transport
+or authorization failure preserves the last durable position. Only metadata,
+selected status and event reason codes are admitted. No free-form event message,
+pod spec, log or credential is needed. A warning marks the observed event for
+attention. Further routing requires separate admission and policy.
+
+A read-back derives the object UID from the response. A namespace-only reader
+cannot generally read the system namespace UID used by the existing cluster
+identity contract. It leaves cluster identity unverified and completion uncertain.
+Do not grant extra privileges to satisfy this evidence check.

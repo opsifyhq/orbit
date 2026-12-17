@@ -6,6 +6,7 @@
 //! plugins (`exec`) and insecure TLS are rejected; credentials never leave the worker.
 
 mod inventory;
+pub mod observation;
 use base64::Engine;
 use serde_json::{json, Value};
 
@@ -1498,5 +1499,62 @@ users:
         assert!(s.containers[0].init && s.containers[0].image_id.is_none());
         assert_eq!(s.containers[1].image_id.as_deref(), Some("runtime"));
         assert!(!json!(s).to_string().contains("private"));
+    }
+
+    #[tokio::test]
+    async fn watch_observes_replacement_and_reconciles_after_a_gap() {
+        use crate::observation::{NamespaceReader, Resource};
+        use orbit_contracts::intake::{testing::ReferenceAdmission, turn, SourceReader, Turn};
+        use orbit_contracts::{work_contract::SubjectRef, work_decision::ReadAnswer};
+        use uuid::Uuid;
+        let (server,client)=MockApiServer::start(|line|{
+            let pod=|uid:&str,rv:&str|json!({"kind":"Pod","metadata":{"name":"api","namespace":"demo","uid":uid,"resourceVersion":rv},"status":{"phase":"Failed"},"spec":{"data":"CANARY"}});
+            if line.contains("/pods/api "){return (200,pod("beef","7"))}
+            if line.contains("resourceVersion=6"){return (410,json!({}))}
+            if line.contains("watch=true"){return (200,json!({"type":"DELETED","object":pod("abcd","6")}))}
+            (200,json!({"kind":"PodList","metadata":{"resourceVersion":"5"},"items":[pod("abcd","5")]}))
+        },json!({"namespaces":["demo"],"allowedResources":["pods"]})).await;
+        let id = Uuid::now_v7();
+        let tenant = Uuid::now_v7();
+        let mut reader =
+            NamespaceReader::new(client.clone(), id, "demo", Resource::Pods, "").unwrap();
+        let mut second =
+            NamespaceReader::new(client.clone(), id, "demo", Resource::Pods, "").unwrap();
+        assert!(NamespaceReader::new(client.clone(), id, "denied", Resource::Pods, "").is_err());
+        assert!(NamespaceReader::new(client.clone(), id, "demo", Resource::Warnings, "").is_err());
+        let admission = ReferenceAdmission::new();
+        let source = admission.add_source(tenant, reader.descriptor()).unwrap();
+        let first = admission.take_lease(source);
+        turn(&mut reader, &admission, &first, 1).await.unwrap();
+        let before = admission.picture(source);
+        assert!(before.open_work.contains("abcd"));
+        assert!(!before.states["abcd"].payload.to_string().contains("CANARY"));
+        let mut changed =
+            NamespaceReader::new(client, id, "demo", Resource::Pods, "app=other").unwrap();
+        assert!(changed
+            .read(before.checkpoint.position.as_ref(), 1)
+            .await
+            .is_err());
+        let next = admission.take_lease(source);
+        assert_eq!(
+            turn(&mut reader, &admission, &first, 1).await.unwrap(),
+            Turn::Fenced
+        );
+        turn(&mut second, &admission, &next, 1).await.unwrap();
+        assert!(!admission.picture(source).states["abcd"].present);
+        turn(&mut second, &admission, &next, 1).await.unwrap();
+        assert_eq!(admission.picture(source).gaps.len(), 1);
+        let ReadAnswer::Found { observed, .. } = reader.read_identity(tenant, "api").await else {
+            panic!("expected a fresh resource")
+        };
+        let SubjectRef::ClusterResource { resource } = *observed else {
+            panic!()
+        };
+        assert_eq!(resource.uid.as_deref(), Some("beef"));
+        assert!(resource.cluster.uid.is_none());
+        assert!(server
+            .requests()
+            .iter()
+            .all(|(line, _)| line.starts_with("GET /api/v1/namespaces/demo/pods")));
     }
 }
