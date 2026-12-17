@@ -14,10 +14,10 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
 import lifecycle as lab
 import trust
 from fixed_release import apply, fixed
+from playwright.sync_api import sync_playwright
 
 
 def verify_tls(port, ca):
@@ -71,7 +71,7 @@ def exercise():
     trust.create("Secret", trust.bundle, stringData={"roots.pem": roots["old"]})
     trust.material = {k: v for k, v in material.items() if k.startswith("old.")}
     trust.material["config"] = json.dumps(
-        dict(origin=origin, issuer=issuer, gate=gate, backend=lab.ns + "-web")
+        {"origin": origin, "issuer": issuer, "gate": gate, "backend": lab.ns + "-web"}
     )
     trust.server = Path(__file__).with_name("proxy-fixture.cjs").read_text()
     rendered = lab.run(
@@ -87,7 +87,7 @@ def exercise():
         ],
         json.dumps(values),
     )
-    image = re.search(r'^\s+image: "([^"]+)"', rendered, re.M)[1]
+    image = re.search(r'^\s+image: "([^"]+)"', rendered, re.MULTILINE)[1]
     trust.deploy_server(image)
     apply("install", values)
 
@@ -198,7 +198,9 @@ def exercise():
                 )
                 page.get_by_role(
                     "button",
-                    name=re.compile("^Account:" if width == 360 else "operator", re.I),
+                    name=re.compile(
+                        "^Account:" if width == 360 else "operator", re.IGNORECASE
+                    ),
                 ).first.click()
                 page.get_by_text("Sign out", exact=True).first.click()
                 session(page, False)
@@ -216,5 +218,5 @@ if __name__ == "__main__":
     with ExitStack() as stack:
         trust.cleanup = stack
         directory = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        roots, material = trust.certificates(directory)
+        roots, material = trust.certificates(directory, expired=False)
         lab.cycle(exercise)
