@@ -601,3 +601,7 @@ containerSecurityContext:
 
 # SSE and long-poll friendly termination.
 terminationGracePeriodSeconds: 30
+
+# Opt in to a read-only helm test Pod using the web image.
+releaseTest:
+  enabled: false
