@@ -1086,10 +1086,21 @@ authorizes recovery or writes to the observed system.
 ### Registry evidence
 
 Only an explicitly configured HTTPS origin and repository may supply manifest
-metadata. Fetch manifests without redirects, discovery, blobs or writes. Verify
+metadata. Resolve tags without redirects, discovery, blob reads or writes. Verify
 the raw content digest and retain the reference and platform selection.
 An index needs an unambiguous platform match. Single manifests have no
 independently verified platform until matched with external platform evidence.
+
+For inventory verification the operator binds the runtime repository to
+the registry repository explicitly, including any mirror mapping. Accept
+only a repository-qualified runtime digest from that exact image scope.
+Re-read the immutable manifest, resolve any index to a unique platform
+descriptor and verify the child by digest. Verify the digest and platform
+fields of its image configuration before comparison. Only the platform
+manifest digest is returned. Configuration bytes stay local to the reader.
+This separate check reads only the referenced image config blob, never layers.
+These reads are bounded and follow no redirects. A missing platform or
+unreadable image leaves the result unverified.
 An opaque runtime image ID cannot establish manifest compliance. Compare only
 known manifest identities against a trusted baseline for the same repository
 and platform. No inferred version ordering or deployment authority.
