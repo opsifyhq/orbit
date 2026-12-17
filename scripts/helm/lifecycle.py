@@ -64,7 +64,9 @@ def preflight(values):
     check(kinds and kinds <= allowed, "unexpected resources in fixed worker profile")
 
 
-def forward(service, port, release=ns):
+def forward(service, port, release=None):
+    if release is None:
+        release = ns
     p = sp.Popen(
         k
         + [
