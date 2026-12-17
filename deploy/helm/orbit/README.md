@@ -21,7 +21,7 @@ below still agree. Helm 3.12 is the documented minimum.
 | Case | Kubernetes render | Values file | Render-only overrides | Deployments | Inventory |
 |---|---|---|---|---|---|
 | P1 | 1.30.0 | values.yaml | ingress.enabled=false | api web postgresql nats launcher | I1 I2 I3 I4 F4 |
-| P2 | 1.27.0 | values.yaml | ingress.enabled=false,launcher.enabled=false,worker.enabled=true,worker.token=render-only,nats.enabled=false,mcp.enabled=true | api web postgresql worker mcp | I1 I2 I8 |
+| P2 | 1.27.0 | values.yaml | ingress.enabled=false,launcher.enabled=false,worker.enabled=true,worker.token=render-only,nats.enabled=false,externalNats.enabled=true,externalNats.url=nats://nats.example.org:4222,mcp.enabled=true | api web postgresql worker mcp | I1 I2 I8 |
 | P3 | 1.30.0 | values-prod.example.yaml | - | api web launcher | I5 I6 I7 I8 F1 F3 |
 | P4 | 1.30.0 | values-offline.example.yaml | postgresql.password=render-only | api web postgresql nats launcher | I1 I2 I3 I4 I5 I6 I7 I8 F2 |
 <!-- profiles:end -->
@@ -39,7 +39,8 @@ own admission guard. A successful render cannot prove an alternate policy works.
   profile can launch. Missing storage leaves claims pending.
 - **P2, fixed worker variant.** Same development limits. Provision a real worker
   token before starting the fixed worker. Check its heartbeat and the read-only
-  MCP endpoint. No launcher, dynamic Jobs or durable NATS delivery is exercised.
+  MCP endpoint. Supply a reachable external NATS URL. The render does not
+  exercise launcher Jobs or durable delivery.
   A missing or revoked token must never yield a successful task.
 - **P3, external services.** Provide reachable PostgreSQL and NATS, migration
   rights, OIDC issuer and callbacks, pre-created credential and TLS Secrets,
