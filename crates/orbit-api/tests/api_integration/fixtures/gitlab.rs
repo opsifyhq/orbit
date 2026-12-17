@@ -76,6 +76,25 @@ impl GitlabIntentFixture {
                     )
                         .into_response()
                 };
+                if method == axum::http::Method::GET && path.starts_with("/api/v4/groups/") {
+                    state.lookups += 1;
+                    if state.token.is_some() && state.token != sent {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    if let Some(status) = state.lookup_status {
+                        return StatusCode::from_u16(status).unwrap().into_response();
+                    }
+                    if !matches!(
+                        path.as_str(),
+                        "/api/v4/groups/acme%2Fplatform"
+                            | "/api/v4/groups/42"
+                            | "/api/v4/groups/43"
+                    ) {
+                        return missing();
+                    }
+                    return axum::Json(json!({"id":42,"full_path":"acme/platform"}))
+                        .into_response();
+                }
                 let Some(rest) = path.strip_prefix("/api/v4/projects/") else {
                     return missing();
                 };

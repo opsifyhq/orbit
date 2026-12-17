@@ -10633,9 +10633,7 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
     );
     gitlab.state.lock().unwrap().lookup_status = None;
 
-    // A group source names no single project, so readiness reads no project and
-    // says so instead of calling the access sufficient: each project is checked when
-    // its item starts.
+    // Group visibility proves no project role. Never probe outside the configured scope.
     let lookups = gitlab.state.lock().unwrap().lookups;
     let mut grouped = definition.clone();
     grouped["workSource"]
@@ -10643,19 +10641,28 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
         .unwrap()
         .remove("project");
     grouped["workSource"]["groupId"] = json!("acme/platform");
-    save(grouped).await;
-    let view = readiness().await;
-    assert_eq!(view["target"], "acme/platform", "{view}");
-    assert_eq!(view["permission"]["status"], "not_checked", "{view}");
-    assert_eq!(view["permission"]["access"], Value::Null);
-    assert!(
-        view["permission"]["detail"]
-            .as_str()
-            .unwrap()
-            .contains("each project is checked when its item starts"),
-        "{view}"
-    );
+    save(grouped.clone()).await;
+    assert_eq!(readiness().await["permission"]["status"], "refused");
     assert_eq!(gitlab.state.lock().unwrap().lookups, lookups);
+    sqlx::query("UPDATE connections SET config = config || $1 WHERE id = $2")
+        .bind(json!({"allowedGroups":["acme/platform","42","43"]}))
+        .bind(connection)
+        .execute(&pool)
+        .await
+        .unwrap();
+    gitlab.state.lock().unwrap().token = Some(SECRET.into());
+    let view = readiness().await;
+    assert_eq!(view["permission"]["status"], "unknown", "{view}");
+    assert_eq!(view["permission"]["access"], "Group visible");
+    gitlab.state.lock().unwrap().lookup_status = Some(401);
+    assert_eq!(readiness().await["permission"]["status"], "refused");
+    gitlab.state.lock().unwrap().lookup_status = None;
+    for (group, expected) in [("42", "unknown"), ("43", "unreadable")] {
+        grouped["workSource"]["groupId"] = json!(group);
+        save(grouped.clone()).await;
+        assert_eq!(readiness().await["permission"]["status"], expected);
+    }
+    assert_eq!(gitlab.state.lock().unwrap().lookups, lookups + 4);
     save(definition.clone()).await;
 
     // A connection that names no host: nothing is resolved or sent anywhere, the
