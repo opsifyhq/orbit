@@ -1005,3 +1005,14 @@ are operator rules. Empty, delayed, discontinuous or reset evidence cannot
 establish recovery. The reader accepts a fixed metric or stream selector from
 trusted configuration. The caller must reauthorize every read. No general
 query, host path or shell is an agent input.
+
+### Registry evidence
+
+Only an explicitly configured HTTPS origin and repository may supply manifest
+metadata. Fetch manifests without redirects, discovery, blobs or writes. Verify
+the raw content digest and retain the reference and platform selection.
+An index needs an unambiguous platform match. Single manifests have no
+independently verified platform until matched with external platform evidence.
+An opaque runtime image ID cannot establish manifest compliance. Compare only
+known manifest identities against a trusted baseline for the same repository
+and platform. No inferred version ordering or deployment authority.
