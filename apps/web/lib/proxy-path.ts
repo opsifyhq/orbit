@@ -23,6 +23,11 @@ export function buildUpstreamPath(segments: readonly string[]): UpstreamPathResu
     return { ok: false, reason: "empty path" };
   }
 
+  // The worker protocol belongs on the internal API service only.
+  if (segments[0] === "v1" && segments[1] === "worker") {
+    return { ok: false, reason: "internal worker route" };
+  }
+
   const encoded: string[] = [];
   for (const segment of segments) {
     if (typeof segment !== "string" || segment.length === 0) {
