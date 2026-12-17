@@ -1168,6 +1168,7 @@ pub fn private_kubernetes_result(capability: &str) -> bool {
             | "configmaps.list"
             | "events.list"
             | "workloads.inventory"
+            | "deployments.inventory"
     )
 }
 

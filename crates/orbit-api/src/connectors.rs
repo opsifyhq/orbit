@@ -294,6 +294,7 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
             webhooks: false,
             capabilities: vec![
                 capability("namespaces.list", "List namespaces", "Lists namespaces allowed on the connection.", CapabilityEffect::Read),
+                capability("deployments.inventory", "Deployment inventory", "Lists desired template images and replica targets in one namespace, including scaled-to-zero deployments.", CapabilityEffect::Read),
                 capability("workloads.inventory", "Workload inventory", "Lists pod container images, runtime identities and coverage in one namespace.", CapabilityEffect::Read),
                 capability("pods.list", "List pods", "Lists pods in a namespace with optional selectors.", CapabilityEffect::Read),
                 capability("pods.get", "Get pod", "Reads one pod.", CapabilityEffect::Read),

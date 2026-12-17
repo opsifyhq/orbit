@@ -1004,7 +1004,15 @@ version 1 snapshot of pod-backed containers. The broker supplies the connection
 identity. A revision is the controller revision hash or pod template hash when
 present. The owner is the immediate controlling object. Desired images come
 from pod specs, observed IDs from matching container statuses. Missing runtime
-IDs are unknown. Scaled-to-zero controllers are outside this projection.
+IDs are unknown. For desired state, grant
+`deployments.inventory` separately and allow the deployments resource.
+This lists Deployment templates in one namespace, including zero replicas,
+with deployment UID, rollout revision when present, replica target and init
+and regular images. No pod or cluster reads are needed. The independently
+paged `deployment-list-v1` projection has its own coverage and resource
+version. Differences count template containers keyed by deployment UID,
+container type and name. A replica or revision change also changes the row.
+Never infer running content from desired state or compare across projections.
 Compare authorized snapshots only within one connection and namespace.
 Incomplete scans cannot establish absence. Never use a snapshot as authority
 to change a workload.
