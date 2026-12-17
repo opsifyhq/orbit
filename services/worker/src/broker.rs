@@ -416,6 +416,15 @@ fn kubernetes_tool_specs(
                     "properties": { "namespace": { "type": "string" }, "name": { "type": "string" } },
                     "required": ["name"]
                 }),
+                "pods.revision_signals" => json!({
+                    "type":"object","additionalProperties":false,
+                    "required":["namespace","name","container","podUid","revision"],
+                    "properties":{
+                      "namespace":{"type":"string"},"name":{"type":"string"},"container":{"type":"string"},
+                      "podUid":{"type":"string"},"revision":{"type":"string"},
+                      "sinceSeconds":{"type":"integer","minimum":1,"maximum":3600},"previous":{"type":"boolean"}
+                    }
+                }),
                 "pods.log_signals" => json!({
                     "type":"object","additionalProperties":false,
                     "required":["namespace","name","container"],
@@ -477,6 +486,7 @@ fn kubernetes_tool_specs(
                 _ => json!({ "type": "object" }),
             };
             let description = match capability.as_str() {
+                "pods.revision_signals" => "Check pod UID, revision and container identity around a signal-only log read.",
                 "pods.log_signals" => "Read container signal categories and coverage without raw log text.",
                 "deployments.restart" => "Restart a deployment with a rolling update.",
                 "pods.delete" => "Delete one pod so its controller recreates it. Without gracePeriodSeconds the pod's own grace period applies; 0 force-deletes.",
@@ -1507,7 +1517,15 @@ async fn call_tool(
                 workload_inventory(&state, config, connection.id, &call.arguments).await
             }
             ConnectorClient::Kubernetes(config) => {
-                if tool.capability == "pods.log_signals" {
+                if tool.capability == "pods.revision_signals" {
+                    orbit_worker::telemetry::revision_signals(
+                        config,
+                        connection.id,
+                        &call.arguments,
+                    )
+                    .await
+                    .map_err(String::from)
+                } else if tool.capability == "pods.log_signals" {
                     orbit_worker::telemetry::pod_signals(config, connection.id, &call.arguments)
                         .await
                         .map_err(String::from)
