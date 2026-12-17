@@ -1,0 +1,6 @@
+{{- /* Explicit registry restrictions must never silently disappear during rendering. */ -}}
+{{- if and .Values.launcher.enabled .Values.launcher.admissionPolicy.enabled .Values.images.allowedPrefixes -}}
+{{- if not (or (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") (semverCompare ">=1.30-0" .Capabilities.KubeVersion.Version)) -}}
+{{- fail "images.allowedPrefixes requires the v1 ValidatingAdmissionPolicy API. Supply --kube-version 1.30.0 or later only for a compatible cluster" -}}
+{{- end -}}
+{{- end -}}

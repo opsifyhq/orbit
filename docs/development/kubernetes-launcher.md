@@ -70,9 +70,75 @@ Kubernetes 1.30 and later):
 | `<ns>-<release>-launcher-names` | Pods, Deployments and Jobs named `orbit-worker-<launch>` (create and delete) |
 | `<ns>-<release>-launcher-workloads` | Pod specs whose `secretKeyRef`s name the workload's own `-env` Secret, whose Secret volumes are harness auth Secrets allowed by `launcher.authSecrets` or the CA bundle (never the platform Secret), with no `envFrom` Secrets, projected Secrets or tokens, hostPath, host namespaces, privileged containers or privilege escalation, and the default ServiceAccount without a mounted token |
 
-The policies and bindings are cluster-scoped. If the installer may only create
-namespaced resources, set `launcher.admissionPolicy.enabled=false` and enforce the same
-rules with your own admission controller (Kyverno, Gatekeeper).
+### Installation ownership and permissions
+
+Use one dedicated namespace per trust boundary. Anyone who can create arbitrary
+pods there can typically access the namespace's Secrets. The launcher policy
+only matches the named launcher's identity, not the installer or other workloads.
+
+| Identity | Create and change | Inspect | Remove |
+|---|---|---|---|
+| Cluster administrator | Provision namespace, installer binding, admission policies and bindings | Discover admissionregistration.k8s.io/v1, inspect policy status and test enforcement with authorized impersonation | Remove administrator-owned bindings and policies only after the launcher is gone |
+| Namespace installer | Create, patch and update Helm release Secrets, accounts, Roles and bindings, Services, Deployments, PVCs and enabled optional resources in the namespace | Get, list and watch those resources and pods for rollout | Delete release resources, including bundled PVCs. Check backups first |
+| Combined installer | Both scopes above when Helm owns admission | Both scopes | Helm also deletes release policies |
+| API, web and fixed workers | No Kubernetes writes required | No Kubernetes reads required | None |
+| Launcher | Create worker pods, Jobs, Deployments and per-launch Secrets, no update or patch | Get, list and watch workloads, get pod logs, no read of Secrets | Delete only permitted worker resources |
+| Generated Jobs | No Kubernetes permissions by default | No mounted service account token | None |
+
+The namespace installer must be allowed to delegate the launcher's exact Role
+permissions. A namespaced binding to the built-in admin role is sufficient for
+the test. Narrow it to installed resource kinds and verbs for the site. Optional
+cross-namespace ServiceMonitor resources require separate authorization.
+
+### Two installation paths
+
+1. **Helm ownership** uses the default on Kubernetes 1.30+. Check that the v1
+   policies and bindings are served and writable before installing. Keep them enabled
+   for digest enforcement. A version string alone cannot establish enforcement.
+2. **Administrator ownership** uses the same chart to render only the six prerequisites.
+   Agree on a unique namespace, release name, chart version, name overrides, allowed
+   registry prefixes and Secret names. Provide references rather than credentials in
+   the policy inputs. In a private directory, the administrator runs the following
+   against the intended cluster before allowing the namespace install.
+
+```sh
+set -eu
+: "${CTX:?}" "${NS:?}" "${RELEASE:?}" "${CHART:?}" "${KUBE_VERSION:?}"
+kubectl --context "$CTX" api-resources --api-group=admissionregistration.k8s.io
+helm template "$RELEASE" "$CHART" -n "$NS" --kube-version "$KUBE_VERSION" \
+  -f policy-inputs.yaml --set launcher.admissionPolicy.enabled=true \
+  --show-only templates/launcher-admission.yaml > admission.yaml
+test "$(grep -c '^kind: ValidatingAdmissionPolicy' admission.yaml)" -eq 6
+kubectl --context "$CTX" create --dry-run=server -f admission.yaml
+kubectl --context "$CTX" create -f admission.yaml
+kubectl --context "$CTX" get -f admission.yaml
+```
+
+Check each binding has Deny, the exact namespace selector and the expected policy.
+Check each policy matches only the intended launcher ServiceAccount and inspect
+status for expression warnings. The installer uses the same inputs with
+`launcher.admissionPolicy.enabled=false` on install and every upgrade. This switch
+only suppresses resources. Helm cannot attest to external policy, so
+`images.requireDigest=true` with an enabled launcher refuses this path. When the
+admission API is unavailable or unverified keep the launcher disabled for restricted
+deployments. Other policy engines need separate equivalence tests.
+
+Before enabling worker traffic, test the actual identity with a valid server-side
+dry run, then require specific denials for an outside image, unrelated Secret and
+privileged container. A generic RBAC rejection cannot demonstrate these controls.
+Run `python3 scripts/helm/admission.py --context "$CTX"` on a disposable cluster
+with impersonation rights to reproduce both paths using two isolated namespaces.
+It tests admission without starting worker containers. Check the actual site
+separately. Do not grant the installer impersonation rights.
+
+Preserve administrator ownership across upgrades. Re-render and review the diff,
+verify existing object identities, update only those objects, and repeat the probes.
+Do not toggle ownership in place. Helm can delete its old objects during upgrade.
+Long names previously truncated at 50 characters now include a hash of namespace
+and full release name. Pause launches and verify the replacement bindings before
+resuming. On removal, uninstall the namespace release first. Verify no launcher
+remains, then have the administrator remove only the owned objects using the saved
+manifest. Never remove other releases' policies.
 
 ## Image pull secrets
 
