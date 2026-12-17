@@ -1,4 +1,8 @@
 {{- if .Values.api.podDisruptionBudget.enabled }}
+{{- $min := int .Values.api.podDisruptionBudget.minAvailable }}
+{{- if or (lt $min 1) (ge $min (int .Values.api.replicas)) }}
+{{- fail "api.podDisruptionBudget.minAvailable must be positive and below api.replicas to protect service and allow voluntary maintenance" }}
+{{- end }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
