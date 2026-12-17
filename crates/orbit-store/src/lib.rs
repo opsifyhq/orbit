@@ -62,6 +62,7 @@ pub mod recovery;
 pub mod responsibilities;
 pub mod review;
 pub mod secrets;
+pub mod self_learning;
 pub mod sharing;
 pub mod skills;
 pub mod team_queue;

@@ -10,6 +10,29 @@ const AUDIT_PRUNE_BATCH: i64 = 5000;
 const AUDIT_PRUNE_LOCK_KEY: i64 = 0x0061_7564_6974;
 
 impl Store {
+    pub async fn count_audit_logs_for_actor_since(
+        &self,
+        org_id: Uuid,
+        action: &str,
+        actor_user_id: Option<Uuid>,
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> StoreResult<i64> {
+        Ok(sqlx::query_scalar::<_, i64>(
+            r#"
+            SELECT count(*) FROM audit_logs
+            WHERE org_id = $1 AND action = $2
+              AND ($3::uuid IS NULL OR actor_id = $3)
+              AND created_at >= $4
+            "#,
+        )
+        .bind(org_id)
+        .bind(action)
+        .bind(actor_user_id)
+        .bind(since)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn append_audit_log(
         &self,

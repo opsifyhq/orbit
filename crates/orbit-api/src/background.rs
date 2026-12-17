@@ -195,6 +195,24 @@ pub fn spawn(state: AppState) -> Vec<JoinHandle<()>> {
         }
     }));
 
+    handles.push(supervise(
+        "self_learning",
+        &state,
+        |learning_state| async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(30));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                let tick = Tick::start(&learning_state, "self_learning");
+                let result = crate::self_learning::analyze_pending(&learning_state).await;
+                tick.done(result.is_ok());
+                if let Err(error) = result {
+                    tracing::warn!(%error, "self-learning analysis failed");
+                }
+            }
+        },
+    ));
+
     handles.push(supervise("runtime", &state, |runtime_state| async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(5));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

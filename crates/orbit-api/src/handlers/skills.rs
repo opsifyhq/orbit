@@ -357,3 +357,18 @@ fn validate_files(files: &serde_json::Value) -> Result<(), Vec<ValidationIssue>>
         Err(issues)
     }
 }
+
+/// Lowercase portal slug used by the guided composer for a new skill name.
+pub fn slugify_skill(name: &str) -> String {
+    let slug: String = name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let slug = slug.trim_matches('-').to_string();
+    if slug.is_empty() {
+        "skill".into()
+    } else {
+        slug.chars().take(60).collect()
+    }
+}
