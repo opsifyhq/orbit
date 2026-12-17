@@ -38,3 +38,4 @@ pub use provider::*;
 pub use tools::*;
 pub use worker::*;
 pub mod manifest;
+pub mod operations;

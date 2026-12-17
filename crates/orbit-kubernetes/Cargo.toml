@@ -11,6 +11,7 @@ base64.workspace = true
 chrono.workspace = true
 orbit-security.workspace = true
 orbit-domain.workspace = true
+orbit-contracts.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
