@@ -2931,9 +2931,9 @@ fn truncate(value: &str, limit: usize) -> String {
 /// Tool results go into the execution event log, which is readable beyond the agent.
 /// Secret payloads are returned to the harness but never copied into that log.
 fn event_result(capability: &str, result: &Value) -> Value {
-    if capability == "secrets.get" {
+    if orbit_contracts::private_kubernetes_result(capability) {
         return json!({
-            "redacted": "Kubernetes Secret data is omitted from execution events"
+            "redacted": "Kubernetes payload is omitted from execution events"
         });
     }
     truncate_json(result, 8000)
@@ -7074,6 +7074,15 @@ mod event_result_tests {
         let logged = event_result("secrets.get", &secret);
         assert!(!logged.to_string().contains("aHVudGVyMg=="), "{logged}");
         assert!(logged["redacted"].is_string());
+        for capability in [
+            "pods.logs",
+            "configmaps.list",
+            "configmaps.get",
+            "events.list",
+            "workloads.inventory",
+        ] {
+            assert!(event_result(capability, &secret)["redacted"].is_string());
+        }
         let normal = event_result("pods.get", &json!({ "kind": "Pod" }));
         assert_eq!(normal["kind"], "Pod");
     }
