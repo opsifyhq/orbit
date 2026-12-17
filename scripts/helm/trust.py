@@ -16,6 +16,13 @@ bundle = name + "-trust"
 server = """const fs=require('fs'),https=require('https')
 for (const [i,id] of ['old','new','wrong','expired'].entries()) {
   https.createServer({key:fs.readFileSync('/tls/'+id+'.key'),cert:fs.readFileSync('/tls/'+id+'.crt')},(req,res)=>{
+    if (fs.existsSync('/tls/expected')) {
+      const digest = require('crypto').createHash('sha256').update(req.headers['private-token'] || '').digest('hex')
+      if (req.url !== '/api/v4/user' || digest !== fs.readFileSync('/tls/expected','utf8')) {
+        res.writeHead(403)
+        return res.end()
+      }
+    }
     res.setHeader('content-type','text/plain')
     res.end(req.url.startsWith('/repo/info/refs')?'1111111111111111111111111111111111111111\\trefs/heads/main\\n':'ok')
   }).listen(8443+i,'0.0.0.0')
@@ -100,6 +107,7 @@ def certificates(directory, expired=True):
             result = sp.run(
                 ["openssl", "x509", "-in", leaf + ".crt", "-checkend", "0", "-noout"],
                 capture_output=True,
+                check=False,
                 timeout=10,
             )
             check(

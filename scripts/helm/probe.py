@@ -6,7 +6,7 @@ from urllib.error import HTTPError
 import lifecycle as lab
 
 
-def credential(host, port=8443):
+def credential(host, port=8443, token=None):
     proc, api = lab.forward("api", 8080)
     try:
         row = lab.request(
@@ -18,7 +18,7 @@ def credential(host, port=8443):
                     "baseUrl": f"https://{host}:{port}/api/v4",
                     "project": "fixture/project",
                 },
-                "credential": secrets.token_hex(32),
+                "credential": token or secrets.token_hex(32),
             },
         )
         return row["id"]
