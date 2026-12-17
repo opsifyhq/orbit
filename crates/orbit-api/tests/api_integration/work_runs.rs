@@ -4579,3 +4579,119 @@ async fn a_report_does_not_expire_before_its_work_is_settled() {
     let (status, body) = set_stored_reports(&app, &token, false).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
+
+#[tokio::test]
+async fn daily_budget_serializes_dispatch_across_the_repeated_hour() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let owner = owner_user(&app).await;
+    let token = token_for(&app.store, app.org_id, owner.id, "budget").await;
+    let agent = agent(&app, owner.id, json!([]), 2).await;
+    let spec = with(
+        delivered("One daily report", agent, &[], owner.id),
+        "/budgets/occurrencesPerDay",
+        json!(1),
+    );
+    let (status, body) = create(&app, &token, spec).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = id_of(&body);
+    // 02:00 occurs twice in Amsterdam. The third instant is local midnight.
+    sqlx::query("INSERT INTO responsibility_occurrences (org_id,responsibility_id,version,scheduled_at)
+      SELECT $1,$2,1,t FROM unnest(ARRAY['2026-10-25 00:00Z'::timestamptz,'2026-10-25 01:00Z','2026-10-25 23:00Z']) t")
+      .bind(app.org_id).bind(id).execute(app.store.pool()).await.unwrap();
+    let next = || async {
+        app.store
+            .next_pending_occurrence(Some(app.org_id))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let (a, b) = (next().await, next().await);
+    let dispatch = |pending| orbit_api::background::dispatch_occurrence(&app.state, pending);
+    let (a, b) = tokio::join!(dispatch(a), dispatch(b));
+    let mut outcomes = [a.unwrap(), b.unwrap()];
+    outcomes.sort();
+    assert_eq!(outcomes, ["daily_budget_exhausted", "work_admitted"]);
+    assert_eq!(dispatch(next().await).await.unwrap(), "work_admitted");
+    assert_eq!(work(&app, &token, id).await.len(), 2);
+    let (status, _) = act(&app, &token, id, "retire").await;
+    assert_eq!(status, StatusCode::OK);
+    tick(&app.state).await.unwrap();
+}
+
+#[tokio::test]
+async fn owner_loss_during_agent_and_team_runs_stops_work_without_retry() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let owner = owner_user(&app).await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let duty = admitted(&app, "Owner disabled", 2).await;
+    tick(&app.state).await.unwrap();
+    let execution = runs_of(&app, duty.agent).await[0].0;
+    let (token, worker_id) = worker(&app, "disabled-owner").await;
+    assert_eq!(claim_as(&app, &token, &worker_id).await, Some(execution));
+    app.store
+        .set_user_status(app.org_id, owner.id, "disabled")
+        .await
+        .unwrap();
+    let request = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/worker/executions/{execution}/context"))
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(&app.router, request).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("owner_lost"));
+    tick(&app.state).await.unwrap();
+    let cancel: bool = sqlx::query_scalar("SELECT cancel_requested FROM executions WHERE id=$1")
+        .bind(execution)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    assert!(cancel);
+    end_execution(app.store.pool(), execution, "cancelled").await;
+    app.store
+        .set_user_status(app.org_id, owner.id, "active")
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    assert_eq!(detail(&app, &duty).await["work"]["outcome"], "cancelled");
+    assert_eq!(runs_of(&app, duty.agent).await.len(), 1);
+
+    let team = team_admitted(&app, "Team owner demoted", 2).await;
+    super::output_delivery::make_output_of(&app, &hook, "webhook", Some(team.team)).await;
+    tick(&app.state).await.unwrap();
+    assert_eq!(team_runs_of(&app, team.team).await[0].1, "running");
+    app.store
+        .set_user_role(app.org_id, owner.id, UserRole::Viewer)
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    assert_eq!(team_runs_of(&app, team.team).await[0].1, "cancelled");
+    app.store
+        .set_user_role(app.org_id, owner.id, UserRole::Owner)
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &team.duty()).await;
+    assert_eq!(body["work"]["outcome"], "cancelled", "{body}");
+    assert!(
+        body["transitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["reason"] == "permission_revoked"),
+        "{body}"
+    );
+    assert_eq!(team_runs_of(&app, team.team).await.len(), 1);
+    drain(&app).await;
+}
