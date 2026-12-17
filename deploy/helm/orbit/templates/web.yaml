@@ -21,6 +21,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
+      automountServiceAccountToken: false
       serviceAccountName: {{ include "orbit.serviceAccountName" . }}
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       {{- with .Values.imagePullSecrets }}
@@ -33,12 +34,10 @@ spec:
         - name: web
           image: {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.web.image "tag" .Values.web.tag "digest" .Values.web.digest) | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
-          # Next.js writes its image-optimization cache; keep the root filesystem
-          # writable. Everything else matches restricted Pod Security.
           securityContext:
             runAsNonRoot: true
             allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
           ports:
@@ -79,6 +78,8 @@ spec:
               subPath: {{ .Values.caCertificates.key }}
               readOnly: true
             {{- end }}
+            - name: next-cache
+              mountPath: /app/apps/web/.next/cache
             - name: tmp
               mountPath: /tmp
           startupProbe:
@@ -107,6 +108,9 @@ spec:
           secret:
             secretName: {{ .Values.caCertificates.secretName }}
         {{- end }}
+        - name: next-cache
+          emptyDir:
+            sizeLimit: 256Mi
         - name: tmp
           emptyDir:
             sizeLimit: 128Mi

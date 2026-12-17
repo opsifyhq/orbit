@@ -29,6 +29,7 @@ spec:
         {{- end }}
       {{- end }}
     spec:
+      automountServiceAccountToken: false
       serviceAccountName: {{ include "orbit.serviceAccountName" . }}
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       {{- with .Values.imagePullSecrets }}

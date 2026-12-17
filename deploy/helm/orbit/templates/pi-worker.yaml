@@ -40,12 +40,23 @@ spec:
         - name: seed-pi-auth
           image: {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.piWorker.image "tag" .Values.piWorker.tag "digest" .Values.piWorker.digest) | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
+          resources:
+            {{- toYaml .Values.piWorker.resources | nindent 12 }}
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           command:
             - /bin/sh
             - -c
-            - mkdir -p /home/orbit/.pi/agent && cp -a /seed/pi-agent/. /home/orbit/.pi/agent/ && chmod -R u+rwX /home/orbit/.pi/agent
+            - |
+              set -eu
+              umask 077
+              mkdir -p /home/orbit/.pi/agent
+              {{- if .Values.piWorker.auth.existingSecret }}
+              for file in /seed/pi-agent/*; do
+                [ -f "$file" ] || continue
+                cat "$file" > "/home/orbit/.pi/agent/${file##*/}"
+              done
+              {{- end }}
           volumeMounts:
             - name: pi-home
               mountPath: /home/orbit/.pi
