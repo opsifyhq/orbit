@@ -119,9 +119,20 @@ spec:
             - name: ORBIT_DB_AUTO_MIGRATE
               value: {{ ne (toString .Values.api.autoMigrate) "false" | toString | quote }}
             - name: ORBIT_EVENTS_DRIVER
+            {{- if or .Values.nats.enabled .Values.externalNats.enabled }}
               value: "nats"
             - name: ORBIT_NATS_URL
+            {{- if .Values.externalNats.existingSecret }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.externalNats.existingSecret | quote }}
+                  key: {{ .Values.externalNats.urlKey | quote }}
+            {{- else }}
               value: {{ include "orbit.natsUrl" . | quote }}
+            {{- end }}
+            {{- else }}
+              value: "memory"
+            {{- end }}
             - name: ORBIT_CORS_ORIGINS
               value: {{ .Values.platform.corsOrigins | quote }}
             - name: ORBIT_PUBLIC_BASE_URL

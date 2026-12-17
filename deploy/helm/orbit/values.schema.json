@@ -1452,6 +1452,14 @@
         },
         "url": {
           "type": "string"
+        },
+        "existingSecret": {
+          "type": "string",
+          "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$"
+        },
+        "urlKey": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._-]+$"
         }
       },
       "additionalProperties": false,

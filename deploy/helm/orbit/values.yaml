@@ -496,9 +496,13 @@ nats:
       cpu: 250m
       memory: 192Mi
 
+# Setting both NATS switches false selects memory in single-replica development only.
 externalNats:
   enabled: false
+  # Supply a credential-free URL or a Secret containing the whole connection URL.
   url: ""
+  existingSecret: ""
+  urlKey: url
 
 # ─── Platform ────────────────────────────────────────────────
 platform:

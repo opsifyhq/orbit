@@ -43,7 +43,7 @@ and enforce the same rules with your own admission controller.
 {{- end }}
 {{- /* Platform Secrets are refused even when a broad auth pattern would match them. */ -}}
 {{- $denied := list (include "orbit.secretName" .) }}
-{{- range (list .Values.externalDatabase.existingSecret .Values.license.existingSecret .Values.vault.existingSecret) }}
+{{- range (list .Values.externalNats.existingSecret .Values.externalDatabase.existingSecret .Values.license.existingSecret .Values.vault.existingSecret) }}
 {{- if . }}
 {{- $denied = append $denied . }}
 {{- end }}
