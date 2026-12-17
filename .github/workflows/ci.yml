@@ -284,6 +284,21 @@ jobs:
           extra_args: --only-verified  # the action adds --fail itself
 
   # ---------------------------------------------------------------- helm validation
+  helm-values:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        version: [v3.12.3, v3.16.3, v4.3.3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: git fetch --no-tags origin refs/tags/v0.42.0:refs/tags/v0.42.0
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ matrix.version }}
+      - run: |
+          helm lint deploy/helm/orbit
+          node --test scripts/helm/*.test.mjs
+
   helm:
     name: Helm chart (lint + template)
     runs-on: ubuntu-latest
