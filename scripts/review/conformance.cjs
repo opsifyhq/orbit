@@ -33,7 +33,7 @@ const api = "http://127.0.0.1:18304";
 const web = "http://127.0.0.1:13304";
 const CHECK = "node-test-v1";
 // ONLY=row,row runs those rows (for looking at one; the full table is the suite).
-const ONLY = process.env.ONLY ? ["delivered", ...process.env.ONLY.split(",")] : null;
+const ONLY = process.env.ONLY ? ["delivered", ...(process.env.ONLY.includes("run-again-unreviewed") ? ["double-start"] : []), ...process.env.ONLY.split(",")] : null;
 const OBSERVE = !!process.env.OBSERVE;
 const children = [];
 // Every process gets an empty home. A worker whose home holds a code-host login
@@ -699,63 +699,26 @@ const table = [
       return seen;
     },
   },
-  {
-    id: "run-again",
+  ...["run-again", "run-again-unreviewed"].map((id) => ({
+    id,
     area: "recovery",
-    title: "A person runs a completed run again: the new attempt asks for its own review, and rejected it writes nothing and leaves the completed work as it was",
-    skip: { gitlab: "No GitLab run completes while its result is capped." },
+    title: "Refuse a direct rerun of a completed or held item without another write or run",
     async run(p) {
-      const t = p.delivered;
+      const t = id === "run-again" ? p.delivered : p.unreviewed;
       const before = written(p.f);
-      const again = await request("team-runs/" + t.run + "/rerun", {});
-      const seen = { status: again.status };
-      if (again.status >= 300) return seen;
-      const next = { ...t, run: again.body.run?.id ?? again.body.id, before };
-      // The new attempt asks for its own review before it writes.
-      seen.writesBeforeReview = JSON.stringify(await decide(next, "repo.push", "reject").then(() => written(p.f))) === JSON.stringify(before) ? "none" : "some";
-      const delivery = await ended(next);
-      await settled(next);
-      const now = written(p.f);
-      seen.result = delivery.result;
-      seen.pushes = now.push - before.push;
-      seen.changeRequestsSent = now.change - before.change;
-      seen.changeRequests = p.f.changes(t.branch).length;
-      seen.labelWrites = now.label - before.label;
-      seen.noteWrites = now.note - before.note;
-      seen.labels = p.f.labels(t.issue).filter((label) => label.startsWith("agent-"));
-      seen.item = (await row(t)).status;
-      seen.runsOfItem = Number(sql("select count(*) from team_runs where input->>'queueItemId'='" + t.item + "'"));
-      return seen;
-    },
-  },
-  {
-    id: "run-again-unreviewed",
-    area: "recovery",
-    title: "A person runs a completed run again on a team that approves its own writes: the new attempt sends one push, which changes nothing, and the issue and the item stay completed",
-    skip: { gitlab: "No GitLab run completes while its result is capped." },
-    async run(p) {
-      const t = p.unreviewed;
-      const before = written(p.f);
-      const head = p.f.head(t.branch);
-      const mark = p.f.log.length;
-      const again = await request("team-runs/" + t.run + "/rerun", {});
-      const seen = { status: again.status };
-      if (again.status >= 300) return seen;
-      const next = { ...t, run: again.body.run?.id ?? again.body.id, before };
-      const delivery = await ended(next);
-      await settled(next);
-      seen.result = delivery.result;
-      seen.writeRequests = p.f.log.slice(mark).filter((entry) => entry.kind).map((entry) => entry.kind);
-      seen.branchHead = p.f.head(t.branch) === head ? "unchanged" : "moved";
-      seen.changeRequests = p.f.changes(t.branch).length;
-      seen.labels = p.f.labels(t.issue).filter((label) => label.startsWith("agent-"));
-      seen.notes = p.f.notes(t.issue).length;
       const item = await row(t);
-      seen.item = [item.status, item.recoveryHold?.kind ?? item.recoveryHold ?? null];
-      seen.requirements = Object.fromEntries(delivery.requirements.map((requirement) => [requirement.id, requirement.state]));
-      return seen;
+      const again = await request("team-runs/" + t.run + "/rerun", {});
+      assert.equal(again.status, 409);
+      if (item.status === "succeeded") assert.match(again.body.error.message, /new work item/);
+      else assert.ok(item.recoveryHold);
+      assert.deepEqual(written(p.f), before);
+      assert.equal((await row(t)).status, item.status);
+      return {
+        status: again.status,
+        runs: Number(sql("select count(*) from team_runs where input->>'queueItemId'='" + t.item + "'")),
+      };
     },
-  },
+  })),
   {
     id: "twin-claim",
     area: "identity, claims",
@@ -1010,35 +973,8 @@ const EXPECT = {
   }),
   // ORBIT recorded one push, and it is the one without a confirmed result.
   "push-lost": () => ({ pushes: "arrived", changeRequestsSent: 0, changeRequests: [], branch: "on the code host", ...unconfirmed, writesRecorded: [1, 1] }),
-  // A completed run is not held, so a person may run it again. The new attempt is
-  // reviewed on its own; rejected, it writes nothing and the completed work stays.
-  "run-again": () => ({
-    status: 201,
-    writesBeforeReview: "none",
-    result: "rejected",
-    pushes: 0,
-    changeRequestsSent: 0,
-    changeRequests: 1,
-    labelWrites: 0,
-    noteWrites: 0,
-    labels: ["agent-done"],
-    item: "succeeded",
-    runsOfItem: 2,
-  }),
-  // Without a reviewer the new attempt writes. Its push is a second commit for a
-  // branch that exists, which Git refuses; the attempt ends uncertain, and what was
-  // completed is untouched. A finding of the suite: see the page.
-  "run-again-unreviewed": () => ({
-    status: 201,
-    result: "uncertain",
-    writeRequests: ["push"],
-    branchHead: "unchanged",
-    changeRequests: 1,
-    labels: ["agent-done"],
-    notes: 1,
-    item: ["succeeded", null],
-    requirements: { write_accounting: "failed" },
-  }),
+  "run-again": () => ({ status: 409, runs: 1 }),
+  "run-again-unreviewed": () => ({ status: 409, runs: 1 }),
   "twin-claim": () => ({
     rival: [],
     rivalLabelWrites: 0,

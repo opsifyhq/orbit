@@ -600,6 +600,9 @@ bounded:
   without a definition snapshot, is refused with 409. It needs `executions:create` and use
   access to the team, and the same preflight as a new run; `autoApprove` is dropped unless
   the caller holds `approvals:decide`.
+  Once the queue item succeeds, rerunning any of its attempts returns 409,
+  including when the team approves its own writes. Create a new work item for
+  another delivery. It needs its own review decisions, checks and receipts.
 - **Recovery hold.** A queue item whose attempt wrote to GitHub or GitLab under a
   completion policy and did not complete is held (`team_queue_items.recovery_hold`), from
   the first write the worker records. The statements that claim, retry or requeue an item

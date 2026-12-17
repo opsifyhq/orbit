@@ -1503,6 +1503,11 @@ async fn rerun_checked(
         team.owner_team_id,
         &team.visibility,
     )?;
+    if state.store.belongs_to_completed_item(&original).await? {
+        return Err(ApiError::conflict(
+            "This queue item is complete. Create a new work item for another delivery.",
+        ));
+    }
     let definition = crate::team_runs::run_definition(&original)
         .ok_or_else(|| ApiError::conflict("the original run has no definition snapshot"))?;
     let step_agent_ids: Vec<Uuid> = definition.steps.iter().map(|step| step.agent_id).collect();

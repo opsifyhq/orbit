@@ -6093,11 +6093,35 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     );
     assert!(writes(issue).0.iter().any(|l| l == "agent-done"));
 
-    // A direct rerun copies the snapshot, has no queue item and needs its own
-    // evidence: it gets its own result and touches no label.
-    let (status, rerun) = send(
+    // A completed item cannot acquire a second delivery through the run endpoint.
+    let (status, body) = send(
         &app.router,
         post(&format!("/api/v1/team-runs/{run}/rerun"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("new work item"));
+    // An incomplete attempt with no external writes can still be rerun and
+    // needs its own evidence. The new attempt touches no source label.
+    issue += 1;
+    let (incomplete, _) = attempt(
+        &Case {
+            push: "",
+            pull: "",
+            remote: "none",
+            ..base_like()
+        },
+        issue,
+        false,
+    )
+    .await;
+    let _ = writes(issue);
+    let (status, rerun) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{incomplete}/rerun"), json!({})),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{rerun}");
@@ -7023,9 +7047,19 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         StatusCode::CONFLICT
     );
 
-    // 4. A rerun of that completed run is not the item's attempt. When it writes and
+    // 4. A rerun of an incomplete run without writes is not the item's attempt. When it writes and
     // fails, it cannot be rerun until its own absence is recorded, and then once.
-    let (first, _) = attempt(&completed(), issue + 5000, false).await;
+    let (first, _) = attempt(
+        &Case {
+            push: "",
+            pull: "",
+            remote: "none",
+            ..base_like()
+        },
+        issue + 5000,
+        false,
+    )
+    .await;
     let (status, body) = send(
         &app.router,
         post(&format!("/api/v1/team-runs/{first}/rerun"), json!({})),
