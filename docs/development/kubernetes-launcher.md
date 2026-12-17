@@ -92,7 +92,7 @@ cross-namespace ServiceMonitor resources require separate authorization.
 
 ### Namespace-only installation
 
-Use [the namespace overlay](../../deploy/helm/orbit/values-namespace.yaml) last on
+Use the namespace overlay `deploy/helm/orbit/values-namespace.yaml` last on
 every install and upgrade. This path requires no Role or RoleBinding creation,
 cluster policy access or impersonation by the installer. Provide only the
 namespaced permissions needed for the enabled chart resources. Use fixed
