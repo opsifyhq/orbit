@@ -1,4 +1,5 @@
 {{- if .Values.launcher.enabled }}
+{{- if not .Values.launcher.admissionPolicy.preinstalled }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -55,6 +56,7 @@ subjects:
     name: {{ include "orbit.fullname" . }}-launcher
     namespace: {{ .Release.Namespace }}
 ---
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -91,6 +93,30 @@ spec:
       {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- if .Values.launcher.admissionPolicy.preinstalled }}
+      initContainers:
+        - name: check-launcher-admission
+          image: {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.launcher.image "tag" .Values.launcher.tag "digest" .Values.launcher.digest) | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.launcher.resources | nindent 12 }}
+          env:
+            - name: HOME
+              value: /tmp
+            - name: NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: PROBE_IMAGE
+              value: {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.launcher.image "tag" .Values.launcher.tag "digest" .Values.launcher.digest) | quote }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |-
+              {{- required "missing launcher admission probe" (.Files.Get "files/check-admission.sh") | nindent 14 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      {{- end }}
       containers:
         - name: launcher
           image: {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.launcher.image "tag" .Values.launcher.tag "digest" .Values.launcher.digest) | quote }}
