@@ -8,6 +8,12 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+### Added
+
+- Auto mode now has a **Test connection** action and a recent-decisions list, so operators
+  can verify the classifier and see when it ran. The model selector uses the provider's
+  model catalog when one is available.
+
 ### Fixed
 
 - Worker launches no longer get stuck as `failed` while their Kubernetes pod keeps running:

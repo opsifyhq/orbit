@@ -8065,6 +8065,96 @@
         }
       }
     },
+    "/api/v1/settings/auto-mode/status": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "operationId": "get_auto_mode_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoModeStatusResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/settings/auto-mode/test": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "operationId": "test_auto_mode",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestAutoModeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoModeTestResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/settings/change-review": {
       "get": {
         "tags": [
@@ -14743,6 +14833,77 @@
           }
         }
       },
+      "AutoModeDecisionView": {
+        "type": "object",
+        "required": [
+          "id",
+          "createdAt",
+          "tokens",
+          "latencyMs"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "decision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "executionId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "latencyMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "protocol": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "risk": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tokens": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "AutoModeSettings": {
         "type": "object",
         "properties": {
@@ -14787,6 +14948,108 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          }
+        }
+      },
+      "AutoModeStatusResponse": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "recent"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "recent": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AutoModeDecisionView"
+            }
+          }
+        }
+      },
+      "AutoModeTestResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "latencyMs",
+          "tokens"
+        ],
+        "properties": {
+          "decision": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DecisionOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fallback": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DecisionFallback"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "latencyMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "protocol": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "providerRequestId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "risk": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tokens": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -24862,6 +25125,22 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/TeamModelOverride"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "TestAutoModeRequest": {
+        "type": "object",
+        "properties": {
+          "settings": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AutoModeSettings",
+                "description": "Optional draft settings to test before saving. Omitted tests the stored settings."
               },
               {
                 "type": "null"

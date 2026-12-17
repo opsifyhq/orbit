@@ -83,7 +83,12 @@ credentials stay in the control plane; the worker only calls
 `POST /api/v1/worker/executions/{id}/decision`. A timeout, transport failure or invalid
 model answer uses the configured fail-closed fallback (`ask` by default, or `deny`). Per-run
 call/token budgets also fall back when exhausted. Each decision is appended as an execution
-event and audit entry, with the model request id when the provider returns one.
+event and audit entry, with the model request id when the provider returns one. The
+Settings card also shows recent classifier decisions and has a **Test connection** button
+(`POST /api/v1/settings/auto-mode/test`) that sends a harmless synthetic tool call without
+creating an execution. Recent decisions are available at
+`GET /api/v1/settings/auto-mode/status`; per-run details appear in the execution timeline
+and audit log.
 
 ## Enforcement
 

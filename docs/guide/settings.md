@@ -51,9 +51,11 @@ built-in roles; the group mappings themselves are edited under
   you choose. It is shown only with `settings:write`. The setting is
   `GET/PUT /api/v1/settings/harness`.
 - **Auto mode**: optional control-plane Layer 5 decision model for tool calls in the
-  default-ask band. Choose the protocol (OpenAI-compatible or System One), provider, model,
-  fallback (`ask` or `deny`), timeout, output-token limit and per-execution call/token
-  budgets. See [Tool policies](tool-policies.md#auto-mode-layer-5-decision-model).
+  default-ask band. Choose the protocol (OpenAI-compatible or System One), provider, model
+  from the provider's catalog (or enter one when the catalog is empty), fallback (`ask` or
+  `deny`), timeout, output-token limit and per-execution call/token budgets. Use **Test
+  connection** to verify the saved or draft configuration, and review recent classifier
+  decisions on the same card. See [Tool policies](tool-policies.md#auto-mode-layer-5-decision-model).
 - **Change review**: whether changes to agent configurations and skills must be proposed
   and approved ("Nothing (off)", "Changes made with API tokens", "All changes"), and
   whether a different person must approve. Everyone can read it; owners change it. See
