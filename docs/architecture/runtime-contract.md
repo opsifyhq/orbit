@@ -1046,6 +1046,22 @@ establish recovery. The reader accepts a fixed metric or stream selector from
 trusted configuration. The caller must reauthorize every read. No general
 query, host path or shell is an agent input.
 
+### Incident review
+
+Organization owners and admins with audit read access can list incidents at
+`GET /api/v1/incidents` and inspect `GET /api/v1/incidents/{id}/history`.
+Both endpoints return up to 100 rows. Continue with `after` set to the last
+incident ID or the last transition version respectively. The list includes
+resolved incidents. It exposes source identifiers and sequence numbers,
+without observation keys, raw payloads or credentials.
+
+With execution create permission, the same operator can submit a phase and
+severity to `POST /api/v1/incidents/{id}/history` using the current
+`expectedVersion` and `observedSequence` from the list. The operator becomes
+the owner of that transition. Reload on conflict. Resolution requires fresh
+quiet evidence after entering observation. No phase change starts a run,
+authorizes recovery or writes to the observed system.
+
 ### Registry evidence
 
 Only an explicitly configured HTTPS origin and repository may supply manifest

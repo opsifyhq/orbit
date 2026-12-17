@@ -142,3 +142,137 @@ async fn the_worker_intake_routes_answer_with_documented_statuses() {
     let place = auth_get(&path("checkpoint?generation=1"), &token);
     assert_eq!(send(&app.router, place).await.0, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn incident_review_fences_competing_operators_and_requires_new_observations() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let admin = token_for(&app.store, app.org_id, owner.id, "review").await;
+    let read = token_with_scopes(
+        &app.store,
+        app.org_id,
+        owner.id,
+        "review-reader",
+        &["audit:read"],
+    )
+    .await;
+    let viewer = token_with_scopes(
+        &app.store,
+        app.org_id,
+        owner.id,
+        "run-reader",
+        &["executions:read"],
+    )
+    .await;
+    let profile = d2_profile(&app, &format!("incident-{}", Uuid::now_v7())).await;
+    let worker = reader_token(&app, Some(profile)).await;
+    let source = app
+        .store
+        .create_intake_source(app.org_id, Some(profile), &shapes::kubernetes())
+        .await
+        .unwrap();
+    let lease = format!("/api/v1/worker/intake/sources/{source}/lease");
+    let (status, grant) = send(
+        &app.router,
+        auth_post(&lease, &worker, json!({"workerId":"observer"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{grant}");
+    let observe = |after: u64, attention: bool| {
+        auth_post(
+            "/api/v1/worker/intake/batches",
+            &worker,
+            json!({
+                "contract":1,"tenant":app.org_id,"source":source,
+                "order":{"by":"reader","generation":grant["generation"],"after":after},
+                "checkpoint":after.to_string(),
+                "records":[{"kind":"state","key":"private-key","revision":{"order":"opaque","value":after.to_string()},"present":true,"attention":attention,"payload":{"message":"private-text"}}]
+            }),
+        )
+    };
+    for answer in ["stored", "duplicate"] {
+        let (status, body) = send(&app.router, observe(0, true)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["answer"], answer, "{body}");
+    }
+    let path = "/api/v1/incidents";
+    assert_eq!(
+        send(&app.router, auth_get(path, &viewer)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, list) = send(&app.router, auth_get(path, &read)).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert!(!list.to_string().contains("private-"));
+    let rows: Vec<_> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["sourceId"] == json!(source))
+        .collect();
+    assert_eq!(rows.len(), 1);
+    let id = rows[0]["id"].as_str().unwrap();
+    let history = format!("{path}/{id}/history");
+    let request = |token: &str, version: i64, sequence: i64, phase: &str| {
+        auth_post(
+            &history,
+            token,
+            json!({
+                "expectedVersion":version,"observedSequence":sequence,"phase":phase,"severity":"warning"
+            }),
+        )
+    };
+    assert_eq!(
+        send(&app.router, request(&read, 1, 1, "investigating"))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let investigate = || send(&app.router, request(&admin, 1, 1, "investigating"));
+    let (a, b) = tokio::join!(investigate(), investigate());
+    assert!(
+        matches!(
+            (a.0, b.0),
+            (StatusCode::OK, StatusCode::CONFLICT) | (StatusCode::CONFLICT, StatusCode::OK)
+        ),
+        "{a:?} {b:?}"
+    );
+    assert_eq!(
+        send(&app.router, request(&admin, 2, 1, "observing"))
+            .await
+            .1,
+        json!(3)
+    );
+    assert_eq!(
+        send(&app.router, request(&admin, 3, 1, "resolved")).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        send(&app.router, observe(1, false)).await.1["answer"],
+        "stored"
+    );
+    assert_eq!(
+        send(&app.router, request(&admin, 3, 1, "resolved")).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        send(&app.router, request(&admin, 3, 2, "resolved")).await.1,
+        json!(4)
+    );
+    let (status, rows) = send(&app.router, auth_get(&format!("{history}?after=3"), &read)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["ownerId"], json!(owner.id));
+    assert_eq!(rows[0]["phase"], "resolved");
+    assert_eq!(
+        send(&app.router, observe(2, true)).await.1["answer"],
+        "stored"
+    );
+    let (_, list) = send(&app.router, auth_get(path, &read)).await;
+    assert!(list
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["sourceId"] == json!(source) && r["id"] != id && r["phase"] == "reopened"));
+}
