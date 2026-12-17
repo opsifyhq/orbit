@@ -17,6 +17,12 @@ http://orbit.example.com/a2a/agents/<agent-id>/.well-known/agent-card.json
 http://orbit.example.com/a2a/teams/<team-id>/.well-known/agent-card.json
 ```
 
+The pre-0.3 card path `/.well-known/agent.json` is accepted as an alias for
+`.well-known/agent-card.json` (including under `/invoke`), for clients such as older
+LiteLLM versions. Give LiteLLM the resource base URL (`.../a2a/agents/<id>`), not the full
+card file URL, if it appends the well-known path itself; otherwise it requests
+`.../agent-card.json/agent.json` and discovery fails.
+
 The `/invoke` form is also served for clients that discover under a path:
 
 ```text

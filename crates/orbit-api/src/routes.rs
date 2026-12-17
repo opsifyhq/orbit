@@ -690,8 +690,16 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::a2a::agent_card),
         )
         .route(
+            "/a2a/agents/{agent_id}/.well-known/agent.json",
+            get(handlers::a2a::agent_card_legacy),
+        )
+        .route(
             "/a2a/agents/{agent_id}/invoke/.well-known/agent-card.json",
             get(handlers::a2a::agent_card_invoke),
+        )
+        .route(
+            "/a2a/agents/{agent_id}/invoke/.well-known/agent.json",
+            get(handlers::a2a::agent_card_invoke_legacy),
         )
         .route("/a2a/agents/{agent_id}", post(handlers::a2a::agent_rpc))
         .route(
@@ -703,8 +711,16 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::a2a::team_card),
         )
         .route(
+            "/a2a/teams/{team_id}/.well-known/agent.json",
+            get(handlers::a2a::team_card_legacy),
+        )
+        .route(
             "/a2a/teams/{team_id}/invoke/.well-known/agent-card.json",
             get(handlers::a2a::team_card_invoke),
+        )
+        .route(
+            "/a2a/teams/{team_id}/invoke/.well-known/agent.json",
+            get(handlers::a2a::team_card_invoke_legacy),
         )
         .route("/a2a/teams/{team_id}", post(handlers::a2a::team_rpc))
         .route(
