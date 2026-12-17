@@ -402,6 +402,7 @@ fn kubernetes_tool_specs(
                 .unwrap_or(CapabilityEffect::Read);
             let input_schema = match capability.as_str() {
                 "namespaces.list" => json!({ "type": "object", "properties": {} }),
+                "workloads.inventory" => json!({"type":"object","properties":{"namespace":{"type":"string"}},"additionalProperties":false}),
                 "pods.list" => json!({
                     "type": "object",
                     "properties": {
@@ -1491,6 +1492,12 @@ async fn call_tool(
                     gitlab::invoke(&state.http, config, &tool.capability, &call.arguments).await
                 }
             },
+            ConnectorClient::Kubernetes(config) if tool.capability == "workloads.inventory" => {
+                config
+                    .inventory(connection.id.to_string(), &call.arguments)
+                    .await
+                    .map(|s| json!(s))
+            }
             ConnectorClient::Kubernetes(config) => {
                 config.invoke(&tool.capability, &call.arguments).await
             }

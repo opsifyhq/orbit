@@ -5,6 +5,7 @@
 //! Supports a ServiceAccount token or a static kubeconfig (token/client cert only). Auth
 //! plugins (`exec`) and insecure TLS are rejected; credentials never leave the worker.
 
+mod inventory;
 use base64::Engine;
 use serde_json::{json, Value};
 
@@ -1453,5 +1454,31 @@ users:
             MockApiServer::start(|_| (500, json!({ "secret": "x" })), json!({})).await;
         let error = client.test_connection().await.unwrap_err();
         assert!(!error.contains("secret"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn inventory_checks_scope_projects_only_images_and_reports_lost_page() {
+        let (server,client)=MockApiServer::start(|line| {
+            if line.contains("continue="){return (410,json!({"message":"private"}))}
+            (200,json!({"metadata":{"resourceVersion":"14","continue":"next"},"items":[{
+                "metadata":{"namespace":"demo","uid":"a","name":"api","ownerReferences":[{"controller":true,"uid":"r"}],"labels":{"pod-template-hash":"abc"}},
+                "spec":{"initContainers":[{"name":"init","image":"init:2"}],"containers":[{"name":"app","image":"app:1","env":[{"value":"private"}]}]},
+                "status":{"phase":"Pending","containerStatuses":[{"name":"app","imageID":"runtime"}]}
+            }]}))
+        },json!({"allowedResources":["pods"],"namespaces":["demo"]})).await;
+        assert!(client
+            .inventory("id".into(), &json!({"namespace":"other"}))
+            .await
+            .is_err());
+        let s = client
+            .inventory("id".into(), &json!({"namespace":"demo"}))
+            .await
+            .unwrap();
+        assert_eq!(server.requests().len(), 2);
+        assert!(!s.complete);
+        assert_eq!(s.pod_count, 1);
+        assert!(s.containers[0].init && s.containers[0].image_id.is_none());
+        assert_eq!(s.containers[1].image_id.as_deref(), Some("runtime"));
+        assert!(!json!(s).to_string().contains("private"));
     }
 }

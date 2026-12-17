@@ -994,3 +994,15 @@ The manifest describes what the API resolved at dispatch. A harness may select
 a model internally. Unreported versions and image digests are null. A mutable
 image tag or a harness release tested in CI cannot establish binary identity.
 Older runs have no backfilled manifest. Reruns resolve current permissions again.
+
+### Kubernetes inventory
+
+The read capability `workloads.inventory` projects a namespace PodList to a
+version 1 snapshot of pod-backed containers. The broker supplies the connection
+identity. A revision is the controller revision hash or pod template hash when
+present. The owner is the immediate controlling object. Desired images come
+from pod specs, observed IDs from matching container statuses. Missing runtime
+IDs are unknown. Scaled-to-zero controllers are outside this projection.
+Compare authorized snapshots only within one connection and namespace.
+Incomplete scans cannot establish absence. Never use a snapshot as authority
+to change a workload.
