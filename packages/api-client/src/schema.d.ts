@@ -1919,6 +1919,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/auto-mode/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_auto_mode_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/auto-mode/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["test_auto_mode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/change-review": {
         parameters: {
             query?: never;
@@ -3762,6 +3794,24 @@ export interface components {
             targetId?: string | null;
             targetType?: string | null;
         };
+        AutoModeDecisionView: {
+            /** Format: date-time */
+            createdAt: string;
+            decision?: string | null;
+            /** Format: uuid */
+            executionId?: string | null;
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            latencyMs: number;
+            model?: string | null;
+            protocol?: string | null;
+            reason?: string | null;
+            risk?: string | null;
+            source?: string | null;
+            /** Format: int64 */
+            tokens: number;
+        };
         AutoModeSettings: {
             enabled?: boolean;
             fallback?: components["schemas"]["DecisionFallback"];
@@ -3777,6 +3827,26 @@ export interface components {
             providerId?: string | null;
             /** Format: int32 */
             timeoutSeconds?: number;
+        };
+        AutoModeStatusResponse: {
+            enabled: boolean;
+            recent: components["schemas"]["AutoModeDecisionView"][];
+        };
+        AutoModeTestResponse: {
+            decision?: components["schemas"]["DecisionOutcome"] | null;
+            error?: string | null;
+            fallback?: components["schemas"]["DecisionFallback"] | null;
+            /** Format: int64 */
+            latencyMs: number;
+            model?: string | null;
+            ok: boolean;
+            protocol?: string | null;
+            providerRequestId?: string | null;
+            reason?: string | null;
+            risk?: string | null;
+            source?: string | null;
+            /** Format: int64 */
+            tokens: number;
         };
         /**
          * @description The part of an autonomy spec that decides what may run without a human: the level and
@@ -7438,6 +7508,9 @@ export interface components {
             /** Format: uuid */
             agentId: string;
             model?: components["schemas"]["TeamModelOverride"] | null;
+        };
+        TestAutoModeRequest: {
+            settings?: components["schemas"]["AutoModeSettings"] | null;
         };
         /**
          * @description Fields a rule can match on. Every configured field must match (AND). An empty matcher
@@ -12446,6 +12519,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AutoModeSettings"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_auto_mode_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoModeStatusResponse"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    test_auto_mode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestAutoModeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoModeTestResponse"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

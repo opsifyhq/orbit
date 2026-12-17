@@ -575,6 +575,14 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::auto_mode::get_auto_mode).put(handlers::auto_mode::update_auto_mode),
         )
         .route(
+            "/api/v1/settings/auto-mode/status",
+            get(handlers::auto_mode::get_auto_mode_status),
+        )
+        .route(
+            "/api/v1/settings/auto-mode/test",
+            post(handlers::auto_mode::test_auto_mode),
+        )
+        .route(
             "/api/v1/settings/oidc",
             get(handlers::settings::get_oidc).put(handlers::settings::update_oidc),
         )
