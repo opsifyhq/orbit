@@ -284,23 +284,54 @@ Lifecycle:
 The mapping rules are unit-tested against `kubectl`/`docker inspect` fixtures in
 `services/launcher/src/mapping.rs`, and the API side (execution error, event, team
 finalization, audit) against a mock launcher in `crates/orbit-api/tests/api_integration/`.
-For a real runtime, run the cluster smoke check against kind, microk8s or the mkd.local
-deployment:
+For a real runtime, use an authorized disposable namespace with launch
+safeguards already in place. Do not enable a launcher just to run these checks
+on a fixed-worker installation.
 
-```bash
-API_URL=http://orbit.mdk.local ORBIT_API_TOKEN=<token> ./scripts/smoke-worker-termination.sh
+### Observe a single execution
+
+1. Use a disposable read-only task with a unique marker. Record the expected
+   result privately. Collect the launch identifier from the execution. Check
+   the image and resource limits against the exact selected profile.
+2. While the Job exists, run the observer below. It reads Job and pod specs
+   and requests only the owner metadata in the output for the exact environment
+   Secret. Kubernetes still requires get permission on that Secret. Keep this
+   permission with the authorized operator, never the launcher or worker.
+3. Check execution outcome and the expected broker invocation separately.
+   Confirm that the result contains the marker and a second isolated execution
+   has no access to the first workspace or credentials. Verify the launch
+   record and token revocation before and after the Job TTL expires.
+
+```sh
+python3 scripts/helm/observe-job.py --context "$CONTEXT" --namespace "$NAMESPACE" \
+  --launch "$LAUNCH_ID" --wait 420
 ```
 
-It creates a mock agent, a Kubernetes worker profile with a tiny memory limit
-(`MEMORY_LIMIT`, default `16Mi`) and an auto-launch team, starts a run so the API launches a
-single-execution Job, and waits for the runtime to OOM-kill the worker. It then asserts the
-execution failed with `worker_oom` and carries `workerName`, `exitCode`, `restartCount` and
-`terminatedAt`, that the launch is `failed`, that the team step/run are terminal with exactly
-one step (no rerun), and that a `worker.oom_killed` audit entry exists. The execution is
-already `dispatched` and bound to the worker before the container starts, so a worker killed
-during start-up is covered too.
+A successful Job can correspond to a cancelled execution. Conversely, worker
+death can leave an outstanding effect. Before retrying, correlate the launch,
+execution, approval and remote result. If the receiver cannot confirm the effect,
+hold for reconciliation. Never use pod completion alone as a retry signal.
 
-Eviction, non-zero exit and node loss are not forced by the script; they are covered by the
-fixture tests. To exercise them by hand, drain the node running a live worker
-(`kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`), or delete its pod while
-a run is in flight, and check the same fields on the execution.
+| Observation | Operator action |
+|---|---|
+| No Job after submission | Check recorded launch intent and scoped admission events. Do not create a replacement manually |
+| Pending or missing image | Check the selected platform digest, pull access, quota and scheduling conditions. Correct the cause before another launch |
+| Missing auth Secret | Restore the approved reference. Never substitute platform or launcher credentials |
+| Approval pending during interruption | Check approval state and execution ownership before resuming. Verify exactly one intended result |
+| Worker or control plane interrupted | Reconcile the original launch ID and persisted outcome before considering another attempt |
+| Terminal record and expired TTL with objects left | Check owner UIDs and deletion conditions. Escalate to the namespace owner. Do not delete by prefix or drain nodes |
+
+For a controlled failure in an empty disposable installation only, run the
+existing termination smoke check with the API endpoint and operator credential
+configured privately. It deliberately creates a mock worker with a tiny memory
+limit, checks the worker_oom classification, terminal launch, execution, team
+step and audit record. It creates persistent test records. Keep it separate
+from shared data. Run it only when that test profile is supported.
+
+```sh
+./scripts/smoke-worker-termination.sh
+```
+
+Node failure and eviction remain separate platform exercises. A namespace
+operator should use the existing fixture tests and report those cases as
+unobserved when the platform has not supplied evidence.
