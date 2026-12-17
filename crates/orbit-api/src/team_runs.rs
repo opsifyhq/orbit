@@ -1737,10 +1737,14 @@ pub(crate) async fn start_queue_item(
             .filter(|s| s.enabled && s.provider == "gitlab")
         {
             if let Some(policy) = &source.completion_policy {
-                let binding = crate::gitlab_intent::freeze(
+                let (binding, qualified) = crate::gitlab_intent::freeze(
                     state, team, source, policy, &item, &payload, run_id,
                 )
                 .await?;
+                if qualified {
+                    input["gitlabDeliveryProfile"] =
+                        serde_json::json!(crate::gitlab_profile::PROFILE);
+                }
                 input["deliveryBinding"] = serde_json::json!(binding);
             }
         }

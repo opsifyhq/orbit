@@ -398,6 +398,12 @@ pub async fn get_readiness(
                                 format!("The {name} host cannot be used: {error}."),
                             )),
                             Ok(connector) => {
+                                if crate::gitlab_profile::qualifies(&connector, source, None).await
+                                {
+                                    view.verifiable = true;
+                                    view.missing_guarantees.clear();
+                                    view.problems.retain(|p| p.code != "adapter_guarantees");
+                                }
                                 view.permission = probe(
                                     host,
                                     &connector.client,

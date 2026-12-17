@@ -22,6 +22,7 @@ pub mod extract;
 pub mod github_delivery;
 pub mod gitlab_delivery;
 pub mod gitlab_intent;
+mod gitlab_profile;
 pub mod handlers;
 pub mod images;
 pub mod issue_sync;

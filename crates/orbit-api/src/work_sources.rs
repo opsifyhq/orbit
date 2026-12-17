@@ -345,7 +345,7 @@ pub(crate) fn encode_segment(value: &str) -> String {
     encode_gitlab_segment(value)
 }
 
-fn encode_gitlab_segment(value: &str) -> String {
+pub(crate) fn encode_gitlab_segment(value: &str) -> String {
     value
         .bytes()
         .map(|byte| {

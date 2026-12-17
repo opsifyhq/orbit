@@ -396,14 +396,27 @@ pub fn is_ambient_credential_name(host: CodeHostKind, name: &str) -> bool {
         .any(|known| known.eq_ignore_ascii_case(name))
 }
 
+/// A narrowly qualified adapter profile. Never use as a provider-wide default.
+/// The caller must attest the same profile at capture and verification (ADR 0020).
+pub fn gitlab_ce_19_6_4_project() -> GuaranteeSet {
+    use Guarantee::*;
+    GuaranteeSet::of([
+        FrozenPolicy,
+        SourcePagination,
+        ClaimRecovery,
+        RemoteVerification,
+        AuthoritativeIssueLinks,
+        IssueSync,
+        WriteRecovery,
+        StableIdentity,
+    ])
+}
+
 /// What the control plane's adapter for a provider guarantees in this build.
 ///
 /// GitHub: what #681 to #691 proved, on a repository path (no stable id yet).
-/// GitLab: nothing. #695 to #703 record the evidence for each property and #704 runs
-/// both code hosts through one scenario table, all against stand-ins. That shows what
-/// ORBIT does, not what a GitLab instance answers, so nothing is declared from it. A
-/// property is added here by the change that shows it against a live instance (#679),
-/// never before.
+/// GitLab has no unconditional guarantees. The narrowly scoped live profile
+/// requires evidence from a particular project and instance (#762).
 pub fn adapter_guarantees(provider: CodeHostKind) -> GuaranteeSet {
     match provider {
         CodeHostKind::Github => GuaranteeSet::of(

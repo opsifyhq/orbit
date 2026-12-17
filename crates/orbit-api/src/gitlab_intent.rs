@@ -25,7 +25,7 @@ pub(crate) async fn freeze(
     item: &TeamQueueItem,
     payload: &serde_json::Value,
     attempt: Uuid,
-) -> Result<DeliveryBinding, ApiError> {
+) -> Result<(DeliveryBinding, bool), ApiError> {
     let refuse = |why: String| {
         ApiError::bad_request(format!(
             "The completion policy cannot be frozen for this item: {why}"
@@ -113,7 +113,7 @@ pub(crate) async fn freeze(
         .map_err(|error| refuse(error.into()))?;
     let repository =
         RepositoryRef::new(instance, Some(id), &path).map_err(|error| refuse(error.into()))?;
-    DeliveryBinding::freeze(
+    let binding = DeliveryBinding::freeze(
         team.org_id,
         repository,
         &item.external_key,
@@ -123,5 +123,7 @@ pub(crate) async fn freeze(
         attempt,
         connection_id,
     )
-    .map_err(|error| refuse(error.into()))
+    .map_err(|error| refuse(error.into()))?;
+    let qualified = crate::gitlab_profile::qualifies(&connector, source, Some(&binding)).await;
+    Ok((binding, qualified))
 }
