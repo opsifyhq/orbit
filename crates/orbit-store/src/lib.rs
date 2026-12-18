@@ -48,6 +48,9 @@ pub mod executions;
 pub mod github_delivery;
 pub mod identity;
 pub mod in_use;
+pub mod incidents;
+pub mod intake;
+pub mod intake_control;
 pub mod issue_sync;
 pub mod measures;
 pub mod metrics;
@@ -61,6 +64,7 @@ pub mod recovery;
 pub mod responsibilities;
 pub mod review;
 pub mod secrets;
+pub mod self_learning;
 pub mod sharing;
 pub mod skills;
 pub mod team_queue;
@@ -73,7 +77,7 @@ pub mod worker_tokens;
 pub mod workers;
 
 pub use agents::{AgentListFilter, TeamFilter};
-pub use artifacts::{Artifact, ArtifactWrite, NewArtifact};
+pub use artifacts::{Artifact, ArtifactWrite, NewArtifact, WorkOfRun};
 pub use changes::{
     ChangeProposal, ChangeProposalFilter, ChangeReviewPolicy, NewChangeProposal, SkillChange,
     SkillVersion, SkillVersionSummary, CHANGE_REVIEW_MODES,

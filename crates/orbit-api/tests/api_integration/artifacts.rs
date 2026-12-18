@@ -460,6 +460,32 @@ async fn a_step_stores_typed_artifacts_bound_to_what_produced_them() {
     assert_eq!(status, StatusCode::OK, "{detail}");
     assert_eq!(detail["artifact"]["revokedAt"], Value::Null);
 
+    // An artifact of no work names no responsibility, and the database holds to it.
+    let (status, body) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/artifacts/{id}"), &user),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["artifact"]["responsibilityId"], Value::Null, "{body}");
+    for columns in ["1", "NULL"] {
+        let refused = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO artifacts (id, org_id, execution_id, agent_id, name, kind, version, \
+                 digest, size_bytes, responsibility_id, responsibility_version) \
+             SELECT gen_random_uuid(), org_id, execution_id, agent_id, 'unbound', kind, version, \
+                 digest, size_bytes, gen_random_uuid(), {columns} FROM artifacts WHERE id = $1",
+        )))
+        .bind(id.parse::<Uuid>().unwrap())
+        .execute(app.store.pool())
+        .await;
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("artifacts_responsibility_is")),
+            "{refused:?}"
+        );
+    }
+
     // The database keeps all of it as it is.
     let artifact: Uuid = id.parse().unwrap();
     let kept: Uuid = of[0].parse().unwrap();
@@ -951,4 +977,270 @@ async fn a_team_declares_artifacts_by_name_and_kind() {
         json!([{ "name": "weekly", "kind": "report" }]),
         "{team}"
     );
+}
+
+/// Expiring looks at every organization and only one caller does it at a time, so the
+/// tests that call it take turns.
+static EXPIRING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Remove the content of artifacts stored more than a year ago, as the retention loop
+/// does. The other tests' artifacts are new.
+pub(super) async fn expire_after_a_year(app: &TestApp) {
+    let _turn = EXPIRING.lock().await;
+    app.store
+        .expire_artifacts(chrono::Utc::now() - chrono::Duration::days(365))
+        .await
+        .unwrap();
+}
+
+/// A copy of an artifact's row and content that was stored 400 days ago. Without
+/// `names_work` it is one stored before the ledger recorded its run.
+pub(super) async fn aged_copy(app: &TestApp, of: Uuid, names_work: bool) -> Uuid {
+    let id = Uuid::now_v7();
+    for statement in [
+        "INSERT INTO artifacts (id, org_id, execution_id, agent_id, team_run_id, step_node, \
+             step_attempt, work_id, work_attempt, name, kind, version, digest, size_bytes, \
+             responsibility_id, responsibility_version, created_at) \
+         SELECT $2, org_id, execution_id, agent_id, team_run_id, step_node, step_attempt, \
+             CASE WHEN $3 THEN work_id END, CASE WHEN $3 THEN work_attempt END, \
+             CASE WHEN $3 THEN 'aged' ELSE 'aged-unnamed' END, kind, version, digest, \
+             size_bytes, CASE WHEN $3 THEN responsibility_id END, \
+             CASE WHEN $3 THEN responsibility_version END, now() - interval '400 days' \
+         FROM artifacts WHERE id = $1",
+        "INSERT INTO artifact_contents (artifact_id, content) \
+         SELECT $2, content FROM artifact_contents WHERE artifact_id = $1 AND $3 IS NOT NULL",
+    ] {
+        let done = sqlx::query(statement)
+            .bind(of)
+            .bind(id)
+            .bind(names_work)
+            .execute(app.store.pool())
+            .await
+            .unwrap();
+        assert_eq!(done.rows_affected(), 1);
+    }
+    id
+}
+
+pub(super) async fn has_content(app: &TestApp, id: Uuid) -> bool {
+    app.store
+        .artifact_content(app.org_id, id)
+        .await
+        .unwrap()
+        .is_some()
+}
+
+/// #740: the content of an old artifact goes once nothing can still need it. What it was
+/// stays, it is not called revoked, and the content does not come back.
+#[tokio::test]
+async fn old_content_expires_once_its_run_and_team_run_have_ended() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    use orbit_domain::ExecutionStatus::Succeeded;
+    let token = worker_token(&app.store, app.org_id, "retention-worker").await;
+    let owner = owner_user(&app).await;
+    let user = token_for(&app.store, app.org_id, owner.id, "retention").await;
+    let agent = app.agent_id;
+    let stored =
+        |body: &Value| -> Uuid { body["artifact"]["id"].as_str().unwrap().parse().unwrap() };
+
+    // A run that has not ended keeps its content, however old.
+    let execution = running_execution(&app, agent).await;
+    let (status, body) = store(&app, &token, execution, findings("Expires")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let recent = stored(&body);
+    let old = aged_copy(&app, recent, true).await;
+    expire_after_a_year(&app).await;
+    assert!(has_content(&app, old).await, "its run is still running");
+
+    let finished = send(
+        &app.router,
+        worker_request(
+            "POST",
+            &format!("/api/v1/worker/executions/{execution}/complete"),
+            &token,
+            Some(json!({ "status": "succeeded", "output": { "text": "Done." } })),
+        ),
+    )
+    .await;
+    assert!(finished.0.is_success(), "{finished:?}");
+    expire_after_a_year(&app).await;
+    assert!(!has_content(&app, old).await);
+    assert!(has_content(&app, recent).await, "it is not old");
+
+    // A step that ended keeps it until its team run has ended: a next step may read it.
+    let (status, team) = make_workflow_team(
+        &app,
+        json!({
+            "nodes": [
+                declaring("web", agent, json!([{ "name": "findings", "kind": "finding_set" }])),
+                workflow_node("review", agent, &[]),
+            ],
+            "edges": [
+                workflow_edge("start", "web", "always", None),
+                workflow_edge("web", "review", "success", None),
+            ],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let run = start_run(&app, team["id"].as_str().unwrap().parse().unwrap()).await;
+    let web = running_workflow_step(&app, run, "web").await;
+    let (status, body) = store(
+        &app,
+        &token,
+        web.execution_id.unwrap(),
+        findings("Handed on"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let handed = aged_copy(&app, stored(&body), true).await;
+    end_workflow_step(&app, run, &web, Succeeded, "found").await;
+    expire_after_a_year(&app).await;
+    assert!(has_content(&app, handed).await, "its team run goes on");
+    let review = running_workflow_step(&app, run, "review").await;
+    end_workflow_step(&app, run, &review, Succeeded, "reviewed").await;
+    expire_after_a_year(&app).await;
+    assert!(!has_content(&app, handed).await);
+
+    // What is left: where it came from, its digest, and when the content went.
+    let path = format!("/api/v1/artifacts/{old}");
+    let (status, detail) = send(&app.router, auth_get(&path, &user)).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert!(detail["artifact"]["expiredAt"].is_string(), "{detail}");
+    assert_eq!(detail["artifact"]["revokedAt"], Value::Null);
+    assert_eq!(detail["artifact"]["executionId"], json!(execution));
+    assert_eq!(detail["content"], Value::Null);
+    assert_eq!(detail["digestMatches"], Value::Null);
+    for statement in [
+        "INSERT INTO artifact_contents (artifact_id, content) VALUES ($1, '{}')",
+        "DELETE FROM artifact_expirations WHERE artifact_id = $1",
+        "UPDATE artifact_expirations SET expired_at = now() WHERE artifact_id = $1",
+    ] {
+        let refused = sqlx::query(statement)
+            .bind(old)
+            .execute(app.store.pool())
+            .await;
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("expir")),
+            "{statement}: {refused:?}"
+        );
+    }
+
+    // That it is not to be used can still be said.
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("{path}/revoke"),
+            &user,
+            json!({ "reason": "the finding was wrong" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["revokedAt"].is_string() && body["expiredAt"].is_string());
+
+    // An expiration goes with its artifact's execution and organization.
+    sqlx::query("DELETE FROM organizations WHERE id = $1")
+        .bind(app.org_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM artifact_expirations WHERE artifact_id = ANY($1)")
+            .bind(vec![old, handed])
+            .fetch_one(app.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn internal_acceptance_is_scoped_to_the_reader_and_exact_report() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let user = token_for(&app.store, app.org_id, owner.id, "recipient").await;
+    let viewer = token_with_scopes(
+        &app.store,
+        app.org_id,
+        owner.id,
+        "read-only",
+        &["executions:read"],
+    )
+    .await;
+    let worker = worker_token(&app.store, app.org_id, "report-worker").await;
+    let run = running_execution(&app, app.agent_id).await;
+    let (status, result) = store(&app, &worker, run, large("report", 1)).await;
+    assert_eq!(status, StatusCode::OK);
+    let id: Uuid = result["artifact"]["id"].as_str().unwrap().parse().unwrap();
+    let digest = result["artifact"]["digest"].as_str().unwrap();
+    let path = format!("/api/v1/artifacts/{id}/accept-report");
+    let request = || auth_post(&path, &user, json!({"digest":digest}));
+    let count = || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM report_acceptances WHERE artifact_id=$1")
+            .bind(id)
+            .fetch_one(app.store.pool())
+    };
+    assert_eq!(count().await.unwrap(), 0);
+    for (who, body, expected) in [
+        (&viewer, json!({"digest":digest}), StatusCode::FORBIDDEN),
+        (
+            &user,
+            json!({"digest":"0".repeat(64)}),
+            StatusCode::CONFLICT,
+        ),
+        (
+            &user,
+            json!({"digest":digest,"recipientId":Uuid::now_v7()}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let (status, _) = send(&app.router, auth_post(&path, who, body)).await;
+        assert_eq!(status, expected);
+    }
+    assert!(app
+        .store
+        .accept_report(Uuid::now_v7(), id, owner.id, digest)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(count().await.unwrap(), 0);
+    let (first, second) = tokio::join!(send(&app.router, request()), send(&app.router, request()));
+    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+    assert_eq!(first, second);
+    assert_eq!(first.1["recipientId"], json!(owner.id));
+    assert_eq!(first.1["digest"], digest);
+    assert!(first.1.get("content").is_none());
+    assert_eq!(send(&app.router, request()).await, first);
+    assert_eq!(count().await.unwrap(), 1);
+    let (status, other) = store(&app, &worker, run, findings("example")).await;
+    assert_eq!(status, StatusCode::OK);
+    let other_path = format!(
+        "/api/v1/artifacts/{}/accept-report",
+        other["artifact"]["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        send(
+            &app.router,
+            auth_post(
+                &other_path,
+                &user,
+                json!({"digest":other["artifact"]["digest"]})
+            )
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    app.store
+        .revoke_artifact(app.org_id, id, owner.id, "withdrawn")
+        .await
+        .unwrap();
+    assert_eq!(send(&app.router, request()).await.0, StatusCode::CONFLICT);
+    assert_eq!(count().await.unwrap(), 1);
 }

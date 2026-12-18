@@ -27,6 +27,7 @@ spec:
         {{- end }}
       {{- end }}
     spec:
+      {{- include "orbit.placement" . | nindent 6 }}
       serviceAccountName: {{ include "orbit.serviceAccountName" . }}
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
@@ -41,6 +42,8 @@ spec:
         - name: import-opencode-auth
           image: {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.opencodeWorker.image "tag" .Values.opencodeWorker.tag "digest" .Values.opencodeWorker.digest) | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
+          resources:
+            {{- toYaml .Values.opencodeWorker.resources | nindent 12 }}
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           command: ["/bin/sh", "-c"]
@@ -67,7 +70,7 @@ spec:
             {{- if .Values.caCertificates.enabled }}
             - name: ca-bundle
               mountPath: /etc/ssl/certs/ca-bundle.crt
-              subPath: {{ .Values.caCertificates.key }}
+              subPath: {{ .Values.caCertificates.key | quote }}
               readOnly: true
             {{- end }}
             - name: tmp
@@ -136,7 +139,7 @@ spec:
             {{- if .Values.caCertificates.enabled }}
             - name: ca-bundle
               mountPath: /etc/ssl/certs/ca-bundle.crt
-              subPath: {{ .Values.caCertificates.key }}
+              subPath: {{ .Values.caCertificates.key | quote }}
               readOnly: true
             {{- end }}
             - name: tmp
@@ -159,7 +162,10 @@ spec:
         {{- if .Values.caCertificates.enabled }}
         - name: ca-bundle
           secret:
-            secretName: {{ .Values.caCertificates.secretName }}
+            secretName: {{ .Values.caCertificates.secretName | quote }}
+            items:
+              - key: {{ .Values.caCertificates.key | quote }}
+                path: {{ .Values.caCertificates.key | quote }}
         {{- end }}
         - name: tmp
           emptyDir:
@@ -182,16 +188,4 @@ spec:
             name: {{ .Values.opencodeWorker.config.existingConfigMap }}
             optional: true
         {{- end }}
-      {{- with .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.affinity }}
-      affinity:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
 {{- end }}

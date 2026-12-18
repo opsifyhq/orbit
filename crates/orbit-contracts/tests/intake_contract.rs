@@ -110,7 +110,7 @@ fn every_rejected_batch_is_refused_for_its_own_reason() {
     let files = fixtures("batches/rejected");
     assert_eq!(
         files.len(),
-        17,
+        18,
         "a fixture was added or removed: update this count"
     );
     for (name, value) in files {

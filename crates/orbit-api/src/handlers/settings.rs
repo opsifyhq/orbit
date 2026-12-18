@@ -717,6 +717,63 @@ pub async fn update_approvals(
     Ok(Json(body))
 }
 
+/// Platform-setting key holding what work the installation starts.
+pub const WORK_SETTING_KEY: &str = "work";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkSettings {
+    /// Start work whose contract requires its stored report (`artifact_stored.v1`).
+    /// Default `false`. Turn it on only when every API replica runs a release that has
+    /// this setting: an earlier one ends such work as refused or failed. Turning it off
+    /// starts no more of it; a run that was started is finished and decided.
+    pub run_stored_reports: bool,
+}
+
+/// Read what work the installation starts; a missing or malformed value is off.
+pub async fn load_work_settings(store: &orbit_store::Store) -> Result<WorkSettings, ApiError> {
+    let value = store.get_platform_setting(WORK_SETTING_KEY).await?;
+    Ok(value
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default())
+}
+
+#[utoipa::path(get, path = "/api/v1/settings/work", tag = "settings", responses((status = 200, body = WorkSettings)))]
+pub async fn get_work(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<WorkSettings>, ApiError> {
+    auth.require(Permission::SettingsRead)?;
+    Ok(Json(load_work_settings(&state.store).await?))
+}
+
+#[utoipa::path(put, path = "/api/v1/settings/work", tag = "settings", request_body = WorkSettings, responses((status = 200, body = WorkSettings)))]
+pub async fn update_work(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    ApiJson(body): ApiJson<WorkSettings>,
+) -> Result<Json<WorkSettings>, ApiError> {
+    auth.require(Permission::SettingsWrite)?;
+    require_full_authority(&auth, "work settings")?;
+    let before = load_work_settings(&state.store).await?;
+    let value =
+        serde_json::to_value(&body).map_err(|error| ApiError::bad_request(error.to_string()))?;
+    state
+        .store
+        .set_platform_setting(WORK_SETTING_KEY, &value, Some(auth.user_id))
+        .await?;
+    audit::record(
+        &state,
+        &auth,
+        "settings.work.update",
+        Some("platform_setting"),
+        None,
+        serde_json::json!({ "before": before, "after": body }),
+    )
+    .await;
+    Ok(Json(body))
+}
+
 #[cfg(test)]
 mod verified_email_tests {
     use super::*;

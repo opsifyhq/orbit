@@ -27,6 +27,7 @@ spec:
         {{- end }}
       {{- end }}
     spec:
+      {{- include "orbit.placement" . | nindent 6 }}
       serviceAccountName: {{ include "orbit.serviceAccountName" . }}
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
@@ -40,12 +41,23 @@ spec:
         - name: seed-pi-auth
           image: {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.piWorker.image "tag" .Values.piWorker.tag "digest" .Values.piWorker.digest) | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
+          resources:
+            {{- toYaml .Values.piWorker.resources | nindent 12 }}
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           command:
             - /bin/sh
             - -c
-            - mkdir -p /home/orbit/.pi/agent && cp -a /seed/pi-agent/. /home/orbit/.pi/agent/ && chmod -R u+rwX /home/orbit/.pi/agent
+            - |
+              set -eu
+              umask 077
+              mkdir -p /home/orbit/.pi/agent
+              {{- if .Values.piWorker.auth.existingSecret }}
+              for file in /seed/pi-agent/*; do
+                [ -f "$file" ] || continue
+                cat "$file" > "/home/orbit/.pi/agent/${file##*/}"
+              done
+              {{- end }}
           volumeMounts:
             - name: pi-home
               mountPath: /home/orbit/.pi
@@ -108,7 +120,7 @@ spec:
             {{- if .Values.caCertificates.enabled }}
             - name: ca-bundle
               mountPath: /etc/ssl/certs/ca-bundle.crt
-              subPath: {{ .Values.caCertificates.key }}
+              subPath: {{ .Values.caCertificates.key | quote }}
               readOnly: true
             {{- end }}
             - name: tmp
@@ -123,7 +135,10 @@ spec:
         {{- if .Values.caCertificates.enabled }}
         - name: ca-bundle
           secret:
-            secretName: {{ .Values.caCertificates.secretName }}
+            secretName: {{ .Values.caCertificates.secretName | quote }}
+            items:
+              - key: {{ .Values.caCertificates.key | quote }}
+                path: {{ .Values.caCertificates.key | quote }}
         {{- end }}
         - name: tmp
           emptyDir:
@@ -137,16 +152,4 @@ spec:
             secretName: {{ .Values.piWorker.auth.existingSecret }}
             optional: true
         {{- end }}
-      {{- with .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.affinity }}
-      affinity:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
 {{- end }}

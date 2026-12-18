@@ -1,0 +1,27 @@
+{{- /* Explicit registry restrictions must never silently disappear during rendering. */ -}}
+{{- if and .Values.launcher.enabled .Values.launcher.admissionPolicy.enabled .Values.images.allowedPrefixes -}}
+{{- if not (or (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") (semverCompare ">=1.30-0" .Capabilities.KubeVersion.Version)) -}}
+{{- fail "images.allowedPrefixes requires the v1 ValidatingAdmissionPolicy API. Supply --kube-version 1.30.0 or later only for a compatible cluster" -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.launcher.admissionPolicy.preinstalled -}}
+{{- if or .Values.namespaceOnly (not .Values.launcher.enabled) .Values.launcher.admissionPolicy.enabled (not .Values.images.requireDigest) .Values.platform.seedWorkerProfile -}}
+{{- fail "preinstalled admission requires a dynamic launcher, chart admission disabled, strict image digests and no seeded profile. Keep namespaceOnly for fixed workers" -}}
+{{- end -}}
+{{- if and .Values.monitoring.serviceMonitor.enabled .Values.monitoring.serviceMonitor.namespace (ne .Values.monitoring.serviceMonitor.namespace .Release.Namespace) -}}
+{{- fail "preinstalled admission requires namespace-local monitoring" -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.namespaceOnly -}}
+{{- if or .Values.launcher.enabled .Values.launcher.admissionPolicy.enabled .Values.platform.seedWorkerProfile -}}
+{{- fail "namespaceOnly requires launcher.enabled=false, launcher.admissionPolicy.enabled=false and platform.seedWorkerProfile=false. Apply values-namespace.yaml last" -}}
+{{- end -}}
+{{- with .Values.monitoring.serviceMonitor -}}
+{{- if and .enabled .namespace (ne .namespace $.Release.Namespace) -}}
+{{- fail "namespaceOnly requires monitoring.serviceMonitor.namespace to be empty or the release namespace" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.namespaceOnly .Values.monitoring.serviceMonitor.enabled (not (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/ServiceMonitor")) -}}
+{{- fail "namespaceOnly requires an existing monitoring.coreos.com/v1/ServiceMonitor API for monitoring.serviceMonitor.enabled. Disable discovery or confirm platform support before rendering offline with --api-versions monitoring.coreos.com/v1/ServiceMonitor" -}}
+{{- end -}}

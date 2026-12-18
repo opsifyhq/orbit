@@ -78,11 +78,13 @@ current one.
   one piece for each resource in scope, in the transaction that ends the
   occurrence. An occurrence that a check stopped is not work.
 - **One kind of work is run: a report on a responsibility's cadence, done by one
-  agent, whose only evidence is `output_delivered.v1`.** It is queued and the
+  agent or a team, whose evidence is `output_delivered.v1`.** One agent's report that
+  requires its stored artifact (`artifact_stored.v1`, alone or with the delivery) is
+  run when the installation has turned that on ([ADR 0029](0029-typed-artifacts.md)).
+  Work that is run is queued and the
   occurrence ends as `started` with `work_admitted`. All other work is closed as
-  `refused` with `work_contracts_not_run`, as before: a team's work, any other
-  goal, and a report that requires `artifact_stored.v1`, because nothing stores
-  artifacts until #740. `Support::of_this_build()` is the list.
+  `refused` with `work_contracts_not_run`, as before: any other goal, and a report that requires `artifact_stored.v1` while that is off.
+  `Support::of_this_build()` is the list of what can run.
 - `GET /api/v1/responsibilities/{id}/work` and `…/work/{workId}` show the work,
   its attempts and its transitions, to whoever may see the responsibility.
 - `POST …/work/{workId}/cancel`, `…/reconcile` and `…/reopen` are for whoever may

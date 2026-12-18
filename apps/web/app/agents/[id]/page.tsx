@@ -22,11 +22,13 @@ import {
 import { toast } from "sonner";
 
 import { A2aPublish } from "@/components/a2a-publish";
+import { AgentMemoryTab } from "@/components/agents/agent-memory-tab";
 import { approvalModeLabel } from "@/components/agents/approval-mode";
 import { exportResource } from "@/components/export-resource-button";
 import { RunAgentDialog } from "@/components/agents/run-agent-dialog";
 import { VersionHistory } from "@/components/changes/version-history";
 import { LinkedOutputs } from "@/components/outputs/linked-outputs";
+import { SelfLearningProposals } from "@/components/self-learning-proposals";
 import { ExecutionListHeader, ExecutionRow, executionTask } from "@/components/executions/execution-row";
 import { executionStatusMeta } from "@/components/ui/status";
 import { Badge } from "@/components/ui/badge";
@@ -60,7 +62,7 @@ import { formatDateTime, formatDuration, formatTimeout, relativeTime, titleCase 
 import type { ExecutionRecord } from "@/lib/types";
 import { autonomyName, brandName, capabilityLabel, cronDescription } from "@/lib/presentation";
 
-const AGENT_TABS = ["overview", "executions", "versions", "definition"] as const;
+const AGENT_TABS = ["overview", "executions", "versions", "memory", "definition"] as const;
 type AgentTab = (typeof AGENT_TABS)[number];
 
 /** "#configuration" was the Definition tab's old hash; links to it still open the tab. */
@@ -454,6 +456,7 @@ export default function AgentDetailPage() {
               <span className="tabular text-xs text-muted-foreground">{versions.data.length}</span>
             ) : null}
           </TabsTrigger>
+          <TabsTrigger value="memory">Memory</TabsTrigger>
           <TabsTrigger value="definition">Definition</TabsTrigger>
         </TabsList>
 
@@ -642,6 +645,7 @@ export default function AgentDetailPage() {
               <A2aPublish kind="agent" id={data.id} enabled={data.a2aEnabled} />
 
               <LinkedOutputs outputs={outputs.data ?? []} scope="agent" id={agentId} />
+              <SelfLearningProposals resourceType="agent" resourceId={agentId} />
             </div>
           </div>
         </TabsContent>
@@ -694,6 +698,10 @@ export default function AgentDetailPage() {
             loading={versions.isLoading}
             canRestore={!archived}
           />
+        </TabsContent>
+
+        <TabsContent value="memory">
+          <AgentMemoryTab agentId={agentId} />
         </TabsContent>
 
         <TabsContent value="definition">

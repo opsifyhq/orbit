@@ -107,6 +107,8 @@ export const agentSpecSchema = z.object({
       enabled: z.boolean().default(false),
       strategy: z.enum(["none", "short_term", "summary"]).default("none"),
       retentionDays: z.number().int().min(1).max(3650).optional(),
+      maxEntries: z.number().int().min(1).max(50).optional(),
+      maxContextBytes: z.number().int().min(512).max(65536).optional(),
     })
     .default({ enabled: false, strategy: "none" }),
   /** Pre-filled task for manual runs (mirrors `RunDefaults` in orbit-domain). */

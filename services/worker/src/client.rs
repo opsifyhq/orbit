@@ -294,7 +294,10 @@ impl WorkerClient {
         })
     }
 
-    async fn get_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> anyhow::Result<T> {
+    pub(crate) async fn get_json<T: for<'de> Deserialize<'de>>(
+        &self,
+        path: &str,
+    ) -> anyhow::Result<T> {
         let response = self
             .http
             .get(self.url(path))
@@ -307,7 +310,7 @@ impl WorkerClient {
         Ok(response.json().await?)
     }
 
-    async fn post_json<B: Serialize, T: for<'de> Deserialize<'de>>(
+    pub(crate) async fn post_json<B: Serialize, T: for<'de> Deserialize<'de>>(
         &self,
         path: &str,
         body: &B,
@@ -326,7 +329,31 @@ impl WorkerClient {
         Ok(response.json().await?)
     }
 
-    async fn post_empty<B: Serialize>(&self, path: &str, body: &B) -> anyhow::Result<()> {
+    /// Like `post_json`, with the body exactly as it is: no NUL is replaced.
+    pub(crate) async fn post_verbatim<T: for<'de> Deserialize<'de>>(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+    ) -> anyhow::Result<T> {
+        let response = self
+            .http
+            .post(self.url(path))
+            .bearer_auth(&self.token)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(Self::error(response).await);
+        }
+        Ok(response.json().await?)
+    }
+
+    pub(crate) async fn post_empty<B: Serialize>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> anyhow::Result<()> {
         let body = sanitize_nul(serde_json::to_value(body)?);
         let response = self
             .http
@@ -341,7 +368,7 @@ impl WorkerClient {
         Ok(())
     }
 
-    fn status_of(error: &anyhow::Error) -> Option<u16> {
+    pub(crate) fn status_of(error: &anyhow::Error) -> Option<u16> {
         error
             .downcast_ref::<crate::retry::ApiStatusError>()
             .map(|error| error.status)
@@ -699,13 +726,17 @@ impl WorkerClient {
         &self,
         execution_id: uuid::Uuid,
         agent_id: uuid::Uuid,
-        _retention_days: Option<u32>,
+        query: Option<&str>,
     ) -> anyhow::Result<Vec<WorkerMemoryEntry>> {
         let response = self
             .http
             .post(format!("{}/api/v1/worker/memory/list", self.base_url))
             .bearer_auth(&self.token)
-            .json(&serde_json::json!({ "executionId": execution_id, "agentId": agent_id }))
+            .json(&serde_json::json!({
+                "executionId": execution_id,
+                "agentId": agent_id,
+                "query": query,
+            }))
             .send()
             .await?;
         if !response.status().is_success() {
@@ -720,8 +751,9 @@ impl WorkerClient {
         agent_id: uuid::Uuid,
         kind: &str,
         content: &str,
+        metadata: &serde_json::Value,
     ) -> anyhow::Result<()> {
-        let _ = self
+        let response = self
             .http
             .post(format!("{}/api/v1/worker/memory/store", self.base_url))
             .bearer_auth(&self.token)
@@ -730,10 +762,13 @@ impl WorkerClient {
                 "agentId": agent_id,
                 "kind": kind,
                 "content": content,
-                "metadata": {},
+                "metadata": metadata,
             }))
             .send()
-            .await;
+            .await?;
+        if !response.status().is_success() {
+            return Err(Self::error(response).await);
+        }
         Ok(())
     }
 }

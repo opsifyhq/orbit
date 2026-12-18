@@ -1,4 +1,30 @@
+{{- if and .Values.mcp.ingress (not (and .Values.mcp.enabled .Values.ingress.enabled)) }}
+{{- fail "mcp.ingress requires mcp.enabled and ingress.enabled" }}
+{{- end }}
 {{- if .Values.ingress.enabled }}
+{{- if or (hasKey .Values.ingress "path") (hasKey .Values.ingress "pathPrefix") }}
+{{- fail "ingress.path overrides are unsupported, serve ORBIT at the origin root" }}
+{{- end }}
+{{- if and .Values.ingress.tls.enabled (empty (trim .Values.ingress.tls.secretName)) }}
+{{- fail "ingress.tls.secretName is required for TLS" }}
+{{- end }}
+{{- if eq .Values.auth.mode "oidc" }}
+{{- $origin := printf "https://%s" .Values.ingress.host }}
+{{- if not .Values.ingress.tls.enabled }}
+{{- fail "OIDC ingress requires ingress.tls.enabled" }}
+{{- end }}
+{{- if ne .Values.platform.publicBaseUrl $origin }}
+{{- fail "platform.publicBaseUrl must match the HTTPS ingress origin without a path" }}
+{{- end }}
+{{- if and .Values.auth.oidc.redirectUri (ne .Values.auth.oidc.redirectUri (printf "%s/auth/callback" $origin)) }}
+{{- fail "auth.oidc.redirectUri must match the ingress origin and /auth/callback" }}
+{{- end }}
+{{- range $entry := splitList "," .Values.platform.corsOrigins }}
+{{- if not (regexMatch "^https://[a-zA-Z0-9.-]+(:[0-9]+)?$" (trim $entry)) }}
+{{- fail "platform.corsOrigins must contain explicit HTTPS origins" }}
+{{- end }}
+{{- end }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:

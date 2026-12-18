@@ -179,3 +179,62 @@ fn a_name_is_short_and_plain() {
         assert!(!valid_name(name), "{name}");
     }
 }
+
+/// #740: what a run stores is read from its step or from its work contract, and the
+/// agent is told which of the two it is for.
+#[test]
+fn a_run_stores_what_its_step_declares_or_its_contract_requires() {
+    use orbit_contracts::artifact::{
+        run_artifacts, store_tool_description, tools_directive, Purpose,
+    };
+    let contract = |name: &str| -> Value {
+        let path = format!(
+            "{}/tests/fixtures/work-v1/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let of = |contract: &Value| run_artifacts(&json!({ "task": "t", "workContract": contract })).0;
+
+    let report = contract("scheduled-report");
+    let (required, purpose) = run_artifacts(&json!({ "task": "t", "workContract": report }));
+    assert_eq!(purpose, Purpose::Evidence);
+    assert_eq!(
+        json!(required),
+        json!([{ "name": "report", "kind": "report" }])
+    );
+    let told = store_tool_description(&required, purpose);
+    assert!(told.contains("The work is not complete without it"));
+    assert!(!told.contains("next agent"), "{told}");
+    let told = tools_directive(&required, purpose, &[]);
+    assert!(told.contains("'report' (report)"), "{told}");
+    assert!(
+        told.contains("The work is not complete without it"),
+        "{told}"
+    );
+
+    // Nothing is required: a delivery only, another goal, a team's work, a contract
+    // that does not parse, and an id no artifact can have as its name.
+    assert!(of(&contract("delivered-report")).is_empty());
+    assert!(of(&contract("health-investigation")).is_empty());
+    let mut team = report.clone();
+    team["authority"]["actor"]["kind"] = json!("team");
+    assert!(of(&team).is_empty());
+    let mut unknown = report.clone();
+    unknown["later"] = json!(true);
+    assert!(of(&unknown).is_empty());
+    let mut dotted = report.clone();
+    dotted["evidence"][0]["id"] = json!("weekly.report");
+    assert!(of(&dotted).is_empty());
+
+    // A step stores what it declares, whatever contract its team's run carries.
+    let step = json!({
+        "workContract": report,
+        "team": { "step": { "artifacts": [{ "name": "plan", "kind": "plan" }] } },
+    });
+    let (declared, purpose) = run_artifacts(&step);
+    assert_eq!(purpose, Purpose::Handoff);
+    assert_eq!(declared[0].name, "plan");
+    let (none, _) = run_artifacts(&json!({ "workContract": report, "team": { "step": {} } }));
+    assert!(none.is_empty());
+}

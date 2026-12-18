@@ -373,7 +373,7 @@ async fn load(
                 && crate::work_sources::work_source_connection(state, &team, binding.connection_id)
                     .await
                     .is_ok();
-            if !crate::delivery_result::verifiable(binding) {
+            if !crate::delivery_result::verifiable(state, &run, binding).await {
                 loaded.cannot_complete = Some(format!(
                     "ORBIT cannot verify a delivery on {} yet, so no {} can be accepted as \
                      this task's delivery. Look at it yourself, and close the attempt once \

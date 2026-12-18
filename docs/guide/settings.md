@@ -51,9 +51,11 @@ built-in roles; the group mappings themselves are edited under
   you choose. It is shown only with `settings:write`. The setting is
   `GET/PUT /api/v1/settings/harness`.
 - **Auto mode**: optional control-plane Layer 5 decision model for tool calls in the
-  default-ask band. Choose the protocol (OpenAI-compatible or System One), provider, model,
-  fallback (`ask` or `deny`), timeout, output-token limit and per-execution call/token
-  budgets. See [Tool policies](tool-policies.md#auto-mode-layer-5-decision-model).
+  default-ask band. Choose the protocol (OpenAI-compatible or System One), provider, model
+  from the provider's catalog (or enter one when the catalog is empty), fallback (`ask` or
+  `deny`), timeout, output-token limit and per-execution call/token budgets. Use **Test
+  connection** to verify the saved or draft configuration, and review recent classifier
+  decisions on the same card. See [Tool policies](tool-policies.md#auto-mode-layer-5-decision-model).
 - **Change review**: whether changes to agent configurations and skills must be proposed
   and approved ("Nothing (off)", "Changes made with API tokens", "All changes"), and
   whether a different person must approve. Everyone can read it; owners change it. See
@@ -61,6 +63,17 @@ built-in roles; the group mappings themselves are edited under
 
 The "require a different approver" approvals policy is not in the web app yet; set it with
 `PUT /api/v1/settings/approvals` ([Approvals](approvals.md#require-a-different-approver)).
+
+Whether ORBIT starts work that has to leave a stored report (a work contract that requires
+`artifact_stored.v1`) is not in the web app either. It is off by default. Turn it on when
+every API replica and worker runs a release that has the setting, and turn it off before you
+roll back. Only an Owner can change it, for the whole installation:
+
+```bash
+curl -X PUT "$API/api/v1/settings/work" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"runStoredReports": true}'
+```
 
 ## License and installation
 
@@ -108,7 +121,7 @@ signed-in user:
 - `GET /api/v1/me`, `GET /api/v1/organizations/current`
 - `GET/POST /api/v1/api-tokens`, `DELETE /api/v1/api-tokens/{id}`
 - `GET/PUT /api/v1/settings/oidc`, `/settings/access`, `/settings/harness`,
-  `/settings/approvals`, `/settings/auto-mode`
+  `/settings/approvals`, `/settings/auto-mode`, `/settings/work`
 - People and roles (see [People](people.md)): `GET/POST /api/v1/users`,
   `PATCH /api/v1/users/{id}`, `POST /api/v1/users/{id}/deactivate|reactivate`,
   `GET/POST /api/v1/roles`, `PATCH/DELETE /api/v1/roles/{id}`

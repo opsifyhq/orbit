@@ -87,7 +87,8 @@ interface Draft {
   requiredTools: string[];
 }
 
-function draftFrom(skill?: Skill): Draft {
+function draftFrom(skill?: Skill, initial?: Draft): Draft {
+  if (!skill && initial) return initial;
   if (!skill) return { name: "", slug: "", description: "", body: "", extra: "", files: [], requiredTools: [] };
   const doc = parseSkill(skill.content);
   const files = skill.files && typeof skill.files === "object" && !Array.isArray(skill.files)
@@ -163,6 +164,7 @@ async function readText(file: File): Promise<string | null> {
  */
 export function SkillForm({
   skill,
+  initial,
   submitLabel,
   submitting,
   onSubmit,
@@ -171,6 +173,8 @@ export function SkillForm({
   onPropose,
 }: {
   skill?: Skill;
+  /** Prefill from the guided composer without saving; still reviewed and saved normally. */
+  initial?: { name: string; description: string; content: string; requiredTools?: string[] };
   submitLabel: string;
   submitting?: boolean;
   onSubmit: ResourceSubmit<SkillInput>;
@@ -181,7 +185,17 @@ export function SkillForm({
   onPropose?: ResourceSubmit<SkillInput>;
 }) {
   const editing = Boolean(skill);
-  const [draft, setDraft] = useState<Draft>(() => draftFrom(skill));
+  const [draft, setDraft] = useState<Draft>(() =>
+    draftFrom(skill, skill || !initial ? undefined : {
+      name: initial.name,
+      slug: initial.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60),
+      description: initial.description,
+      body: initial.content,
+      extra: "",
+      files: [],
+      requiredTools: initial.requiredTools ?? [],
+    }),
+  );
   const [accessDirty, setAccessDirty] = useState(false);
   useUnsavedChanges({ draft, accessDirty });
   const [slugTouched, setSlugTouched] = useState(editing);

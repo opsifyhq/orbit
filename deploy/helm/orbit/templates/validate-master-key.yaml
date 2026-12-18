@@ -1,0 +1,45 @@
+{{- /* A connected upgrade can compare the live key without placing it in output.
+      Client-only renders have no lookup access. External owners can pin the
+      SHA-256 of the base64 text to catch same-name replacement as well. */ -}}
+{{- $s := .Values.secrets -}}
+{{- $pin := $s.masterKeySha256 | default "" -}}
+{{- if and $s.create $pin (ne (sha256sum $s.masterKey) $pin) -}}
+{{- fail "secrets.masterKey does not match secrets.masterKeySha256. Restore the original encryption key" -}}
+{{- end -}}
+{{- if .Release.IsUpgrade -}}
+{{- $old := lookup "apps/v1" "Deployment" .Release.Namespace (include "orbit.apiHost" .) -}}
+{{- if $old -}}
+{{- $oldRef := "" -}}
+{{- range $container := $old.spec.template.spec.containers -}}
+{{- if eq $container.name "api" -}}
+{{- range $e := $container.env -}}
+{{- if eq $e.name "ORBIT_MASTER_KEY" -}}
+{{- $oldRef = $e.valueFrom.secretKeyRef.name -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if not $oldRef -}}
+{{- fail "cannot identify the previous master-key Secret. Verify the backup before upgrading" -}}
+{{- end -}}
+{{- $previous := lookup "v1" "Secret" .Release.Namespace $oldRef -}}
+{{- $newRef := include "orbit.secretName" . -}}
+{{- $previousKey := dig "data" "master-key" "" $previous -}}
+{{- $nextKey := "" -}}
+{{- if $s.create -}}
+{{- $nextKey = b64enc $s.masterKey -}}
+{{- else -}}
+{{- $nextKey = dig "data" "master-key" "" (lookup "v1" "Secret" .Release.Namespace $newRef) -}}
+{{- end -}}
+{{- $oldPin := index ($old.metadata.annotations | default dict) "orbit.io/master-key-sha256" | default "" -}}
+{{- if or (not $previousKey) (ne $nextKey $previousKey) (and $oldPin (ne $oldPin $pin)) (and $pin (ne (sha256sum (b64dec $nextKey)) $pin)) -}}
+{{- fail "master-key is missing, changed or no longer pinned. Restore the original key and secrets.masterKeySha256 before upgrading" -}}
+{{- end -}}
+{{- end -}}
+{{- else if and $pin (not $s.create) (.Capabilities.APIVersions.Has "v1/Secret") -}}
+{{- $secret := lookup "v1" "Secret" .Release.Namespace $s.existingSecret -}}
+{{- $key := dig "data" "master-key" "" $secret -}}
+{{- if or (not $key) (ne (sha256sum (b64dec $key)) $pin) -}}
+{{- fail "secrets.existingSecret must contain master-key matching secrets.masterKeySha256" -}}
+{{- end -}}
+{{- end -}}

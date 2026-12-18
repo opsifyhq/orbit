@@ -220,6 +220,39 @@ pub(super) async fn prepare(
     Ok(proposal)
 }
 
+// These are the only recheck details safe to include in events and audit records.
+const PROJECT_CHANGED: &str =
+    "The GitLab project identity or path changed. Check the configured project and request a new review.";
+const BRANCH_CHANGED: &str =
+    "A reviewed GitLab branch moved. Review the current commits before retrying.";
+
+pub(super) fn refusal_message(error: &anyhow::Error) -> Option<&'static str> {
+    use gitlab::ReviewError::Refused;
+    use reqwest::StatusCode;
+    if let Some(reason) = error.downcast_ref::<RecheckFailure>() {
+        return Some(reason.0);
+    }
+    match error.downcast_ref::<gitlab::ReviewError>()? {
+        Refused(StatusCode::UNAUTHORIZED) => {
+            Some("GitLab refused the credential. Check the connection before retrying.")
+        }
+        Refused(StatusCode::FORBIDDEN) => {
+            Some("GitLab refused access. Check project permissions before retrying.")
+        }
+        _ => Some(
+            "Cannot verify the GitLab target. Check the connection and project before retrying.",
+        ),
+    }
+}
+
+#[derive(Debug)]
+struct RecheckFailure(&'static str);
+impl std::fmt::Display for RecheckFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
 /// Before the approval is spent: the id still names the reviewed project under the
 /// reviewed path, and for a merge request both branches still point where they did.
 pub(super) async fn still_current(
@@ -234,7 +267,7 @@ pub(super) async fn still_current(
         .map_err(anyhow::Error::msg)?;
     anyhow::ensure!(
         id == p.repository_id && path == change.repository && config.allows(id, &path),
-        "project changed"
+        RecheckFailure(PROJECT_CHANGED)
     );
     if change.operation == "merge_requests.create" {
         for (branch, expected) in [
@@ -244,7 +277,7 @@ pub(super) async fn still_current(
             let head = gitlab::branch_head(&state.http, config, id, branch)
                 .await
                 .map_err(anyhow::Error::msg)?;
-            anyhow::ensure!(&head == expected, "branch changed");
+            anyhow::ensure!(&head == expected, RecheckFailure(BRANCH_CHANGED));
         }
     }
     Ok(())

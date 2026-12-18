@@ -48,6 +48,10 @@ sections:
         title: Agent teams
       - path: guide/skills.md
         title: Skills
+      - path: guide/composer.md
+        title: Guided setup
+      - path: guide/self-learning.md
+        title: Self-learning
       - path: examples/skills/github-issue-loop/SKILL.md
         title: "Example skill: GitHub issue loop"
       - path: guide/tool-policies.md

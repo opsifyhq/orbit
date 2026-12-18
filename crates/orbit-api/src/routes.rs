@@ -79,6 +79,16 @@ pub fn build_router(state: AppState) -> Router {
                 .delete(handlers::agents::delete_agent),
         )
         .route(
+            "/api/v1/agents/{agent_id}/memory",
+            get(handlers::memory::list_memory)
+                .post(handlers::memory::create_memory)
+                .delete(handlers::memory::clear_memory),
+        )
+        .route(
+            "/api/v1/agents/{agent_id}/memory/{memory_id}",
+            patch(handlers::memory::update_memory).delete(handlers::memory::delete_memory),
+        )
+        .route(
             "/api/v1/agents/{agent_id}/a2a",
             post(handlers::a2a::publish_agent),
         )
@@ -170,6 +180,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/artifacts/{artifact_id}",
             get(handlers::artifacts::get_artifact),
+        )
+        .route(
+            "/api/v1/artifacts/{artifact_id}/accept-report",
+            post(handlers::artifacts::accept_report),
         )
         .route(
             "/api/v1/artifacts/{artifact_id}/revoke",
@@ -460,6 +474,14 @@ pub fn build_router(state: AppState) -> Router {
             patch(handlers::triggers::update_trigger).delete(handlers::triggers::delete_trigger),
         )
         .route(
+            "/api/v1/incidents",
+            get(handlers::incidents::list_incidents),
+        )
+        .route(
+            "/api/v1/incidents/{id}/history",
+            get(handlers::incidents::incident_history).post(handlers::incidents::review_incident),
+        )
+        .route(
             "/api/v1/work",
             get(handlers::work::list_work).post(handlers::work::ask_work),
         )
@@ -567,8 +589,50 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::settings::get_access).put(handlers::settings::update_access),
         )
         .route(
+            "/api/v1/settings/work",
+            get(handlers::settings::get_work).put(handlers::settings::update_work),
+        )
+        .route("/api/v1/composer/draft", post(handlers::composer::compose))
+        .route(
+            "/api/v1/settings/self-learning",
+            get(handlers::self_learning::get_settings)
+                .put(handlers::self_learning::update_settings),
+        )
+        .route(
+            "/api/v1/self-learning/proposals",
+            get(handlers::self_learning::list_proposals),
+        )
+        .route(
+            "/api/v1/self-learning/proposals/{proposal_id}",
+            get(handlers::self_learning::get_proposal),
+        )
+        .route(
+            "/api/v1/self-learning/proposals/{proposal_id}/approve",
+            post(handlers::self_learning::approve_proposal),
+        )
+        .route(
+            "/api/v1/self-learning/proposals/{proposal_id}/apply",
+            post(handlers::self_learning::apply_proposal),
+        )
+        .route(
+            "/api/v1/self-learning/proposals/{proposal_id}/reject",
+            post(handlers::self_learning::reject_proposal),
+        )
+        .route(
+            "/api/v1/self-learning/analyze/{execution_id}",
+            post(handlers::self_learning::analyze_execution),
+        )
+        .route(
             "/api/v1/settings/auto-mode",
             get(handlers::auto_mode::get_auto_mode).put(handlers::auto_mode::update_auto_mode),
+        )
+        .route(
+            "/api/v1/settings/auto-mode/status",
+            get(handlers::auto_mode::get_auto_mode_status),
+        )
+        .route(
+            "/api/v1/settings/auto-mode/test",
+            post(handlers::auto_mode::test_auto_mode),
         )
         .route(
             "/api/v1/settings/oidc",
@@ -668,8 +732,16 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::a2a::agent_card),
         )
         .route(
+            "/a2a/agents/{agent_id}/.well-known/agent.json",
+            get(handlers::a2a::agent_card_legacy),
+        )
+        .route(
             "/a2a/agents/{agent_id}/invoke/.well-known/agent-card.json",
             get(handlers::a2a::agent_card_invoke),
+        )
+        .route(
+            "/a2a/agents/{agent_id}/invoke/.well-known/agent.json",
+            get(handlers::a2a::agent_card_invoke_legacy),
         )
         .route("/a2a/agents/{agent_id}", post(handlers::a2a::agent_rpc))
         .route(
@@ -681,8 +753,16 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::a2a::team_card),
         )
         .route(
+            "/a2a/teams/{team_id}/.well-known/agent.json",
+            get(handlers::a2a::team_card_legacy),
+        )
+        .route(
             "/a2a/teams/{team_id}/invoke/.well-known/agent-card.json",
             get(handlers::a2a::team_card_invoke),
+        )
+        .route(
+            "/a2a/teams/{team_id}/invoke/.well-known/agent.json",
+            get(handlers::a2a::team_card_invoke_legacy),
         )
         .route("/a2a/teams/{team_id}", post(handlers::a2a::team_rpc))
         .route(
@@ -798,6 +878,28 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/worker/connections/{connection_id}",
             get(handlers::worker_api::connection),
+        )
+        .route(
+            "/api/v1/worker/intake/sources/{source_id}/lease",
+            post(handlers::worker_intake::acquire),
+        )
+        .route(
+            "/api/v1/worker/intake/sources/{source_id}/renew",
+            post(handlers::worker_intake::renew),
+        )
+        .route(
+            "/api/v1/worker/intake/sources/{source_id}/release",
+            post(handlers::worker_intake::release),
+        )
+        .route(
+            "/api/v1/worker/intake/sources/{source_id}/checkpoint",
+            get(handlers::worker_intake::checkpoint),
+        )
+        .route(
+            "/api/v1/worker/intake/batches",
+            post(handlers::worker_intake::admit).layer(DefaultBodyLimit::max(
+                crate::error::body_limit(&state, crate::error::INTAKE_BATCHES_PATH),
+            )),
         );
 
     let mut public = Router::new()

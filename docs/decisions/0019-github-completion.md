@@ -912,13 +912,16 @@ Rollout: upgrade workers before or together with the API. A worker from
 before #697 sends GitLab approvals without a proposal; a current API refuses
 them with 409, so its commit, push and merge request tools fail when an
 approval is required, instead of asking for an unbound one. Calls that policy
-allows without approval are unchanged. A newer worker with an older API was
-not run. From the code of the older API: it stores the request as a plain
-approval without reading the proposal, a person can approve it, and it then
-refuses to let the worker spend it, so the newer worker writes nothing and
-the tool call fails after the approval.
+allows without approval are unchanged. The mixed-version journey uses the API immediately before #697.
+It accepts the approval with no attempt digest. The current worker refuses
+the push, the approval remains unspent and the execution fails. No branch
+or merge request reaches the fixture. Build that API separately with
+`cargo build --locked -p orbit-api-server` at
+`5b5a4e31e5960df82374d15d26252d1872372744`, then run the first command
+below from the current checkout with its current worker.
 
 ```sh
+node scripts/review/gitlab-review.cjs "$PRE_697_API"
 cargo test --locked -p orbit-contracts proposal
 cargo test --locked -p orbit-contracts review
 cargo test --locked -p orbit-worker gitlab_

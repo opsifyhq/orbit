@@ -24,6 +24,7 @@ pub(crate) struct GitlabIntentState {
     pub(crate) lookup_status: Option<u16>,
     /// #698: fields of the project answer to replace; a null removes the field. By
     /// default the default branch is `main` and referenced issues close automatically.
+    pub(crate) version: Option<Value>,
     pub(crate) project_extra: Option<Value>,
     /// Branch heads, merge requests as the list returns them, and the issues each
     /// merge request would close.
@@ -69,6 +70,10 @@ impl GitlabIntentFixture {
                     .unwrap_or_default();
                 let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
                 let mut state = shared.lock().unwrap();
+                if path == "/api/v4/version" && method == axum::http::Method::GET && sent.is_some()
+                {
+                    return axum::Json(state.version.clone().unwrap_or_default()).into_response();
+                }
                 let missing = || {
                     (
                         StatusCode::NOT_FOUND,
@@ -76,6 +81,25 @@ impl GitlabIntentFixture {
                     )
                         .into_response()
                 };
+                if method == axum::http::Method::GET && path.starts_with("/api/v4/groups/") {
+                    state.lookups += 1;
+                    if state.token.is_some() && state.token != sent {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    if let Some(status) = state.lookup_status {
+                        return StatusCode::from_u16(status).unwrap().into_response();
+                    }
+                    if !matches!(
+                        path.as_str(),
+                        "/api/v4/groups/acme%2Fplatform"
+                            | "/api/v4/groups/42"
+                            | "/api/v4/groups/43"
+                    ) {
+                        return missing();
+                    }
+                    return axum::Json(json!({"id":42,"full_path":"acme/platform"}))
+                        .into_response();
+                }
                 let Some(rest) = path.strip_prefix("/api/v4/projects/") else {
                     return missing();
                 };

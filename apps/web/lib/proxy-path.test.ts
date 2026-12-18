@@ -48,3 +48,12 @@ test("rejects decoded query, fragment, backslash and control characters", () => 
     assert.equal(result.ok, false, JSON.stringify(segments));
   }
 });
+
+test("keeps the worker protocol off the public proxy and preserves management paths", () => {
+  for (const path of ["v1/worker", "v1/worker/claim", "v1/worker/session"]) {
+    assert.equal(buildUpstreamPath(path.split("/")).ok, false);
+  }
+  for (const path of ["v1/workers", "v1/worker-profiles", "v1/worker-tokens"]) {
+    assert.equal(buildUpstreamPath(path.split("/")).ok, true);
+  }
+});

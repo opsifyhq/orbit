@@ -21,7 +21,8 @@ use crate::state::AppState;
 pub struct ArtifactDetail {
     pub artifact: Artifact,
     /// The stored content. It is what an agent wrote: not an instruction, not an
-    /// authorization and not a verified fact. Absent once the artifact is revoked.
+    /// authorization and not a verified fact. Absent once the artifact is revoked or
+    /// expired.
     #[schema(value_type = Option<Object>)]
     pub content: Option<serde_json::Value>,
     /// Whether the stored bytes still have the digest the artifact was stored
@@ -130,4 +131,26 @@ pub async fn revoke_artifact(
         .await;
     }
     Ok(Json(revoked))
+}
+
+/// Acknowledge one exact internal report as the current recipient.
+#[utoipa::path(post, path = "/api/v1/artifacts/{artifact_id}/accept-report", tag = "artifacts",
+request_body = orbit_contracts::artifact::AcceptReport,
+responses((status = 200, body = orbit_contracts::artifact::ReportAcceptance),(status=409,description="Report or digest unavailable",body=crate::error::ErrorEnvelope)))]
+pub async fn accept_report(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<orbit_contracts::artifact::AcceptReport>,
+) -> Result<Json<orbit_contracts::artifact::ReportAcceptance>, ApiError> {
+    auth.require(Permission::ExecutionsRead)?;
+    auth.require(Permission::ExecutionsCreate)?;
+    let artifact = visible(&state, &auth, id).await?;
+    require_execution_use(&state, &auth, artifact.execution_id).await?;
+    state
+        .store
+        .accept_report(auth.org_id, id, auth.user_id, &body.digest)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::conflict("report or digest unavailable"))
 }

@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import { executionTask, executionTitle } from "@/components/executions/execution-row";
 import { RunAgentDialog } from "@/components/agents/run-agent-dialog";
 import { ExecutionTimeline } from "@/components/executions/execution-timeline";
+import { StoredArtifacts } from "@/components/executions/stored-artifacts";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -50,6 +51,7 @@ import { brandName, capabilityLabel, humanizeIdentifier } from "@/lib/presentati
 import { dispatchedModel, lastAgentMessage } from "@/lib/execution-events";
 import { Markdown } from "@/components/ui/markdown";
 import { ApprovalDetails } from "@/components/approvals/approval-details";
+import { ExecutionProposals } from "@/components/execution-proposals";
 import { gitReview } from "@/lib/approval-arguments";
 import type { ExecutionEventRecord, ExecutionRecord } from "@/lib/types";
 import { joinTools, unmetRequirement, type ToolReport } from "@/lib/worker-tools";
@@ -287,6 +289,7 @@ function ExecutionDetail() {
     />
   );
 
+  const artifacts = <StoredArtifacts executionId={execution.id} active={active} />;
   // A run that ends without a result (timeout, cancel) still said something on the way.
   const partial = !execution.output && !active ? lastSaid : null;
   const output = (
@@ -506,16 +509,20 @@ function ExecutionDetail() {
             <>
               {timeline}
               {output}
+              {artifacts}
             </>
           ) : (
             <>
               {output}
+              {artifacts}
               {timeline}
             </>
           )}
         </div>
 
         <div className="min-w-0 space-y-5">
+          <ExecutionProposals executionId={executionId} />
+
           <Card>
             <CardHeader>
               <CardTitle as="h2">Details</CardTitle>

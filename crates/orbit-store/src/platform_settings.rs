@@ -36,4 +36,12 @@ impl Store {
         .await
         .map_err(Into::into)
     }
+
+    pub async fn delete_platform_setting(&self, key: &str) -> StoreResult<()> {
+        sqlx::query("DELETE FROM platform_settings WHERE key = $1")
+            .bind(key)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
 }

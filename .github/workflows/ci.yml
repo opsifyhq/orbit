@@ -88,6 +88,9 @@ jobs:
           cache-targets: "true"
           cache-all-crates: "true"
 
+      - name: Check test inputs for machine-specific paths and endpoints
+        run: bash scripts/check-test-inputs.sh
+
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
 
@@ -116,6 +119,9 @@ jobs:
         env:
           ORBIT_TEST_DATABASE_URL: postgres://orbit:orbit@localhost:5432/orbit
         run: cargo test --workspace
+
+      - name: Portable Rust tests (loopback only, no database or live configuration)
+        run: bash scripts/ci-loopback.sh bash scripts/check-portable-tests.sh
 
       # Production uses the NATS event bus, so its integration tests run against a real
       # JetStream server. They are #[ignore]d for local runs without one. A service
@@ -243,6 +249,10 @@ jobs:
       - name: Unit tests
         run: pnpm --filter @orbit/web test
 
+      - name: Portable web tests (loopback only, no live configuration)
+        working-directory: apps/web
+        run: bash ../../scripts/ci-loopback.sh node --run test
+
       # The other half of the API drift gate: a Rust test keeps openapi.json in step with
       # the code, this keeps the generated TypeScript in step with openapi.json.
       - name: API client is up to date
@@ -274,6 +284,21 @@ jobs:
           extra_args: --only-verified  # the action adds --fail itself
 
   # ---------------------------------------------------------------- helm validation
+  helm-values:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        version: [v3.12.3, v3.16.3, v4.3.3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: git fetch --no-tags origin refs/tags/v0.42.0:refs/tags/v0.42.0
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ matrix.version }}
+      - run: |
+          helm lint deploy/helm/orbit
+          node --test scripts/helm/*.test.mjs
+
   helm:
     name: Helm chart (lint + template)
     runs-on: ubuntu-latest
@@ -295,7 +320,7 @@ jobs:
           KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
         run: |
           mkdir -p "${RUNNER_TEMP}/bin"
-          curl -fsSLo "${RUNNER_TEMP}/kubeconform.tar.gz" \
+          curl -fsSL --retry 3 -o "${RUNNER_TEMP}/kubeconform.tar.gz" \
             "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
           echo "${KUBECONFORM_SHA256}  ${RUNNER_TEMP}/kubeconform.tar.gz" | sha256sum -c -
           tar -xzf "${RUNNER_TEMP}/kubeconform.tar.gz" -C "${RUNNER_TEMP}/bin" kubeconform
@@ -303,6 +328,9 @@ jobs:
 
       - name: Check Compose port bindings and worker network
         run: ./scripts/check-compose.sh
+
+      - name: Check operator profile matrix
+        run: node scripts/check-helm-profiles.mjs
 
       - name: helm lint
         run: helm lint deploy/helm/orbit

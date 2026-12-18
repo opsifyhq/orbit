@@ -1,13 +1,17 @@
-//! Opt-in live cluster check. Run with:
-//!   ORBIT_TEST_KUBECONFIG="$(kubectl config view --raw --minify)" \
-//!     cargo test -p orbit-kubernetes --test live -- --ignored
+//! Opt-in live cluster checks. See docs/development/testing.md for the
+//! read-only command and the separate disposable namespace exercise.
+
+fn required(name: &str) -> String {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| panic!("set {name} before selecting this live test"))
+}
 
 #[tokio::test]
 #[ignore = "needs ORBIT_TEST_KUBECONFIG pointing at a reachable cluster"]
 async fn client_certificate_kubeconfig_lists_namespaces() {
-    let Some(raw) = std::env::var("ORBIT_TEST_KUBECONFIG").ok() else {
-        return;
-    };
+    let raw = required("ORBIT_TEST_KUBECONFIG");
     let config = serde_json::json!({ "authMode": "kubeconfig" });
     let client = orbit_kubernetes::KubernetesClientConfig::from_connection(&config, Some(raw))
         .expect("kubeconfig parses");
@@ -24,12 +28,8 @@ async fn client_certificate_kubeconfig_lists_namespaces() {
 #[tokio::test]
 #[ignore = "needs ORBIT_TEST_KUBECONFIG and ORBIT_TEST_KUBECTL_CONTEXT"]
 async fn namespace_scan_finds_failed_pod_warning_event_and_logs() {
-    let (Some(raw), Some(context)) = (
-        std::env::var("ORBIT_TEST_KUBECONFIG").ok(),
-        std::env::var("ORBIT_TEST_KUBECTL_CONTEXT").ok(),
-    ) else {
-        return;
-    };
+    let raw = required("ORBIT_TEST_KUBECONFIG");
+    let context = required("ORBIT_TEST_KUBECTL_CONTEXT");
     let namespace = format!("orbit-e2e-{}", std::process::id());
     let kubectl = |args: &[&str]| {
         let status = std::process::Command::new("kubectl")
@@ -113,4 +113,106 @@ async fn namespace_scan_finds_failed_pod_warning_event_and_logs() {
             "--wait=false",
         ])
         .status();
+}
+
+#[tokio::test]
+#[ignore = "uses an existing approved namespace and scoped observer token"]
+async fn observe_existing_namespace() {
+    use orbit_contracts::intake::{Read, Scope, SourceReader};
+    use orbit_contracts::work_decision::ReadAnswer;
+    use orbit_kubernetes::observation::{NamespaceReader, Resource};
+    let ns = required("ORBIT_TEST_NAMESPACE");
+    let client=orbit_kubernetes::KubernetesClientConfig::from_connection(&serde_json::json!({"apiServer":required("ORBIT_TEST_API"),"caCert":required("ORBIT_TEST_CA"),"namespaces":[ns],"allowedResources":["pods","deployments","events"]}),Some(required("ORBIT_TEST_OBSERVER"))).unwrap();
+    let connection = uuid::Uuid::now_v7();
+    for resource in [Resource::Pods, Resource::Deployments, Resource::Warnings] {
+        let mut reader =
+            NamespaceReader::new(client.clone(), connection, &ns, resource, "").unwrap();
+        let mut position = None;
+        let mut count = 0;
+        let mut finished = false;
+        for _ in 0..100 {
+            let Read::Records {
+                scope: Scope::Snapshot { last, .. },
+                records,
+                checkpoint,
+            } = reader.read(position.as_ref(), 2).await.expect("snapshot")
+            else {
+                panic!("expected snapshot")
+            };
+            count += records.len();
+            position = checkpoint;
+            if last {
+                finished = true;
+                break;
+            }
+        }
+        assert!(finished);
+        println!("{resource:?} count {count}");
+        if resource == Resource::Pods {
+            assert_eq!(
+                count,
+                required("ORBIT_EXPECT_PODS").parse::<usize>().unwrap()
+            );
+            assert!(matches!(
+                reader
+                    .read_identity(uuid::Uuid::now_v7(), &required("ORBIT_TEST_POD"))
+                    .await,
+                ReadAnswer::Found { .. }
+            ));
+        }
+        assert!(matches!(
+            reader.read(position.as_ref(), 2).await.unwrap(),
+            Read::Idle
+                | Read::Records {
+                    scope: Scope::Changes,
+                    ..
+                }
+        ));
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a namespace deployment observer and independent counts"]
+async fn observe_deployment_inventory() {
+    use orbit_contracts::operations::inventory::DeploymentSnapshot;
+    use serde_json::json;
+    let ns = required("ORBIT_TEST_NAMESPACE");
+    let client = orbit_kubernetes::KubernetesClientConfig::from_connection(
+        &json!({
+            "apiServer":required("ORBIT_TEST_API"),"caCert":required("ORBIT_TEST_CA"),
+            "namespaces":[ns],"allowedResources":["deployments"]
+        }),
+        Some(required("ORBIT_TEST_OBSERVER")),
+    )
+    .unwrap();
+    let args = json!({"namespace":ns});
+    let snapshot = client
+        .deployment_inventory(uuid::Uuid::now_v7().to_string(), &args)
+        .await
+        .unwrap();
+    assert!(snapshot.complete);
+    assert_eq!(
+        snapshot.deployment_count,
+        required("ORBIT_EXPECT_DEPLOYMENTS")
+            .parse::<usize>()
+            .unwrap()
+    );
+    assert_eq!(
+        snapshot.templates.len(),
+        required("ORBIT_EXPECT_TEMPLATES").parse::<usize>().unwrap()
+    );
+    assert_eq!(
+        snapshot
+            .templates
+            .iter()
+            .filter(|r| r.replicas == 0)
+            .count(),
+        required("ORBIT_EXPECT_ZERO_TEMPLATES")
+            .parse::<usize>()
+            .unwrap()
+    );
+    let saved = DeploymentSnapshot::from_artifact(snapshot.artifact().unwrap()).unwrap();
+    assert_eq!(saved.templates, snapshot.templates);
+    assert_eq!(snapshot.compare(&saved).unwrap().changed, 0);
+    assert!(client.inventory("id".into(), &args).await.is_err());
 }

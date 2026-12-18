@@ -140,6 +140,7 @@ async fn a_responsibility_is_versioned_paused_and_retired_over_http() {
     let Some(app) = test_app(true).await else {
         return;
     };
+    let _stored_reports_off = without_stored_reports(&app).await;
     let owner = owner_user(&app).await;
     let token = token_for(&app.store, app.org_id, owner.id, "duty").await;
     let spec = report("Hourly failures", app.agent_id, &[], owner.id);
@@ -358,6 +359,7 @@ async fn what_the_owner_may_do_is_checked_when_written_and_for_every_occurrence(
     let Some(app) = test_app(true).await else {
         return;
     };
+    let _stored_reports_off = without_stored_reports(&app).await;
     let admin = owner_user(&app).await;
     let admin_token = token_for(&app.store, app.org_id, admin.id, "admin").await;
     let bob = operator(&app, "bob@duty.test").await;

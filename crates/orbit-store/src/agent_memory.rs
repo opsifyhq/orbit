@@ -72,6 +72,79 @@ impl Store {
         .await?)
     }
 
+    pub async fn get_memory_entry(
+        &self,
+        org_id: Uuid,
+        agent_id: Uuid,
+        memory_id: Uuid,
+    ) -> StoreResult<AgentMemoryEntry> {
+        sqlx::query_as::<_, AgentMemoryEntry>(
+            "SELECT * FROM agent_memory WHERE org_id = $1 AND agent_id = $2 AND id = $3",
+        )
+        .bind(org_id)
+        .bind(agent_id)
+        .bind(memory_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| crate::StoreError::NotFound("memory entry".into()))
+    }
+
+    pub async fn update_memory(
+        &self,
+        org_id: Uuid,
+        agent_id: Uuid,
+        memory_id: Uuid,
+        kind: &str,
+        content: &str,
+        metadata: &serde_json::Value,
+    ) -> StoreResult<AgentMemoryEntry> {
+        sqlx::query_as::<_, AgentMemoryEntry>(
+            r#"
+            UPDATE agent_memory
+            SET kind = $4, content = $5, metadata = $6
+            WHERE org_id = $1 AND agent_id = $2 AND id = $3
+            RETURNING *
+            "#,
+        )
+        .bind(org_id)
+        .bind(agent_id)
+        .bind(memory_id)
+        .bind(kind)
+        .bind(content)
+        .bind(metadata)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| crate::StoreError::NotFound("memory entry".into()))
+    }
+
+    pub async fn delete_memory(
+        &self,
+        org_id: Uuid,
+        agent_id: Uuid,
+        memory_id: Uuid,
+    ) -> StoreResult<()> {
+        let result =
+            sqlx::query("DELETE FROM agent_memory WHERE org_id = $1 AND agent_id = $2 AND id = $3")
+                .bind(org_id)
+                .bind(agent_id)
+                .bind(memory_id)
+                .execute(&self.pool)
+                .await?;
+        if result.rows_affected() == 0 {
+            return Err(crate::StoreError::NotFound("memory entry".into()));
+        }
+        Ok(())
+    }
+
+    pub async fn delete_all_memory(&self, org_id: Uuid, agent_id: Uuid) -> StoreResult<u64> {
+        let result = sqlx::query("DELETE FROM agent_memory WHERE org_id = $1 AND agent_id = $2")
+            .bind(org_id)
+            .bind(agent_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected())
+    }
+
     pub async fn prune_expired_memory(&self) -> StoreResult<u64> {
         let result = sqlx::query(
             "DELETE FROM agent_memory WHERE expires_at IS NOT NULL AND expires_at < now()",

@@ -222,27 +222,53 @@ export function brokerOnlyHosts(worker: DeclaringWorker): string[] {
   return ["github", "gitlab"].filter((host) => declares(worker, host, "broker_only_writes"));
 }
 
+const STORES_EVIDENCE = "worker:stores-evidence";
+
+/** Whether a worker says it can store the artifact a run's work contract requires (#740). */
+function storesEvidence(worker: DeclaringWorker): boolean {
+  const declared = worker.guarantees as { version?: unknown; serves?: unknown } | null | undefined;
+  return (
+    declared?.version === WORKER_GUARANTEES_VERSION &&
+    Array.isArray(declared.serves) &&
+    declared.serves.includes("stores-evidence")
+  );
+}
+
 /**
- * For a queued run under a completion policy: what it asks of a worker and whether
- * a live one declares it. Null when the run asks nothing. A worker's profile can
- * still rule it out; the team's readiness shows that.
+ * For a queued run that asks something of a worker, under a completion policy or for
+ * the evidence of its work contract: what it asks and whether a live worker declares
+ * it. Null when the run asks nothing. A worker's profile can still rule it out; the
+ * team's readiness shows that.
  */
 export function guaranteeWait(
   required: string[] | null | undefined,
   workers: DeclaringWorker[],
 ): { need: string; waiting: string | null } | null {
+  const evidence = (required ?? []).includes(STORES_EVIDENCE);
   const entries = (required ?? [])
+    .filter((entry) => entry !== STORES_EVIDENCE)
     .map((entry) => entry.split(":"))
     .filter((parts): parts is [string, string] => parts.length === 2)
     // What the control plane owes itself (a run from a work contract) is not a
     // worker's to declare, so no worker is waited for on its account.
     .filter(([owner]) => owner !== "control-plane");
-  if (!entries.length) return null;
-  const host = codeHostName(entries[0][0]);
-  const need = `It runs under a completion policy, so only a worker that keeps ${host} credentials out of the agent's reach may take it.`;
+  if (!entries.length && !evidence) return null;
+  const host = entries.length ? codeHostName(entries[0][0]) : null;
+  const need = [
+    host
+      ? `It runs under a completion policy, so only a worker that keeps ${host} credentials out of the agent's reach may take it.`
+      : null,
+    evidence ? "Its work contract requires a stored artifact, so only a worker that can store one may take it." : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
   const live = workers.filter((worker) => worker.live);
   if (!live.length) return { need, waiting: null };
-  const covering = live.filter((worker) => entries.every(([code, guarantee]) => declares(worker, code, guarantee)));
+  const covering = live.filter(
+    (worker) =>
+      (!evidence || storesEvidence(worker)) &&
+      entries.every(([code, guarantee]) => declares(worker, code, guarantee)),
+  );
   if (covering.length) return { need, waiting: null };
   // During an upgrade: workers are online, and all that declare anything are of
   // another version. Say which side to upgrade instead of the general hint.
@@ -256,6 +282,13 @@ export function guaranteeWait(
   }
   if (versions.length && versions.every((version) => version > WORKER_GUARANTEES_VERSION)) {
     return { need, waiting: "The online workers are newer than this API. Upgrade the API first; this run waits until then." };
+  }
+  if (evidence && !live.some(storesEvidence)) {
+    return {
+      need,
+      waiting:
+        "No online worker can. This run waits until a worker of this ORBIT version is online. Replace the workers.",
+    };
   }
   return {
     need,

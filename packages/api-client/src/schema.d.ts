@@ -36,6 +36,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/a2a/agents/{agent_id}/.well-known/agent.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["agent_card_legacy"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/a2a/agents/{agent_id}/invoke": {
         parameters: {
             query?: never;
@@ -60,6 +76,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["agent_card_invoke"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/a2a/agents/{agent_id}/invoke/.well-known/agent.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["agent_card_invoke_legacy"];
         put?: never;
         post?: never;
         delete?: never;
@@ -100,6 +132,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/a2a/teams/{team_id}/.well-known/agent.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["team_card_legacy"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/a2a/teams/{team_id}/invoke": {
         parameters: {
             query?: never;
@@ -124,6 +172,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["team_card_invoke"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/a2a/teams/{team_id}/invoke/.well-known/agent.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["team_card_invoke_legacy"];
         put?: never;
         post?: never;
         delete?: never;
@@ -595,6 +659,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agents/{agent_id}/memory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_memory"];
+        put?: never;
+        post: operations["create_memory"];
+        delete: operations["clear_memory"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agent_id}/memory/{memory_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_memory"];
+        options?: never;
+        head?: never;
+        patch: operations["update_memory"];
+        trace?: never;
+    };
     "/api/v1/agents/{agent_id}/pause": {
         parameters: {
             query?: never;
@@ -843,6 +939,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/artifacts/{artifact_id}/accept-report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Acknowledge one exact internal report as the current recipient. */
+        post: operations["accept_report"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/artifacts/{artifact_id}/revoke": {
         parameters: {
             query?: never;
@@ -987,6 +1100,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["withdraw_change_proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/composer/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["compose"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1370,6 +1499,38 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["import_markdown"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/incidents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_incidents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/incidents/{id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["incident_history"];
+        put?: never;
+        post: operations["review_incident"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1871,6 +2032,102 @@ export interface paths {
         patch: operations["update"];
         trace?: never;
     };
+    "/api/v1/self-learning/analyze/{execution_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["analyze_execution"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/self-learning/proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_proposals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/self-learning/proposals/{proposal_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_proposal"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/self-learning/proposals/{proposal_id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["apply_proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/self-learning/proposals/{proposal_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["approve_proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/self-learning/proposals/{proposal_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["reject_proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/access": {
         parameters: {
             query?: never;
@@ -1913,6 +2170,38 @@ export interface paths {
         get: operations["get_auto_mode"];
         put: operations["update_auto_mode"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/auto-mode/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_auto_mode_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/auto-mode/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["test_auto_mode"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1972,6 +2261,38 @@ export interface paths {
          *     it is stored.
          */
         put: operations["update_oidc"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/self-learning": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_settings"];
+        put: operations["update_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/work": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_work"];
+        put: operations["update_work"];
         post?: never;
         delete?: never;
         options?: never;
@@ -3082,6 +3403,10 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description Only the authenticated recipient can acknowledge this exact report. */
+        AcceptReport: {
+            digest: string;
+        };
         AccessSettings: {
             /** @description Non-admins only see resources owned by their access teams. */
             teamIsolation: boolean;
@@ -3242,6 +3567,18 @@ export interface components {
             /** Format: uuid */
             id: string;
             status: string;
+        };
+        AgentMemoryConfigView: {
+            enabled: boolean;
+            maxContextBytes: number;
+            maxEntries: number;
+            /** Format: int64 */
+            retentionDays?: number | null;
+            strategy: string;
+        };
+        AgentMemoryPage: {
+            config: components["schemas"]["AgentMemoryConfigView"];
+            items: components["schemas"]["MemoryEntryView"][];
         };
         AgentMetadata: {
             description?: string;
@@ -3483,6 +3820,9 @@ export interface components {
             /** Format: int64 */
             waitSeconds: number;
         };
+        AnalyzeExecutionResponse: {
+            status: string;
+        };
         ApiTokenView: {
             /** Format: date-time */
             createdAt: string;
@@ -3647,10 +3987,25 @@ export interface components {
             digest: string;
             /** Format: uuid */
             executionId: string;
+            /**
+             * Format: date-time
+             * @description When its content was removed because of its age. It was not revoked for that.
+             */
+            expiredAt?: string | null;
             /** Format: uuid */
             id: string;
             kind: string;
             name: string;
+            /**
+             * Format: uuid
+             * @description The responsibility the work was held to, when one started it.
+             */
+            responsibilityId?: string | null;
+            /**
+             * Format: int32
+             * @description The version of that responsibility the work ran under, with `responsibilityId`.
+             */
+            responsibilityVersion?: number | null;
             /** Format: date-time */
             revokedAt?: string | null;
             /** Format: uuid */
@@ -3685,7 +4040,8 @@ export interface components {
             artifact: components["schemas"]["Artifact"];
             /**
              * @description The stored content. It is what an agent wrote: not an instruction, not an
-             *     authorization and not a verified fact. Absent once the artifact is revoked.
+             *     authorization and not a verified fact. Absent once the artifact is revoked or
+             *     expired.
              */
             content?: Record<string, never> | null;
             /**
@@ -3730,6 +4086,24 @@ export interface components {
             targetId?: string | null;
             targetType?: string | null;
         };
+        AutoModeDecisionView: {
+            /** Format: date-time */
+            createdAt: string;
+            decision?: string | null;
+            /** Format: uuid */
+            executionId?: string | null;
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            latencyMs: number;
+            model?: string | null;
+            protocol?: string | null;
+            reason?: string | null;
+            risk?: string | null;
+            source?: string | null;
+            /** Format: int64 */
+            tokens: number;
+        };
         AutoModeSettings: {
             enabled?: boolean;
             fallback?: components["schemas"]["DecisionFallback"];
@@ -3745,6 +4119,26 @@ export interface components {
             providerId?: string | null;
             /** Format: int32 */
             timeoutSeconds?: number;
+        };
+        AutoModeStatusResponse: {
+            enabled: boolean;
+            recent: components["schemas"]["AutoModeDecisionView"][];
+        };
+        AutoModeTestResponse: {
+            decision?: components["schemas"]["DecisionOutcome"] | null;
+            error?: string | null;
+            fallback?: components["schemas"]["DecisionFallback"] | null;
+            /** Format: int64 */
+            latencyMs: number;
+            model?: string | null;
+            ok: boolean;
+            protocol?: string | null;
+            providerRequestId?: string | null;
+            reason?: string | null;
+            risk?: string | null;
+            source?: string | null;
+            /** Format: int64 */
+            tokens: number;
         };
         /**
          * @description The part of an autonomy spec that decides what may run without a human: the level and
@@ -3936,6 +4330,61 @@ export interface components {
              *     start.
              */
             action: components["schemas"]["ClaimAction"];
+        };
+        ClearMemoryResponse: {
+            /** Format: int64 */
+            deleted: number;
+        };
+        ComposeAnswers: {
+            agentIds?: string[];
+            audience?: string;
+            capabilities?: string[];
+            constraints?: string;
+            escalation?: string;
+            examples?: string;
+            failureBehavior?: string;
+            forbiddenActions?: string;
+            inputs?: string;
+            mode?: string | null;
+            outputFormat?: string;
+            outputs?: string;
+            purpose?: string;
+            requiredTools?: string[];
+            roles?: string[];
+        };
+        ComposeRequest: {
+            answers: components["schemas"]["ComposeAnswers"];
+            model?: string | null;
+            /** Format: uuid */
+            providerId?: string | null;
+            resource: string;
+            /** Format: int32 */
+            templateVersion?: number | null;
+            /** @description Defaults to true when a provider and model are supplied. */
+            useModel?: boolean | null;
+        };
+        ComposeResponse: {
+            draft: unknown;
+            provenance: components["schemas"]["ComposerProvenance"];
+            rendered: unknown;
+            resource: string;
+            warnings: string[];
+        };
+        ComposerProvenance: {
+            fallback: boolean;
+            /** Format: date-time */
+            generatedAt: string;
+            inputHash: string;
+            /** Format: int64 */
+            latencyMs: number;
+            model?: string | null;
+            protocol?: string | null;
+            /** Format: uuid */
+            providerId?: string | null;
+            /** Format: int32 */
+            templateVersion: number;
+            /** Format: int64 */
+            tokens: number;
         };
         Connection: {
             config: unknown;
@@ -4137,6 +4586,11 @@ export interface components {
             skills?: string[];
             /** @description The task or message for the agent. */
             task: string;
+        };
+        CreateMemoryRequest: {
+            content: string;
+            kind: string;
+            metadata?: unknown;
         };
         CreateProviderRequest: {
             config: unknown;
@@ -4371,6 +4825,9 @@ export interface components {
         };
         DecideChangeRequest: {
             /** @description Shown with the decision. */
+            note?: string | null;
+        };
+        DecideSelfLearningRequest: {
             note?: string | null;
         };
         /** @enum {string} */
@@ -4840,6 +5297,40 @@ export interface components {
             name: string;
             warnings: string[];
         };
+        /** @enum {string} */
+        IncidentPhase: "open" | "acknowledged" | "investigating" | "mitigating" | "observing" | "resolved" | "reopened";
+        /** @enum {string} */
+        IncidentSeverity: "warning" | "critical";
+        IncidentSummary: {
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            observedSequence: number;
+            /** Format: int64 */
+            occurrence: number;
+            /** Format: uuid */
+            ownerId?: string | null;
+            phase: string;
+            /** Format: date-time */
+            recordedAt: string;
+            severity: string;
+            /** Format: uuid */
+            sourceId: string;
+            /** Format: int64 */
+            version: number;
+        };
+        IncidentTransition: {
+            /** Format: int64 */
+            observedSequence: number;
+            /** Format: uuid */
+            ownerId?: string | null;
+            phase: string;
+            /** Format: date-time */
+            recordedAt: string;
+            severity: string;
+            /** Format: int64 */
+            version: number;
+        };
         Instructions: {
             /** @description Additional operator constraints, appended to the trusted instruction block. */
             constraints?: string[];
@@ -4998,8 +5489,29 @@ export interface components {
             scopes: string[];
             user: components["schemas"]["User"];
         };
+        MemoryEntryView: {
+            content: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            expiresAt?: string | null;
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            metadata: unknown;
+        };
         MemorySpec: {
             enabled?: boolean;
+            /**
+             * Format: int32
+             * @description Maximum bytes of memory context injected into a run (default 16,000, 512..=65,536).
+             */
+            maxContextBytes?: number | null;
+            /**
+             * Format: int32
+             * @description Maximum memory entries retrieved into a run (default 8, 1..=50).
+             */
+            maxEntries?: number | null;
             /** Format: int32 */
             retentionDays?: number | null;
             strategy?: components["schemas"]["MemoryStrategy"];
@@ -6159,7 +6671,8 @@ export interface components {
                  * @description What the worker declared it guarantees per code host (ADR 0020, #703):
                  *     `{"version": 2, "codeHosts": {"github": ["check_receipts", …]}}`. Absent for a
                  *     worker that declared nothing; such a worker takes no work under a completion
-                 *     policy. A team's readiness shows what is credited of it.
+                 *     policy. A team's readiness shows what is credited of it. `serves` beside it
+                 *     lists what else the worker can do for a run (`stores-evidence`, #740).
                  */
                 guarantees?: Record<string, never> | null;
                 harnesses: string[];
@@ -6558,6 +7071,16 @@ export interface components {
             repository: string;
             sha?: string | null;
         };
+        /** @description Internal acceptance carries no report content and proves no external effect. */
+        ReportAcceptance: {
+            /** Format: date-time */
+            acceptedAt: string;
+            /** Format: uuid */
+            artifactId: string;
+            digest: string;
+            /** Format: uuid */
+            recipientId: string;
+        };
         RepositorySpec: {
             branch?: string | null;
             /** Format: uuid */
@@ -6641,8 +7164,9 @@ export interface components {
             responsibility: components["schemas"]["Responsibility"];
             /**
              * @description Whether occurrences of the current version start work that this release runs
-             *     (ADR 0026): today a report by one agent or one team whose only evidence is a delivered
-             *     output. When false, occurrences are recorded with the version they froze and
+             *     (ADR 0026): a report by one agent or one team whose evidence is a delivered
+             *     output, and a report by one agent that requires its stored artifact while the
+             *     installation runs those (`GET /api/v1/settings/work`). When false, occurrences are recorded with the version they froze and
              *     their work is refused.
              */
             runsWork: boolean;
@@ -6774,6 +7298,15 @@ export interface components {
             sameContentAs?: string | null;
             withheld?: components["schemas"]["Withheld"] | null;
         };
+        /** @description Only the authenticated operator may take responsibility for this transition. */
+        ReviewIncident: {
+            /** Format: int64 */
+            expectedVersion: number;
+            /** Format: int64 */
+            observedSequence: number;
+            phase: components["schemas"]["IncidentPhase"];
+            severity: components["schemas"]["IncidentSeverity"];
+        };
         RevokeArtifact: {
             /** @description Why, in 1 to 500 characters. Kept with the revocation. */
             reason: string;
@@ -6815,6 +7348,71 @@ export interface components {
             codeHost?: string | null;
             /** @description The instance's origin. `None` when the task's records do not name one. */
             instance?: string | null;
+        };
+        SelfLearningListQuery: {
+            /** Format: uuid */
+            executionId?: string | null;
+            /** Format: int32 */
+            limit?: number | null;
+            /** Format: uuid */
+            resourceId?: string | null;
+            resourceType?: string | null;
+            status?: string | null;
+        };
+        SelfLearningProposal: {
+            afterText: string;
+            /** Format: int32 */
+            analyzerVersion: number;
+            /** Format: int32 */
+            baseVersion: number;
+            beforeText: string;
+            /** Format: uuid */
+            changeProposalId?: string | null;
+            confidence: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: int32 */
+            estimatedTokensSaved: number;
+            /** Format: int32 */
+            estimatedToolCallsSaved: number;
+            evidence: unknown;
+            /** Format: uuid */
+            id: string;
+            model?: string | null;
+            /** Format: uuid */
+            orgId: string;
+            /** Format: uuid */
+            providerId?: string | null;
+            rationale: string;
+            /** Format: uuid */
+            resourceId: string;
+            resourceType: string;
+            /** Format: int32 */
+            resultVersion?: number | null;
+            risk: string;
+            /** Format: uuid */
+            sourceExecutionId?: string | null;
+            status: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        SelfLearningSettings: {
+            enabled?: boolean;
+            /** Format: int32 */
+            maxOutputTokens?: number;
+            /** Format: int32 */
+            maxProposalsPerDay?: number;
+            /** Format: int32 */
+            minTokens?: number;
+            /** Format: int32 */
+            minToolCalls?: number;
+            mode?: string;
+            model?: string | null;
+            /** Format: uuid */
+            providerId?: string | null;
+            resources?: string[];
+            /** Format: int32 */
+            timeoutSeconds?: number;
         };
         ShareRequest: {
             /** Format: uuid */
@@ -7405,6 +8003,9 @@ export interface components {
             agentId: string;
             model?: components["schemas"]["TeamModelOverride"] | null;
         };
+        TestAutoModeRequest: {
+            settings?: components["schemas"]["AutoModeSettings"] | null;
+        };
         /**
          * @description Fields a rule can match on. Every configured field must match (AND). An empty matcher
          *     matches every tool call and is useful for a default `require_approval` policy.
@@ -7560,6 +8161,11 @@ export interface components {
             name?: string | null;
             scopes?: string[] | null;
         };
+        UpdateMemoryRequest: {
+            content?: string | null;
+            kind?: string | null;
+            metadata?: unknown;
+        };
         UpdateOidcRequest: {
             /**
              * @description Partial or full OIDC settings. Fields that are absent keep their stored value.
@@ -7573,6 +8179,9 @@ export interface components {
             credential?: string | null;
             enabled?: boolean | null;
             name?: string | null;
+        };
+        UpdateSelfLearningRequest: {
+            settings: components["schemas"]["SelfLearningSettings"];
         };
         UpdateSkillRequest: {
             content?: string | null;
@@ -7753,6 +8362,15 @@ export interface components {
             title: string;
             /** Format: date-time */
             updatedAt: string;
+        };
+        WorkSettings: {
+            /**
+             * @description Start work whose contract requires its stored report (`artifact_stored.v1`).
+             *     Default `false`. Turn it on only when every API replica runs a release that has
+             *     this setting: an earlier one ends such work as refused or failed. Turning it off
+             *     starts no more of it; a run that was started is finished and decided.
+             */
+            runStoredReports: boolean;
         };
         WorkSourceDefinition: {
             autoRun?: boolean;
@@ -7959,7 +8577,8 @@ export interface components {
              * @description What the worker declared it guarantees per code host (ADR 0020, #703):
              *     `{"version": 2, "codeHosts": {"github": ["check_receipts", …]}}`. Absent for a
              *     worker that declared nothing; such a worker takes no work under a completion
-             *     policy. A team's readiness shows what is credited of it.
+             *     policy. A team's readiness shows what is credited of it. `serves` beside it
+             *     lists what else the worker can do for a run (`stores-evidence`, #740).
              */
             guarantees?: Record<string, never> | null;
             harnesses: string[];
@@ -8141,6 +8760,32 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    agent_card_legacy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     agent_rpc_invoke: {
         parameters: {
             query?: never;
@@ -8172,6 +8817,32 @@ export interface operations {
         };
     };
     agent_card_invoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    agent_card_invoke_legacy: {
         parameters: {
             query?: never;
             header?: never;
@@ -8253,6 +8924,32 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    team_card_legacy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     team_rpc_invoke: {
         parameters: {
             query?: never;
@@ -8284,6 +8981,32 @@ export interface operations {
         };
     };
     team_card_invoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    team_card_invoke_legacy: {
         parameters: {
             query?: never;
             header?: never;
@@ -9420,6 +10143,158 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    list_memory: {
+        parameters: {
+            query?: {
+                kind?: string | null;
+                q?: string | null;
+                limit?: number | null;
+            };
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentMemoryPage"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    create_memory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMemoryRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryEntryView"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    clear_memory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClearMemoryResponse"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    delete_memory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+                memory_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    update_memory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+                memory_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMemoryRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryEntryView"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     pause_agent: {
         parameters: {
             query?: never;
@@ -9959,6 +10834,38 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    accept_report: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                artifact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcceptReport"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportAcceptance"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     revoke_artifact: {
         parameters: {
             query?: never;
@@ -10244,6 +11151,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChangeProposalDetail"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    compose: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ComposeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComposeResponse"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -11074,6 +12011,95 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ImportResponse"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    list_incidents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                after: string | null;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncidentSummary"][];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    incident_history: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                after: number | null;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncidentTransition"][];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    review_incident: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewIncident"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": number;
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -12245,6 +13271,190 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    analyze_execution: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                execution_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalyzeExecutionResponse"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    list_proposals: {
+        parameters: {
+            query?: {
+                resourceType?: string | null;
+                resourceId?: string | null;
+                executionId?: string | null;
+                status?: string | null;
+                limit?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfLearningProposal"][];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfLearningProposal"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    apply_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideSelfLearningRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfLearningProposal"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    approve_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideSelfLearningRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfLearningProposal"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    reject_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideSelfLearningRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfLearningProposal"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     get_access: {
         parameters: {
             query?: never;
@@ -12413,6 +13623,62 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    get_auto_mode_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoModeStatusResponse"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    test_auto_mode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestAutoModeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoModeTestResponse"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     get_change_review: {
         parameters: {
             query?: never;
@@ -12570,6 +13836,118 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OidcSettings"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfLearningSettings"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    update_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSelfLearningRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfLearningSettings"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_work: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkSettings"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    update_work: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkSettings"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkSettings"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

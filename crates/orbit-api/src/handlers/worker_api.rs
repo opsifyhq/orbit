@@ -370,7 +370,7 @@ pub struct WorkerConnection {
     pub credential: Option<WorkerSecret>,
 }
 
-async fn active_profile(
+pub(crate) async fn active_profile(
     state: &AppState,
     auth: &WorkerAuth,
 ) -> Result<Option<WorkerProfile>, ApiError> {
@@ -719,11 +719,11 @@ async fn build_context(
     let policy = if execution
         .required_guarantees
         .iter()
-        .all(|entry| orbit_domain::guarantees::owed_by_control_plane(entry))
+        .any(|entry| orbit_domain::guarantees::owed_under_policy(entry))
     {
-        None
-    } else {
         run_policy(state, execution).await?
+    } else {
+        None
     };
     if let Some(policy) = policy.filter(|policy| !policy.profile().may_write()) {
         keep_code_host_reads(state, org_id, &policy, &mut spec).await?;
@@ -1610,6 +1610,26 @@ pub async fn store_artifact(
             ));
         }
     }
+    // A run of one agent whose contract requires an artifact stores that one and no
+    // other. What it requires is read from the contract the run carries.
+    if step.is_none() {
+        let (required, _) = orbit_contracts::artifact::run_artifacts(&execution.input);
+        if !required.is_empty()
+            && !required
+                .iter()
+                .any(|d| d.name == body.name && d.kind == admitted.kind.as_str())
+        {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "artifact_not_declared",
+                format!(
+                    "this run's work contract does not require an artifact '{}' of kind {}",
+                    body.name,
+                    admitted.kind.as_str()
+                ),
+            ));
+        }
+    }
     // The contract's attempt is in the input of the run that was started from it:
     // for a step that is its team's run, which is the one the completion decision
     // reads (ADR 0028); otherwise the execution's own.
@@ -1650,8 +1670,7 @@ pub async fn store_artifact(
             team_run_id: step.as_ref().map(|step| step.run_id),
             step_node: step.as_ref().and_then(|step| step.node_id.as_deref()),
             step_attempt: step.as_ref().map(|step| step.attempt),
-            work_id: work.map(|(work, _)| work),
-            work_attempt: work.map(|(_, attempt)| attempt),
+            work,
             name: &body.name,
             kind: admitted.kind.as_str(),
             version: i32::from(admitted.version),
@@ -1807,6 +1826,21 @@ pub async fn event(
             format!("unknown event kind '{}'", body.kind),
         )])
     })?;
+    // Older workers can still submit a native tool result. Remove it before
+    // both persistence and publication, including the free-form title.
+    let mut body = body;
+    if kind == orbit_domain::ExecutionEventKind::ToolCall {
+        if orbit_contracts::private_tool_event(&body.data) {
+            body.message = "Private tool call".to_owned();
+            body.data = serde_json::json!({"redacted":true});
+        } else if body.data["capability"]
+            .as_str()
+            .is_some_and(orbit_contracts::private_kubernetes_result)
+            && body.data.get("result").is_some()
+        {
+            body.data["result"] = serde_json::json!({"redacted":true});
+        }
+    }
     let (event, inserted) = state
         .store
         .append_execution_event_once(
@@ -2617,7 +2651,7 @@ pub struct InstanceReleaseRequest {
     pub release: orbit_contracts::InstanceLeaseRelease,
 }
 
-fn lease_worker_id(worker_id: &str) -> Result<&str, ApiError> {
+pub(crate) fn lease_worker_id(worker_id: &str) -> Result<&str, ApiError> {
     let worker_id = worker_id.trim();
     if worker_id.is_empty() || worker_id.len() > 200 {
         return Err(ApiError::validation(vec![
@@ -3057,6 +3091,9 @@ pub struct ListMemoryRequest {
     /// Accepted for backward compatibility; must match the execution's agent if sent.
     #[serde(default)]
     pub agent_id: Option<uuid::Uuid>,
+    /// Task text used to rank the most relevant memory entries.
+    #[serde(default)]
+    pub query: Option<String>,
     /// Ignored: retention comes from the execution's agent version, not the caller.
     #[serde(default)]
     pub retention_days: Option<u32>,
@@ -3083,7 +3120,7 @@ async fn memory_agent(
     auth: &WorkerAuth,
     execution_id: Uuid,
     claimed_agent: Option<Uuid>,
-) -> Result<(Uuid, Option<i64>), ApiError> {
+) -> Result<(Uuid, crate::memory::MemoryConfig), ApiError> {
     let execution = ensure_execution(state, auth, execution_id).await?;
     if claimed_agent.is_some_and(|agent_id| agent_id != execution.agent_id) {
         return Err(ApiError::forbidden(
@@ -3094,12 +3131,8 @@ async fn memory_agent(
         .store
         .get_agent_version_by_id(auth.org_id, execution.agent_version_id)
         .await?;
-    let retention_days = version
-        .spec
-        .pointer("/memory/retentionDays")
-        .and_then(serde_json::Value::as_i64)
-        .filter(|days| *days > 0);
-    Ok((execution.agent_id, retention_days))
+    let config = crate::memory::MemoryConfig::from_spec_value(&version.spec);
+    Ok((execution.agent_id, config))
 }
 
 pub async fn list_memory(
@@ -3107,18 +3140,24 @@ pub async fn list_memory(
     auth: WorkerAuth,
     crate::extract::ApiJson(body): crate::extract::ApiJson<ListMemoryRequest>,
 ) -> Result<Json<Vec<MemoryEntry>>, ApiError> {
-    let (agent_id, retention_days) =
-        memory_agent(&state, &auth, body.execution_id, body.agent_id).await?;
-    let entries = state
+    let (agent_id, config) = memory_agent(&state, &auth, body.execution_id, body.agent_id).await?;
+    let mut entries = state
         .store
-        .list_memory(auth.org_id, agent_id, None, 20)
+        .list_memory(auth.org_id, agent_id, None, 500)
         .await?;
-    // Entries are newest first, so filtering after the limit drops exactly the stale tail.
-    let cutoff = retention_days.map(|days| Utc::now() - chrono::Duration::days(days));
+    if let Some(days) = config.retention_days {
+        let cutoff = Utc::now() - chrono::Duration::days(days);
+        entries.retain(|entry| entry.created_at >= cutoff);
+    }
+    let entries = crate::memory::select_memory(
+        entries,
+        body.query.as_deref(),
+        config.max_entries,
+        config.max_context_bytes,
+    );
     Ok(Json(
         entries
             .into_iter()
-            .filter(|e| cutoff.is_none_or(|cutoff| e.created_at >= cutoff))
             .map(|e| MemoryEntry {
                 id: e.id,
                 kind: e.kind,
@@ -3141,15 +3180,22 @@ pub async fn store_memory(
             format!("memory content exceeds {MAX_MEMORY_CONTENT_BYTES} bytes"),
         ));
     }
-    let (agent_id, retention_days) =
-        memory_agent(&state, &auth, body.execution_id, body.agent_id).await?;
+    let (agent_id, config) = memory_agent(&state, &auth, body.execution_id, body.agent_id).await?;
     // After the ownership check, so an unbound execution is a 404 whatever the body says.
-    if !matches!(body.kind.as_str(), "short_term" | "summary") {
+    if !crate::memory::is_memory_kind(&body.kind) {
         return Err(ApiError::validation(vec![
-            orbit_domain::ValidationIssue::new("kind", "memory kind must be short_term or summary"),
+            orbit_domain::ValidationIssue::new(
+                "kind",
+                format!(
+                    "memory kind must be one of {}",
+                    crate::memory::MEMORY_KINDS.join(", ")
+                ),
+            ),
         ]));
     }
-    let expires_at = retention_days.map(|days| Utc::now() + chrono::Duration::days(days));
+    let expires_at = config
+        .retention_days
+        .map(|days| Utc::now() + chrono::Duration::days(days));
     state
         .store
         .store_memory(
@@ -3403,6 +3449,11 @@ async fn resolve_mapped_value(
             "environment variable {env_var}: the mapping names no connection or secret"
         )));
     };
+    if store.is_kubernetes_credential(org_id, &reference).await? {
+        return Err(ApiError::forbidden(
+            "Kubernetes connection credentials are available only through the broker",
+        ));
+    }
     match store.get_secret_value_for_org(org_id, &reference).await? {
         Some(value) => Ok(value.expose().to_string()),
         None => Err(ApiError::conflict(format!(

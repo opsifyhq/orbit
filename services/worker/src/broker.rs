@@ -96,9 +96,12 @@ struct BrokerState {
     /// The shape of the object the step hands on with its outcome, when it declares
     /// one this build can check. The tool then takes `data` and requires it.
     step_schema: Option<Value>,
-    /// The artifacts this step declares it stores (#740). Not empty: the broker
+    /// The artifacts this run stores: what its step declares or its work contract
+    /// requires (#740). Not empty: the broker
     /// serves `store_artifact` for exactly these.
     step_artifacts: Vec<orbit_contracts::artifact::StepArtifact>,
+    /// What they are for: the next steps, or the run's work contract.
+    artifact_purpose: orbit_contracts::artifact::Purpose,
     /// References to the artifacts handed to this step. Not empty: the broker serves
     /// `read_artifact` for exactly these.
     handed_artifacts: Vec<orbit_contracts::artifact::HandedArtifact>,
@@ -399,6 +402,7 @@ fn kubernetes_tool_specs(
                 .unwrap_or(CapabilityEffect::Read);
             let input_schema = match capability.as_str() {
                 "namespaces.list" => json!({ "type": "object", "properties": {} }),
+                "workloads.inventory" | "deployments.inventory" => json!({"type":"object","properties":{"namespace":{"type":"string"},"artifactName":{"type":"string"},"compareWith":{"type":"string","format":"uuid"}},"additionalProperties":false}),
                 "pods.list" => json!({
                     "type": "object",
                     "properties": {
@@ -412,11 +416,30 @@ fn kubernetes_tool_specs(
                     "properties": { "namespace": { "type": "string" }, "name": { "type": "string" } },
                     "required": ["name"]
                 }),
+                "pods.revision_signals" => json!({
+                    "type":"object","additionalProperties":false,
+                    "required":["namespace","name","container","podUid","revision"],
+                    "properties":{
+                      "namespace":{"type":"string"},"name":{"type":"string"},"container":{"type":"string"},
+                      "podUid":{"type":"string"},"revision":{"type":"string"},
+                      "sinceSeconds":{"type":"integer","minimum":1,"maximum":3600},"previous":{"type":"boolean"}
+                    }
+                }),
+                "pods.log_signals" => json!({
+                    "type":"object","additionalProperties":false,
+                    "required":["namespace","name","container"],
+                    "properties":{
+                      "namespace":{"type":"string"},"name":{"type":"string"},"container":{"type":"string"},
+                      "sinceSeconds":{"type":"integer","minimum":1,"maximum":3600},"previous":{"type":"boolean"}
+                    }
+                }),
                 "pods.logs" => json!({
                     "type": "object",
                     "properties": {
                         "namespace": { "type": "string" },
                         "name": { "type": "string" },
+                        "container": {"type":"string"},
+                        "sinceSeconds": {"type":"integer","minimum":1,"maximum":3600},
                         "tailLines": { "type": "integer" },
                         "previous": { "type": "boolean" }
                     },
@@ -463,6 +486,8 @@ fn kubernetes_tool_specs(
                 _ => json!({ "type": "object" }),
             };
             let description = match capability.as_str() {
+                "pods.revision_signals" => "Check pod UID, revision and container identity around a signal-only log read.",
+                "pods.log_signals" => "Read container signal categories and coverage without raw log text.",
                 "deployments.restart" => "Restart a deployment with a rolling update.",
                 "pods.delete" => "Delete one pod so its controller recreates it. Without gracePeriodSeconds the pod's own grace period applies; 0 force-deletes.",
                 "secrets.list" => "List secret names and metadata in a namespace; the secret data is not included.",
@@ -966,7 +991,9 @@ async fn start_with_http(
     // when the agent has no connector tool (#610).
     let step_outcomes = orbit_contracts::step_result::step_outcomes(&execution.input);
     // A step that stores or was handed artifacts gets the broker for those tools.
-    let step_artifacts = orbit_contracts::artifact::step_artifacts(&execution.input);
+    // So does a run whose work contract requires an artifact.
+    let (step_artifacts, artifact_purpose) =
+        orbit_contracts::artifact::run_artifacts(&execution.input);
     let handed_artifacts = orbit_contracts::artifact::previous_artifacts(&execution.input);
     if tools.is_empty()
         && tool_policies.is_empty()
@@ -1000,6 +1027,7 @@ async fn start_with_http(
             .filter(|_| !step_outcomes.is_empty()),
         step_outcomes,
         step_artifacts,
+        artifact_purpose,
         handed_artifacts,
     });
 
@@ -1091,7 +1119,7 @@ async fn list_tools(
         if !state.step_artifacts.is_empty() {
             tools.push(json!({
                 "name": STORE_TOOL,
-                "description": store_tool_description(&state.step_artifacts),
+                "description": store_tool_description(&state.step_artifacts, state.artifact_purpose),
                 "inputSchema": store_tool_input_schema(&state.step_artifacts),
             }));
         }
@@ -1238,15 +1266,14 @@ async fn call_tool(
         {
             Ok(approval) => {
                 if let Some(p) = proposal {
-                    if github_proposal::consume(&state, tool, &call.arguments, &approval, &p)
-                        .await
-                        .is_err()
+                    if let Err(error) =
+                        github_proposal::consume(&state, tool, &call.arguments, &approval, &p).await
                     {
                         return tool_error(
                             &state,
                             tool,
                             &call.arguments,
-                            "Approval stale, unavailable or already used. Request a fresh review.",
+                            gitlab_proposal::refusal_message(&error).unwrap_or("Approval stale, unavailable or already used. Request a fresh review."),
                         )
                         .await;
                     }
@@ -1486,8 +1513,37 @@ async fn call_tool(
                     gitlab::invoke(&state.http, config, &tool.capability, &call.arguments).await
                 }
             },
+            ConnectorClient::Kubernetes(config)
+                if matches!(
+                    tool.capability.as_str(),
+                    "workloads.inventory" | "deployments.inventory"
+                ) =>
+            {
+                workload_inventory(
+                    &state,
+                    config,
+                    connection.id,
+                    &call.arguments,
+                    tool.capability == "deployments.inventory",
+                )
+                .await
+            }
             ConnectorClient::Kubernetes(config) => {
-                config.invoke(&tool.capability, &call.arguments).await
+                if tool.capability == "pods.revision_signals" {
+                    orbit_worker::telemetry::revision_signals(
+                        config,
+                        connection.id,
+                        &call.arguments,
+                    )
+                    .await
+                    .map_err(String::from)
+                } else if tool.capability == "pods.log_signals" {
+                    orbit_worker::telemetry::pod_signals(config, connection.id, &call.arguments)
+                        .await
+                        .map_err(String::from)
+                } else {
+                    config.invoke(&tool.capability, &call.arguments).await
+                }
             }
             ConnectorClient::X(config) => {
                 x::invoke(&state.http, config, &tool.capability, &call.arguments).await
@@ -2110,6 +2166,99 @@ async fn artifact_refused(
     mcp_text(json!({ "error": message }), true)
 }
 
+async fn workload_inventory(
+    state: &BrokerState,
+    config: &KubernetesClientConfig,
+    connection: Uuid,
+    args: &Value,
+    deployments: bool,
+) -> Result<Value, String> {
+    use orbit_contracts::{
+        artifact::StoreArtifact,
+        operations::inventory::{DeploymentSnapshot, Snapshot},
+    };
+    let output = match args.get("artifactName") {
+        None => None,
+        Some(value) => Some(
+            state
+                .step_artifacts
+                .iter()
+                .find(|a| a.kind == "inventory" && value.as_str() == Some(a.name.as_str()))
+                .ok_or("declare an inventory output first")?,
+        ),
+    };
+    let prior = match args.get("compareWith") {
+        None => None,
+        Some(value) => {
+            let id = value
+                .as_str()
+                .and_then(|v| v.parse::<Uuid>().ok())
+                .filter(|id| {
+                    state.handed_artifacts.iter().any(|a| {
+                        a.artifact.id == *id
+                            && a.artifact.kind == orbit_contracts::artifact::ArtifactKind::Inventory
+                    })
+                })
+                .ok_or("expected an inventory handed to this step")?;
+            let read = state
+                .client
+                .read_artifact(state.execution.id, id)
+                .await
+                .map_err(|_| "inventory is no longer readable")?;
+            Some(read.content)
+        }
+    };
+    let (mut result, changes, content) = if deployments {
+        let snapshot = config
+            .deployment_inventory(connection.to_string(), args)
+            .await?;
+        let changes = prior
+            .map(|value| {
+                DeploymentSnapshot::from_artifact(value)
+                    .and_then(|old| snapshot.compare(&old))
+                    .ok_or("incompatible deployment inventory")
+            })
+            .transpose()?;
+        (
+            json!(&snapshot),
+            changes,
+            output.map(|_| snapshot.artifact()).transpose()?,
+        )
+    } else {
+        let snapshot = config.inventory(connection.to_string(), args).await?;
+        let changes = prior
+            .map(|value| {
+                Snapshot::from_artifact(value)
+                    .and_then(|old| snapshot.compare(&old))
+                    .ok_or("incompatible inventory scope")
+            })
+            .transpose()?;
+        (
+            json!(&snapshot),
+            changes,
+            output.map(|_| snapshot.artifact()).transpose()?,
+        )
+    };
+    if let Some(diff) = changes {
+        result["advisoryChanges"] = json!(diff);
+    }
+    if let (Some(declared), Some(content)) = (output, content) {
+        let request = StoreArtifact {
+            name: declared.name.clone(),
+            kind: declared.kind.clone(),
+            version: 1,
+            content,
+        };
+        let stored = state
+            .client
+            .store_artifact(state.execution.id, &request)
+            .await
+            .map_err(|_| "inventory storage unconfirmed")?;
+        result["artifactId"] = json!(stored.artifact.id);
+    }
+    Ok(result)
+}
+
 /// #740: `store_artifact`. The name is one the step declares and the kind follows
 /// from it. The content is checked here so a wrong one is answered at once, and
 /// again by the API against the run, which is what counts. Sending it again is
@@ -2214,7 +2363,7 @@ async fn store_artifact(state: &BrokerState, arguments: &Value) -> axum::respons
         STORE_TOOL,
         arguments,
         format!(
-            "the artifact could not be stored ({}). This step is not handed on without it: say in your answer that storing failed.",
+            "the artifact could not be stored ({}). The run is not complete without it: say in your answer that storing failed.",
             truncate(&last, 200)
         ),
         "the control plane could not be reached to store the artifact",
@@ -2843,9 +2992,9 @@ fn truncate(value: &str, limit: usize) -> String {
 /// Tool results go into the execution event log, which is readable beyond the agent.
 /// Secret payloads are returned to the harness but never copied into that log.
 fn event_result(capability: &str, result: &Value) -> Value {
-    if capability == "secrets.get" {
+    if orbit_contracts::private_kubernetes_result(capability) {
         return json!({
-            "redacted": "Kubernetes Secret data is omitted from execution events"
+            "redacted": "Kubernetes payload is omitted from execution events"
         });
     }
     truncate_json(result, 8000)
@@ -3466,8 +3615,7 @@ mod tests {
         use orbit_harness::testing::anthropic::{ScriptedModel, Step};
 
         if std::env::var("ORBIT_CLAUDE_CLI_E2E").ok().as_deref() != Some("1") {
-            eprintln!("set ORBIT_CLAUDE_CLI_E2E=1 to run");
-            return;
+            panic!("set ORBIT_CLAUDE_CLI_E2E=1 to run");
         }
         let worker = std::env::var("ORBIT_HOOK_BIN").expect(
             "set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)",
@@ -3625,8 +3773,7 @@ mod tests {
         use orbit_harness::testing::anthropic::{serve, Reply, Rule, ScriptedModel};
 
         if std::env::var("ORBIT_OPENCODE_SERVE_E2E").ok().as_deref() != Some("1") {
-            eprintln!("set ORBIT_OPENCODE_SERVE_E2E=1 to run");
-            return;
+            panic!("set ORBIT_OPENCODE_SERVE_E2E=1 to run");
         }
         let worker = std::env::var("ORBIT_HOOK_BIN").expect(
             "set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)",
@@ -5364,7 +5511,7 @@ mod tests {
         assert!(stale["content"][0]["text"]
             .as_str()
             .unwrap()
-            .contains("stale"));
+            .contains("reviewed GitLab branch moved"));
         assert_eq!((asked(), spent()), (4, 3));
         assert_eq!(gitlab.merge_requests.lock().unwrap().len(), 2);
         let moved_base = gitlab.head("main").unwrap();
@@ -6061,6 +6208,49 @@ mod tests {
         );
     }
 
+    /// A run whose work contract requires a stored report gets the tool for exactly
+    /// that, with no step and no outcome to report (#740).
+    #[tokio::test]
+    async fn a_run_whose_contract_requires_a_report_gets_the_tool_to_store_it() {
+        let contract: Value = serde_json::from_str(include_str!(
+            "../../../crates/orbit-contracts/tests/fixtures/work-v1/scheduled-report.json"
+        ))
+        .unwrap();
+        let input = json!({ "task": "go", "workContract": contract });
+        let (client, api) = artifact_api(vec![(200, stored_answer(true))], (404, json!({}))).await;
+        let handle = step_broker(client, input.clone()).await.expect("a broker");
+        assert_eq!(handle.tool_names, ["store_artifact"]);
+        let content = json!({ "title": "Weekly", "sections": [
+            { "heading": "Failed runs", "body": "None." }
+        ]});
+        let answer = broker_call(
+            &handle,
+            "store_artifact",
+            json!({ "name": "report", "content": content }),
+        )
+        .await;
+        assert_eq!(answer["isError"], false, "{answer}");
+        assert_eq!(
+            *api.stored.lock().unwrap(),
+            [json!({ "name": "report", "kind": "report", "version": 1, "content": content })]
+        );
+        let mut system = "agent".to_string();
+        crate::prompt::add_artifact_tools(&mut system, &input, &handle.tool_names);
+        assert!(system.contains("'report' (report)"), "{system}");
+
+        // A contract that asks for a delivery only gets no tool.
+        let delivered: Value = serde_json::from_str(include_str!(
+            "../../../crates/orbit-contracts/tests/fixtures/work-v1/delivered-report.json"
+        ))
+        .unwrap();
+        let (client, _) = artifact_api(vec![(404, json!({}))], (404, json!({}))).await;
+        assert!(
+            step_broker(client, json!({ "task": "go", "workContract": delivered }))
+                .await
+                .is_none()
+        );
+    }
+
     async fn broker_call_status(handle: &BrokerHandle, name: &str, arguments: Value) -> u16 {
         reqwest::Client::new()
             .post(format!("{}/tools/call", handle.url))
@@ -6286,9 +6476,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the OpenCode CLI, provider auth and ORBIT_HOOK_BIN; spends model credits"]
     async fn opencode_reports_a_step_outcome_through_this_broker_with_a_real_model() {
-        let Some((model, sent, refused)) = real_opencode_report(None).await else {
-            return;
-        };
+        let (model, sent, refused) = real_opencode_report(None).await;
         assert!(sent[0].get("data").is_none(), "{sent:?}");
         eprintln!(
             "model {model}: report {}; {refused} refused call(s) before it",
@@ -6320,9 +6508,7 @@ mod tests {
             },
             "required": ["verdict", "findings", "change"]
         });
-        let Some((model, sent, refused)) = real_opencode_report(Some(schema.clone())).await else {
-            return;
-        };
+        let (model, sent, refused) = real_opencode_report(Some(schema.clone())).await;
         let data = &sent[0]["data"];
         orbit_domain::step_data::check_data(&schema, data).expect("data of the declared shape");
         assert!(data["change"]["function"].is_string(), "{data}");
@@ -6333,12 +6519,10 @@ mod tests {
     }
 
     /// One real OpenCode run of a review step. Returns the model, the reports the
-    /// control plane was sent and how many calls the broker refused; `None` when the
-    /// run is not enabled.
-    async fn real_opencode_report(schema: Option<Value>) -> Option<(String, Vec<Value>, usize)> {
+    /// control plane was sent and how many calls the broker refused.
+    async fn real_opencode_report(schema: Option<Value>) -> (String, Vec<Value>, usize) {
         if std::env::var("ORBIT_OPENCODE_E2E").ok().as_deref() != Some("1") {
-            eprintln!("set ORBIT_OPENCODE_E2E=1 to run");
-            return None;
+            panic!("set ORBIT_OPENCODE_E2E=1 to run");
         }
         let worker = std::env::var("ORBIT_HOOK_BIN").expect(
             "set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)",
@@ -6454,7 +6638,165 @@ mod tests {
             .iter()
             .filter(|row| row["action"] == "tool.call.failed")
             .count();
-        Some((model, sent, refused))
+        (model, sent, refused)
+    }
+
+    /// A real OpenCode run with a real model reads the artifact its step was handed
+    /// and stores the one it declares (#740), in one execution. Which deployment is
+    /// short of replicas is only in the artifact, so a stored finding that names it
+    /// shows that the model used what it read. Only the control plane is a stand-in.
+    ///
+    ///   cargo build -p orbit-worker
+    ///   ORBIT_OPENCODE_E2E=1 ORBIT_OPENCODE_TEST_MODEL=<provider/model> \
+    ///   ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker \
+    ///   cargo test -p orbit-worker opencode_reads_and_stores_artifacts -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "requires the OpenCode CLI, provider auth and ORBIT_HOOK_BIN; spends model credits"]
+    async fn opencode_reads_and_stores_artifacts_through_this_broker_with_a_real_model() {
+        if std::env::var("ORBIT_OPENCODE_E2E").ok().as_deref() != Some("1") {
+            panic!("set ORBIT_OPENCODE_E2E=1 to run");
+        }
+        let worker = std::env::var("ORBIT_HOOK_BIN").expect(
+            "set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)",
+        );
+        let model = std::env::var("ORBIT_OPENCODE_TEST_MODEL")
+            .expect("set ORBIT_OPENCODE_TEST_MODEL to a provider/model OpenCode can reach");
+        let binary = std::env::var("ORBIT_OPENCODE_BINARY").unwrap_or_else(|_| "opencode".into());
+
+        let inventory = json!({ "items": [
+            { "kind": "deployment", "name": "shop/web",
+              "attributes": { "replicas": "3", "ready": "3" } },
+            { "kind": "deployment", "name": "shop/checkout-kestrel",
+              "attributes": { "replicas": "3", "ready": "1" } },
+            { "kind": "deployment", "name": "shop/search",
+              "attributes": { "replicas": "2", "ready": "2" } },
+        ]});
+        let admitted = orbit_contracts::artifact::admit("inventory", 1, &inventory).unwrap();
+        let reference = json!({
+            "id": HANDED, "name": "inventory", "kind": "inventory", "version": 1,
+            "digest": admitted.digest, "size": admitted.content.len(), "step": "Survey",
+        });
+        let (client, api) = artifact_api(
+            vec![(200, stored_answer(true))],
+            (
+                200,
+                json!({
+                    "artifact": reference,
+                    "notice": orbit_contracts::artifact::CONTENT_NOTICE,
+                    "content": inventory,
+                }),
+            ),
+        )
+        .await;
+        let task = "Check the surveyed deployments. Record one finding for each deployment \
+                    that has fewer ready replicas than it should have, and none for the others.";
+        let mut input = artifact_step(true, true);
+        input["task"] = json!(task);
+        input["payload"]["previousArtifacts"] = json!([reference]);
+
+        let spec: AgentSpec = serde_json::from_value(json!({
+            "instructions": { "system": "You review the state of deployments. Do not modify any files." },
+            "autonomy": { "level": 1, "approvalMode": "auto" }
+        }))
+        .unwrap();
+        let mut execution = broker_execution();
+        execution.harness_kind = "opencode".into();
+        execution.input = input.clone();
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        let pause = orbit_contracts::PauseClock::with_budget(Duration::from_secs(60));
+        let handle = start_with_http(
+            client,
+            &spec,
+            &execution,
+            &root,
+            &[],
+            BrokerRuntime {
+                http: reqwest::Client::new(),
+                pause: pause.clone(),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("a step with artifacts gets the broker");
+        assert_eq!(handle.tool_names, ["store_artifact", "read_artifact"]);
+
+        let adapter = orbit_harness::HarnessRegistry::builtin()
+            .require(orbit_domain::HarnessKind::OpenCode)
+            .unwrap();
+        let mut run = orbit_harness::testing::execution_request(adapter.as_ref(), task);
+        run.instructions.system =
+            crate::prompt::system_instructions(&spec.instructions.system, &input, false);
+        crate::prompt::add_artifact_tools(&mut run.instructions.system, &input, &handle.tool_names);
+        run.harness_config = json!({
+            "binary": binary,
+            "model": model,
+            "orbitMcp": {
+                "command": [worker, "mcp-broker"],
+                "environment": {
+                    "ORBIT_BROKER_URL": handle.url,
+                    "ORBIT_BROKER_TOKEN": handle.token,
+                },
+            },
+        });
+        run.autonomy = orbit_domain::AutonomyLevel::from_level(1).unwrap();
+        run.resources.timeout_seconds = 240;
+        run.workspace.root = root.to_string_lossy().into_owned();
+        run.pause = pause;
+        let (events, mut received) = tokio::sync::mpsc::channel(64);
+        run.events = Some(events);
+        let harness_events = tokio::spawn(async move {
+            let mut kept = Vec::new();
+            while let Some(event) = received.recv().await {
+                kept.push(event);
+            }
+            kept
+        });
+        let outcome = adapter.execute(run).await.expect("execution");
+        let harness_events = harness_events.await.unwrap();
+
+        // Everything seen, before any assertion: a run costs credits, so one that
+        // fails must still say what happened.
+        let stored = api.stored.lock().unwrap().clone();
+        let reads = api.reads.lock().unwrap().clone();
+        let audits = api.audits.lock().unwrap().clone();
+        let broker_events = api.events.lock().unwrap().clone();
+        let refused: Vec<_> = audits
+            .iter()
+            .filter(|row| row["action"] == "tool.call.failed")
+            .collect();
+        eprintln!("model {model}: {:?} {:?}", outcome.status, outcome.error);
+        eprintln!("reads: {reads:?}");
+        eprintln!("stored: {}", json!(stored));
+        eprintln!("refused: {}", json!(refused));
+        for event in &harness_events {
+            if event.kind == orbit_contracts::HarnessEventKind::ToolCall {
+                eprintln!("harness event: {} {}", event.message, event.data);
+            }
+        }
+
+        assert_eq!(
+            outcome.status,
+            orbit_domain::ExecutionStatus::Succeeded,
+            "{:?}",
+            outcome.error
+        );
+        assert!(reads.contains(&json!(HANDED)), "the artifact was not read");
+        // The broker checked the content against the kind before it sent it on.
+        let last = stored.last().expect("no artifact was stored");
+        assert_eq!(last["name"], "findings");
+        assert_eq!(last["kind"], "finding_set");
+        let findings = last["content"]["findings"].as_array().unwrap();
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(
+            json!(findings).to_string().contains("checkout-kestrel"),
+            "{findings:?}"
+        );
+        // The broker's own records carry none of the content.
+        let records = format!("{}{}", json!(broker_events), json!(audits));
+        assert!(!records.contains("kestrel"), "{records}");
     }
 
     /// A step that hands on data: its schema is the tool's `data`, wrong data is
@@ -6793,6 +7135,16 @@ mod event_result_tests {
         let logged = event_result("secrets.get", &secret);
         assert!(!logged.to_string().contains("aHVudGVyMg=="), "{logged}");
         assert!(logged["redacted"].is_string());
+        for capability in [
+            "pods.logs",
+            "configmaps.list",
+            "configmaps.get",
+            "events.list",
+            "workloads.inventory",
+            "deployments.inventory",
+        ] {
+            assert!(event_result(capability, &secret)["redacted"].is_string());
+        }
         let normal = event_result("pods.get", &json!({ "kind": "Pod" }));
         assert_eq!(normal["kind"], "Pod");
     }

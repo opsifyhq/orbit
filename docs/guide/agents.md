@@ -19,7 +19,7 @@ contain an execution loop; a worker runs it through a harness adapter.
 | `spec.triggers` | `manual`, `schedule` (cron, an optional IANA `timezone` that is UTC when omitted, and an optional `task`), `event` or `webhook`. Only manual and schedule start runs today; see [Triggers](#triggers) |
 | `spec.autonomy` | `level` 1–4 (default 2, Recommend), `approvalMode` and `maxExecutionsPerHour` (1–10000) |
 | `spec.resources` | Execution timeout (`timeoutSeconds`, default 300 = 5 minutes; Agent Studio edits it in minutes) and concurrency. Worker CPU/memory live on the worker profile. `network` (egress mode and allowed hosts) accepts only deployment defaults (see below) |
-| `spec.memory` | `enabled`, `strategy` (`none`, `short_term` or `summary`; required when memory is enabled) and `retentionDays` (1–3650). When enabled, the worker adds stored memory entries to the run's payload. Agent Studio has no control for memory; set it through the API or an import |
+| `spec.memory` | `enabled`, `strategy` (`none`, `short_term` or `summary`; required when memory is enabled), `retentionDays` (1–3650), `maxEntries` (1–50, default 8) and `maxContextBytes` (512–65,536, default 16,000). See [Memory](#memory) |
 | `spec.skills` | SKILL.md bundles materialized into the workspace |
 
 ## Upgrading agents with an output token cap
@@ -86,6 +86,32 @@ An agent runs when someone starts it, or on a schedule. Only these two start run
 `event` and `webhook` triggers are saved with the agent, but nothing fires them yet. Agent
 Studio says so next to each one. It keeps "+ Webhook" disabled, because
 `GET /api/v1/meta` reports `features.webhookTriggers` as false.
+
+## Memory
+
+ORBIT stores durable per-agent memory in PostgreSQL (`agent_memory`) and injects a bounded,
+task-relevant selection into each run's payload:
+
+- **Curated knowledge**: `preference`, `fact` and `state` entries.
+- **Episodic memory**: `short_term` or `summary` entries written after successful runs as a
+  compact task + outcome summary (not the full raw output).
+
+Retrieval ranks entries by task-token overlap, kind (preferences/facts/state first) and
+recency, then enforces `maxEntries` and a strict `maxContextBytes` budget. Expired entries
+and entries older than `retentionDays` are not retrieved. The hourly memory pruner removes
+expired rows.
+
+**Agent Studio** (Autonomy and limits → Memory) sets enabled, strategy, retention, entries
+and byte budget. The agent page **Memory** tab lists stored entries and lets an editor add,
+edit, delete or clear them. The same operations are available through
+`GET/POST /api/v1/agents/{agent_id}/memory` and
+`PATCH/DELETE /api/v1/agents/{agent_id}/memory/{memory_id}`. Reading needs `agents:read`
+and visibility of the agent; changes need `agents:write` and manage access.
+
+Memory content is stored as ordinary text in the database (not encrypted as a secret) and
+may contain model output. Avoid storing credentials; use secrets/environment mappings for
+those. Starting with this release, existing `short_term`/`summary` rows remain readable and
+new run summaries are capped around 4 KB.
 
 ## Lifecycle
 

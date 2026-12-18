@@ -27,4 +27,5 @@ if [[ $group == all || $group == gitlab ]]; then
 fi
 if [[ $group == all || $group == conformance ]]; then
   node scripts/review/conformance.cjs
+  node scripts/review/artifacts.cjs
 fi

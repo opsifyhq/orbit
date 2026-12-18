@@ -1,9 +1,11 @@
 # ORBIT Helm values (local / test cluster).
-# Usage: helm upgrade --install orbit ./deploy/helm/orbit -n orbit --create-namespace -f values.yaml
+# Usage: helm upgrade --install orbit ./deploy/helm/orbit -n orbit -f values.yaml
 #
 # Default values for the ORBIT Helm chart.
 # Production: copy values-prod.example.yaml and use an external database + OIDC.
 
+# Use values-namespace.yaml for installations without cluster permissions.
+namespaceOnly: false
 nameOverride: ""
 fullnameOverride: ""
 
@@ -237,6 +239,9 @@ launcher:
   # installer has only namespace rights, and enforce the same rules another way.
   admissionPolicy:
     enabled: true
+    # Opt in only with the matching launcher identity, RBAC and policies already
+    # provisioned by the platform. Startup probes require strict image pins.
+    preinstalled: false
   resources:
     requests:
       cpu: 50m
@@ -417,6 +422,8 @@ auth:
 # For production set secrets.create=false and secrets.existingSecret to a Secret you
 # manage (Vault/External Secrets/sealed-secrets). Required keys: database-url, master-key.
 secrets:
+  # Optional pin of the unchanged base64 master key text, without a trailing newline.
+  masterKeySha256: ""
   create: true
   existingSecret: ""
   # 32-byte base64 key. Generate with: openssl rand -base64 32
@@ -496,9 +503,13 @@ nats:
       cpu: 250m
       memory: 192Mi
 
+# Setting both NATS switches false selects memory in single-replica development only.
 externalNats:
   enabled: false
+  # Supply a credential-free URL or a Secret containing the whole connection URL.
   url: ""
+  existingSecret: ""
+  urlKey: url
 
 # ─── Platform ────────────────────────────────────────────────
 platform:
@@ -522,6 +533,9 @@ platform:
   outputDeliveryRetentionDays: "30"
   # Delete audit log entries older than this many days. 0 keeps them forever.
   auditRetentionDays: "0"
+  # Remove the content of stored artifacts older than this many days. What they were and
+  # where they came from stays. 0 keeps the content as long as the run.
+  artifactRetentionDays: "0"
 
 # Optional Vault wiring (secret retrieval is Phase 2; values are injected as env so
 # Vault Agent / CSI can be used without chart changes).
@@ -566,9 +580,12 @@ caCertificates:
   enabled: false
   secretName: ""
   key: "ca-bundle.crt"
+# Global PodSpec fields for every Deployment, including bundled storage.
+# Generated Jobs cannot inherit these. Disable the launcher to require placement.
 nodeSelector: {}
 tolerations: []
 affinity: {}
+topologySpreadConstraints: []
 
 podSecurityContext:
   runAsNonRoot: true
@@ -587,3 +604,7 @@ containerSecurityContext:
 
 # SSE and long-poll friendly termination.
 terminationGracePeriodSeconds: 30
+
+# Opt in to a read-only helm test Pod using the web image.
+releaseTest:
+  enabled: false

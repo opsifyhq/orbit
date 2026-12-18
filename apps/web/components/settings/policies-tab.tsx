@@ -5,6 +5,7 @@ import { toast } from "sonner";
 
 import { ChangeReviewSettings } from "@/components/changes/change-review-settings";
 import { AutoModeSection } from "@/components/settings/auto-mode-section";
+import { SelfLearningSettingsSection } from "@/components/settings/self-learning-settings-section";
 import { LearnMore } from "@/components/settings/shared";
 import { Card } from "@/components/ui/card";
 import { Field } from "@/components/ui/field";
@@ -20,6 +21,7 @@ export function PoliciesTab() {
     <div className="space-y-8">
       <DefaultHarnessSection />
       <AutoModeSection />
+      <SelfLearningSettingsSection />
       <ChangeReviewSettings />
     </div>
   );

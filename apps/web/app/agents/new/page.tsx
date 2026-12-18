@@ -22,8 +22,16 @@ export default function NewAgentPage() {
   const [submitting, setSubmitting] = useState(false);
   const [serverIssues, setServerIssues] = useState<Array<{ path: string; message: string }>>([]);
   const [returnToWork, setReturnToWork] = useState(false);
+  const [prefill, setPrefill] = useState<AgentDefinition | undefined>();
   useEffect(() => {
-    setReturnToWork(new URLSearchParams(window.location.search).get("returnTo") === "work");
+    const params = new URLSearchParams(window.location.search);
+    setReturnToWork(params.get("returnTo") === "work");
+    if (params.get("composer") === "1") {
+      try {
+        const raw = window.sessionStorage.getItem("orbit:composer:agent");
+        if (raw) setPrefill(JSON.parse(raw) as AgentDefinition);
+      } catch { /* ignore malformed draft */ }
+    }
   }, []);
 
   async function handleSubmit(definition: AgentDefinition, commitAccess: CommitAccess) {
@@ -65,6 +73,8 @@ export default function NewAgentPage() {
         description="Define who the agent is, what it does and how much it may do alone. Saving creates version 1."
       />
       <AgentForm
+        key={prefill ? "composer-agent" : "new-agent"}
+        initial={prefill}
         serverIssues={serverIssues}
         submitLabel="Create agent"
         submitting={submitting}

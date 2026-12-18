@@ -595,6 +595,16 @@ async fn a2a_publishes_cards_and_maps_tasks_to_executions() {
         .unwrap();
     assert_eq!(resumed.session_ref.as_deref(), Some("a2a-session-1"));
 
+    // Pre-0.3 A2A clients (including older LiteLLM discovery) use agent.json.
+    for path in [
+        format!("/a2a/agents/{agent_id}/.well-known/agent.json"),
+        format!("/a2a/agents/{agent_id}/invoke/.well-known/agent.json"),
+    ] {
+        let (status, legacy) = send(&app.router, get(&path)).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {legacy}");
+        assert_eq!(legacy["url"], card["url"]);
+    }
+
     // Unpublishing makes the card disappear.
     let (status, _) = send(
         &app.router,

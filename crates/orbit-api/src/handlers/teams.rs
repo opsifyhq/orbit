@@ -200,7 +200,10 @@ fn step_agent_paths(body: &CreateTeamRequest, index: usize, agent_id: Uuid) -> V
     vec![format!("steps[{index}].agentId")]
 }
 
+mod source_overlap;
+
 async fn validate_work_source_connection(
+    editing: Option<Uuid>,
     state: &AppState,
     org_id: Uuid,
     access: &crate::access::AccessScope,
@@ -263,6 +266,27 @@ async fn validate_work_source_connection(
                         "connection '{}' is {}",
                         connection.connection.name, connection.connection.status
                     ),
+                ));
+            } else if issues.is_empty()
+                && !matches!(
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(10),
+                        source_overlap::validate(
+                            state,
+                            access,
+                            editing,
+                            source,
+                            &connection.connection
+                        )
+                    )
+                    .await,
+                    Ok(Ok(()))
+                )
+            {
+                issues.push(ValidationIssue::new(
+                    "workSource.connectionId",
+                    "Cannot establish distinct instances for overlapping work sources. \
+                     Use one API address per instance or disable the overlapping source.",
                 ));
             }
         }
@@ -529,6 +553,7 @@ struct ValidatedTeam {
 /// Validation shared by team create and update: normalise the mode, check the request and
 /// everything it references for the caller, and build the definition to store.
 async fn validate_team_request(
+    editing: Option<Uuid>,
     state: &AppState,
     auth: &AuthContext,
     body: &mut CreateTeamRequest,
@@ -629,7 +654,8 @@ async fn validate_team_request(
         }
     }
     if let Some(source) = &body.work_source {
-        validate_work_source_connection(state, auth.org_id, &access, source, &mut issues).await;
+        validate_work_source_connection(editing, state, auth.org_id, &access, source, &mut issues)
+            .await;
     }
     if let Some(profile_id) = body.worker_profile_id {
         let viewable = match state
@@ -762,7 +788,7 @@ pub async fn create_team(
         definition,
         elevations,
         autonomy,
-    } = validate_team_request(&state, &auth, &mut body).await?;
+    } = validate_team_request(None, &state, &auth, &mut body).await?;
     let triggers = body.triggers.clone();
     let team = state
         .store
@@ -844,7 +870,7 @@ pub(crate) async fn replace_team(
         definition,
         elevations,
         autonomy,
-    } = validate_team_request(state, auth, &mut body).await?;
+    } = validate_team_request(Some(team_id), state, auth, &mut body).await?;
     let triggers = body.triggers.clone();
     let team = state
         .store
@@ -1477,6 +1503,11 @@ async fn rerun_checked(
         team.owner_team_id,
         &team.visibility,
     )?;
+    if state.store.belongs_to_completed_item(&original).await? {
+        return Err(ApiError::conflict(
+            "This queue item is complete. Create a new work item for another delivery.",
+        ));
+    }
     let definition = crate::team_runs::run_definition(&original)
         .ok_or_else(|| ApiError::conflict("the original run has no definition snapshot"))?;
     let step_agent_ids: Vec<Uuid> = definition.steps.iter().map(|step| step.agent_id).collect();

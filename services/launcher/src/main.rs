@@ -8,6 +8,8 @@ mod mapping;
 
 use std::collections::BTreeMap;
 use std::process::Stdio;
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -25,6 +27,7 @@ struct AppState {
     docker: String,
     docker_network: Option<String>,
     kubectl: String,
+    kubectl_slots: Arc<Semaphore>,
     namespace: String,
     opencode_auth_export: Option<String>,
     opencode_auth_host_path: Option<String>,
@@ -45,6 +48,24 @@ struct AppState {
     /// The outbound policy variables set on the launcher (#707), handed to every worker it
     /// starts. While any is set, a worker profile may not set them itself.
     outbound_env: Vec<(String, String)>,
+}
+
+// Each kubectl has its own discovery cache and working set. Concurrent launches
+// and status polls share the same pod budget. Hold a slot for one child at a
+// time, never across calls to other helpers which may need a slot themselves.
+const MAX_KUBECTL: usize = 2;
+
+impl AppState {
+    async fn kubectl_command(&self) -> (tokio::sync::SemaphorePermit<'_>, Command) {
+        let permit = self
+            .kubectl_slots
+            .acquire()
+            .await
+            .expect("launcher never closes its semaphore");
+        let mut command = Command::new(&self.kubectl);
+        command.kill_on_drop(true);
+        (permit, command)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -145,6 +166,7 @@ async fn main() -> anyhow::Result<()> {
             .ok()
             .filter(|v| !v.trim().is_empty()),
         docker: std::env::var("ORBIT_LAUNCHER_DOCKER").unwrap_or_else(|_| "docker".into()),
+        kubectl_slots: Arc::new(Semaphore::new(MAX_KUBECTL)),
         kubectl: std::env::var("ORBIT_LAUNCHER_KUBECTL").unwrap_or_else(|_| "kubectl".into()),
         namespace: std::env::var("ORBIT_LAUNCHER_NAMESPACE").unwrap_or_else(|_| "orbit".into()),
         opencode_auth_export: std::env::var("ORBIT_OPENCODE_AUTH_EXPORT")
@@ -255,7 +277,8 @@ async fn docker_workload_name(state: &AppState, launch_id: Uuid) -> String {
 }
 
 async fn kubernetes_launch_label(state: &AppState, kind: &str, name: &str) -> Option<String> {
-    let output = Command::new(&state.kubectl)
+    let (_slot, mut command) = state.kubectl_command().await;
+    let output = command
         .args([
             "-n",
             &state.namespace,
@@ -1183,21 +1206,17 @@ async fn launch_kubernetes(
     };
 
     // Clean up any previous incarnation (including legacy Pods from older launchers).
-    for resource_type in ["deployment", "job", "pod", "secret"] {
-        let target = if resource_type == "secret" {
-            &secret_name
-        } else {
-            &name
-        };
-        let _ = Command::new(&state.kubectl)
-            .args([
-                "-n",
-                &state.namespace,
-                "delete",
-                resource_type,
-                target,
-                "--ignore-not-found",
-            ])
+    // One process for the same four exact names keeps bursts inside the API's
+    // request budget without asking for list or read access to Secrets.
+    {
+        let (_slot, mut command) = state.kubectl_command().await;
+        let _ = command
+            .args(["-n", &state.namespace, "delete"])
+            .arg(format!("deployment/{name}"))
+            .arg(format!("job/{name}"))
+            .arg(format!("pod/{name}"))
+            .arg(format!("secret/{secret_name}"))
+            .arg("--ignore-not-found")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -1238,7 +1257,8 @@ async fn launch_kubernetes(
 }
 
 async fn kubectl_create(state: &AppState, manifest: &Value) -> anyhow::Result<()> {
-    let mut child = Command::new(&state.kubectl)
+    let (_slot, mut command) = state.kubectl_command().await;
+    let mut child = command
         .args(["-n", &state.namespace, "create", "-f", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1266,7 +1286,8 @@ async fn workload_owner_reference(
 ) -> anyhow::Result<Value> {
     let kind = workload["kind"].as_str().unwrap_or("Deployment");
     let api_version = workload["apiVersion"].as_str().unwrap_or("apps/v1");
-    let uid = Command::new(&state.kubectl)
+    let (_slot, mut command) = state.kubectl_command().await;
+    let uid = command
         .args([
             "-n",
             &state.namespace,
@@ -1300,7 +1321,8 @@ async fn delete_workload(state: &AppState, workload: &Value, name: &str) {
         .as_str()
         .unwrap_or("Deployment")
         .to_ascii_lowercase();
-    let _ = Command::new(&state.kubectl)
+    let (_slot, mut command) = state.kubectl_command().await;
+    let _ = command
         .args([
             "-n",
             &state.namespace,
@@ -1315,10 +1337,12 @@ async fn delete_workload(state: &AppState, workload: &Value, name: &str) {
         .await;
 }
 
-async fn kubernetes_status(state: &AppState, name: &str, launch_id: Uuid) -> LaunchStatus {
+async fn kubernetes_status(state: &AppState, launch_id: Uuid) -> LaunchStatus {
+    let name = pod_name(launch_id);
     // One label query returns the Deployment/Job and its pods (legacy bare Pods carry the
     // same label); the mapping itself is a pure function in `mapping.rs`.
-    let output = match Command::new(&state.kubectl)
+    let (_slot, mut command) = state.kubectl_command().await;
+    let output = match command
         .args([
             "-n",
             &state.namespace,
@@ -1336,7 +1360,7 @@ async fn kubernetes_status(state: &AppState, name: &str, launch_id: Uuid) -> Lau
         Err(error) => {
             return LaunchStatus {
                 status: "failed".into(),
-                runtime_id: Some(name.into()),
+                runtime_id: Some(name),
                 worker_id: None,
                 error: Some(error.to_string()),
                 termination: None,
@@ -1352,7 +1376,7 @@ async fn kubernetes_status(state: &AppState, name: &str, launch_id: Uuid) -> Lau
     let Some(list) = parsed else {
         return LaunchStatus {
             status: "starting".into(),
-            runtime_id: Some(name.into()),
+            runtime_id: Some(name),
             worker_id: None,
             error: Some(format!(
                 "could not read workload state: {}",
@@ -1366,10 +1390,28 @@ async fn kubernetes_status(state: &AppState, name: &str, launch_id: Uuid) -> Lau
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
+    // Resolve the display name from this same snapshot. Separate existence
+    // probes for each kind and naming scheme consume the poll deadline under load.
+    // Stop and log operations still resolve ownership independently.
+    let legacy = legacy_pod_name(launch_id);
+    let name = if !items
+        .iter()
+        .any(|item| item.pointer("/metadata/name").and_then(Value::as_str) == Some(&name))
+        && items.iter().any(|item| {
+            item.pointer("/metadata/name").and_then(Value::as_str) == Some(&legacy)
+                && item
+                    .pointer("/metadata/labels/orbit.launch-id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|label| label_matches_launch(label, launch_id))
+        }) {
+        legacy
+    } else {
+        name
+    };
     let mapped = mapping::map_kubernetes(items);
     LaunchStatus {
         status: mapped.status.into(),
-        runtime_id: Some(name.into()),
+        runtime_id: Some(name),
         worker_id: None,
         error: mapped.error,
         termination: mapped.termination,
@@ -1392,15 +1434,13 @@ async fn status(
         let name = docker_workload_name(&state, launch_id).await;
         docker_status(&state, &name).await
     } else if query.target.as_deref() == Some("kubernetes") {
-        let name = kubernetes_workload_name(&state, launch_id).await;
-        kubernetes_status(&state, &name, launch_id).await
+        kubernetes_status(&state, launch_id).await
     } else {
         let name = docker_workload_name(&state, launch_id).await;
         if docker_exists(&state, &name).await {
             docker_status(&state, &name).await
         } else {
-            let name = kubernetes_workload_name(&state, launch_id).await;
-            kubernetes_status(&state, &name, launch_id).await
+            kubernetes_status(&state, launch_id).await
         }
     };
     Ok(Json(status))
@@ -1426,7 +1466,8 @@ async fn stop(
     };
     if kubernetes {
         for resource_type in ["deployment", "job", "pod"] {
-            let _ = Command::new(&state.kubectl)
+            let (_slot, mut command) = state.kubectl_command().await;
+            let _ = command
                 .args([
                     "-n",
                     &state.namespace,
@@ -1474,7 +1515,8 @@ async fn logs(
         docker_workload_name(&state, launch_id).await
     };
     let output = if kubernetes {
-        let by_label = Command::new(&state.kubectl)
+        let (slot, mut command) = state.kubectl_command().await;
+        let by_label = command
             .args([
                 "-n",
                 &state.namespace,
@@ -1485,10 +1527,12 @@ async fn logs(
             ])
             .output()
             .await;
+        drop(slot);
         match by_label {
             Ok(output) if output.status.success() => Ok(output),
             _ => {
-                Command::new(&state.kubectl)
+                let (_slot, mut command) = state.kubectl_command().await;
+                command
                     .args(["-n", &state.namespace, "logs", &name, "--tail=200"])
                     .output()
                     .await
@@ -1521,13 +1565,13 @@ mod tests {
     fn image_aliases_accept_an_empty_target() {
         assert_eq!(
             parse_image_aliases(
-                " ghcr.io/opsifyhq/orbit/= , 192.168.1.201:5000/=registry.mdk.local:5000/,=x,junk"
+                " ghcr.io/opsifyhq/orbit/= , 192.0.2.10:5000/=registry.example.test:5000/,=x,junk"
             ),
             vec![
                 ("ghcr.io/opsifyhq/orbit/".to_string(), String::new()),
                 (
-                    "192.168.1.201:5000/".to_string(),
-                    "registry.mdk.local:5000/".to_string()
+                    "192.0.2.10:5000/".to_string(),
+                    "registry.example.test:5000/".to_string()
                 ),
             ]
         );
@@ -1696,6 +1740,7 @@ mod credential_tests {
             docker: "docker".into(),
             docker_network: None,
             // Must never be reached for a refused launch.
+            kubectl_slots: Arc::new(Semaphore::new(MAX_KUBECTL)),
             kubectl: "/nonexistent/kubectl".into(),
             namespace: "orbit".into(),
             opencode_auth_export: None,
@@ -1869,6 +1914,25 @@ mod credential_tests {
             .any(|w| w == ["--add-host", "host.docker.internal:host-gateway"]));
     }
 
+    #[tokio::test]
+    async fn kubectl_capacity_is_shared_by_launches_and_polls() {
+        let state = state_with(orbit_domain::AuthSecretPolicy::default_policy());
+        let poller = state.clone();
+        let (first, _) = state.kubectl_command().await;
+        let (_second, _) = state.kubectl_command().await;
+        let poll = kubernetes_launch_label(&poller, "job", "example");
+        tokio::pin!(poll);
+        tokio::select! {
+            biased;
+            _ = &mut poll => panic!("a poll bypassed the launcher capacity"),
+            _ = std::future::ready(()) => {}
+        }
+        drop(first);
+        // Missing executable exercises the spawn error path and returns its slot.
+        assert!(poll.await.is_none());
+        assert_eq!(state.kubectl_slots.available_permits(), 1);
+    }
+
     /// A `kubectl` that records every manifest piped to `create` and succeeds otherwise.
     #[cfg(unix)]
     fn stub_kubectl() -> (std::path::PathBuf, std::path::PathBuf) {
@@ -1880,7 +1944,7 @@ mod credential_tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = create ] && {{ cat >> '{}'; echo >> '{}'; exit 0; }}; [ \"$a\" = get ] && {{ echo uid-1; exit 0; }}; done\nexit 0\n",
+                "#!/bin/sh\nif [ \"$3\" = delete ]; then echo \"$*\" >> \"$0.deletes\"; exit 0; fi\nfor a in \"$@\"; do [ \"$a\" = create ] && {{ cat >> '{}'; echo >> '{}'; exit 0; }}; [ \"$a\" = get ] && {{ echo uid-1; exit 0; }}; done\nexit 0\n",
                 log.display(),
                 log.display()
             ),
@@ -1888,6 +1952,44 @@ mod credential_tests {
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         (script, log)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn status_resolves_legacy_names_in_one_label_query() {
+        let (kubectl, _) = stub_kubectl();
+        let mut state = state_with(orbit_domain::AuthSecretPolicy::default_policy());
+        state.kubectl = kubectl.display().to_string();
+        let id = Uuid::now_v7();
+        let legacy = legacy_pod_name(id);
+        let list = json!({"items":[{"kind":"Job","metadata":{"name":legacy,"labels":{"orbit.launch-id":id}}}]});
+        std::fs::write(
+            &kubectl,
+            format!("#!/bin/sh\necho \"$*\" >> \"$0.calls\"\necho '{list}'\n"),
+        )
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            format!("Bearer {}", state.token).parse().unwrap(),
+        );
+        let Json(result) = status(
+            State(state),
+            headers,
+            Path(id),
+            Query(DriverQuery {
+                target: Some("kubernetes".into()),
+            }),
+        )
+        .await
+        .unwrap();
+        let calls = std::fs::read_to_string(kubectl.with_extension("calls")).unwrap();
+        std::fs::remove_dir_all(kubectl.parent().unwrap()).unwrap();
+        assert_eq!(calls.lines().count(), 1);
+        assert!(calls.contains(&format!(
+            "get deployments,jobs,pods -l orbit.launch-id={id}"
+        )));
+        assert_eq!(result.runtime_id, Some(legacy));
     }
 
     #[cfg(unix)]
@@ -1901,6 +2003,11 @@ mod credential_tests {
         req.tools = vec!["kubectl".into(), "yq".into()];
         launch_kubernetes(&state, &req).await.unwrap();
 
+        let name = pod_name(req.launch_id);
+        assert_eq!(
+            std::fs::read_to_string(kubectl.with_extension("deletes")).unwrap().trim(),
+            format!("-n {} delete deployment/{name} job/{name} pod/{name} secret/{name}-env --ignore-not-found", state.namespace)
+        );
         let manifests: Vec<Value> = std::fs::read_to_string(&log)
             .unwrap()
             .lines()

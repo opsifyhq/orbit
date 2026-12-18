@@ -363,6 +363,20 @@ pub async fn envelope_rejections(
 /// the normal error envelope before they reach a handler (#443).
 pub const MAX_URI_BYTES: usize = 8192;
 
+pub const INTAKE_BATCHES_PATH: &str = "/api/v1/worker/intake/batches";
+
+/// The longest body a path takes. A batch of intake has a limit of its own: one that the
+/// contract allows and the installation's limit refuses would stop its source for good.
+pub fn body_limit(state: &crate::state::AppState, path: &str) -> usize {
+    if path == INTAKE_BATCHES_PATH {
+        state
+            .max_body_bytes
+            .max(orbit_contracts::intake::MAX_REQUEST_BYTES)
+    } else {
+        state.max_body_bytes
+    }
+}
+
 /// Reject an obviously oversized body from its `Content-Length` before it is read.
 /// Streamed bodies without the header are still bounded by `DefaultBodyLimit` (#443).
 pub async fn limit_body_length(
@@ -370,16 +384,17 @@ pub async fn limit_body_length(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
+    let limit = body_limit(&state, request.uri().path());
     let oversized = request
         .headers()
         .get(axum::http::header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<usize>().ok())
-        .is_some_and(|length| length > state.max_body_bytes);
+        .is_some_and(|length| length > limit);
     if oversized {
         return ApiError::payload_too_large(format!(
             "request body must be at most {} bytes",
-            state.max_body_bytes
+            limit
         ))
         .into_response();
     }

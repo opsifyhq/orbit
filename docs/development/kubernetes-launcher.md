@@ -12,6 +12,11 @@ chart). The API mints a scoped worker token per launch, hands it to the launcher
 revokes it when the launch stops. Operators do not issue worker tokens for platform
 workers; tokens exist for custom/external workers only.
 
+Each launcher process runs at most two `kubectl` children at once. Launch,
+status, stop and log requests share this limit. A burst can increase queue
+time, so check both launch latency and launcher memory under the expected
+load. Running worker Jobs do not occupy these slots.
+
 ## How authentication works
 
 ### 1. In-cluster service account (Helm chart, recommended)
@@ -65,9 +70,52 @@ Kubernetes 1.30 and later):
 | `<ns>-<release>-launcher-names` | Pods, Deployments and Jobs named `orbit-worker-<launch>` (create and delete) |
 | `<ns>-<release>-launcher-workloads` | Pod specs whose `secretKeyRef`s name the workload's own `-env` Secret, whose Secret volumes are harness auth Secrets allowed by `launcher.authSecrets` or the CA bundle (never the platform Secret), with no `envFrom` Secrets, projected Secrets or tokens, hostPath, host namespaces, privileged containers or privilege escalation, and the default ServiceAccount without a mounted token |
 
-The policies and bindings are cluster-scoped. If the installer may only create
-namespaced resources, set `launcher.admissionPolicy.enabled=false` and enforce the same
-rules with your own admission controller (Kyverno, Gatekeeper).
+### Installation ownership and permissions
+
+Use one dedicated namespace per trust boundary. Anyone who can create arbitrary
+pods there can typically access the namespace's Secrets. The launcher policy
+only matches the named launcher's identity, not the installer or other workloads.
+
+| Identity | Create and change | Inspect | Remove |
+|---|---|---|---|
+| Cluster administrator | Provision namespace, installer binding, admission policies and bindings | Discover admissionregistration.k8s.io/v1, inspect policy status and test enforcement with authorized impersonation | Remove administrator-owned bindings and policies only after the launcher is gone |
+| Namespace installer | Create, patch and update Helm release Secrets, accounts, Roles and bindings, Services, Deployments, PVCs and enabled optional resources in the namespace | Get, list and watch those resources and pods for rollout | Delete release resources, including bundled PVCs. Check backups first |
+| Combined installer | Both scopes above when Helm owns admission | Both scopes | Helm also deletes release policies |
+| API, web and fixed workers | No Kubernetes writes required | No Kubernetes reads required | None |
+| Launcher | Create worker pods, Jobs, Deployments and per-launch Secrets, no update or patch | Get, list and watch workloads, get pod logs, no read of Secrets | Delete only permitted worker resources |
+| Generated Jobs | No Kubernetes permissions by default | No mounted service account token | None |
+
+The namespace installer must be allowed to delegate the launcher's exact Role
+permissions. A namespaced binding to the built-in admin role is sufficient for
+the test. Narrow it to installed resource kinds and verbs for the site. Optional
+cross-namespace ServiceMonitor resources require separate authorization.
+
+### Namespace-only installation
+
+Use the namespace overlay `deploy/helm/orbit/values-namespace.yaml` last on
+every install and upgrade. This path requires no Role or RoleBinding creation,
+cluster policy access or impersonation by the installer. Provide only the
+namespaced permissions needed for the enabled chart resources. Use fixed
+workers. Checking PVC deletion does not establish backing volume disposal.
+
+Dynamic Jobs are a separate option when the platform already enforces equivalent
+controls. Disabling chart-managed policies alone proves nothing about enforcement.
+An independent platform owner can render only `templates/launcher-admission.yaml`
+using the exact release, namespace, chart, policy inputs and Kubernetes version.
+The owner manages those six resources separately and must verify the namespace
+selector, launcher identity and Deny action. Never give these rights to the
+namespace installer. With an enabled launcher the strict digest guard refuses
+to rely on external controls it cannot verify. Keep the launcher disabled for
+this restricted path.
+
+For the optional platform-managed path, check a compliant Job and require
+specific admission denials for an outside image, unexpected Secret and privileged
+container with authorized server-side dry runs under the actual launcher
+identity. A generic RBAC refusal does not establish policy enforcement. Recheck
+on every change. Stop launches if proof is unavailable. Preserve ownership on
+upgrade and uninstall. Long policy names previously truncated at 50 characters
+now include a hash of namespace and release name. Coordinate replacements with
+the platform owner before resuming launches.
 
 ## Image pull secrets
 
@@ -179,6 +227,7 @@ Status is mapped by pure functions in `services/launcher/src/mapping.rs` from
 | Deployment pod running after an earlier OOM restart | `running` | hint: OOMKilled earlier, restart count | none (still live) |
 | CrashLoopBackOff, or any waiting error below after the container already ran | `failed` | reason, restart count, last termination | from `lastState.terminated`, else `worker_exited` |
 | ImagePullBackOff, ErrImagePull, InvalidImageName, CreateContainerConfigError, CreateContainerError, RunContainerError with no `lastState` (the container never ran) | `failed` | reason, restart count, waiting message | `worker_did_not_start` |
+| CreateContainerConfigError for the launch's own missing `orbit-worker-<launch>-env` Secret on first start, less than 120 s after the pod was created | `starting` | none | none |
 | Deployment with a terminal pod (for example evicted, phase `Failed`) and a live replacement pod | from the replacement (`running` / `starting`) | none | none |
 | ContainerCreating / pending / not ready | `starting` | none | none |
 | Job `Complete` | `stopped` | none | none |
@@ -187,6 +236,13 @@ Status is mapped by pure functions in `services/launcher/src/mapping.rs` from
 | `kubectl get` itself fails | `starting` | read error (never terminal) | none |
 | Docker `exited` code 0 / non-zero | `stopped` / `failed` | exit code | none / `worker_exited` |
 | Docker `dead` or `paused` | `failed` | container state | `worker_lost` |
+
+The launcher needs the workload UID to set the env Secret owner reference.
+During that gap, compare the pod's `metadata.creationTimestamp` with its
+`state.waiting.message`. Only the exact missing Secret for the pod's launch
+label qualifies. At the first observation at or after 120 seconds, the same
+error becomes `worker_did_not_start`. Polls never reset the deadline. Missing
+keys and unrelated Secrets fail immediately. The launcher needs no Secret read access.
 
 A `failed` mapping also carries a structured `termination` object
 (`orbit_contracts::WorkerTermination`) in `GET /launches/{id}`: `reason`, `workerName` (pod or
@@ -228,23 +284,54 @@ Lifecycle:
 The mapping rules are unit-tested against `kubectl`/`docker inspect` fixtures in
 `services/launcher/src/mapping.rs`, and the API side (execution error, event, team
 finalization, audit) against a mock launcher in `crates/orbit-api/tests/api_integration/`.
-For a real runtime, run the cluster smoke check against kind, microk8s or the mkd.local
-deployment:
+For a real runtime, use an authorized disposable namespace with launch
+safeguards already in place. Do not enable a launcher just to run these checks
+on a fixed-worker installation.
 
-```bash
-API_URL=http://orbit.mdk.local ORBIT_API_TOKEN=<token> ./scripts/smoke-worker-termination.sh
+### Observe a single execution
+
+1. Use a disposable read-only task with a unique marker. Record the expected
+   result privately. Collect the launch identifier from the execution. Check
+   the image and resource limits against the exact selected profile.
+2. While the Job exists, run the observer below. It reads Job and pod specs
+   and requests only the owner metadata in the output for the exact environment
+   Secret. Kubernetes still requires get permission on that Secret. Keep this
+   permission with the authorized operator, never the launcher or worker.
+3. Check execution outcome and the expected broker invocation separately.
+   Confirm that the result contains the marker and a second isolated execution
+   has no access to the first workspace or credentials. Verify the launch
+   record and token revocation before and after the Job TTL expires.
+
+```sh
+python3 scripts/helm/observe-job.py --context "$CONTEXT" --namespace "$NAMESPACE" \
+  --launch "$LAUNCH_ID" --wait 420
 ```
 
-It creates a mock agent, a Kubernetes worker profile with a tiny memory limit
-(`MEMORY_LIMIT`, default `16Mi`) and an auto-launch team, starts a run so the API launches a
-single-execution Job, and waits for the runtime to OOM-kill the worker. It then asserts the
-execution failed with `worker_oom` and carries `workerName`, `exitCode`, `restartCount` and
-`terminatedAt`, that the launch is `failed`, that the team step/run are terminal with exactly
-one step (no rerun), and that a `worker.oom_killed` audit entry exists. The execution is
-already `dispatched` and bound to the worker before the container starts, so a worker killed
-during start-up is covered too.
+A successful Job can correspond to a cancelled execution. Conversely, worker
+death can leave an outstanding effect. Before retrying, correlate the launch,
+execution, approval and remote result. If the receiver cannot confirm the effect,
+hold for reconciliation. Never use pod completion alone as a retry signal.
 
-Eviction, non-zero exit and node loss are not forced by the script; they are covered by the
-fixture tests. To exercise them by hand, drain the node running a live worker
-(`kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`), or delete its pod while
-a run is in flight, and check the same fields on the execution.
+| Observation | Operator action |
+|---|---|
+| No Job after submission | Check recorded launch intent and scoped admission events. Do not create a replacement manually |
+| Pending or missing image | Check the selected platform digest, pull access, quota and scheduling conditions. Correct the cause before another launch |
+| Missing auth Secret | Restore the approved reference. Never substitute platform or launcher credentials |
+| Approval pending during interruption | Check approval state and execution ownership before resuming. Verify exactly one intended result |
+| Worker or control plane interrupted | Reconcile the original launch ID and persisted outcome before considering another attempt |
+| Terminal record and expired TTL with objects left | Check owner UIDs and deletion conditions. Escalate to the namespace owner. Do not delete by prefix or drain nodes |
+
+For a controlled failure in an empty disposable installation only, run the
+existing termination smoke check with the API endpoint and operator credential
+configured privately. It deliberately creates a mock worker with a tiny memory
+limit, checks the worker_oom classification, terminal launch, execution, team
+step and audit record. It creates persistent test records. Keep it separate
+from shared data. Run it only when that test profile is supported.
+
+```sh
+./scripts/smoke-worker-termination.sh
+```
+
+Node failure and eviction remain separate platform exercises. A namespace
+operator should use the existing fixture tests and report those cases as
+unobserved when the platform has not supplied evidence.

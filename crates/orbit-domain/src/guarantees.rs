@@ -167,6 +167,31 @@ pub struct WorkerGuarantees {
     /// parses.
     #[serde(default)]
     pub code_hosts: BTreeMap<String, GuaranteeSet>,
+    /// What the worker can do for a run beside what it guarantees for a code host
+    /// ([`WORKER_STORES_EVIDENCE`]). A name this build does not know grants nothing,
+    /// and an API from before the field drops it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub serves: Vec<String>,
+}
+
+/// What a worker declares under `serves` when its broker gives a run from a work
+/// contract the tool to store the artifact the contract requires (#740).
+const STORES_EVIDENCE: &str = "stores-evidence";
+
+/// The requirement of an execution whose work contract asks for a stored artifact:
+/// only a worker that serves the tool for it may take the run. A worker from before
+/// that has no such tool, and the run would end without its evidence.
+pub const WORKER_STORES_EVIDENCE: &str = "worker:stores-evidence";
+
+/// What every worker of this build serves.
+pub fn served_by_this_build() -> Vec<String> {
+    vec![STORES_EVIDENCE.to_owned()]
+}
+
+/// Whether an entry comes from a run's completion policy (#703): a guarantee for a
+/// code host. The control plane's own entries and what a worker serves do not.
+pub fn owed_under_policy(entry: &str) -> bool {
+    !owed_by_control_plane(entry) && entry != WORKER_STORES_EVIDENCE
 }
 
 /// The version of the worker's declaration this build sends and credits.
@@ -231,6 +256,7 @@ impl WorkerGuarantees {
                 .into_iter()
                 .map(|host| (host.as_str().to_owned(), all()))
                 .collect(),
+            serves: served_by_this_build(),
         }
     }
 
@@ -257,6 +283,12 @@ impl WorkerGuarantees {
                     .map(move |g| entry(host, g))
                     .collect::<Vec<_>>()
             })
+            .chain(
+                declared
+                    .filter(|d| d.version == WORKER_GUARANTEES_VERSION)
+                    .filter(|d| d.serves.iter().any(|name| name == STORES_EVIDENCE))
+                    .map(|_| WORKER_STORES_EVIDENCE.to_owned()),
+            )
             .collect()
     }
 }
@@ -364,14 +396,27 @@ pub fn is_ambient_credential_name(host: CodeHostKind, name: &str) -> bool {
         .any(|known| known.eq_ignore_ascii_case(name))
 }
 
+/// A narrowly qualified adapter profile. Never use as a provider-wide default.
+/// The caller must attest the same profile at capture and verification (ADR 0020).
+pub fn gitlab_ce_19_6_4_project() -> GuaranteeSet {
+    use Guarantee::*;
+    GuaranteeSet::of([
+        FrozenPolicy,
+        SourcePagination,
+        ClaimRecovery,
+        RemoteVerification,
+        AuthoritativeIssueLinks,
+        IssueSync,
+        WriteRecovery,
+        StableIdentity,
+    ])
+}
+
 /// What the control plane's adapter for a provider guarantees in this build.
 ///
 /// GitHub: what #681 to #691 proved, on a repository path (no stable id yet).
-/// GitLab: nothing. #695 to #703 record the evidence for each property and #704 runs
-/// both code hosts through one scenario table, all against stand-ins. That shows what
-/// ORBIT does, not what a GitLab instance answers, so nothing is declared from it. A
-/// property is added here by the change that shows it against a live instance (#679),
-/// never before.
+/// GitLab has no unconditional guarantees. The narrowly scoped live profile
+/// requires evidence from a particular project and instance (#762).
 pub fn adapter_guarantees(provider: CodeHostKind) -> GuaranteeSet {
     match provider {
         CodeHostKind::Github => GuaranteeSet::of(
@@ -743,7 +788,8 @@ mod tests {
             "version": 2,
             "codeHosts": {"github": [
                 "check_receipts", "exact_review", "write_receipts", "broker_only_writes"
-            ]}
+            ]},
+            "serves": ["stores-evidence"]
         }))
         .unwrap();
         assert_eq!(sent, current_worker(Github));
@@ -856,6 +902,31 @@ mod tests {
         assert!(adapter_guarantees(Gitlab).is_empty());
     }
 
+    /// #740: a run that has to store evidence asks for a worker with the tool for it.
+    /// That is not a policy's requirement, and an older declaration does not cover it.
+    #[test]
+    fn a_worker_says_whether_it_can_store_a_runs_evidence() {
+        let entry = WORKER_STORES_EVIDENCE.to_owned();
+        let current = WorkerGuarantees::of_this_build([]);
+        assert_eq!(
+            WorkerGuarantees::entries(Some(&current)),
+            [WORKER_STORES_EVIDENCE]
+        );
+        let older: WorkerGuarantees = serde_json::from_value(serde_json::json!({
+            "version": WORKER_GUARANTEES_VERSION, "codeHosts": {},
+        }))
+        .unwrap();
+        assert!(WorkerGuarantees::entries(Some(&older)).is_empty());
+        let newer: WorkerGuarantees = serde_json::from_value(serde_json::json!({
+            "version": WORKER_GUARANTEES_VERSION, "serves": ["something-later"],
+        }))
+        .unwrap();
+        assert!(WorkerGuarantees::entries(Some(&newer)).is_empty());
+        assert!(!owed_under_policy(&entry) && !owed_by_control_plane(&entry));
+        assert!(!owed_under_policy(CONTROL_PLANE_NARROWS));
+        assert!(owed_under_policy("github:broker_only_writes"));
+    }
+
     /// #703: what a worker must declare before it is handed policy work, and how its
     /// declaration is compared with that.
     #[test]
@@ -909,7 +980,10 @@ mod tests {
         greedy
             .code_hosts
             .insert("gitlab".into(), GuaranteeSet::of(Guarantee::ALL));
-        assert_eq!(WorkerGuarantees::entries(Some(&greedy)), change);
+        // Beside what a policy asks, a worker says what it serves (#740).
+        let mut everything = change.clone();
+        everything.push(WORKER_STORES_EVIDENCE.to_owned());
+        assert_eq!(WorkerGuarantees::entries(Some(&greedy)), everything);
         // A worker from before #703 declares three guarantees and not the fourth:
         // it gets no policy work of either kind.
         let mut older = WorkerGuarantees::of_this_build([Github]);

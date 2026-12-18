@@ -1,0 +1,71 @@
+{{- if .Values.releaseTest.enabled }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "orbit.fullname" . }}-test
+  labels:
+    {{- include "orbit.labels" . | nindent 4 }}
+    app.kubernetes.io/component: release-test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 60
+  automountServiceAccountToken: false
+  serviceAccountName: {{ include "orbit.serviceAccountName" . }}
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    {{- toYaml .Values.podSecurityContext | nindent 4 }}
+  {{- range $key := list "nodeSelector" "affinity" "tolerations" "topologySpreadConstraints" }}
+  {{- with index $.Values $key }}
+  {{ $key }}:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- end }}
+  containers:
+    - name: ready
+      image: {{ include "orbit.image" (dict "root" . "registry" .Values.imageRegistry "image" .Values.web.image "tag" .Values.web.tag "digest" .Values.web.digest) | quote }}
+      imagePullPolicy: {{ .Values.imagePullPolicy }}
+      securityContext:
+        runAsNonRoot: true
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: { cpu: 25m, memory: 64Mi }
+        limits: { cpu: 500m, memory: 192Mi }
+      command: ["node", "-e"]
+      args:
+        - |
+          async function check() {
+            const get = url => fetch(url, {redirect:"manual",signal:AbortSignal.timeout(10000)});
+            const api = await get("http://{{ include "orbit.apiHost" . }}:{{ .Values.api.port }}/readyz");
+            if (!api.ok) throw Error();
+            const health = await api.json();
+            if (health.status !== "ready" || health.checks.database !== "ok" || health.checks.eventBus !== "ok") throw Error();
+            const web = await get("http://{{ include "orbit.webHost" . }}/");
+            if (!web.ok || !(await web.text()).includes("<html")) throw Error();
+          }
+          check().catch(() => { console.error("Check Service DNS, network policy, API dependencies and web readiness."); process.exit(1); });
+      {{- if .Values.caCertificates.enabled }}
+      env:
+        - name: NODE_EXTRA_CA_CERTS
+          value: /etc/orbit-trust/ca.pem
+      volumeMounts:
+        - name: ca
+          mountPath: /etc/orbit-trust
+          readOnly: true
+  volumes:
+    - name: ca
+      secret:
+        secretName: {{ .Values.caCertificates.secretName }}
+        items:
+          - key: {{ .Values.caCertificates.key }}
+            path: ca.pem
+      {{- end }}
+{{- end }}

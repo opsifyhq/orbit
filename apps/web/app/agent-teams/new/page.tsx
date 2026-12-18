@@ -18,8 +18,16 @@ export default function NewAgentTeamPage() {
   const queryClient = useQueryClient();
   const [submitting, setSubmitting] = useState(false);
   const [returnToWork, setReturnToWork] = useState(false);
+  const [prefill, setPrefill] = useState<{ name?: string; description?: string; instructions?: string; mode?: "pipeline" | "native" | "workflow"; agentIds?: string[] } | undefined>();
   useEffect(() => {
-    setReturnToWork(new URLSearchParams(window.location.search).get("returnTo") === "work");
+    const params = new URLSearchParams(window.location.search);
+    setReturnToWork(params.get("returnTo") === "work");
+    if (params.get("composer") === "1") {
+      try {
+        const raw = window.sessionStorage.getItem("orbit:composer:team");
+        if (raw) setPrefill(JSON.parse(raw));
+      } catch { /* ignore malformed draft */ }
+    }
   }, []);
 
   async function handleSubmit(input: TeamInput, commitAccess: CommitAccess) {
@@ -52,7 +60,7 @@ export default function NewAgentTeamPage() {
         title="New agent team"
         description="Choose the agents, how they work together and the goal they share. Everything after Agents is optional."
       />
-      <TeamForm submitLabel="Create agent team" submitting={submitting} onSubmit={handleSubmit} cancelHref={returnToWork ? "/work" : "/agent-teams"} />
+      <TeamForm key={prefill ? "composer-team" : "new-team"} initial={prefill} submitLabel="Create agent team" submitting={submitting} onSubmit={handleSubmit} cancelHref={returnToWork ? "/work" : "/agent-teams"} />
     </div>
   );
 }

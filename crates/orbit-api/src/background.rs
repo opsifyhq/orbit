@@ -195,6 +195,24 @@ pub fn spawn(state: AppState) -> Vec<JoinHandle<()>> {
         }
     }));
 
+    handles.push(supervise(
+        "self_learning",
+        &state,
+        |learning_state| async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(30));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                let tick = Tick::start(&learning_state, "self_learning");
+                let result = crate::self_learning::analyze_pending(&learning_state).await;
+                tick.done(result.is_ok());
+                if let Err(error) = result {
+                    tracing::warn!(%error, "self-learning analysis failed");
+                }
+            }
+        },
+    ));
+
     handles.push(supervise("runtime", &state, |runtime_state| async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(5));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -243,6 +261,7 @@ pub fn spawn(state: AppState) -> Vec<JoinHandle<()>> {
         },
     ));
     handles.extend(spawn_audit_retention(&state));
+    handles.extend(spawn_artifact_retention(&state));
     handles
 }
 
@@ -347,19 +366,17 @@ pub async fn audit_license_transition(state: &AppState, from: &str, to: &str) {
     }
 }
 
-/// Parse `ORBIT_AUDIT_RETENTION_DAYS`. Unset, empty, `0` or invalid -> keep audit logs
-/// forever (`None`). Deleting audit history is opt-in so an upgrade never prunes it.
-fn audit_retention_days(raw: Option<&str>) -> Option<u32> {
+/// Parse a retention that is opt-in (`ORBIT_AUDIT_RETENTION_DAYS`,
+/// `ORBIT_ARTIFACT_RETENTION_DAYS`). Unset, empty, `0` or invalid -> keep everything
+/// (`None`), so an upgrade or a typing mistake never deletes anything.
+fn opt_in_retention_days(key: &str, raw: Option<&str>) -> Option<u32> {
     match raw.map(str::trim).filter(|value| !value.is_empty()) {
         None => None,
         Some(value) => match value.parse::<u32>() {
             Ok(0) => None,
             Ok(days) => Some(days),
             Err(_) => {
-                tracing::warn!(
-                    value,
-                    "invalid ORBIT_AUDIT_RETENTION_DAYS; keeping audit logs"
-                );
+                tracing::warn!(key, value, "invalid retention days; nothing is deleted");
                 None
             }
         },
@@ -371,7 +388,8 @@ fn audit_retention_days(raw: Option<&str>) -> Option<u32> {
 /// shutdown). The store deletes in bounded batches and holds an advisory lock, so only
 /// one API replica prunes at a time.
 fn spawn_audit_retention(state: &AppState) -> Option<JoinHandle<()>> {
-    let days = audit_retention_days(std::env::var("ORBIT_AUDIT_RETENTION_DAYS").ok().as_deref())?;
+    let key = "ORBIT_AUDIT_RETENTION_DAYS";
+    let days = opt_in_retention_days(key, std::env::var(key).ok().as_deref())?;
     Some(supervise(
         "audit_retention",
         state,
@@ -385,6 +403,33 @@ fn spawn_audit_retention(state: &AppState) -> Option<JoinHandle<()>> {
                     Ok(0) => {}
                     Ok(count) => tracing::info!(count, days, "pruned old audit log entries"),
                     Err(error) => tracing::warn!(%error, "audit log pruning failed"),
+                }
+            }
+        },
+    ))
+}
+
+/// Remove the content of artifacts older than `ORBIT_ARTIFACT_RETENTION_DAYS` (unset or
+/// `0` keeps it), daily and supervised as the audit retention is. What is still needed is
+/// kept; see `Store::expire_artifacts`.
+fn spawn_artifact_retention(state: &AppState) -> Option<JoinHandle<()>> {
+    let key = "ORBIT_ARTIFACT_RETENTION_DAYS";
+    let days = opt_in_retention_days(key, std::env::var(key).ok().as_deref())?;
+    Some(supervise(
+        "artifact_retention",
+        state,
+        move |retention_state| async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(24 * 3600));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                let cutoff = Utc::now() - chrono::Duration::days(days as i64);
+                match retention_state.store.expire_artifacts(cutoff).await {
+                    Ok(0) => {}
+                    Ok(count) => {
+                        tracing::info!(count, days, "removed the content of old artifacts")
+                    }
+                    Err(error) => tracing::warn!(%error, "artifact retention failed"),
                 }
             }
         },
@@ -452,9 +497,10 @@ pub async fn responsibility_tick(state: &AppState, org: Option<Uuid>) -> anyhow:
 /// the occurrence is left as it is and decided on a later tick.
 pub async fn dispatch_occurrence(
     state: &AppState,
-    pending: orbit_store::responsibilities::PendingOccurrence,
+    mut pending: orbit_store::responsibilities::PendingOccurrence,
 ) -> anyhow::Result<&'static str> {
     let (responsibility, version) = (pending.responsibility_id, pending.version);
+    let stored_reports = crate::work_runs::stored_reports(state).await?;
     let (reason, work) = match crate::responsibilities::occurrence_decision(
         state,
         pending.org_id,
@@ -470,7 +516,19 @@ pub async fn dispatch_occurrence(
             responsibility,
             version,
             pending.scheduled_at,
+            stored_reports,
         ) {
+            Some(work)
+                if work.iter().any(|piece| piece.attempts.is_some())
+                    && pending
+                        .daily_limit_reached(
+                            spec.cadence().and_then(|(_, tz)| tz),
+                            spec.budgets.occurrences_per_day,
+                        )
+                        .await? =>
+            {
+                ("daily_budget_exhausted", Vec::new())
+            }
             Some(work) => (reason, work),
             None => ("responsibility_unreadable", Vec::new()),
         },
@@ -1200,24 +1258,73 @@ async fn reconcile_worker_tags(state: &AppState) -> anyhow::Result<()> {
             continue;
         };
         let desired = format!("{}:{}", profile.image, tag);
+        let auth = orbit_security::AuthContext {
+            user_id,
+            org_id: profile.org_id,
+            email: "system@orbit.local".into(),
+            display_name: "ORBIT auto-update".into(),
+            role: orbit_domain::UserRole::Owner,
+            method: orbit_security::AuthMethod::ApiToken,
+            scopes: Vec::new(),
+            token_id: None,
+        };
         let launches = state
             .store
             .active_launches_for_profile(profile.org_id, profile.id)
             .await?;
+        if launches.is_empty() {
+            // A failed old-version launch can leave a platform-follow profile with no live
+            // launch. Relaunch it once on the desired tag; if the new launch fails too its
+            // image already equals `desired`, so this does not loop.
+            if let Some(latest) = state
+                .store
+                .latest_worker_launch_for_profile(profile.org_id, profile.id)
+                .await?
+            {
+                if latest.status == "failed" && latest.image != desired {
+                    if let Some(token_id) = latest.worker_token_id {
+                        let _ = state
+                            .store
+                            .revoke_worker_token(profile.org_id, token_id)
+                            .await;
+                    }
+                    match crate::launches::launch_profile_internal(state, &auth, profile.id, None)
+                        .await
+                    {
+                        Ok(new_launch) => {
+                            tracing::info!(
+                                profile = %profile.name,
+                                old = %latest.image,
+                                new = %new_launch.image,
+                                "failed worker auto-relaunched for platform tag"
+                            );
+                            crate::audit::record(
+                                state,
+                                &auth,
+                                "worker.auto_relaunched",
+                                Some("worker_profile"),
+                                Some(profile.id),
+                                serde_json::json!({
+                                    "oldImage": latest.image,
+                                    "newImage": new_launch.image,
+                                    "launchId": new_launch.id,
+                                    "previousLaunchId": latest.id,
+                                }),
+                            )
+                            .await;
+                        }
+                        Err(error) => {
+                            tracing::error!(profile = %profile.name, %error, "failed worker auto-relaunch failed");
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         for launch in launches
             .into_iter()
             .filter(|launch| launch.image != desired)
         {
-            let auth = orbit_security::AuthContext {
-                user_id,
-                org_id: profile.org_id,
-                email: "system@orbit.local".into(),
-                display_name: "ORBIT auto-update".into(),
-                role: orbit_domain::UserRole::Owner,
-                method: orbit_security::AuthMethod::ApiToken,
-                scopes: Vec::new(),
-                token_id: None,
-            };
             if let Some(token_id) = launch.worker_token_id {
                 let _ = state
                     .store
@@ -1679,16 +1786,16 @@ async fn advance_runtime(
 
 #[cfg(test)]
 mod tests {
-    use super::{audit_retention_days, license_phase};
+    use super::{license_phase, opt_in_retention_days};
     use orbit_security::LicenseStatus;
 
     #[test]
-    fn audit_retention_parsing() {
-        assert_eq!(audit_retention_days(None), None);
-        assert_eq!(audit_retention_days(Some("")), None);
-        assert_eq!(audit_retention_days(Some("90")), Some(90));
-        assert_eq!(audit_retention_days(Some("0")), None);
-        assert_eq!(audit_retention_days(Some("abc")), None);
+    fn opt_in_retention_parsing() {
+        assert_eq!(opt_in_retention_days("KEY", None), None);
+        assert_eq!(opt_in_retention_days("KEY", Some("")), None);
+        assert_eq!(opt_in_retention_days("KEY", Some("90")), Some(90));
+        assert_eq!(opt_in_retention_days("KEY", Some("0")), None);
+        assert_eq!(opt_in_retention_days("KEY", Some("abc")), None);
     }
 
     #[test]

@@ -219,3 +219,23 @@ test("a queued run under a policy says what it waits for", () => {
   const gitlab = guaranteeWait(["gitlab:broker_only_writes"], [{ live: true, guarantees: current }])!;
   assert.match(gitlab.waiting!, /no GitLab token/);
 });
+
+test("a run that stores its evidence waits for a worker that can, and names no code host", () => {
+  const required = ["control-plane:narrows-work-contract", "worker:stores-evidence"];
+  const before = { version: 2, codeHosts: { github: ["broker_only_writes"] } };
+  const able = { ...before, serves: ["stores-evidence"] };
+  const waiting = guaranteeWait(required, [{ live: true, guarantees: before }, { live: false, guarantees: able }])!;
+  assert.match(waiting.need, /requires a stored artifact/);
+  assert.doesNotMatch(waiting.need, /credentials|completion policy/);
+  assert.match(waiting.waiting!, /Replace the workers/);
+  assert.equal(guaranteeWait(required, [{ live: true, guarantees: able }])!.waiting, null);
+  // Nobody online: the general hint about workers covers it.
+  assert.equal(guaranteeWait(required, [])!.waiting, null);
+  // Both asked: one worker has to cover both.
+  const both = [...required, "github:broker_only_writes"];
+  assert.equal(guaranteeWait(both, [{ live: true, guarantees: able }])!.waiting, null);
+  assert.match(
+    guaranteeWait(both, [{ live: true, guarantees: before }, { live: true, guarantees: { ...able, codeHosts: {} } }])!.waiting!,
+    /No online worker declares that/,
+  );
+});

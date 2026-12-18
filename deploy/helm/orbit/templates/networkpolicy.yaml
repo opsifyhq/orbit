@@ -181,7 +181,7 @@ spec:
       app.kubernetes.io/component: api
   {{- include "orbit.apiNetworkPolicySpec" . | nindent 2 }}
 ---
-{{- if .Values.networkPolicy.launcher.restrictEgress }}
+{{- if and .Values.launcher.enabled .Values.networkPolicy.launcher.restrictEgress }}
 # Launcher egress (#707): DNS and the Kubernetes API server given in extraEgress.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -252,6 +252,7 @@ spec:
         operator: In
         values: ["worker", "worker-opencode", "worker-pi"]
   {{- include "orbit.workerNetworkPolicySpec" . | nindent 2 }}
+{{- if not .Values.namespaceOnly }}
 ---
 # Worker Deployments and Jobs started by the launcher (labelled by orbit-launcher).
 apiVersion: networking.k8s.io/v1
@@ -269,6 +270,7 @@ spec:
       - key: orbit.launch-id
         operator: Exists
   {{- include "orbit.workerNetworkPolicySpec" . | nindent 2 }}
+{{- end }}
 {{- end }}
 {{- if and .Values.networkPolicy.enabled .Values.monitoring.port }}
 ---
@@ -292,6 +294,7 @@ spec:
     - ports:
         - protocol: TCP
           port: {{ .Values.api.port }}
+    {{- if or (ne .Values.outbound.mode "allowlist") .Values.monitoring.allowFrom }}
     - ports:
         - protocol: TCP
           port: {{ .Values.monitoring.port }}
@@ -299,4 +302,5 @@ spec:
       from:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+{{- end }}
 {{- end }}

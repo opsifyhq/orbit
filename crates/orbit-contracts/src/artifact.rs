@@ -557,6 +557,55 @@ pub fn step_artifacts(execution_input: &serde_json::Value) -> Vec<StepArtifact> 
     }
 }
 
+/// What a run's artifacts are for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Purpose {
+    /// The next steps of a workflow get them.
+    #[default]
+    Handoff,
+    /// They are the evidence the run's work contract requires (ADR 0028).
+    Evidence,
+}
+
+/// The artifacts `contract` requires of the one agent that does its work: one for
+/// each `artifact_stored.v1`, with the requirement's id as its name and the kind the
+/// goal asks for. Empty for a team, whose steps declare their own, and when any of
+/// them cannot be stored, because the evidence could then not be complete.
+pub fn contract_artifacts(contract: &crate::work_contract::WorkContract) -> Vec<StepArtifact> {
+    use crate::work_contract::{Actor, Evaluator};
+    if !matches!(contract.authority.actor, Actor::Agent { .. }) {
+        return Vec::new();
+    }
+    contract
+        .evidence
+        .iter()
+        .filter(|requirement| requirement.evaluator == Evaluator::ArtifactStored)
+        .map(|requirement| {
+            let kind = crate::work_decision::evidence_artifact(&contract.goal)?;
+            valid_name(&requirement.id).then(|| StepArtifact {
+                name: requirement.id.clone(),
+                kind: kind.as_str().to_owned(),
+            })
+        })
+        .collect::<Option<_>>()
+        .unwrap_or_default()
+}
+
+/// What an execution stores, from its input, and what for: what its workflow step
+/// declares, or what its work contract requires.
+pub fn run_artifacts(execution_input: &serde_json::Value) -> (Vec<StepArtifact>, Purpose) {
+    let declared = step_artifacts(execution_input);
+    if !declared.is_empty() || execution_input.get("team").is_some() {
+        return (declared, Purpose::Handoff);
+    }
+    let required = execution_input
+        .get(crate::work_contract::RUN_INPUT_KEY)
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .map(|contract| contract_artifacts(&contract))
+        .unwrap_or_default();
+    (required, Purpose::Evidence)
+}
+
 /// The references a step was handed, from an execution's input: one list after one
 /// step, the lists of every step (by step name) after a join.
 pub fn previous_artifacts(execution_input: &serde_json::Value) -> Vec<HandedArtifact> {
@@ -611,10 +660,15 @@ fn shape(kind: ArtifactKind) -> &'static str {
     }
 }
 
-pub fn store_tool_description(declared: &[StepArtifact]) -> String {
-    let mut out = String::from(
-        "Store an artifact this step hands to the steps after it. Call it once for each of: ",
-    );
+pub fn store_tool_description(declared: &[StepArtifact], purpose: Purpose) -> String {
+    let mut out = String::from(match purpose {
+        Purpose::Handoff => {
+            "Store an artifact this step hands to the steps after it. Call it once for each of: "
+        }
+        Purpose::Evidence => {
+            "Store an artifact this run has to leave behind. Call it once for each of: "
+        }
+    });
     out.push_str(
         &declared
             .iter()
@@ -631,7 +685,10 @@ pub fn store_tool_description(declared: &[StepArtifact]) -> String {
     for kind in ArtifactKind::ALL.into_iter().filter(|k| kinds.contains(k)) {
         out.push_str(&format!("\n- {}: {}", kind.as_str(), shape(kind)));
     }
-    out.push_str("\nDo not put secrets in it: it is shown on the run and given to the next agent. The step is not handed on without its artifacts.");
+    out.push_str(match purpose {
+        Purpose::Handoff => "\nDo not put secrets in it: it is shown on the run and given to the next agent. The step is not handed on without its artifacts.",
+        Purpose::Evidence => "\nDo not put secrets in it: it is shown on the run. The work is not complete without it.",
+    });
     out
 }
 
@@ -673,7 +730,11 @@ pub fn read_tool_description(handed: &[HandedArtifact]) -> String {
 }
 
 /// The system instruction for a step whose broker serves the artifact tools.
-pub fn tools_directive(declared: &[StepArtifact], handed: &[HandedArtifact]) -> String {
+pub fn tools_directive(
+    declared: &[StepArtifact],
+    purpose: Purpose,
+    handed: &[HandedArtifact],
+) -> String {
     let mut out = String::new();
     if !handed.is_empty() {
         out.push_str(&format!(
@@ -686,14 +747,36 @@ pub fn tools_directive(declared: &[StepArtifact], handed: &[HandedArtifact]) -> 
             out.push_str("\n\n");
         }
         out.push_str(&format!(
-            "Before you finish, store {} with the `orbit_{STORE_TOOL}` tool. Your step is not handed on without {}.",
+            "Before you finish, store {} with the `orbit_{STORE_TOOL}` tool. {} without {}.",
             declared
                 .iter()
                 .map(|a| format!("'{}' ({})", a.name, a.kind))
                 .collect::<Vec<_>>()
                 .join(" and "),
+            match purpose {
+                Purpose::Handoff => "Your step is not handed on",
+                Purpose::Evidence =>
+                    "Store the same content your answer gives. The work is not complete",
+            },
             if declared.len() == 1 { "it" } else { "them" }
         ));
     }
     out
+}
+
+/// Only the authenticated recipient can acknowledge this exact report.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptReport {
+    pub digest: String,
+}
+
+/// Internal acceptance carries no report content and proves no external effect.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportAcceptance {
+    pub artifact_id: Uuid,
+    pub recipient_id: Uuid,
+    pub digest: String,
+    pub accepted_at: DateTime<Utc>,
 }

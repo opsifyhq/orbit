@@ -63,13 +63,13 @@ pub(crate) async fn decide(
 /// code host's adapter guarantees everything the goal requires. While it does not,
 /// every result is capped, whatever the code host shows (#695), and no change request
 /// can be accepted as the delivery (#702).
-pub(crate) fn verifiable(binding: &DeliveryBinding) -> bool {
-    use orbit_domain::guarantees::{adapter_guarantees, negotiate, required, ContractVersion};
+pub(crate) async fn verifiable(state: &AppState, run: &TeamRun, binding: &DeliveryBinding) -> bool {
+    use orbit_domain::guarantees::{negotiate, required, ContractVersion};
     let host = binding.work.repository.instance.kind;
     negotiate(
         host,
         &required(ContractVersion::V2, binding.goal.kind()),
-        &adapter_guarantees(host),
+        &crate::gitlab_profile::guarantees(state, run, binding).await,
         None,
     )
     // Only the adapter is asked here: what a worker owes is settled per attempt,
@@ -438,7 +438,7 @@ async fn decide_bound(
     binding: &DeliveryBinding,
     persist: bool,
 ) -> anyhow::Result<Option<Decided>> {
-    use orbit_domain::guarantees::{adapter_guarantees, negotiate, required, ContractVersion};
+    use orbit_domain::guarantees::{negotiate, required, ContractVersion};
     let store = &state.store;
     let repository = &binding.work.repository;
     let host = repository.instance.kind;
@@ -537,7 +537,7 @@ async fn decide_bound(
     let missing = negotiate(
         host,
         &required(ContractVersion::V2, binding.goal.kind()),
-        &adapter_guarantees(host),
+        &crate::gitlab_profile::guarantees(state, run, binding).await,
         // What every worker that took part was credited with when it took its
         // execution (#703). A run from before that has none on record.
         crate::broker_only::of_run(&store.team_run_worker_guarantees(run.id).await?).as_ref(),

@@ -365,6 +365,25 @@ pub async fn get_readiness(
                         view.permission.detail =
                             "Not checked: the connection names no host.".into();
                     } else {
+                        // Named before it is resolved: a host that cannot be used is the
+                        // one a person has to recognise.
+                        if let Ok(base) = crate::team_outcomes::api_base(&source.provider, config) {
+                            view.host =
+                                crate::team_outcomes::instance_origin(&source.provider, &base);
+                            if !view.host_configured {
+                                // GitHub.com is the connected default; it is said, not
+                                // assumed in silence.
+                                view.problems.push(problem(
+                                    "host_default",
+                                    false,
+                                    format!(
+                                        "The connection sets no baseUrl, so ORBIT uses the \
+                                         public {base}. Set the API URL on the connection if \
+                                         this is not GitHub.com."
+                                    ),
+                                ));
+                            }
+                        }
                         match crate::team_outcomes::connector_for_team(
                             &state,
                             &team,
@@ -379,30 +398,20 @@ pub async fn get_readiness(
                                 format!("The {name} host cannot be used: {error}."),
                             )),
                             Ok(connector) => {
-                                view.host = crate::team_outcomes::instance_origin(
-                                    &source.provider,
-                                    &connector.base_url,
-                                );
-                                if !view.host_configured {
-                                    // GitHub.com is the connected default; it is said, not
-                                    // assumed in silence.
-                                    view.problems.push(problem(
-                                        "host_default",
-                                        false,
-                                        format!(
-                                            "The connection sets no baseUrl, so ORBIT uses the \
-                                         public {}. Set the API URL on the connection if \
-                                         this is not GitHub.com.",
-                                            connector.base_url,
-                                        ),
-                                    ));
+                                if crate::gitlab_profile::qualifies(&connector, source, None).await
+                                {
+                                    view.verifiable = true;
+                                    view.missing_guarantees.clear();
+                                    view.problems.retain(|p| p.code != "adapter_guarantees");
                                 }
                                 view.permission = probe(
                                     host,
                                     &connector.client,
                                     &connector.base_url,
                                     connector.token.as_deref(),
-                                    single.as_deref(),
+                                    view.target.as_deref(),
+                                    (host == CodeHostKind::Gitlab && single.is_none())
+                                        .then_some(config),
                                     goal,
                                 )
                                 .await;
@@ -636,6 +645,7 @@ async fn probe(
     base: &str,
     token: Option<&str>,
     target: Option<&str>,
+    group_scope: Option<&serde_json::Value>,
     goal: Option<GoalKind>,
 ) -> PermissionView {
     let name = crate::broker_only::host_name(host);
@@ -645,14 +655,22 @@ async fn probe(
         detail,
     };
     let Some(target) = target.map(str::trim).filter(|target| !target.is_empty()) else {
-        return view(
-            "not_checked",
-            None,
-            "A group source names no single project: each project is checked when its item \
-             starts."
-                .into(),
-        );
+        return view("not_checked", None, "No target is configured.".into());
     };
+    let group = group_scope.is_some();
+    if let Some(config) = group_scope {
+        if target
+            .split('/')
+            .any(|part| matches!(part, "" | "." | ".."))
+            || !crate::work_sources::connection_allows_group(config, target)
+        {
+            return view(
+                "refused",
+                None,
+                "Choose a valid GitLab group allowed by this connection.".into(),
+            );
+        }
+    }
     let Some(token) = token else {
         return view(
             "not_checked",
@@ -666,6 +684,9 @@ async fn probe(
             .get(format!("{base}/repos/{target}"))
             .bearer_auth(token)
             .header(reqwest::header::ACCEPT, "application/vnd.github+json"),
+        CodeHostKind::Gitlab if group => client
+            .get(format!("{base}/groups/{}", encode(target)))
+            .header("PRIVATE-TOKEN", token),
         CodeHostKind::Gitlab => client
             .get(format!("{base}/projects/{}", encode(target)))
             .header("PRIVATE-TOKEN", token),
@@ -704,7 +725,9 @@ async fn probe(
                 format!(
                     "The credential cannot see {target} on {name} ({status}). Grant it \
                      access to that {}, or correct the path on the work source.",
-                    if host == CodeHostKind::Gitlab {
+                    if group {
+                        "group"
+                    } else if host == CodeHostKind::Gitlab {
                         "project"
                     } else {
                         "repository"
@@ -721,6 +744,25 @@ async fn probe(
         }
     }
     let body: serde_json::Value = response.json().await.unwrap_or_default();
+    if group {
+        let id = body["id"].as_u64().filter(|id| *id > 0);
+        let path = body["full_path"].as_str().filter(|path| !path.is_empty());
+        let matches = match (id, path) {
+            (Some(id), Some(_)) if target.bytes().all(|b| b.is_ascii_digit()) => {
+                target.parse::<u64>() == Ok(id)
+            }
+            (Some(_), Some(path)) => path.eq_ignore_ascii_case(target),
+            _ => false,
+        };
+        if !matches {
+            return view(
+                "unreadable",
+                None,
+                "GitLab did not confirm the requested group identity.".into(),
+            );
+        }
+        return view("unknown", Some("Group visible".into()), "The group is visible. Project access is unknown until each project is checked when its item starts.".into());
+    }
     match host {
         CodeHostKind::Github => {
             let permissions = &body["permissions"];

@@ -7,6 +7,7 @@ Enforced by `crates/orbit-api/src/access.rs` (`AccessScope`). Invisible resource
 |---|---|---|---|---|
 | Agents | yes | yes | yes | parent visibility |
 | Agent versions (`/agents/{id}/versions`, `/versions/compare`) | — | parent visibility (404) | restore: `agents:write` + manage, and the review policy (403 `review_required`) | — |
+| Agent memory (`/agents/{id}/memory`, `/memory/{memoryId}`) | via agent visibility | via agent visibility (404) | add/edit/delete/clear: `agents:write` + manage the agent | worker endpoints are bound to the claimed execution and its agent |
 | Skill versions (`/skills/{id}/versions`, `/versions/{v}`, `/versions/compare`) | — | parent visibility (404) | restore: `agents:write` + manage, and the review policy | — |
 | Change proposals (`/change-proposals`, `/agents/{id}/proposals`, `/skills/{id}/proposals`) | view of the agent or skill, filtered in SQL | same (404) | propose: `agents:write` + manage; approve/reject: `approvals:decide` + `agents:write` + manage, no API token while review is on, not the author when a different reviewer is required; withdraw: the author only | approval is refused (409) once the resource moved past the proposal's base version |
 | Agent export / agent executions list | — | parent visibility (404) | — | — |
@@ -82,6 +83,12 @@ settings permission.
   require the runtime's agent to be inside the profile's agent scope and team (`403`).
   Renew and release act only for the holder (worker id and token) with the current
   fencing token, so one worker cannot extend or drop another's lease.
+- Worker `/worker/intake/*` (#743): a source is read only by a token of its worker
+  profile. For any other token, one without a profile and one of another organization,
+  the source does not exist: `lease` answers `404`, `checkpoint` and `renew` say that the
+  lease is gone, `release` changes nothing and a batch is refused as for an unknown
+  source. Renew, release, checkpoint and admission also require that the lease was
+  granted to the calling token. A disabled profile gets `403`.
 - Env-mapping secret refs are validated on create/update (`422`, same message for unknown
   and foreign refs, never including values) and resolved with
   `Store::get_secret_value_for_org`. The unscoped `get_secret_value` remains only for

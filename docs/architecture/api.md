@@ -231,8 +231,11 @@ SSE stream. Unknown kinds and terms longer than 200 characters return 400.
 Used only by workers and the launcher-managed execution plane:
 `session`, `heartbeat`, `claim`, `executions/{id}/{context,running,events,complete,cancel}`,
 `approvals` + `approvals/{id}/wait`, `connections/{id}`, `audit`, `env`,
-`memory/{list,store}`, and `runtimes/{id}/instance/{lease,renew,release}` (the
-[instance lease](runtime-contract.md#the-instance-lease) of a continuous runtime).
+`memory/{list,store}`, `runtimes/{id}/instance/{lease,renew,release}` (the
+[instance lease](runtime-contract.md#the-instance-lease) of a continuous runtime), and
+`intake/batches` with `intake/sources/{id}/{lease,renew,release,checkpoint}` (what a
+reader reports, [ADR 0024](../decisions/0024-intake-contract.md#over-the-worker-api); no
+reader uses them yet).
 
 `audit` accepts only the tool broker's action names (`orbit_contracts::WORKER_AUDIT_ACTIONS`:
 `tool.call.executed`, `tool.call.failed`, `tool.call.approval_requested`,

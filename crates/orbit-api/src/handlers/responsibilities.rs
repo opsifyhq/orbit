@@ -54,8 +54,9 @@ pub struct ResponsibilityDetail {
     pub responsibility: Responsibility,
     pub current: ResponsibilityVersion,
     /// Whether occurrences of the current version start work that this release runs
-    /// (ADR 0026): today a report by one agent or one team whose only evidence is a delivered
-    /// output. When false, occurrences are recorded with the version they froze and
+    /// (ADR 0026): a report by one agent or one team whose evidence is a delivered
+    /// output, and a report by one agent that requires its stored artifact while the
+    /// installation runs those (`GET /api/v1/settings/work`). When false, occurrences are recorded with the version they froze and
     /// their work is refused.
     pub runs_work: bool,
 }
@@ -218,6 +219,7 @@ async fn detail(
             responsibility.current_version,
         )
         .await?;
+    let stored_reports = crate::work_runs::stored_reports(state).await?;
     let runs_work = orbit_contracts::responsibility::ResponsibilitySpec::parse(&current.spec)
         .ok()
         .and_then(|spec| {
@@ -226,6 +228,7 @@ async fn detail(
                 responsibility.id,
                 current.version,
                 chrono::Utc::now(),
+                stored_reports,
             )
         })
         .is_some_and(|work| work.iter().any(|piece| piece.attempts.is_some()));

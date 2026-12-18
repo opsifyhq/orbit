@@ -15,6 +15,7 @@ path = "src/main.rs"
 orbit-contracts.workspace = true
 orbit-domain.workspace = true
 anyhow.workspace = true
+chrono.workspace = true
 axum.workspace = true
 serde.workspace = true
 serde_json.workspace = true

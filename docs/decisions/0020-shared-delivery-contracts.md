@@ -156,7 +156,11 @@ version 2, as a new versioned type. The version 1 types are not edited.
   version 1 was the inventory of the worker's home, version 2 (#703) adds the
   keychain test. Only the exact version is credited. A name this build does not know is
   dropped; an unknown code host is kept and never looked up. A worker cannot
-  declare an adapter guarantee.
+  declare an adapter guarantee. Beside `codeHosts` a worker may send `serves`
+  (`["stores-evidence"]`, [ADR 0029](0029-typed-artifacts.md)): what it can do for a
+  run that is not a guarantee for a code host. Adding it did not raise the version,
+  because the guarantees mean what they did and a raise would pause all work under a
+  completion policy until every worker is replaced.
 - `negotiate` returns the missing guarantees with the party that owes each.
   When only the worker is short, another worker may do and the work waits, as
   work that needs a tool waits for a worker that has it (ADR 0018). When the
@@ -328,7 +332,7 @@ worker is now also a condition for being claimed.
 - The permission read uses each provider's documented fields
   (`permissions.pull/push`; `permissions.project_access` and `group_access`).
   The shapes were read from documentation and exercised against stand-ins, not
-  against a live instance. A group source is not checked.
+  against a live instance. A group lookup checks visibility and identity within the connection scope. Each project still needs its own access check.
 - Other callers still fall back to the public host when a connection names
   none: the worker's GitHub and GitLab clients and Git remotes, the
   dispatcher's source scans, issue synchronization and delivery reads. The
@@ -543,4 +547,21 @@ and the changes after it.
   is refused with the reason when a policy is set; saving the team is not.
 - A version 1 record whose connection was deleted has no known instance.
 - Broker-only access has the limits listed in its section.
-- Nothing here was run against a live GitHub or GitLab.
+- The original controlled checks used stand-ins. See the bounded live follow-up below.
+
+### Opt-in GitLab project qualification (#762)
+
+The provider default remains empty. A new queue attempt may carry a server-issued
+`gitlabDeliveryProfile` beside its v2 binding. This is separate from the work
+identity and never taken from the queue payload. It requires the connection
+configuration `"deliveryProfile": "gitlab-ce-19.6.4-project-v1"`. The operator
+opts in only for a private single-project source with a dedicated Developer
+project token with API and repository write scopes. The tested goal targets
+`main`, uses the `orbit/` prefix and requires only `node-test-v1`.
+
+At capture and again before verification, use the guarded connection to check the
+edition, exact version, instance, project id, path, direct role, default branch,
+issue and MR availability and automatic issue closing. A missing or changed
+observation withholds the profile. A historical attempt without this record
+cannot acquire it later. The profile only removes the adapter ceiling. All
+worker, approval, receipt, independent read and issue link requirements remain.

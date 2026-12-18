@@ -34,6 +34,7 @@ import { ACCESS_LABEL } from "@/lib/agent-list";
 import { parseSkill } from "@/lib/skill-md";
 import { deleteSkill } from "@/lib/skills";
 import { useSkillUsage, type SkillUser } from "@/lib/skill-usage";
+import { SelfLearningProposals } from "@/components/self-learning-proposals";
 import { cn, formatDateTime, relativeTime, titleCase } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
@@ -260,6 +261,7 @@ export default function SkillPage() {
             <h2 id="skill-versions" className="font-display text-lg">
               Versions
             </h2>
+            <SelfLearningProposals resourceType="skill" resourceId={skillId} />
             <VersionHistory
               resource="skill"
               resourceId={data.id}

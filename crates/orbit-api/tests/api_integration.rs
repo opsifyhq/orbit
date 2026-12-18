@@ -50,6 +50,10 @@ mod agents_executions;
 mod artifacts;
 #[path = "api_integration/auto_mode.rs"]
 mod auto_mode;
+#[path = "api_integration/composer_self_learning.rs"]
+mod composer_self_learning;
+#[path = "api_integration/memory.rs"]
+mod memory;
 
 #[path = "api_integration/catalog_permissions.rs"]
 mod catalog_permissions;
@@ -77,6 +81,8 @@ mod queue_delivery;
 
 #[path = "api_integration/worker_approvals.rs"]
 mod worker_approvals;
+#[path = "api_integration/worker_intake.rs"]
+mod worker_intake;
 
 #[path = "api_integration/work_runs.rs"]
 mod work_runs;

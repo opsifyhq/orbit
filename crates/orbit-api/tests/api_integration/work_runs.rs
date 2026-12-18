@@ -726,7 +726,7 @@ async fn the_run_of_a_report_is_given_only_what_its_contract_names() {
             .fetch_one(app.store.pool())
             .await
             .unwrap();
-    contract["evidence"] = json!([{ "id": "report", "evaluator": "artifact_stored.v1" }]);
+    contract["evidence"] = json!([{ "id": "report", "evaluator": "resource_read.v1" }]);
     sqlx::query(
         "UPDATE executions SET input = jsonb_set(input, '{workContract}', $2) WHERE id = $1",
     )
@@ -3846,8 +3846,9 @@ async fn a_completion_decision_is_kept_with_the_attempt_and_is_not_made_again() 
 }
 
 /// #740 (ADR 0029): an artifact stored by a run that was started from a work
-/// contract is bound to the piece of work and to the contract's attempt. Both are
-/// read from the ledger and the run, not from the worker.
+/// contract is bound to the piece of work, to the contract's attempt, and to the
+/// version of the responsibility the work runs under. All are read from the ledger and
+/// the run, not from the worker.
 #[tokio::test]
 async fn an_artifact_of_contract_work_is_bound_to_the_work_and_its_attempt() {
     let Some(app) = delivery_app().await else {
@@ -3881,6 +3882,24 @@ async fn an_artifact_of_contract_work_is_bound_to_the_work_and_its_attempt() {
     )
     .await;
     assert!(status.is_success(), "{status}: {body}");
+    // The responsibility is changed while its work runs. The work goes on under the
+    // version it was admitted with, and so does what it stores.
+    let responsibility = format!("/api/v1/responsibilities/{}", duty.id);
+    let (status, body) = send(&app.router, auth_get(&responsibility, &duty.token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut spec = body["current"]["spec"].clone();
+    spec["budgets"]["attemptsPerOccurrence"] = json!(3);
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("{responsibility}/versions"),
+            &duty.token,
+            json!({ "expectedVersion": 1, "spec": spec }),
+        ),
+    )
+    .await;
+    assert!(status.is_success(), "{status}: {body}");
+    assert_eq!(body["current"]["version"], 2, "{body}");
     let (status, body) = send(
         &app.router,
         worker_request(
@@ -3916,6 +3935,155 @@ async fn an_artifact_of_contract_work_is_bound_to_the_work_and_its_attempt() {
     assert_eq!(detail["artifact"]["workId"], work, "{detail}");
     assert_eq!(detail["artifact"]["workAttempt"], attempt, "{detail}");
     assert_eq!(detail["artifact"]["teamRunId"], Value::Null);
+    let held_to: Value = sqlx::query_scalar(
+        "SELECT input->'workContract'->'authority'->'responsibility' FROM executions WHERE id = $1",
+    )
+    .bind(execution)
+    .fetch_one(app.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(held_to, json!({ "id": duty.id, "version": 1 }));
+    assert_eq!(detail["artifact"]["responsibilityId"], json!(duty.id));
+    assert_eq!(detail["artifact"]["responsibilityVersion"], 1, "{detail}");
+
+    // A contract that requires a stored report (the rows are made here; starting one
+    // is tested below). Its run stores that one artifact and no other.
+    let requires = json!([{ "id": "report", "evaluator": "artifact_stored.v1" }]);
+    sqlx::query(
+        "UPDATE executions SET input = jsonb_set(input, '{workContract,evidence}', $2) WHERE id = $1",
+    )
+    .bind(execution)
+    .bind(&requires)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    for (name, kind, expected) in [
+        ("draft", "report", StatusCode::UNPROCESSABLE_ENTITY),
+        ("report", "plan", StatusCode::UNPROCESSABLE_ENTITY),
+        ("report", "report", StatusCode::OK),
+    ] {
+        let content = if kind == "plan" {
+            json!({ "goal": "g", "steps": [{ "id": "s1", "action": "a" }] })
+        } else {
+            json!({ "title": "t", "sections": [{ "heading": "h", "body": "b" }] })
+        };
+        let (status, body) = send(
+            &app.router,
+            worker_request(
+                "POST",
+                &format!("{base}/artifacts"),
+                &token,
+                Some(json!({ "name": name, "kind": kind, "version": 1, "content": content })),
+            ),
+        )
+        .await;
+        assert_eq!(status, expected, "{name} {kind}: {body}");
+        if expected != StatusCode::OK {
+            assert_eq!(body["error"]["code"], "artifact_not_declared", "{body}");
+        }
+    }
+    // Such a run waits for a worker that has the tool. A worker of release 0.42.0
+    // declares the same guarantees without `serves`, and is not given it.
+    let record = app
+        .store
+        .get_execution(app.org_id, execution)
+        .await
+        .unwrap();
+    let queue = |team_run_id: Option<Uuid>| {
+        app.store
+            .create_execution(orbit_store::executions::NewExecution {
+                org_id: app.org_id,
+                agent_id: record.agent_id,
+                agent_version_id: record.agent_version_id,
+                agent_name: &record.agent_name,
+                harness_kind: orbit_domain::HarnessKind::Mock,
+                trigger_source: orbit_domain::TriggerSource::Manual,
+                placement: "auto",
+                trigger_id: None,
+                input: record.input.clone(),
+                session_ref: None,
+                skills: &[],
+                timeout_seconds: 60,
+                requested_by: None,
+                idempotency_key: None,
+                team_run_id,
+                team_step_index: None,
+            })
+    };
+    let queued = queue(None).await.unwrap();
+    assert!(
+        queued
+            .required_guarantees
+            .contains(&orbit_domain::guarantees::WORKER_STORES_EVIDENCE.to_owned()),
+        "{:?}",
+        queued.required_guarantees
+    );
+    let mut older = current_guarantees();
+    older.as_object_mut().unwrap().remove("serves").unwrap();
+    let state_of = |id: Uuid| {
+        let pool = app.store.pool().clone();
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT status FROM executions WHERE id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let claim = |guarantees: Value| {
+        worker_request(
+            "POST",
+            "/api/v1/worker/claim",
+            &token,
+            Some(json!({
+                "workerId": worker_id, "harnesses": ["mock"], "target": "local",
+                "guarantees": guarantees,
+            })),
+        )
+    };
+    loop {
+        let (status, body) = send(&app.router, claim(older.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let Some(other) = body["execution"]["execution"]["id"].as_str() else {
+            break;
+        };
+        assert_ne!(other, queued.id.to_string(), "an older worker was given it");
+        end_execution(app.store.pool(), other.parse().unwrap(), "failed").await;
+    }
+    assert_eq!(state_of(queued.id).await, "queued");
+    // A current worker is given it.
+    let (status, body) = send(&app.router, claim(current_guarantees())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["execution"]["execution"]["id"],
+        json!(queued.id),
+        "{body}"
+    );
+    end_execution(app.store.pool(), queued.id, "failed").await;
+    // A worker started for that one run sends no claim. It declares when it fetches
+    // the context, and an older one ends the run with the reason.
+    let (launched, launched_id) =
+        super::queue_delivery::profile_worker_token(&app, None, "launched-reports").await;
+    let alone = queue(None).await.unwrap();
+    app.store
+        .claim_execution_for_launch(alone.id, "launched-reports", launched_id)
+        .await
+        .unwrap()
+        .expect("the run is launched");
+    let (status, body) = send(
+        &app.router,
+        super::queue_delivery::context_declaring(&launched, alone.id, Some(older)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("cannot store the artifact its work contract requires")
+            && message.contains("Nothing was run"),
+        "{message}"
+    );
+    assert_eq!(state_of(alone.id).await, "failed");
+
     // Storing the artifact completes nothing: the work is still running.
     assert_eq!(only_work(&app, &duty).await["state"], "active");
     end_execution(app.store.pool(), execution, "failed").await;
@@ -3929,6 +4097,16 @@ async fn an_artifact_of_contract_work_is_bound_to_the_work_and_its_attempt() {
     let work = only_work(&app, &duty).await["id"].clone();
     tick(&app.state).await.unwrap();
     let run = team_runs_of(&app, team.team).await[0].0;
+    // A team's step declares its own artifacts and is served no tool for the
+    // contract's, so it does not wait for a worker that has one.
+    let extra = queue(Some(run)).await.unwrap();
+    end_execution(app.store.pool(), extra.id, "failed").await;
+    let of_team = extra.required_guarantees;
+    assert!(
+        of_team.contains(&orbit_domain::guarantees::CONTROL_PLANE_NARROWS_TEAM.to_owned())
+            && !of_team.contains(&orbit_domain::guarantees::WORKER_STORES_EVIDENCE.to_owned()),
+        "{of_team:?}"
+    );
     let step: Uuid = sqlx::query_scalar(
         "SELECT execution_id FROM team_steps WHERE run_id = $1 AND execution_id IS NOT NULL",
     )
@@ -3984,8 +4162,536 @@ async fn an_artifact_of_contract_work_is_bound_to_the_work_and_its_attempt() {
     assert_eq!(stored.0.map(|id| json!(id)), Some(work));
     assert_eq!(stored.1.map(|id| id.to_string()), Some(carried));
     assert_eq!((stored.2, stored.3), (Some(run), Some(1)));
+    let under: (Option<Uuid>, Option<i32>) = sqlx::query_as(
+        "SELECT responsibility_id, responsibility_version FROM artifacts WHERE id = $1::uuid",
+    )
+    .bind(body["artifact"]["id"].as_str().unwrap())
+    .fetch_one(app.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(under, (Some(duty.id), Some(1)));
     end_execution(app.store.pool(), execution, "failed").await;
     turn(&app, run).await;
     tick(&app.state).await.unwrap();
+    drain(&app).await;
+}
+
+/// Turn the start of work that requires its stored report on or off, as an owner.
+async fn set_stored_reports(app: &TestApp, token: &str, on: bool) -> (StatusCode, Value) {
+    send(
+        &app.router,
+        Request::builder()
+            .method("PUT")
+            .uri("/api/v1/settings/work")
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "runStoredReports": on }).to_string()))
+            .unwrap(),
+    )
+    .await
+}
+
+/// Claim the agent's run, store a report under `name` when there is one, and end it.
+async fn store_and_finish(app: &TestApp, agent: Uuid, name: Option<&str>) -> Uuid {
+    let (token, worker_id) = worker(app, "stores").await;
+    let execution = loop {
+        let claimed = claim_as(app, &token, &worker_id)
+            .await
+            .expect("a queued run");
+        let owner: Uuid = sqlx::query_scalar("SELECT agent_id FROM executions WHERE id = $1")
+            .bind(claimed)
+            .fetch_one(app.store.pool())
+            .await
+            .unwrap();
+        if owner == agent {
+            break claimed;
+        }
+        end_execution(app.store.pool(), claimed, "failed").await;
+    };
+    let base = format!("/api/v1/worker/executions/{execution}");
+    let mut calls = vec![("running", json!({}))];
+    if let Some(name) = name {
+        calls.push((
+            "artifacts",
+            json!({ "name": name, "kind": "report", "version": 1, "content": {
+                "title": "Failed runs",
+                "sections": [{ "heading": "Failed runs", "body": "None." }]
+            }}),
+        ));
+    }
+    calls.push((
+        "complete",
+        json!({ "status": "succeeded", "output": { "text": "None." } }),
+    ));
+    for (call, body) in calls {
+        let (status, answer) = send(
+            &app.router,
+            worker_request("POST", &format!("{base}/{call}"), &token, Some(body)),
+        )
+        .await;
+        assert!(status.is_success(), "{call}: {status}: {answer}");
+    }
+    execution
+}
+
+/// #740 (ADR 0028, ADR 0029): work that requires its stored report is started only
+/// while the installation says so, and is completed by the artifact its own run stored
+/// and by nothing the agent says.
+#[tokio::test]
+async fn a_stored_report_is_run_only_when_turned_on_and_is_completed_by_its_artifact() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let _changing = WORK_SETTINGS_LOCK.write().await;
+    let owner = owner_user(&app).await;
+    let token = token_for(&app.store, app.org_id, owner.id, "stored reports").await;
+    let stored = json!([{ "id": "report", "evaluator": "artifact_stored.v1" }]);
+    let duty_of = |name: &'static str, evidence: Value| {
+        let (app, token, owner) = (&app, token.clone(), owner.id);
+        async move {
+            let agent = agent(app, owner, json!([]), 2).await;
+            let spec = with(delivered(name, agent, &[], owner), "/evidence", evidence);
+            let (status, body) = create(app, &token, spec).await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            (
+                body["runsWork"].as_bool().unwrap(),
+                Duty {
+                    token,
+                    id: id_of(&body),
+                    agent,
+                },
+            )
+        }
+    };
+
+    // Off unless turned on, and only an owner turns it on.
+    remove_work_settings(&app).await;
+    let (status, body) = send(&app.router, auth_get("/api/v1/settings/work", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "runStoredReports": false }));
+    let member = app
+        .store
+        .create_user(
+            app.org_id,
+            &format!("work-{}@example.com", Uuid::now_v7()),
+            "Work",
+            orbit_domain::UserRole::Admin,
+        )
+        .await
+        .unwrap();
+    let member = token_for(&app.store, app.org_id, member.id, "not an owner").await;
+    let (status, body) = set_stored_reports(&app, &member, true).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (runs, off) = duty_of("Stored, off", stored.clone()).await;
+    assert!(!runs);
+    assert_eq!(occurrence(&app, off.id).await, "work_contracts_not_run");
+    let mut request = asked("Stored, asked", off.agent);
+    request["evidence"] = stored.clone();
+    let (status, body) = ask(&app, &token, "stored-off", request.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    // A value this build cannot read is off, not on.
+    app.store
+        .set_platform_setting("work", &json!({ "runStoredReports": "yes" }), None)
+        .await
+        .unwrap();
+    assert!(!work_runs::stored_reports(&app.state).await.unwrap());
+    let (status, body) = set_stored_reports(&app, &token, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // What was refused while it was off stays refused.
+    tick(&app.state).await.unwrap();
+    assert!(runs_of(&app, off.agent).await.is_empty());
+    assert_eq!(only_work(&app, &off).await["outcome"], "refused");
+    // An id no artifact can have is not run.
+    let dotted = json!([{ "id": "weekly.report", "evaluator": "artifact_stored.v1" }]);
+    assert!(!duty_of("Stored, dotted", dotted).await.0);
+
+    // Stored: it needs no output, and completes as soon as the run has ended.
+    let (runs, duty) = duty_of("Stored, on", stored.clone()).await;
+    assert!(runs);
+    assert_eq!(occurrence(&app, duty.id).await, "work_admitted");
+    tick(&app.state).await.unwrap();
+    let execution = store_and_finish(&app, duty.agent, Some("report")).await;
+    let task: String = sqlx::query_scalar("SELECT input->>'task' FROM executions WHERE id = $1")
+        .bind(execution)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    assert!(
+        task.ends_with("store the same report as the artifact 'report'.")
+            && !task.contains("delivered"),
+        "{task}"
+    );
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["outcome"], "completed", "{body}");
+    let decision = &body["decisions"][0]["decision"];
+    assert_eq!(decision["requirements"][0]["state"], "satisfied", "{body}");
+    let artifact: Uuid = sqlx::query_scalar("SELECT id FROM artifacts WHERE execution_id = $1")
+        .bind(execution)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        decision["requirements"][0]["evidence"],
+        json!([format!("artifact:{artifact}")])
+    );
+    // The decision holds no text of the report.
+    assert!(!decision.to_string().contains("None."), "{decision}");
+    // A revocation afterwards does not change what was decided.
+    let revoke = |id: Uuid| {
+        send(
+            &app.router,
+            auth_post(
+                &format!("/api/v1/artifacts/{id}/revoke"),
+                &token,
+                json!({ "reason": "test" }),
+            ),
+        )
+    };
+    let (status, body) = revoke(artifact).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    tick(&app.state).await.unwrap();
+    assert_eq!(only_work(&app, &duty).await["outcome"], "completed");
+
+    // The run succeeded and says so, and stored nothing: not completed.
+    let (_, duty) = duty_of("Stored nothing", stored.clone()).await;
+    occurrence(&app, duty.id).await;
+    tick(&app.state).await.unwrap();
+    store_and_finish(&app, duty.agent, None).await;
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["outcome"], "failed", "{body}");
+    assert_eq!(
+        body["decisions"][0]["decision"]["requirements"][0]["state"],
+        "insufficient"
+    );
+
+    // Revoked before it was decided: not completed.
+    let (_, duty) = duty_of("Stored and revoked", stored.clone()).await;
+    occurrence(&app, duty.id).await;
+    tick(&app.state).await.unwrap();
+    let execution = store_and_finish(&app, duty.agent, Some("report")).await;
+    let artifact: Uuid = sqlx::query_scalar("SELECT id FROM artifacts WHERE execution_id = $1")
+        .bind(execution)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    let (status, body) = revoke(artifact).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["outcome"], "failed", "{body}");
+    assert_eq!(
+        body["decisions"][0]["decision"]["requirements"][0]["state"],
+        "denied"
+    );
+
+    // Turned off while a run goes on: the run is finished and decided, and work that
+    // only waited is not started.
+    let (_, going) = duty_of("Going on", stored.clone()).await;
+    occurrence(&app, going.id).await;
+    tick(&app.state).await.unwrap();
+    let (_, waiting) = duty_of("Waiting", stored.clone()).await;
+    assert_eq!(occurrence(&app, waiting.id).await, "work_admitted");
+    let (status, body) = set_stored_reports(&app, &token, false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    store_and_finish(&app, going.agent, Some("report")).await;
+    tick(&app.state).await.unwrap();
+    assert_eq!(only_work(&app, &going).await["outcome"], "completed");
+    // Refused when it was to start: no run, and a person may reopen it later.
+    let refused = only_work(&app, &waiting).await;
+    assert_eq!(refused["outcome"], "failed", "{refused}");
+    assert_eq!(refused["reason"], "work_contracts_not_run", "{refused}");
+    assert!(runs_of(&app, waiting.agent).await.is_empty());
+
+    // Both required: the artifact alone does not complete it, the delivery is waited
+    // for, and a missing output is still refused before anything runs.
+    let (status, body) = set_stored_reports(&app, &token, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let both = json!([
+        { "id": "report", "evaluator": "artifact_stored.v1" },
+        { "id": "delivery", "evaluator": "output_delivered.v1" }
+    ]);
+    let (_, duty) = duty_of("Both, no output", both.clone()).await;
+    occurrence(&app, duty.id).await;
+    tick(&app.state).await.unwrap();
+    let refused = only_work(&app, &duty).await;
+    assert_eq!(refused["outcome"], "failed", "{refused}");
+    assert!(
+        refused["reason"]
+            .as_str()
+            .unwrap()
+            .contains("no enabled output"),
+        "{refused}"
+    );
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let (_, duty) = duty_of("Both", both).await;
+    occurrence(&app, duty.id).await;
+    tick(&app.state).await.unwrap();
+    store_and_finish(&app, duty.agent, Some("report")).await;
+    tick(&app.state).await.unwrap();
+    assert_eq!(only_work(&app, &duty).await["state"], "active");
+    deliver_to(&app, &hook).await;
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["outcome"], "completed", "{body}");
+
+    // Asked for once, it runs and completes the same way.
+    let (status, body) = ask(&app, &token, "stored-on", request).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["work"]["id"].as_str().unwrap().to_owned();
+    tick(&app.state).await.unwrap();
+    store_and_finish(&app, off.agent, Some("report")).await;
+    tick(&app.state).await.unwrap();
+    let (status, body) = work_at(&app, &token, &id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["work"]["outcome"], "completed", "{body}");
+    let (status, body) = set_stored_reports(&app, &token, false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    drain(&app).await;
+}
+
+/// #740: a dispatcher that died between creating a run and recording it leaves a run
+/// the ledger does not name yet. A report that run stores meanwhile is bound to no
+/// work. Once the run is recorded, its report still counts for the work it was for.
+#[tokio::test]
+async fn a_report_stored_before_the_ledger_recorded_its_run_completes_the_work() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let _changing = WORK_SETTINGS_LOCK.write().await;
+    let owner = owner_user(&app).await;
+    let token = token_for(&app.store, app.org_id, owner.id, "stored early").await;
+    let (status, body) = set_stored_reports(&app, &token, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let agent = agent(&app, owner.id, json!([]), 2).await;
+    let spec = with(
+        delivered("Stored early", agent, &[], owner.id),
+        "/evidence",
+        json!([{ "id": "report", "evaluator": "artifact_stored.v1" }]),
+    );
+    let (status, body) = create(&app, &token, spec).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let duty = Duty {
+        token: token.clone(),
+        id: id_of(&body),
+        agent,
+    };
+    assert_eq!(occurrence(&app, duty.id).await, "work_admitted");
+    tick(&app.state).await.unwrap();
+    let work_id: Uuid = only_work(&app, &duty).await["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    sqlx::query(
+        "UPDATE work_attempts SET execution_id = NULL, started_at = NULL \
+         WHERE work_id = $1 AND result IS NULL",
+    )
+    .bind(work_id)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+
+    let execution = store_and_finish(&app, agent, Some("report")).await;
+    let bound: (Option<Uuid>, Option<Uuid>) =
+        sqlx::query_as("SELECT work_id, work_attempt FROM artifacts WHERE execution_id = $1")
+            .bind(execution)
+            .fetch_one(app.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(bound, (None, None), "the case this test is about");
+
+    sqlx::query("UPDATE work_items SET lease_until = now() - interval '1 second' WHERE id = $1")
+        .bind(work_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    // One pass finds the run again and records it, the next one decides.
+    tick(&app.state).await.unwrap();
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(runs_of(&app, agent).await.len(), 1);
+    assert_eq!(body["work"]["outcome"], "completed", "{body}");
+
+    let (status, body) = set_stored_reports(&app, &token, false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// #740: the decision on a piece of work reads its stored report, so retention leaves the
+/// content alone until the work is settled.
+#[tokio::test]
+async fn a_report_does_not_expire_before_its_work_is_settled() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let _changing = WORK_SETTINGS_LOCK.write().await;
+    let owner = owner_user(&app).await;
+    let token = token_for(&app.store, app.org_id, owner.id, "retention").await;
+    let (status, body) = set_stored_reports(&app, &token, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let agent = agent(&app, owner.id, json!([]), 2).await;
+    let spec = with(
+        delivered("Kept for the decision", agent, &[], owner.id),
+        "/evidence",
+        json!([{ "id": "report", "evaluator": "artifact_stored.v1" }]),
+    );
+    let (status, body) = create(&app, &token, spec).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let duty = Duty {
+        token: token.clone(),
+        id: id_of(&body),
+        agent,
+    };
+    assert_eq!(occurrence(&app, duty.id).await, "work_admitted");
+    tick(&app.state).await.unwrap();
+    let execution = store_and_finish(&app, agent, Some("report")).await;
+    let report: Uuid = sqlx::query_scalar("SELECT id FROM artifacts WHERE execution_id = $1")
+        .bind(execution)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    let named = super::artifacts::aged_copy(&app, report, true).await;
+    let unnamed = super::artifacts::aged_copy(&app, report, false).await;
+
+    super::artifacts::expire_after_a_year(&app).await;
+    for old in [named, unnamed] {
+        assert!(
+            super::artifacts::has_content(&app, old).await,
+            "the run has ended and the work is not settled"
+        );
+    }
+
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["outcome"], "completed", "{body}");
+    super::artifacts::expire_after_a_year(&app).await;
+    for old in [named, unnamed] {
+        assert!(!super::artifacts::has_content(&app, old).await);
+    }
+
+    let (status, body) = set_stored_reports(&app, &token, false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn daily_budget_serializes_dispatch_across_the_repeated_hour() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let owner = owner_user(&app).await;
+    let token = token_for(&app.store, app.org_id, owner.id, "budget").await;
+    let agent = agent(&app, owner.id, json!([]), 2).await;
+    let spec = with(
+        delivered("One daily report", agent, &[], owner.id),
+        "/budgets/occurrencesPerDay",
+        json!(1),
+    );
+    let (status, body) = create(&app, &token, spec).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = id_of(&body);
+    // 02:00 occurs twice in Amsterdam. The third instant is local midnight.
+    sqlx::query("INSERT INTO responsibility_occurrences (org_id,responsibility_id,version,scheduled_at)
+      SELECT $1,$2,1,t FROM unnest(ARRAY['2026-10-25 00:00Z'::timestamptz,'2026-10-25 01:00Z','2026-10-25 23:00Z']) t")
+      .bind(app.org_id).bind(id).execute(app.store.pool()).await.unwrap();
+    let next = || async {
+        app.store
+            .next_pending_occurrence(Some(app.org_id))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let (a, b) = (next().await, next().await);
+    let dispatch = |pending| orbit_api::background::dispatch_occurrence(&app.state, pending);
+    let (a, b) = tokio::join!(dispatch(a), dispatch(b));
+    let mut outcomes = [a.unwrap(), b.unwrap()];
+    outcomes.sort();
+    assert_eq!(outcomes, ["daily_budget_exhausted", "work_admitted"]);
+    assert_eq!(dispatch(next().await).await.unwrap(), "work_admitted");
+    assert_eq!(work(&app, &token, id).await.len(), 2);
+    let (status, _) = act(&app, &token, id, "retire").await;
+    assert_eq!(status, StatusCode::OK);
+    tick(&app.state).await.unwrap();
+}
+
+#[tokio::test]
+async fn owner_loss_during_agent_and_team_runs_stops_work_without_retry() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let owner = owner_user(&app).await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let duty = admitted(&app, "Owner disabled", 2).await;
+    tick(&app.state).await.unwrap();
+    let execution = runs_of(&app, duty.agent).await[0].0;
+    let (token, worker_id) = worker(&app, "disabled-owner").await;
+    assert_eq!(claim_as(&app, &token, &worker_id).await, Some(execution));
+    app.store
+        .set_user_status(app.org_id, owner.id, "disabled")
+        .await
+        .unwrap();
+    let request = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/worker/executions/{execution}/context"))
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(&app.router, request).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("owner_lost"));
+    tick(&app.state).await.unwrap();
+    let cancel: bool = sqlx::query_scalar("SELECT cancel_requested FROM executions WHERE id=$1")
+        .bind(execution)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    assert!(cancel);
+    end_execution(app.store.pool(), execution, "cancelled").await;
+    app.store
+        .set_user_status(app.org_id, owner.id, "active")
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    assert_eq!(detail(&app, &duty).await["work"]["outcome"], "cancelled");
+    assert_eq!(runs_of(&app, duty.agent).await.len(), 1);
+
+    let team = team_admitted(&app, "Team owner demoted", 2).await;
+    super::output_delivery::make_output_of(&app, &hook, "webhook", Some(team.team)).await;
+    tick(&app.state).await.unwrap();
+    assert_eq!(team_runs_of(&app, team.team).await[0].1, "running");
+    app.store
+        .set_user_role(app.org_id, owner.id, UserRole::Viewer)
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    assert_eq!(team_runs_of(&app, team.team).await[0].1, "cancelled");
+    app.store
+        .set_user_role(app.org_id, owner.id, UserRole::Owner)
+        .await
+        .unwrap();
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &team.duty()).await;
+    assert_eq!(body["work"]["outcome"], "cancelled", "{body}");
+    assert!(
+        body["transitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["reason"] == "permission_revoked"),
+        "{body}"
+    );
+    assert_eq!(team_runs_of(&app, team.team).await.len(), 1);
     drain(&app).await;
 }

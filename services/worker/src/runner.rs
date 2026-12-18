@@ -622,12 +622,18 @@ async fn run_execution_inner(
 
     let grants = context.grants;
 
-    // Short-term memory: retrieve recent memory entries for this agent and inject
-    // them into the execution input so the harness can use them as context.
+    // Memory v2: retrieve the most relevant curated/episodic entries for this task and
+    // inject a bounded memory block into the execution input.
     if spec.memory.enabled && spec.memory.strategy != orbit_domain::MemoryStrategy::None {
+        let task = execution
+            .input
+            .get("task")
+            .or_else(|| execution.input.get("prompt"))
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
         if let Ok(entries) = state
             .client
-            .list_memory(execution_id, execution.agent_id, spec.memory.retention_days)
+            .list_memory(execution_id, execution.agent_id, Some(task))
             .await
         {
             if !entries.is_empty() {
@@ -684,8 +690,8 @@ async fn run_execution_inner(
                     &execution,
                     ExecutionEventKind::Status,
                     LogLevel::Info,
-                    &note,
-                    serde_json::json!({ "connector": "github", "capability": "repo.checkout" }),
+                    &note.message,
+                    note.event_data(),
                 )
                 .await;
             }
@@ -1223,24 +1229,40 @@ async fn run_execution_inner(
     )
     .await?;
     if updated && status == ExecutionStatus::Succeeded {
-        // Store execution output as short-term memory for the agent.
+        // Store a compact episodic summary, not the whole output: memory is context for
+        // later runs, and raw outputs can be large and noisy.
         if spec.memory.enabled {
             let kind = if spec.memory.strategy == orbit_domain::MemoryStrategy::Summary {
                 "summary"
             } else {
                 "short_term"
             };
-            let content = outcome
+            let task = execution
+                .input
+                .get("task")
+                .or_else(|| execution.input.get("prompt"))
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let output = outcome
                 .output
                 .as_ref()
-                .map(|o| o.to_string())
+                .map(|value| match value {
+                    serde_json::Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                })
                 .unwrap_or_default();
-            // The API caps memory entries at 64 KiB; keep the head within that bound.
-            let content = truncate_utf8(&content, 60 * 1024);
-            if !content.is_empty() {
+            let summary = compact_memory_summary(task, &output);
+            if !summary.is_empty() {
+                let metadata = serde_json::json!({
+                    "executionId": execution.id,
+                    "task": truncate_utf8(task, 500),
+                    "status": status.as_str(),
+                    "source": "run",
+                    "strategy": if kind == "summary" { "summary" } else { "short_term" },
+                });
                 if let Err(error) = state
                     .client
-                    .store_memory(execution_id, execution.agent_id, kind, content)
+                    .store_memory(execution_id, execution.agent_id, kind, &summary, &metadata)
                     .await
                 {
                     tracing::warn!(%error, %execution_id, "could not store execution memory");
@@ -1505,6 +1527,15 @@ async fn append_harness_event(
 fn map_harness_event(
     event: HarnessEvent,
 ) -> (ExecutionEventKind, LogLevel, String, serde_json::Value) {
+    if event.kind == HarnessEventKind::ToolCall && orbit_contracts::private_tool_event(&event.data)
+    {
+        return (
+            ExecutionEventKind::ToolCall,
+            event.level,
+            "Private tool call".into(),
+            serde_json::json!({"redacted":true}),
+        );
+    }
     let kind = match event.kind {
         HarnessEventKind::Started | HarnessEventKind::Status => ExecutionEventKind::Status,
         HarnessEventKind::Log => ExecutionEventKind::Log,
@@ -1514,6 +1545,49 @@ fn map_harness_event(
         HarnessEventKind::Error => ExecutionEventKind::Error,
     };
     (kind, event.level, event.message, event.data)
+}
+
+/// A compact episodic memory entry: the task plus a bounded head/tail of the output.
+/// This is deterministic and never calls a model, keeping execution-plane summarisation
+/// cheap and fail-closed.
+fn compact_memory_summary(task: &str, output: &str) -> String {
+    const CONTENT_BUDGET: usize = 4_000;
+    let task = truncate_utf8(task.trim(), 600).trim();
+    let output = output.trim();
+    if task.is_empty() && output.is_empty() {
+        return String::new();
+    }
+    let mut summary = String::new();
+    if !task.is_empty() {
+        summary.push_str("Task: ");
+        summary.push_str(task);
+        summary.push('\n');
+    }
+    if !output.is_empty() {
+        summary.push_str("Outcome: ");
+        let remaining = CONTENT_BUDGET.saturating_sub(summary.len());
+        if output.len() <= remaining {
+            summary.push_str(output);
+        } else {
+            let head_budget = remaining / 2;
+            let tail_budget = remaining.saturating_sub(head_budget + 24);
+            let head = truncate_utf8(output, head_budget);
+            let tail = if tail_budget > 0 {
+                let start = output.len().saturating_sub(tail_budget);
+                let mut start = start;
+                while start < output.len() && !output.is_char_boundary(start) {
+                    start += 1;
+                }
+                &output[start..]
+            } else {
+                ""
+            };
+            summary.push_str(head);
+            summary.push_str("\n…[middle omitted]…\n");
+            summary.push_str(tail);
+        }
+    }
+    summary
 }
 
 /// Longest prefix of `value` that fits in `max_bytes` without splitting a character.
@@ -2750,5 +2824,17 @@ mod lifecycle_tests {
             .unwrap();
         assert_eq!(api.completes().len(), 1);
         assert_eq!(supervisor.len(), 0);
+    }
+
+    #[test]
+    fn compact_memory_summary_bounds_output_and_keeps_task_and_tail() {
+        let long = format!("start-{}-end", "x".repeat(10_000));
+        let summary = super::compact_memory_summary("daily report", &long);
+        assert!(summary.len() <= 4_200, "{}", summary.len());
+        assert!(summary.contains("Task: daily report"));
+        assert!(summary.contains("start-"));
+        assert!(summary.contains("-end"));
+        assert!(summary.contains("middle omitted"));
+        assert_eq!(super::compact_memory_summary("", ""), "");
     }
 }

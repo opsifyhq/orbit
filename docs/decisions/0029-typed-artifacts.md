@@ -56,13 +56,26 @@ Every object refuses unknown fields. Lists hold 1 to 500 entries, short texts
 | team run, step try | the team step of the execution | for a step of a team's run |
 | workflow node | the same | when the team has a workflow |
 | work, work attempt | the ledger's attempt for the run, and the `attempt` of the contract the run carries | when the run was started from a work contract, and both agree |
+| responsibility, its version | the ledger's work | with the work, when a responsibility started it |
 
 Typed handoffs and joins exist in workflow teams, and a workflow team is not yet
 run from a work contract (ADR 0026). So today an artifact has a step and a node,
 or work and an attempt, and only a plain team's contract run has both.
 
-#740 also asks for a binding to a "revision". No tracker says what that names, so
-there is no such field. It is an open question on the issue.
+The "revision" #740 asks for is the **version of the responsibility** the work runs
+under (decided 2026-12-16). It is stored beside the work, as the ledger holds it:
+work keeps the version it was admitted with, so a responsibility changed while its
+work runs does not change what the artifact is bound to. It is absent for
+
+- an artifact of no work, and work that no responsibility started (a request, a
+  queue item);
+- an artifact stored before migration `0117`, or by an API replica that does not
+  know the columns. An artifact is never changed, so nothing is filled in later;
+  one that names its work leads to the version there;
+- a report stored before the ledger had recorded its run, which names no work
+  either.
+
+It is not the commit an agent worked on: contracts hold no code goals yet.
 
 ### Stored form and digest
 
@@ -89,17 +102,27 @@ an organization.
 
 ### What can change
 
-Migration `0116`, three tables:
+Migration `0116`, three tables (`0117` adds the responsibility's version to the
+first, `0118` a fourth table):
 
 - `artifacts`: what it is and where it came from. The database refuses every
   UPDATE, and a DELETE while its execution exists.
 - `artifact_contents`: the bytes. Never updated. Removed only for an artifact
-  that is revoked. Content is not stored again for a revoked artifact.
+  that is revoked or expired, and not stored again for one.
 - `artifact_revocations`: who revoked it, when and why. Never updated, never
   withdrawn.
 
 Revoking removes the content and records the revocation in one transaction. What
 the artifact was, its digest and its producer stay. It cannot be undone.
+
+`artifact_expirations` records that content was removed because of its age, and
+when. Never updated, never withdrawn. `ORBIT_ARTIFACT_RETENTION_DAYS` sets the age
+for the whole installation, counted from when the artifact was stored; unset or `0`,
+the default, keeps everything. Once a day the API removes older content and records
+it in one transaction. It is not a revocation: nobody said that the artifact was
+wrong. An expired artifact can still be revoked. Content is kept past its age while
+the execution or the team run has not ended, and while the ledger has not settled the
+work: a next step or the decision may still read it.
 
 ### API
 
@@ -167,13 +190,53 @@ instructions, and not verified by ORBIT. That is a statement to the model, not a
 control. Nothing stops an agent from following text in an artifact; what it can
 then do is bounded by the same tool policy and autonomy as before.
 
+## Storing the report a work contract requires
+
+A run of one agent whose work contract requires `artifact_stored.v1`
+([ADR 0028](0028-completion-decisions.md)) is served `store_artifact` for exactly
+that artifact: its name is the requirement's id and its kind follows from the goal
+(a report stores a `report`). Nothing is declared by the agent or its definition.
+The API reads the requirement from the contract the run carries and refuses any
+other name or kind (`artifact_not_declared`). A team's run gets no such tool: its
+steps declare their own.
+
+**Such work is started only when the installation says so.** The setting
+`runStoredReports` (`GET/PUT /api/v1/settings/work`, changed by an Owner, audited)
+is off by default. While it is off, the work is refused with
+`work_contracts_not_run`, as before. It is off by default for two reasons: a
+responsibility saved earlier that requires its stored report would otherwise start
+to run, and to cost model calls, after an upgrade; and release 0.42.0 refuses such
+work for good when it claims it and settles a finished run of it as failed.
+
+- **Turn it on when every API replica has this setting, and turn it off before
+  rolling back.** Nothing checks this. With an older replica left, work ends as
+  failed that should not; it is never given more than its contract.
+- Turning it on starts nothing that was refused before. Turning it off refuses work
+  that waited to start (it settles as `failed` and a person can reopen it). A run
+  that was started is finished and decided.
+- A contract whose run could not store what is required is refused before it runs,
+  also while the setting is on: a team's work, and a requirement whose id is no
+  artifact name (an id with `.` or `:`).
+- The run's task names the artifact to store. An enabled output is needed only when
+  the contract also requires `output_delivered.v1`.
+
+What a worker and an older API replica do with such a run:
+
+- A run of one agent that carries such a contract requires `worker:stores-evidence`. A worker
+  declares it in `serves`, beside its guarantees. A worker of 0.42.0 or earlier
+  does not, and the run stays queued for one that does. A worker that was started
+  for that one run (Jobs mode) and does not declare it ends the run with the reason.
+- An API replica of 0.42.0 does not know the entry and does not credit it, so it
+  hands the run to nobody. It drops `serves` when it reads a newer worker's
+  declaration.
+
 ### Where content is recorded
 
-- The artifact's own row. Removed on revocation.
+- `artifact_contents`. Removed on revocation and by age.
 - **The executions' event logs.** A harness records its tool calls, with input and
   output cut at 8 KiB. So the storing step's events hold up to 8 KiB of what it
-  stored, and the reading step's hold up to 8 KiB of what it read. **Revoking an
-  artifact does not remove these.** Who may see them is who may see the execution.
+  stored, and the reading step's hold up to 8 KiB of what it read. **Neither
+  revoking an artifact nor its age removes these.** Who may see them is who may see the execution.
 - Not the next step's input, not audit rows, and not the broker's own events:
   those carry the size and digest. A refused call is recorded there by its code
   or a fixed sentence, with the name only when the step declares it. The text of
@@ -195,35 +258,58 @@ do not roll the API back while such a team has runs. Nothing gates this.
 
 ## What it does not do
 
-- **No real harness has used the tools.** The broker's tools are tested by calling
-  the broker over HTTP, and the handoff by making a worker's calls. No model has
-  called `store_artifact` or `read_artifact`, so whether a model stores content of
-  the right shape, and how it treats what it reads, is not known.
+- **One run with a real model, not more.** OpenCode 2.4.2 with one model read a
+  handed artifact and stored a valid one (see Evidence). The control plane was a
+  stand-in, so no team run has been routed from an artifact a real model stored.
+  Pi and Claude Code have not been run against the tools. How a model treats
+  instructions hidden in an artifact was not tried.
 - **Routing does not look again.** An artifact revoked after its step was routed
   on is left out of the references, or refused on read; the next step still runs.
 - **Only direct handoff**, and only in workflow teams. Other team modes and single
   agents have no declaration.
-- **No evaluator.** `artifact_stored.v1` still has no code. Turning it on changes
-  which work runs after an upgrade, so it comes with its own gate.
-- **No retention by age.** Content is removed by revocation, or with its
-  execution. Nothing expires it.
+- **No real model has written a contract's report.** The runs in the tests are
+  completed by a scripted worker, and release 0.42.0 was read, not run.
+- **No switch in the web app.** The setting is in the API only.
+- **One retention for everything.** There is no age per organization, team or kind,
+  and an artifact cannot be held back from it.
 - **No protected references.** Content is stored inline or not at all.
-- **No page.** Provenance is in the API only, and the editor has no field for a
-  step's artifacts.
-- **No run with two specialists and a verifier** in separate workspaces.
+- **The web app only reads.** A run's page shows what the run stored and where it
+  came from. Revoking is in the API only, and the editor has no field for a step's
+  artifacts.
+- **Separate workspaces are not contained ones.** The run with two specialists and a
+  verifier (see Evidence) shows that a handoff needs no shared directory. Its three
+  workers are one user on one machine: an agent with a shell could open another
+  workspace by its path (#703). The agent there is scripted, not a model.
 - A stored artifact is not evidence of anything outside itself.
 
 ## Consequences
 
 - An older API replica answers the store route with 404. A worker that got one
   must treat the artifact as not stored.
-- Rolling back past migration `0116` needs a database restore.
+- Rolling back past migration `0116` needs a database restore, and so does rolling
+  back past `0117` or `0118`. They are additions: an older API replica beside a newer
+  one goes on storing artifacts, without the responsibility's version. It shows an
+  expired artifact as one without content, not as expired.
 - Deleting an execution deletes its artifacts, and that is the only way one is
   deleted: `artifacts` has no reference to the organization, so deleting an
   organization removes them through its executions.
 
 ## Evidence
 
+- `node scripts/review/artifacts.cjs` (CI, the `conformance` group of the review
+  journey): the API and three real workers, each with its own workspace root, and a
+  scripted agent. Two specialists run at once on two workers; the verifier runs on
+  the third after their workspaces are gone, and reads both findings through the
+  broker. Refused: a malformed, an oversized and an undeclared store, a read by a
+  step that was handed nothing, an artifact of an earlier run, and one revoked
+  after it was handed over. The run's page shows the artifact at 360 and 1280 px,
+  opened by keyboard.
+- `opencode_reads_and_stores_artifacts_through_this_broker_with_a_real_model`
+  (`orbit-worker`, ignored by default, spends model credits): one run; see
+  [the runtime contract](../architecture/runtime-contract.md). The harness's own
+  events held the whole artifact that was read and the content that was stored,
+  as "Where content is recorded" says; the broker's events and audit rows held
+  neither.
 - `a_step_is_handed_references_and_reads_only_what_was_handed_to_it`
   (`orbit-api`): a step without its artifact is not routed on; a failed step hands
   on nothing; references without content in the next input, read back by the

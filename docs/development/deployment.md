@@ -181,7 +181,7 @@ Key values (all in `deploy/helm/orbit/values.yaml`):
 | `platform.seedWorkerProfile` | `true` | Seed one launchable mock worker profile when a launcher is configured |
 | `platform.corsOrigins`, `platform.publicBaseUrl` | `http://orbit.example.com` | Use `https://` in production |
 | `platform.logFormat` | `json` | `json` or `text` |
-| `platform.bodyLimitBytes` | `2097152` | Maximum request body size |
+| `platform.bodyLimitBytes` | `2097152` | Maximum request body size. A worker's intake batch may be 16 MiB whatever this is |
 | `platform.archiveAfterDays` | `30` | See below; `0` disables |
 | `platform.auditRetentionDays` | `0` | See below |
 | `caCertificates.*` | disabled | Mount a private CA bundle into every workload and set `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` and `GIT_SSL_CAINFO` (git in the worker images does not read `SSL_CERT_FILE`) |
@@ -280,6 +280,11 @@ default list simply hides archived runs, and the UI can switch to Active/Archive
 `platform.auditRetentionDays` (`ORBIT_AUDIT_RETENTION_DAYS`, default `0`, which keeps
 audit logs forever) deletes audit log entries older than that window once a day. Unlike
 archiving, this permanently removes rows; set `0` if compliance requires indefinite retention.
+
+`platform.artifactRetentionDays` (`ORBIT_ARTIFACT_RETENTION_DAYS`, default `0`, which keeps
+it) permanently removes the content of stored artifacts older than that window once a day.
+The artifact's record, its origin and its digest stay. Harness event logs can still hold up
+to 8 KiB of the content.
 
 Image tags default to the chart `appVersion`, so `--version <version>` pulls `orbit-*:<version>`
 — the same tags CI publishes for that release. Override per component with
@@ -423,7 +428,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_EVENTS_MEMORY_CAPACITY` | `4096` | Buffer size of the in-memory event bus |
 | `ORBIT_CORS_ORIGINS` | `http://localhost:3000` | Comma-separated allowed origins |
 | `ORBIT_PUBLIC_BASE_URL` | `http://localhost:8080` | Externally visible URL |
-| `ORBIT_BODY_LIMIT_BYTES` | `2097152` | Maximum request body |
+| `ORBIT_BODY_LIMIT_BYTES` | `2097152` | Maximum request body. A worker's intake batch may be 16 MiB whatever this is |
 <
 | `ORBIT_ANON_RATE_LIMIT_PER_MINUTE` | `120` | Per-source-IP budget per 60-second window on public/unauthenticated routes (health, metrics, meta, OIDC helpers, OpenAPI/Swagger). Excess requests get `429 rate_limited` with `Retry-After`; authenticated and worker routes are unaffected. Behind an L7 proxy the peer is the proxy, so keep proxy-side client-IP limits too |
 | `ORBIT_METRICS_ADDR` | _(unset)_ | Dedicated listener for `/metrics` and `/healthz`, e.g. `0.0.0.0:9090`. When set, the API port stops serving `/metrics`. See [Observability](observability.md) |
@@ -440,6 +445,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_ARCHIVE_AFTER_DAYS` | `30` | Archive terminal runs older than this; `0` disables |
 | `ORBIT_OUTPUT_DELIVERY_RETENTION_DAYS` | `30` | Delete terminal output deliveries older than this; `0` keeps them |
 | `ORBIT_AUDIT_RETENTION_DAYS` | `0` | Delete audit entries older than this; `0` keeps them |
+| `ORBIT_ARTIFACT_RETENTION_DAYS` | `0` | Remove the content of stored artifacts older than this; `0` keeps it |
 | `ORBIT_EXECUTION_TIMEOUT_GRACE_SECONDS` | `300` | Slack added to a run's timeout before the platform ends a run that is still `running` |
 | `ORBIT_WORKER_STALE_RETENTION_HOURS` | `24` | Hours a worker heartbeat row is kept after the worker disappears (minimum 1) |
 | `ORBIT_MAX_APPROVAL_WAIT_SECONDS` | `3600` | Most time a run may wait for approvals |

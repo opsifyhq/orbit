@@ -144,6 +144,14 @@ impl Store {
                     -- narrows a run whose contract names a team may serve it.
                     || CASE WHEN jsonb_exists($10::jsonb, 'workContract') AND $15::uuid IS NOT NULL
                             THEN ARRAY['control-plane:narrows-team-work']::text[]
+                            ELSE '{}'::text[] END
+                    -- One agent's run from a contract that asks for a stored artifact:
+                    -- only a worker whose broker has the tool for it may take it (#740).
+                    -- A team's step declares its own artifacts and asks for no such tool.
+                    || CASE WHEN $15::uuid IS NULL
+                                 AND $10::jsonb->'workContract'->'evidence'
+                                     @> '[{"evaluator": "artifact_stored.v1"}]'::jsonb
+                            THEN ARRAY['worker:stores-evidence']::text[]
                             ELSE '{}'::text[] END,
                     -- The agent version's own requirement plus those of every skill the run
                     -- uses (the version's skills and the run's extra ones), sorted once.
