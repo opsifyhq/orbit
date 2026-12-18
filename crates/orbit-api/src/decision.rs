@@ -211,16 +211,20 @@ pub async fn request_decision(call: &DecisionCall<'_>) -> Result<DecisionResult,
         }),
         DecisionProtocol::SystemOne => json!({
             "model": call.model,
-            "state": [{"type": "text", "text": prompt}],
+            // System One takes the state as a single string when the request has one
+            // text input (a list is only for multiple state parts). `questions` is an
+            // object keyed by question name; a choice question's options are the keys
+            // of its `criteria` object.
+            "state": prompt,
             "questions": {
                 "decision": {
                     "type": "choice",
                     "instructions": "Choose allow, deny, or ask for this tool call.",
-                    "choices": [
-                        {"id": "allow", "label": "Allow"},
-                        {"id": "deny", "label": "Deny"},
-                        {"id": "ask", "label": "Ask a human"}
-                    ]
+                    "criteria": {
+                        "allow": "The tool call is safe and within the task.",
+                        "deny": "The tool call is harmful, destructive, or outside the task.",
+                        "ask": "Uncertain; a human should decide."
+                    }
                 }
             }
         }),
@@ -252,7 +256,20 @@ pub async fn request_decision(call: &DecisionCall<'_>) -> Result<DecisionResult,
         .await
         .map_err(|error| format!("failed to read response: {error}"))?;
     if !status.is_success() {
-        return Err(format!("endpoint returned status {}", status.as_u16()));
+        let detail: String = text
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(500)
+            .collect();
+        return Err(if detail.trim().is_empty() {
+            format!("endpoint returned status {}", status.as_u16())
+        } else {
+            format!(
+                "endpoint returned status {}: {}",
+                status.as_u16(),
+                detail.trim()
+            )
+        });
     }
     let value: Value =
         serde_json::from_str(&text).map_err(|_| "endpoint returned invalid JSON".to_string())?;
@@ -316,7 +333,17 @@ fn extract_tokens(value: &Value) -> i64 {
     value
         .pointer("/usage/total_tokens")
         .and_then(Value::as_i64)
-        .or_else(|| value.pointer("/usage/input_tokens").and_then(Value::as_i64))
+        .or_else(|| {
+            let input = value
+                .pointer("/usage/input_tokens")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let output = value
+                .pointer("/usage/output_tokens")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            (input + output > 0).then_some(input + output)
+        })
         .unwrap_or(0)
 }
 
@@ -473,7 +500,19 @@ mod tests {
         Json(body): Json<Value>,
     ) -> Json<Value> {
         assert!(body.get("model").is_some());
-        let _ = path;
+        if path.contains("systemone") {
+            assert!(
+                body["state"].is_string(),
+                "single text state must be a string: {body}"
+            );
+            let question = &body["questions"]["decision"];
+            assert_eq!(question["type"], "choice");
+            assert!(
+                question["criteria"].is_object(),
+                "choice options use criteria: {body}"
+            );
+            assert!(question.get("choices").is_none());
+        }
         Json(response)
     }
 
