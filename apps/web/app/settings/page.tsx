@@ -3,9 +3,8 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 
-import { AuditTab } from "@/components/settings/audit-tab";
 import { InstallationTab } from "@/components/settings/installation-tab";
-import { PoliciesTab } from "@/components/settings/policies-tab";
+import { GeneralTab } from "@/components/settings/general-tab";
 import { SignInTab } from "@/components/settings/sign-in-tab";
 import { Callout } from "@/components/ui/callout";
 import { PageHeader } from "@/components/ui/page-header";
@@ -16,30 +15,36 @@ import { useMe } from "@/lib/queries";
 import { useHashTab } from "@/lib/use-hash-tab";
 
 const TABS = [
+  { id: "general", label: "General", permission: "settings:read" },
   // Reading the sign-in settings needs settings:write (GET /settings/oidc).
   { id: "sign-in", label: "Sign-in", permission: "settings:write" },
-  { id: "policies", label: "Policies", permission: "settings:read" },
   { id: "installation", label: "License and installation", permission: "settings:read" },
-  { id: "audit", label: "Audit log", permission: "audit:read" },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
 const TAB_IDS = TABS.map((tab) => tab.id);
 
 /** Tab names from before the Access area and Your account existed. */
-const TAB_ALIASES: Record<string, TabId> = { sso: "sign-in", platform: "installation" };
+const TAB_ALIASES: Record<string, TabId> = {
+  sso: "sign-in",
+  platform: "installation",
+  policies: "general",
+};
 
 /** Old tabs that moved to another page. */
 const MOVED: Record<string, string> = {
   account: "/account",
   tokens: "/account#tokens",
   members: ACCESS_ROUTES.people,
+  audit: "/logs",
+  "auto-mode": "/settings/auto-mode",
+  "self-learning": "/settings/self-learning",
 };
 
 export default function SettingsPage() {
   const router = useRouter();
   const me = useMe();
   const permissions = me.data?.permissions ?? [];
-  const [tab, selectTab] = useHashTab<TabId>(TAB_IDS, "sign-in", TAB_ALIASES);
+  const [tab, selectTab] = useHashTab<TabId>(TAB_IDS, "general", TAB_ALIASES);
   // Kept here, not in the form, so "restart the API" survives switching tabs.
   const [oidcSavedAt, setOidcSavedAt] = useState<Date | null>(null);
 
@@ -75,7 +80,7 @@ export default function SettingsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Settings"
-        description="How this installation works: how people sign in, installation-wide policies, the license, and the audit log."
+        description="How this installation works: general policies, how people sign in, and the license."
       />
 
       {me.isLoading ? (
@@ -94,22 +99,17 @@ export default function SettingsPage() {
             ))}
           </TabsList>
 
+          <TabsContent value="general">
+            <GeneralTab />
+          </TabsContent>
           {permissions.includes("settings:write") ? (
             <TabsContent value="sign-in">
               <SignInTab savedAt={oidcSavedAt} onSaved={setOidcSavedAt} />
             </TabsContent>
           ) : null}
-          <TabsContent value="policies">
-            <PoliciesTab />
-          </TabsContent>
           <TabsContent value="installation">
             <InstallationTab />
           </TabsContent>
-          {permissions.includes("audit:read") ? (
-            <TabsContent value="audit">
-              <AuditTab />
-            </TabsContent>
-          ) : null}
         </Tabs>
       )}
     </div>

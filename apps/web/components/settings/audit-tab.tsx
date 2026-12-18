@@ -31,10 +31,11 @@ export function AuditTab() {
 
   return (
     <Section
-      title="Recent activity"
+      title="Audit log"
       description={
         <>
-          Who changed what in this organization, newest first.{" "}
+          Who changed what in this organization, newest first. Every entry is a recorded
+          audit action; open Details for the full target, request id, IP and metadata.{" "}
           <LearnMore doc="guide/settings#audit-log" />
         </>
       }

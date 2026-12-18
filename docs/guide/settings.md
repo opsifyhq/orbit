@@ -1,11 +1,16 @@
 # Settings
 
-Settings is where you configure this installation: how people sign in, installation-wide
-policies, the licence, and the audit log. Open **Settings** in the Admin group of the
-sidebar. The page has tabs; the selected tab is kept in the address (`#sign-in`,
-`#policies`, `#installation`, `#audit`) so you can link to it. Changing anything in Settings
-needs the `settings:write` permission, which only owners and custom roles that include it
-have ([roles](rbac.md)).
+Settings is where you configure this installation: general policies, how people sign in,
+and the licence. Open **Settings** in the Admin group of the sidebar. The page has tabs;
+the selected tab is kept in the address (`#general`, `#sign-in`, `#installation`) so you
+can link to it. Changing anything in Settings needs the `settings:write` permission, which
+only owners and custom roles that include it have ([roles](rbac.md)).
+
+Two larger policy editors have their own pages, linked from **General**:
+[Auto mode](/settings/auto-mode) and [Self-learning](/settings/self-learning). The audit
+log is a separate **Logs** page (`/logs`) in the Admin group. Old links still work:
+`#policies` opens General, and `#auto-mode`, `#self-learning` and `#audit` redirect to
+their pages.
 
 Other things that used to live here have moved:
 
@@ -17,12 +22,12 @@ Other things that used to live here have moved:
 Old links still work: `#account` and `#tokens` open `/account`, and `#members` opens
 `/access`.
 
-| Tab | To see it | To change it |
+| Page | To see it | To change it |
 |---|---|---|
-| Sign-in | `settings:write` | `settings:write` (an Owner for the fields that decide whom ORBIT trusts) |
-| Policies | `settings:read` | `settings:write` (change review: owners) |
-| License and installation | `settings:read` | not editable here |
-| Audit log | `audit:read` | not editable |
+| Settings → General | `settings:read` | `settings:write` (change review: owners) |
+| Settings → Sign-in | `settings:write` | `settings:write` (an Owner for the fields that decide whom ORBIT trusts) |
+| Settings → License and installation | `settings:read` | not editable here |
+| Logs (`/logs`) | `audit:read` | not editable |
 
 ## Sign-in
 
@@ -41,7 +46,9 @@ saved settings. A saved issuer left empty keeps the environment's settings. See
 built-in roles; the group mappings themselves are edited under
 [Access → Policy](people.md#access-policy).
 
-## Policies
+## General
+
+**General** holds the installation defaults and links to the two dedicated policy pages.
 
 - **Default harness**: the installation default, used when nothing else names a harness:
   not the run request, not the trigger and not the agent's stored harness (for example a
@@ -50,12 +57,16 @@ built-in roles; the group mappings themselves are edited under
   available harnesses (scaffolded and planned ones cannot be chosen), and saves as soon as
   you choose. It is shown only with `settings:write`. The setting is
   `GET/PUT /api/v1/settings/harness`.
-- **Auto mode**: optional control-plane Layer 5 decision model for tool calls in the
-  default-ask band. Choose the protocol (OpenAI-compatible or System One), provider, model
-  from the provider's catalog (or enter one when the catalog is empty), fallback (`ask` or
-  `deny`), timeout, output-token limit and per-execution call/token budgets. Use **Test
-  connection** to verify the saved or draft configuration, and review recent classifier
-  decisions on the same card. See [Tool policies](tool-policies.md#auto-mode-layer-5-decision-model).
+- **Auto mode** (`/settings/auto-mode`): optional control-plane Layer 5 decision model for
+  tool calls in the default-ask band. Choose the protocol (OpenAI-compatible or System
+  One), provider, model from the provider's catalog (or enter one when the catalog is
+  empty), fallback (`ask` or `deny`), timeout, output-token limit and per-execution
+  call/token budgets. Use **Test connection** to verify the saved or draft configuration,
+  and review recent classifier decisions on the same page. See [Tool
+  policies](tool-policies.md#auto-mode-layer-5-decision-model).
+- **Self-learning** (`/settings/self-learning`): analyze completed runs and generate
+  instruction-only improvement proposals, optionally auto-applied through change review.
+  Disabled by default; see [Self-learning](self-learning.md).
 - **Change review**: whether changes to agent configurations and skills must be proposed
   and approved ("Nothing (off)", "Changes made with API tokens", "All changes"), and
   whether a different person must approve. Everyone can read it; owners change it. See
@@ -85,7 +96,9 @@ curl -X PUT "$API/api/v1/settings/work" \
 
 ## Audit log
 
-**Recent activity** lists who changed what in this organization, newest first: changes to
+The audit log is the **Logs** page (`/logs`, in the Admin group of the sidebar), formerly
+the Audit log tab in Settings. The **Audit log** section lists who changed what in this
+organization, newest first: changes to
 agents, connections, roles, tokens and more. It needs `audit:read`, which Owner and Admin
 have. Each row names the changed item (the name recorded with the change, or the start of
 its id); **Details** shows the action, the full target id, the request id and the recorded
