@@ -8,6 +8,42 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.45.0] - 2026-12-18
+
+### Added
+
+- Execution timelines now show **Memory** events: retrieved memory entries with kinds,
+  sizes and bounded previews before the run, and the compact memory stored after a
+  successful run (with warnings if retrieval/storage fails).
+
+### Changed
+
+- Guided setup now lives inside **Start work → Who** for creating an Agent or Agent Team for
+  the current run (and remains available from Skills for skills), with a simpler three-step
+  flow, plain-language standard-template wording, provider/model dropdowns from the
+  provider catalog instead of a manual model field, editable prompt preview before opening
+  the pre-filled Studio, and preserved Work draft/task after creation.
+- Settings navigation is simpler: **General** replaces Policies and links to dedicated
+  **Auto mode** (`/settings/auto-mode`) and **Self-learning** (`/settings/self-learning`)
+  pages instead of stacking both large editors in one tab.
+- The audit log moved out of Settings to its own **Logs** page (`/logs`) with real audit
+  entries and details. Old Settings hash links (`#policies`, `#audit`, `#auto-mode`,
+  `#self-learning`) redirect to the new locations.
+- Worker profiles no longer assign or materialize skills. Skills are chosen on agents,
+  agent teams or individual executions; profile skill selections are ignored/removed from
+  the profile editor and API.
+
+### Fixed
+
+- Self-learning now starts analyzing only executions finished after it was enabled, skips
+  the historical backlog, and keeps at most one open proposal per resource/base version.
+  Migration `0126` collapses duplicate pending proposals and supersedes their linked
+  change proposals.
+- Auto mode's native System One adapter now sends the protocol's real request shape:
+  `state` as a single text string for one input and choice options under
+  `questions.<name>.criteria`, and reports bounded provider error bodies on non-2xx
+  responses (helping diagnose 400s).
+
 ## [0.44.1] - 2026-12-18
 
 ### Added
