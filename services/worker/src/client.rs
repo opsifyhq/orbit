@@ -717,6 +717,8 @@ impl WorkerClient {
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct WorkerMemoryEntry {
+    #[serde(default)]
+    pub id: Option<uuid::Uuid>,
     pub kind: String,
     pub content: String,
 }
@@ -740,9 +742,9 @@ impl WorkerClient {
             .send()
             .await?;
         if !response.status().is_success() {
-            return Ok(vec![]);
+            return Err(Self::error(response).await);
         }
-        Ok(response.json().await.unwrap_or_default())
+        Ok(response.json().await?)
     }
 
     pub async fn store_memory(
