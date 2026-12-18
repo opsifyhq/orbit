@@ -8,6 +8,30 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.44.1] - 2026-12-18
+
+### Added
+
+- Intake sources can be paused, resumed and given another configuration without losing
+  their place, each with a reason in the audit log (#743,
+  [ADR 0024](docs/decisions/0024-intake-contract.md#what-an-operator-changes)). Nothing
+  reaches this from the API or the web app yet. Migration `0125` adds columns to
+  `intake_sources`.
+
+### Changed
+
+- Updated npm workspace dependencies (Radix UI, TanStack Query, Next.js, Lucide, fonts and
+  related packages), patched Cargo dependencies (serde and croner), and pinned Docker
+  images to Node 26.15 with matching version metadata.
+- Release CI now uploads the worker binary and Helm chart sequentially so both assets are
+  attached to the GitHub release without racing release creation.
+- Scheduled responsibilities now enforce their daily occurrence budget across
+  dispatchers and versions, using the local date of the scheduled tick. The
+  occurrence history shows when the daily budget prevented admission.
+- Worker and team environment mappings refuse managed Kubernetes connection
+  credentials, including aliases by secret reference. Use the broker for
+  access. New tool events omit sensitive operational and artifact payloads.
+
 ## [0.44.0] - 2026-12-17
 
 ### Added
