@@ -1,11 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowRight } from "lucide-react";
 import { toast } from "sonner";
 
 import { ChangeReviewSettings } from "@/components/changes/change-review-settings";
-import { AutoModeSection } from "@/components/settings/auto-mode-section";
-import { SelfLearningSettingsSection } from "@/components/settings/self-learning-settings-section";
 import { LearnMore } from "@/components/settings/shared";
 import { Card } from "@/components/ui/card";
 import { Field } from "@/components/ui/field";
@@ -15,15 +15,62 @@ import { request } from "@/lib/http";
 import { useHarnesses, useMe } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
 
-/** Installation-wide rules: the default harness and change review. */
-export function PoliciesTab() {
+/** Installation-wide defaults: harness, decision policies that have their own pages, change review. */
+export function GeneralTab() {
   return (
     <div className="space-y-8">
       <DefaultHarnessSection />
-      <AutoModeSection />
-      <SelfLearningSettingsSection />
+      <DecisionPolicyPages />
       <ChangeReviewSettings />
     </div>
+  );
+}
+
+function DecisionPolicyPages() {
+  return (
+    <Section
+      title="Tool call policies"
+      description="The larger policy editors have their own pages. Platform deny rules and explicit tool policies still apply first."
+    >
+      <div className="grid gap-3 sm:grid-cols-2">
+        <PolicyPageLink
+          href="/settings/auto-mode"
+          title="Auto mode"
+          description="Configure the optional control-plane decision model, test its connection and review recent decisions."
+        />
+        <PolicyPageLink
+          href="/settings/self-learning"
+          title="Self-learning"
+          description="Analyze completed runs and generate instruction-only improvement proposals for review or auto-apply."
+        />
+      </div>
+    </Section>
+  );
+}
+
+function PolicyPageLink({
+  href,
+  title,
+  description,
+}: {
+  href: string;
+  title: string;
+  description: string;
+}) {
+  return (
+    <Link
+      href={href}
+      className="group flex min-w-0 items-start justify-between gap-3 rounded-xl border bg-card p-4 transition-colors hover:border-border-strong hover:bg-muted/40"
+    >
+      <span className="min-w-0">
+        <span className="block text-sm font-semibold">{title}</span>
+        <span className="mt-1 block text-[13px] text-muted-foreground">{description}</span>
+      </span>
+      <ArrowRight
+        className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
+        aria-hidden
+      />
+    </Link>
   );
 }
 

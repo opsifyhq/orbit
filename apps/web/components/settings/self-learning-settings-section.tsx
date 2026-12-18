@@ -39,7 +39,7 @@ export function SelfLearningSettingsSection() {
   const update = <K extends keyof Settings>(k: K, v: Settings[K]) => setDraft((current) => current ? { ...current, [k]: v } : current);
   const usable = (providers.data ?? []).filter((p) => p.enabled && p.kind !== "harness_managed");
   return (
-    <Section title="Self-learning" description="Analyze completed runs for repeated or failed tool calls and generate instruction-only improvement proposals. Disabled by default; never grants tools, connectors, autonomy or approvals.">
+    <Section title="Configuration">
       <Card className="space-y-4 p-4 sm:p-5">
         <div className="flex items-start justify-between gap-4">
           <div><div className="text-sm font-medium">Enable self-learning</div><p className="text-xs text-muted-foreground">Applied proposals create a new immutable version through the normal change-review lifecycle.</p></div>

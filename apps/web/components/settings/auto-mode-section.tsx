@@ -180,10 +180,7 @@ function AutoModeEditor({
   const selectedProvider = providers.find((provider) => provider.id === draft.providerId);
   const models = selectedProvider?.models ?? [];
   return (
-    <Section
-      title="Auto mode"
-      description="Let a control-plane decision model auto-approve or deny otherwise-default tool calls. It only runs in the default-ask band and can never weaken platform deny or explicit tool-policy require-approval rules."
-    >
+    <Section title="Configuration">
       <Card className="space-y-4 p-4 sm:p-5">
         <div className="flex items-start justify-between gap-4">
           <div>

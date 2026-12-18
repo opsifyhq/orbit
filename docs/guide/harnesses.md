@@ -15,7 +15,7 @@ Harnesses are grouped by their implementation status, which comes from the adapt
 | **Scaffolded** | Implemented, with contract and process tests passing, but not yet verified against the real harness CLI; run it only for testing | none at the moment |
 | **Planned** | Registered so it can be named; execution fails closed | generic |
 
-Only available harnesses can be chosen as the [default harness](settings.md#policies), for
+Only available harnesses can be chosen as the [default harness](settings.md#general), for
 a run in [Start work](start-work.md) or for a harness-managed
 [provider](providers.md). The tested versions are listed in the
 [runtime contract](../architecture/runtime-contract.md).
