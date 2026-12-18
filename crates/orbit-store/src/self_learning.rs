@@ -101,11 +101,35 @@ impl Store {
         Ok(())
     }
 
+    pub async fn open_self_learning_proposal(
+        &self,
+        org_id: Uuid,
+        resource_type: &str,
+        resource_id: Uuid,
+        base_version: i32,
+    ) -> StoreResult<Option<SelfLearningProposal>> {
+        Ok(sqlx::query_as::<_, SelfLearningProposal>(
+            r#"
+            SELECT * FROM self_learning_proposals
+            WHERE org_id = $1 AND resource_type = $2 AND resource_id = $3
+              AND base_version = $4 AND status = 'proposed'
+            ORDER BY created_at DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(org_id)
+        .bind(resource_type)
+        .bind(resource_id)
+        .bind(base_version)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
     pub async fn create_self_learning_proposal(
         &self,
         new: &NewSelfLearningProposal<'_>,
     ) -> StoreResult<SelfLearningProposal> {
-        Ok(sqlx::query_as::<_, SelfLearningProposal>(
+        sqlx::query_as::<_, SelfLearningProposal>(
             r#"
             INSERT INTO self_learning_proposals
                 (id, org_id, resource_type, resource_id, source_execution_id, base_version,
@@ -133,7 +157,18 @@ impl Store {
         .bind(new.provider_id)
         .bind(new.model)
         .fetch_one(&self.pool)
-        .await?)
+        .await
+        .map_err(|error| {
+            if error
+                .as_database_error()
+                .map(|db| db.is_unique_violation())
+                .unwrap_or(false)
+            {
+                StoreError::Conflict("self-learning proposal already exists".into())
+            } else {
+                error.into()
+            }
+        })
     }
 
     pub async fn get_self_learning_proposal(

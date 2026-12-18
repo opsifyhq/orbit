@@ -74,6 +74,7 @@ pub async fn update_settings(
     for (key, value) in patch {
         merged.insert(key.clone(), value.clone());
     }
+    let before = load_settings(&state.store).await?;
     let mut settings: crate::self_learning::SelfLearningSettings =
         serde_json::from_value(Value::Object(merged)).map_err(|error| {
             ApiError::validation(vec![ValidationIssue::new("settings", error.to_string())])
@@ -82,6 +83,15 @@ pub async fn update_settings(
         .model
         .map(|m| m.trim().to_string())
         .filter(|m| !m.is_empty());
+    if settings.enabled {
+        settings.enabled_at = if !before.enabled || before.enabled_at.is_none() {
+            Some(chrono::Utc::now())
+        } else {
+            before.enabled_at
+        };
+    } else {
+        settings.enabled_at = None;
+    }
     let issues = settings.validate();
     if !issues.is_empty() {
         return Err(ApiError::validation(

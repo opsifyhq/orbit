@@ -38,6 +38,10 @@ pub struct SelfLearningSettings {
     pub timeout_seconds: u32,
     #[serde(default = "default_max_output")]
     pub max_output_tokens: u32,
+    /// When the current enabled period started. Executions finished before this are
+    /// skipped so enabling self-learning does not process a historical backlog.
+    #[serde(default)]
+    pub enabled_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 fn default_mode() -> String {
     "propose".into()
@@ -73,6 +77,7 @@ impl Default for SelfLearningSettings {
             model: None,
             timeout_seconds: default_timeout(),
             max_output_tokens: default_max_output(),
+            enabled_at: None,
         }
     }
 }
@@ -325,6 +330,10 @@ async fn create_proposal_for_agent(
         .get_agent_version_by_id(execution.org_id, execution.agent_version_id)
         .await
         .map_err(|e| e.to_string())?;
+    // Never draft against an old agent version: the proposal would already be stale.
+    if version.version != agent.current_version {
+        return Ok(None);
+    }
     let mut definition: AgentDefinition = serde_json::from_value(json!({
         "apiVersion": "orbit.io/v1",
         "kind": "Agent",
@@ -351,6 +360,15 @@ async fn create_proposal_for_agent(
     definition.spec.instructions.system = format!("{}{}", before.trim_end(), addition);
     if !definition.validate().is_valid() {
         return Err("proposed agent definition failed validation".into());
+    }
+    if state
+        .store
+        .open_self_learning_proposal(execution.org_id, "agent", agent.id, version.version)
+        .await
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Ok(None);
     }
     let proposed = serde_json::to_value(&definition).map_err(|e| e.to_string())?;
     let change = state
@@ -456,6 +474,15 @@ async fn create_proposal_for_skill(
     if let Some(guidance) = guidance {
         after.push_str(guidance);
         after.push('\n');
+    }
+    if state
+        .store
+        .open_self_learning_proposal(execution.org_id, "skill", skill.id, skill.version)
+        .await
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Ok(None);
     }
     let proposed = json!({
         "name": skill.name,
@@ -662,16 +689,38 @@ pub async fn analyze_one(
 }
 
 pub async fn analyze_pending(state: &AppState) -> anyhow::Result<usize> {
-    let settings = load_settings(&state.store).await?;
+    let mut settings = load_settings(&state.store).await?;
     if !settings.enabled {
         return Ok(0);
     }
+    if settings.enabled_at.is_none() {
+        // Upgrade path for an installation that enabled self-learning before the
+        // activation watermark existed: start from now and drain old rows as skipped.
+        settings.enabled_at = Some(Utc::now());
+        if let Ok(value) = serde_json::to_value(&settings) {
+            let _ = state
+                .store
+                .set_platform_setting(SELF_LEARNING_SETTING_KEY, &value, None)
+                .await;
+        }
+    }
+    let enabled_at = settings.enabled_at.unwrap_or_else(Utc::now);
     let pending = state
         .store
-        .list_executions_pending_self_learning(20)
+        .list_executions_pending_self_learning(200)
         .await?;
     let mut processed = 0usize;
     for execution in pending {
+        if execution
+            .finished_at
+            .is_some_and(|finished| finished < enabled_at)
+        {
+            state
+                .store
+                .record_self_learning_analysis(execution.id, execution.org_id, "skipped", None)
+                .await?;
+            continue;
+        }
         audit_system(
             state,
             execution.org_id,
