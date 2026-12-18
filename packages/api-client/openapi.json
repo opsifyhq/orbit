@@ -18111,12 +18111,6 @@
             "description": "Native harness tool name -> allow|ask|deny (OpenCode permission map)."
           },
           "resources": {},
-          "skillSlugs": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
           "target": {
             "type": "string"
           },
@@ -23274,7 +23268,6 @@
                 "imageTag",
                 "agentScope",
                 "agentIds",
-                "skillSlugs",
                 "resources",
                 "allowWebSearch",
                 "allowWebFetch",
@@ -23382,12 +23375,6 @@
                   ]
                 },
                 "resources": {},
-                "skillSlugs": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
                 "target": {
                   "type": "string"
                 },
@@ -28480,7 +28467,6 @@
           "imageTag",
           "agentScope",
           "agentIds",
-          "skillSlugs",
           "resources",
           "allowWebSearch",
           "allowWebFetch",
@@ -28588,12 +28574,6 @@
             ]
           },
           "resources": {},
-          "skillSlugs": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
           "target": {
             "type": "string"
           },

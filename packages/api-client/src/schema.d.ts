@@ -4750,7 +4750,6 @@ export interface components {
             /** @description Native harness tool name -> allow|ask|deny (OpenCode permission map). */
             nativeToolPermissions?: unknown;
             resources?: unknown;
-            skillSlugs?: string[];
             target?: string;
             /**
              * @description Catalog tool slugs (`GET /api/v1/worker-tools`) the launcher adds to this profile's
@@ -6611,7 +6610,6 @@ export interface components {
                 ownerUserId?: string | null;
                 provider?: string | null;
                 resources: unknown;
-                skillSlugs: string[];
                 target: string;
                 /** @description Catalog tool slugs the launcher delivers to this profile's workers (ADR 0018). */
                 tools?: string[];
@@ -8496,7 +8494,6 @@ export interface components {
             ownerUserId?: string | null;
             provider?: string | null;
             resources: unknown;
-            skillSlugs: string[];
             target: string;
             /** @description Catalog tool slugs the launcher delivers to this profile's workers (ADR 0018). */
             tools?: string[];
