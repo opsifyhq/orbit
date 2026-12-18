@@ -453,3 +453,37 @@ CLI overrides. Use `--set-string` for string tags and annotation values.
 
 Run `node --test scripts/helm/values.test.mjs` with the v0.42.0 Git tag available.
 The values suite targets Helm 3.12.3, 3.16.3 and 4.3.3.
+
+### Dynamic Jobs with platform-managed launcher safeguards
+
+For a new release on Kubernetes 1.30 or later, the platform team can supply
+the launcher ServiceAccount, Role, RoleBinding and enforcing admission policies.
+Use the same release name, namespace, allowed image prefixes, pinned images,
+pull Secret, authentication allowlist and CA settings on both sides. The
+platform team should render the normal launcher profile with chart admission
+enabled, extract only the launcher identity, RBAC and six admission resources,
+and provision them independently. Keep these resources through workload
+cleanup. Never switch an existing release that owns them in place. Helm could
+remove its previous safeguards during upgrade.
+
+The namespace installer supplies the same pinned image values and sets
+`launcher.enabled=true`, `launcher.admissionPolicy.enabled=false`,
+`launcher.admissionPolicy.preinstalled=true`, `images.requireDigest=true`,
+`images.allowedPrefixes` to the approved mirror prefixes and
+`platform.seedWorkerProfile=false`. Keep `namespaceOnly=false` for this dynamic
+mode. The fixed-worker namespace overlay still forbids a launcher. Check the
+rendered resource scope and use a namespace-restricted installer identity.
+
+The launcher init container uses its own ServiceAccount to submit server dry
+runs of a Job and an empty Secret. It requires valid requests to pass and
+specific policy denials for unrelated names, tag-only or foreign images and
+mounted worker tokens. No worker starts from these checks. Missing identity,
+incompatible denial messages, quota refusal or missing controls block startup.
+Inspect the init container status and its check name. Ask the platform team
+to reconcile permissions and protection before retrying. Never turn off digest
+checks to make a probe pass.
+
+These checks sample enforcement at startup. They cannot establish continuous
+policy enforcement or verify every permission, tenant boundary or network
+rule. Platform operators must maintain the full policy, including denial of
+Secret reads. Repeat checks after policy changes by rolling the launcher.

@@ -102,6 +102,57 @@ impl Registry<'_> {
         arch: &str,
         variant: Option<&str>,
     ) -> Result<Resolution, Failure> {
+        let (hash, v) = self.read(reference, false).await?;
+        Ok(Resolution {
+            reference: reference.to_owned(),
+            digest: hash,
+            platform_digest: platform_digest(&v, os, arch, variant)?,
+        })
+    }
+
+    /// The caller authorizes this exact repository mapping and platform.
+    /// Do not use the mutable desired tag to infer running content.
+    pub async fn verify_runtime(
+        &self,
+        repository: &str,
+        row: &orbit_contracts::operations::inventory::Container,
+        os: &str,
+        arch: &str,
+        variant: Option<&str>,
+    ) -> Result<String, Failure> {
+        let id = orbit_contracts::image_policy::runtime_manifest(
+            repository,
+            &row.image,
+            row.image_id.as_deref().ok_or(Failure::Unverified)?,
+        )
+        .ok_or(Failure::Unverified)?;
+        let (mut hash, mut manifest) = self.read(id, false).await?;
+        if let Some(child) = platform_digest(&manifest, os, arch, variant)? {
+            (hash, manifest) = self.read(&child, false).await?;
+            if platform_digest(&manifest, os, arch, variant)?.is_some() {
+                return Err(Failure::Unverified);
+            }
+        }
+        let config = &manifest["config"];
+        if !matches!(
+            config["mediaType"].as_str(),
+            Some(
+                "application/vnd.oci.image.config.v1+json"
+                    | "application/vnd.docker.container.image.v1+json"
+            )
+        ) {
+            return Err(Failure::Unverified);
+        }
+        let config_id = config["digest"]
+            .as_str()
+            .filter(|s| digest(s))
+            .ok_or(Failure::Unverified)?;
+        let (_, config) = self.read(config_id, true).await?;
+        verify_platform(&config, os, arch, variant)?;
+        Ok(hash)
+    }
+
+    async fn read(&self, reference: &str, config: bool) -> Result<(String, Value), Failure> {
         let mut url = reqwest::Url::parse(self.origin).map_err(|_| Failure::Invalid)?;
         if url.scheme() != "https"
             || url.path() != "/"
@@ -112,7 +163,15 @@ impl Registry<'_> {
         {
             return Err(Failure::Invalid);
         }
-        url.set_path(&path(self.repository, reference)?);
+        let manifest_path = path(self.repository, reference)?;
+        if config {
+            if !digest(reference) {
+                return Err(Failure::Invalid);
+            }
+            url.set_path(&format!("/v2/{}/blobs/{reference}", self.repository));
+        } else {
+            url.set_path(&manifest_path)
+        }
         check_outbound_url(url.as_str(), &self.policy)
             .await
             .map_err(|_| Failure::Inaccessible)?;
@@ -123,7 +182,14 @@ impl Registry<'_> {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| Failure::Inaccessible)?;
-        let mut request = client.get(url).header("Accept", ACCEPT);
+        let mut request = client.get(url).header(
+            "Accept",
+            if config {
+                "application/octet-stream"
+            } else {
+                ACCEPT
+            },
+        );
         if let Some((name, password)) = self.basic {
             request = request.basic_auth(name, Some(password))
         }
@@ -152,12 +218,24 @@ impl Registry<'_> {
             return Err(Failure::Unverified);
         }
         let v: Value = serde_json::from_slice(&bytes).map_err(|_| Failure::Unverified)?;
-        Ok(Resolution {
-            reference: reference.to_owned(),
-            digest: hash,
-            platform_digest: platform_digest(&v, os, arch, variant)?,
-        })
+        Ok((hash, v))
     }
+}
+fn verify_platform(
+    config: &Value,
+    os: &str,
+    arch: &str,
+    variant: Option<&str>,
+) -> Result<(), Failure> {
+    if os.is_empty()
+        || arch.is_empty()
+        || config["os"] != os
+        || config["architecture"] != arch
+        || variant.is_some_and(|v| v.is_empty() || config["variant"] != v)
+    {
+        return Err(Failure::Unverified);
+    }
+    Ok(())
 }
 #[cfg(test)]
 mod tests {
@@ -181,6 +259,57 @@ mod tests {
         assert!(platform_digest(&v, "linux", "arm64", Some("v7")).is_err());
         v["manifests"][1]["platform"]["architecture"] = "arm64".into();
         assert!(platform_digest(&v, "linux", "arm64", None).is_err());
+    }
+    #[test]
+    fn config_must_confirm_platform() {
+        let config = serde_json::json!({"os":"linux","architecture":"arm64","variant":"v8"});
+        assert!(verify_platform(&config, "linux", "arm64", Some("v8")).is_ok());
+        assert!(verify_platform(&config, "linux", "amd64", None).is_err());
+        assert!(verify_platform(&config, "linux", "arm64", Some("v7")).is_err());
+        assert!(verify_platform(&Value::Null, "linux", "arm64", None).is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an authorized inventory row and a TLS registry with two approved test tags"]
+    async fn live_inventory_manifest() {
+        use orbit_contracts::image_policy::{Baseline, Drift};
+        let get = |key| std::env::var(key).unwrap();
+        let (origin, repo, user, pass) = (
+            get("ORBIT_TEST_REGISTRY"),
+            get("ORBIT_TEST_REPOSITORY"),
+            get("ORBIT_TEST_USER"),
+            get("ORBIT_TEST_PASSWORD"),
+        );
+        let registry = Registry {
+            origin: &origin,
+            repository: &repo,
+            basic: Some((&user, &pass)),
+            policy: OutboundPolicy::new(true, "127.0.0.1").allowlist_only(),
+        };
+        let runtime_repo = get("ORBIT_TEST_RUNTIME_REPOSITORY");
+        let row = serde_json::from_str(&get("ORBIT_TEST_INVENTORY_ROW")).unwrap();
+        let os = get("ORBIT_TEST_OS");
+        let arch = get("ORBIT_TEST_ARCH");
+        let digest = registry
+            .verify_runtime(&runtime_repo, &row, &os, &arch, None)
+            .await
+            .unwrap();
+        assert!(registry
+            .verify_runtime(&runtime_repo, &row, &os, "other", None)
+            .await
+            .is_err());
+        let approved = registry.resolve("v1", &os, &arch, None).await.unwrap();
+        let next = registry.resolve("v2", &os, &arch, None).await.unwrap();
+        let mut baseline = Baseline {
+            approved: approved.platform_digest.unwrap_or(approved.digest),
+            superseded: Default::default(),
+        };
+        let observed = [Some(digest.as_str())];
+        assert_eq!(baseline.classify(&observed, true), Drift::Compliant);
+        baseline.superseded.insert(baseline.approved);
+        baseline.approved = next.platform_digest.unwrap_or(next.digest);
+        assert_eq!(baseline.classify(&observed, true), Drift::Outdated);
+        assert_eq!(baseline.classify(&observed, false), Drift::Unknown);
     }
     #[tokio::test]
     #[ignore = "requires approved TLS fixture and read-only credentials"]

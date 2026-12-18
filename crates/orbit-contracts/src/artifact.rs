@@ -763,3 +763,20 @@ pub fn tools_directive(
     }
     out
 }
+
+/// Only the authenticated recipient can acknowledge this exact report.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptReport {
+    pub digest: String,
+}
+
+/// Internal acceptance carries no report content and proves no external effect.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportAcceptance {
+    pub artifact_id: Uuid,
+    pub recipient_id: Uuid,
+    pub digest: String,
+    pub accepted_at: DateTime<Utc>,
+}

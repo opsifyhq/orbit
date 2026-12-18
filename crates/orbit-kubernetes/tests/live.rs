@@ -170,3 +170,49 @@ async fn observe_existing_namespace() {
         ));
     }
 }
+
+#[tokio::test]
+#[ignore = "requires a namespace deployment observer and independent counts"]
+async fn observe_deployment_inventory() {
+    use orbit_contracts::operations::inventory::DeploymentSnapshot;
+    use serde_json::json;
+    let ns = required("ORBIT_TEST_NAMESPACE");
+    let client = orbit_kubernetes::KubernetesClientConfig::from_connection(
+        &json!({
+            "apiServer":required("ORBIT_TEST_API"),"caCert":required("ORBIT_TEST_CA"),
+            "namespaces":[ns],"allowedResources":["deployments"]
+        }),
+        Some(required("ORBIT_TEST_OBSERVER")),
+    )
+    .unwrap();
+    let args = json!({"namespace":ns});
+    let snapshot = client
+        .deployment_inventory(uuid::Uuid::now_v7().to_string(), &args)
+        .await
+        .unwrap();
+    assert!(snapshot.complete);
+    assert_eq!(
+        snapshot.deployment_count,
+        required("ORBIT_EXPECT_DEPLOYMENTS")
+            .parse::<usize>()
+            .unwrap()
+    );
+    assert_eq!(
+        snapshot.templates.len(),
+        required("ORBIT_EXPECT_TEMPLATES").parse::<usize>().unwrap()
+    );
+    assert_eq!(
+        snapshot
+            .templates
+            .iter()
+            .filter(|r| r.replicas == 0)
+            .count(),
+        required("ORBIT_EXPECT_ZERO_TEMPLATES")
+            .parse::<usize>()
+            .unwrap()
+    );
+    let saved = DeploymentSnapshot::from_artifact(snapshot.artifact().unwrap()).unwrap();
+    assert_eq!(saved.templates, snapshot.templates);
+    assert_eq!(snapshot.compare(&saved).unwrap().changed, 0);
+    assert!(client.inventory("id".into(), &args).await.is_err());
+}
