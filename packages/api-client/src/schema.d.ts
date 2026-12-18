@@ -7398,6 +7398,12 @@ export interface components {
         };
         SelfLearningSettings: {
             enabled?: boolean;
+            /**
+             * Format: date-time
+             * @description When the current enabled period started. Executions finished before this are
+             *     skipped so enabling self-learning does not process a historical backlog.
+             */
+            enabledAt?: string | null;
             /** Format: int32 */
             maxOutputTokens?: number;
             /** Format: int32 */

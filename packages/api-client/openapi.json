@@ -25551,6 +25551,14 @@
           "enabled": {
             "type": "boolean"
           },
+          "enabledAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the current enabled period started. Executions finished before this are\nskipped so enabling self-learning does not process a historical backlog."
+          },
           "maxOutputTokens": {
             "type": "integer",
             "format": "int32",
