@@ -5,6 +5,8 @@
 //! Supports a ServiceAccount token or a static kubeconfig (token/client cert only). Auth
 //! plugins (`exec`) and insecure TLS are rejected; credentials never leave the worker.
 
+mod inventory;
+pub mod observation;
 use base64::Engine;
 use serde_json::{json, Value};
 
@@ -394,6 +396,22 @@ impl KubernetesClientConfig {
                     .clamp(1, 5000)
                     .to_string();
                 query.push(("tailLines", tail));
+                query.push(("limitBytes", self.max_log_bytes.to_string()));
+                if let Some(value) = args.get("container") {
+                    let name = value.as_str().ok_or("invalid container")?;
+                    if !is_dns_name(name, 63, false) {
+                        return Err("invalid container".into());
+                    }
+                    query.push(("container", name.to_owned()));
+                }
+                if let Some(value) = args.get("sinceSeconds") {
+                    let seconds = value
+                        .as_u64()
+                        .filter(|s| (1..=3600).contains(s))
+                        .ok_or("invalid log window")?;
+                    query.push(("sinceSeconds", seconds.to_string()));
+                    query.push(("timestamps", "true".into()));
+                }
                 if args
                     .get("previous")
                     .and_then(Value::as_bool)
@@ -413,7 +431,9 @@ impl KubernetesClientConfig {
                     return Err(error_message(status, &body));
                 }
                 let (text, truncated) = read_tail(response, self.max_log_bytes).await?;
-                return Ok(json!({ "logs": text, "truncated": truncated }));
+                return Ok(
+                    json!({ "logs": text, "truncated": truncated || text.len()>=self.max_log_bytes, "untrusted":true }),
+                );
             }
             "deployments.list" => {
                 let namespace = self.namespace(args)?;
@@ -1453,5 +1473,136 @@ users:
             MockApiServer::start(|_| (500, json!({ "secret": "x" })), json!({})).await;
         let error = client.test_connection().await.unwrap_err();
         assert!(!error.contains("secret"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn inventory_checks_scope_projects_only_images_and_reports_lost_page() {
+        let (server,client)=MockApiServer::start(|line| {
+            if line.contains("continue="){return (410,json!({"message":"private"}))}
+            (200,json!({"metadata":{"resourceVersion":"14","continue":"next"},"items":[{
+                "metadata":{"namespace":"demo","uid":"a","name":"api","ownerReferences":[{"controller":true,"uid":"r"}],"labels":{"pod-template-hash":"abc"}},
+                "spec":{"initContainers":[{"name":"init","image":"init:2"}],"containers":[{"name":"app","image":"app:1","env":[{"value":"private"}]}]},
+                "status":{"phase":"Pending","containerStatuses":[{"name":"app","imageID":"runtime"}]}
+            }]}))
+        },json!({"allowedResources":["pods"],"namespaces":["demo"]})).await;
+        assert!(client
+            .inventory("id".into(), &json!({"namespace":"other"}))
+            .await
+            .is_err());
+        let s = client
+            .inventory("id".into(), &json!({"namespace":"demo"}))
+            .await
+            .unwrap();
+        assert_eq!(server.requests().len(), 2);
+        assert!(!s.complete);
+        assert_eq!(s.pod_count, 1);
+        assert!(s.containers[0].init && s.containers[0].image_id.is_none());
+        assert_eq!(s.containers[1].image_id.as_deref(), Some("runtime"));
+        assert!(!json!(s).to_string().contains("private"));
+    }
+
+    #[tokio::test]
+    async fn deployment_inventory_includes_zero_replicas_and_fences_partial_comparisons() {
+        use orbit_contracts::operations::inventory::{DeploymentSnapshot, Snapshot};
+        let (server,client)=MockApiServer::start(|line| {
+            assert!(line.contains("/apis/apps/v1/namespaces/demo/deployments"));
+            if line.contains("continue="){return (410,json!({}))}
+            (200,json!({"kind":"DeploymentList","metadata":{"resourceVersion":"14","continue":"next"},"items":[{
+                "metadata":{"namespace":"demo","uid":"a","name":"api","annotations":{"deployment.kubernetes.io/revision":"4","other":"private"}},
+                "spec":{"replicas":0,"template":{"spec":{"initContainers":[{"name":"init","image":"init:2"}],"containers":[{"name":"app","image":"app:1","env":[{"value":"private"}]}]}}}
+            }]}))
+        },json!({"allowedResources":["deployments"],"namespaces":["demo"]})).await;
+        assert!(client
+            .deployment_inventory("id".into(), &json!({"namespace":"other"}))
+            .await
+            .is_err());
+        assert!(client
+            .inventory("id".into(), &json!({"namespace":"demo"}))
+            .await
+            .is_err());
+        let current = client
+            .deployment_inventory("id".into(), &json!({"namespace":"demo"}))
+            .await
+            .unwrap();
+        assert_eq!(server.requests().len(), 2);
+        assert!(!current.complete);
+        assert_eq!(current.deployment_count, 1);
+        assert_eq!(current.templates.len(), 2);
+        assert!(current.templates[0].init);
+        assert_eq!(current.templates[1].replicas, 0);
+        assert_eq!(current.templates[1].revision.as_deref(), Some("4"));
+        let saved = current.artifact().unwrap();
+        assert!(!saved.to_string().contains("private"));
+        assert!(Snapshot::from_artifact(saved.clone()).is_none());
+        let mut old = DeploymentSnapshot::from_artifact(saved).unwrap();
+        assert_eq!(old.templates, current.templates);
+        old.complete = true;
+        old.templates[1].image = "app:0".into();
+        let delta = current.compare(&old).unwrap();
+        assert_eq!(delta.changed, 1);
+        assert_eq!(delta.removed, None);
+        for row in &mut old.templates {
+            row.uid = "replaced".into();
+        }
+        assert_eq!(current.compare(&old).unwrap().added, Some(2));
+        old.namespace = "other".into();
+        assert!(current.compare(&old).is_none());
+    }
+
+    #[tokio::test]
+    async fn watch_observes_replacement_and_reconciles_after_a_gap() {
+        use crate::observation::{NamespaceReader, Resource};
+        use orbit_contracts::intake::{testing::ReferenceAdmission, turn, SourceReader, Turn};
+        use orbit_contracts::{work_contract::SubjectRef, work_decision::ReadAnswer};
+        use uuid::Uuid;
+        let (server,client)=MockApiServer::start(|line|{
+            let pod=|uid:&str,rv:&str|json!({"kind":"Pod","metadata":{"name":"api","namespace":"demo","uid":uid,"resourceVersion":rv},"status":{"phase":"Failed"},"spec":{"data":"CANARY"}});
+            if line.contains("/pods/api "){return (200,pod("beef","7"))}
+            if line.contains("resourceVersion=6"){return (410,json!({}))}
+            if line.contains("watch=true"){return (200,json!({"type":"DELETED","object":pod("abcd","6")}))}
+            (200,json!({"kind":"PodList","metadata":{"resourceVersion":"5"},"items":[pod("abcd","5")]}))
+        },json!({"namespaces":["demo"],"allowedResources":["pods"]})).await;
+        let id = Uuid::now_v7();
+        let tenant = Uuid::now_v7();
+        let mut reader =
+            NamespaceReader::new(client.clone(), id, "demo", Resource::Pods, "").unwrap();
+        let mut second =
+            NamespaceReader::new(client.clone(), id, "demo", Resource::Pods, "").unwrap();
+        assert!(NamespaceReader::new(client.clone(), id, "denied", Resource::Pods, "").is_err());
+        assert!(NamespaceReader::new(client.clone(), id, "demo", Resource::Warnings, "").is_err());
+        let admission = ReferenceAdmission::new();
+        let source = admission.add_source(tenant, reader.descriptor()).unwrap();
+        let first = admission.take_lease(source);
+        turn(&mut reader, &admission, &first, 1).await.unwrap();
+        let before = admission.picture(source);
+        assert!(before.open_work.contains("abcd"));
+        assert!(!before.states["abcd"].payload.to_string().contains("CANARY"));
+        let mut changed =
+            NamespaceReader::new(client, id, "demo", Resource::Pods, "app=other").unwrap();
+        assert!(changed
+            .read(before.checkpoint.position.as_ref(), 1)
+            .await
+            .is_err());
+        let next = admission.take_lease(source);
+        assert_eq!(
+            turn(&mut reader, &admission, &first, 1).await.unwrap(),
+            Turn::Fenced
+        );
+        turn(&mut second, &admission, &next, 1).await.unwrap();
+        assert!(!admission.picture(source).states["abcd"].present);
+        turn(&mut second, &admission, &next, 1).await.unwrap();
+        assert_eq!(admission.picture(source).gaps.len(), 1);
+        let ReadAnswer::Found { observed, .. } = reader.read_identity(tenant, "api").await else {
+            panic!("expected a fresh resource")
+        };
+        let SubjectRef::ClusterResource { resource } = *observed else {
+            panic!()
+        };
+        assert_eq!(resource.uid.as_deref(), Some("beef"));
+        assert!(resource.cluster.uid.is_none());
+        assert!(server
+            .requests()
+            .iter()
+            .all(|(line, _)| line.starts_with("GET /api/v1/namespaces/demo/pods")));
     }
 }

@@ -1826,6 +1826,21 @@ pub async fn event(
             format!("unknown event kind '{}'", body.kind),
         )])
     })?;
+    // Older workers can still submit a native tool result. Remove it before
+    // both persistence and publication, including the free-form title.
+    let mut body = body;
+    if kind == orbit_domain::ExecutionEventKind::ToolCall {
+        if orbit_contracts::private_tool_event(&body.data) {
+            body.message = "Private tool call".to_owned();
+            body.data = serde_json::json!({"redacted":true});
+        } else if body.data["capability"]
+            .as_str()
+            .is_some_and(orbit_contracts::private_kubernetes_result)
+            && body.data.get("result").is_some()
+        {
+            body.data["result"] = serde_json::json!({"redacted":true});
+        }
+    }
     let (event, inserted) = state
         .store
         .append_execution_event_once(
@@ -3434,6 +3449,11 @@ async fn resolve_mapped_value(
             "environment variable {env_var}: the mapping names no connection or secret"
         )));
     };
+    if store.is_kubernetes_credential(org_id, &reference).await? {
+        return Err(ApiError::forbidden(
+            "Kubernetes connection credentials are available only through the broker",
+        ));
+    }
     match store.get_secret_value_for_org(org_id, &reference).await? {
         Some(value) => Ok(value.expose().to_string()),
         None => Err(ApiError::conflict(format!(

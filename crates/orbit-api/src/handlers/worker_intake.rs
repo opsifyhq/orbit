@@ -10,8 +10,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use orbit_contracts::intake::{
-    Admission, Admitted, Batch, Lease, LeaseGrant, LeaseRef, LeaseRequest, LeaseStatus, Place,
-    Unavailable, INTAKE_LEASE_SECONDS,
+    Admission, Admitted, Batch, Lease, LeaseGrant, LeaseRef, LeaseRenewal, LeaseRequest,
+    LeaseStatus, Place, Unavailable, INTAKE_LEASE_SECONDS,
 };
 use orbit_store::intake::IntakeWorker;
 use uuid::Uuid;
@@ -50,7 +50,7 @@ pub async fn acquire(
 ) -> Result<Json<LeaseGrant>, ApiError> {
     let worker_id = lease_worker_id(&body.worker_id)?;
     let reader = reader(&state, &auth).await?;
-    let lease = state
+    let (lease, version) = state
         .store
         .acquire_intake_lease(&reader, source, worker_id, INTAKE_LEASE_SECONDS)
         .await?
@@ -60,6 +60,7 @@ pub async fn acquire(
     Ok(Json(LeaseGrant {
         tenant: lease.tenant,
         generation: lease.generation,
+        version,
         lease_seconds: INTAKE_LEASE_SECONDS,
     }))
 }
@@ -68,12 +69,18 @@ pub async fn renew(
     State(state): State<AppState>,
     auth: WorkerAuth,
     Path(source): Path<Uuid>,
-    ApiJson(body): ApiJson<LeaseRef>,
+    ApiJson(body): ApiJson<LeaseRenewal>,
 ) -> Result<Json<LeaseStatus>, ApiError> {
     let reader = reader(&state, &auth).await?;
     let held = state
         .store
-        .renew_intake_lease(&reader, source, body.generation, INTAKE_LEASE_SECONDS)
+        .renew_intake_lease(
+            &reader,
+            source,
+            body.generation,
+            INTAKE_LEASE_SECONDS,
+            body.caught_up,
+        )
         .await?;
     Ok(Json(LeaseStatus {
         held,
@@ -109,19 +116,13 @@ pub async fn checkpoint(
         source,
         generation: query.generation,
     };
-    let stored = state
+    let place = state
         .store
         .intake_for_worker(reader)
         .checkpoint(&lease)
         .await
         .map_err(unavailable)?;
-    Ok(Json(match stored {
-        Some(stored) => Place::Held {
-            sequence: stored.sequence,
-            position: stored.position,
-        },
-        None => Place::Lost,
-    }))
+    Ok(Json(place))
 }
 
 /// Admit one batch. Every answer of admission is a 200: whether the records are safe is in

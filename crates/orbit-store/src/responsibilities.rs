@@ -37,6 +37,44 @@ pub struct PendingOccurrence {
     pub scheduled_at: DateTime<Utc>,
 }
 
+impl PendingOccurrence {
+    /// Serialize checks on the parent. Under READ COMMITTED the separate SELECT
+    /// sees any admission committed by a dispatcher we just waited for.
+    pub async fn daily_limit_reached(
+        &mut self,
+        timezone: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<bool> {
+        let tz = orbit_domain::schedule::parse_timezone(timezone)
+            .map_err(|_| StoreError::Invalid("cadence timezone".into()))?;
+        sqlx::query(
+            "SELECT id FROM responsibilities WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE",
+        )
+        .bind(self.org_id)
+        .bind(self.responsibility_id)
+        .fetch_one(&mut *self.tx)
+        .await?;
+        // Bound the index scan without assuming every local date has 24 hours.
+        let instants: Vec<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT scheduled_at FROM responsibility_occurrences
+             WHERE org_id=$1 AND responsibility_id=$2 AND outcome='started'
+               AND scheduled_at BETWEEN $3::timestamptz - interval '48 hours'
+                                    AND $3::timestamptz + interval '48 hours'",
+        )
+        .bind(self.org_id)
+        .bind(self.responsibility_id)
+        .bind(self.scheduled_at)
+        .fetch_all(&mut *self.tx)
+        .await?;
+        let day = self.scheduled_at.with_timezone(&tz).date_naive();
+        Ok(instants
+            .iter()
+            .filter(|t| t.with_timezone(&tz).date_naive() == day)
+            .count()
+            >= limit as usize)
+    }
+}
+
 /// Work that one occurrence stands for: one piece for each resource in scope.
 #[derive(Debug, Clone)]
 pub struct OccurrenceWork {

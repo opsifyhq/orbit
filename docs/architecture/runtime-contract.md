@@ -12,6 +12,23 @@ Adapters: `crates/orbit-harness/src/{mock,opencode,pi,planned}.rs`, registered i
 - Adapters communicate progress only through the supplied event channel; they never
   write to `execution_events` directly.
 
+### Operational report evidence
+
+A report plan freezes the required source identities, audience, freshness,
+template and half-open UTC period. Daily boundaries use local midnights.
+An ambiguous or missing midnight requires an explicit period. The renderer
+accepts only scoped counts and references and checks artifact visibility.
+Its report is a version 1 artifact. Resolve evidence references with current
+permissions. Do not send without current audience and destination access.
+Storage, sending, uncertain acceptance, confirmed rejection and acceptance
+are distinct. Reconcile a lost response before any retry.
+
+Read-only incident correlation joins authorized facts on connection,
+namespace, pod UID, revision and time. A pair of new distinct warning
+artifacts in one window can produce a report. A caller supplies the durable
+set already handled. Conflicting or unavailable observations reduce confidence.
+A recommendation grants no mutation authority.
+
 ## Trait
 
 ```rust
@@ -980,6 +997,32 @@ Approval mode therefore applies to native tools in every run of these harnesses,
 for an agent without connectors or tool policy rules (#303; previously the broker only
 started when one of those existed, see #110).
 
+### Kubernetes inventory
+
+The read capability `workloads.inventory` projects a namespace PodList to a
+version 1 snapshot of pod-backed containers. The broker supplies the connection
+identity. A revision is the controller revision hash or pod template hash when
+present. The owner is the immediate controlling object. Desired images come
+from pod specs, observed IDs from matching container statuses. Missing runtime
+IDs are unknown. For desired state, grant
+`deployments.inventory` separately and allow the deployments resource.
+This lists Deployment templates in one namespace, including zero replicas,
+with deployment UID, rollout revision when present, replica target and init
+and regular images. No pod or cluster reads are needed. The independently
+paged `deployment-list-v1` projection has its own coverage and resource
+version. Differences count template containers keyed by deployment UID,
+container type and name. A replica or revision change also changes the row.
+Never infer running content from desired state or compare across projections.
+Compare authorized snapshots only within one connection and namespace.
+Incomplete scans cannot establish absence. Never use a snapshot as authority
+to change a workload.
+
+Optional `artifactName` selects a declared inventory output. The broker stores
+the projection through the existing artifact API. Limits fail explicitly.
+`compareWith` accepts only an inventory reference handed to this step.
+Differences from an earlier agent artifact are advisory. A stored artifact
+does not independently establish the truth of its contents.
+
 ## Dispatch manifests
 
 At successful worker context resolution, ORBIT records an immutable manifest for
@@ -994,3 +1037,86 @@ The manifest describes what the API resolved at dispatch. A harness may select
 a model internally. Unreported versions and image digests are null. A mutable
 image tag or a harness release tested in CI cannot establish binary identity.
 Older runs have no backfilled manifest. Reruns resolve current permissions again.
+
+### Telemetry evidence
+
+The separately granted Kubernetes read capability `pods.log_signals` requires
+an explicit namespace, pod and container. It uses the pod log allowlist and
+returns only timestamped signal categories. The legacy `pods.logs` capability
+exposes untrusted text and should be withheld from signal-only roles.
+
+Grant `pods.revision_signals` separately for incident correlation. It requires
+both pod and pod log resource access. Supply the inventory pod UID and
+revision along with namespace, pod and container. The reader checks the pod
+identity, template hash, container ID and restart count before and after the
+log read. Previous logs require the last terminated container ID. Missing
+or changed identity discards the result. These checks detect observed changes
+across a read. Kubernetes does not offer an atomic pod and log snapshot.
+Name-only signals cannot establish workload identity.
+
+For revision-bound Prometheus and Loki reads, configure exact labels for
+namespace, pod UID and revision. Responses missing any requested match are
+refused. Do not silently downgrade to a broader selector.
+
+Scoped log readers emit typed signals and timestamps. Messages and labels are
+untrusted and excluded. A log window is half open. A metrics window samples
+one series at one-minute intervals through its end, for at most an hour.
+Minimum (service health), maximum (pressure) and counter increase (restarts)
+are operator rules. Empty, delayed, discontinuous or reset evidence cannot
+establish recovery. The reader accepts a fixed metric or stream selector from
+trusted configuration. The caller must reauthorize every read. No general
+query, host path or shell is an agent input.
+
+### Incident review
+
+Organization owners and admins with audit read access can list incidents at
+`GET /api/v1/incidents` and inspect `GET /api/v1/incidents/{id}/history`.
+Both endpoints return up to 100 rows. Continue with `after` set to the last
+incident ID or the last transition version respectively. The list includes
+resolved incidents. It exposes source identifiers and sequence numbers,
+without observation keys, raw payloads or credentials.
+
+With execution create permission, the same operator can submit a phase and
+severity to `POST /api/v1/incidents/{id}/history` using the current
+`expectedVersion` and `observedSequence` from the list. The operator becomes
+the owner of that transition. Reload on conflict. Resolution requires fresh
+quiet evidence after entering observation. No phase change starts a run,
+authorizes recovery or writes to the observed system.
+
+### Registry evidence
+
+Only an explicitly configured HTTPS origin and repository may supply manifest
+metadata. Resolve tags without redirects, discovery, blob reads or writes. Verify
+the raw content digest and retain the reference and platform selection.
+An index needs an unambiguous platform match. Single manifests have no
+independently verified platform until matched with external platform evidence.
+
+For inventory verification the operator binds the runtime repository to
+the registry repository explicitly, including any mirror mapping. Accept
+only a repository-qualified runtime digest from that exact image scope.
+Re-read the immutable manifest, resolve any index to a unique platform
+descriptor and verify the child by digest. Verify the digest and platform
+fields of its image configuration before comparison. Only the platform
+manifest digest is returned. Configuration bytes stay local to the reader.
+This separate check reads only the referenced image config blob, never layers.
+These reads are bounded and follow no redirects. A missing platform or
+unreadable image leaves the result unverified.
+An opaque runtime image ID cannot establish manifest compliance. Compare only
+known manifest identities against a trusted baseline for the same repository
+and platform. No inferred version ordering or deployment authority.
+
+### Internal report acceptance
+
+Creating a report artifact leaves it stored. An authenticated recipient can
+acknowledge a report they can read and use with
+`POST /api/v1/artifacts/{artifact_id}/accept-report` and the exact `digest`
+from the artifact detail. This requires execution read and create permissions
+and an active account. The caller cannot supply a recipient or destination.
+The receipt identifies the artifact, recipient, digest and first acceptance
+time. Retrying after a lost response returns the same receipt while access
+and the stored bytes remain valid. Revocation and expiry block retries.
+Receipts contain no report content and disappear with the artifact.
+
+This records an explicit acknowledgement by the caller. It neither grants
+access nor establishes delivery to an external output, satisfaction of a
+work contract, or the accuracy of an agent's claims.

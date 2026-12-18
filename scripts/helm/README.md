@@ -51,3 +51,44 @@ so verify they are cached too. Set `--postgres-image` and `--nats-image`
 for already staged equivalents. Block registry egress at the test boundary
 for a no-download run. The runner does not fetch chart dependencies.
 Connected CI exercises chart behavior only and cannot certify a disconnected site.
+
+## Disposable HTTPS and sign-in
+
+Run `python3 scripts/helm/proxy.py` with the lifecycle flags above and
+`--case repeat`. Install Python Playwright, Chromium and OpenSSL 3 first.
+Set `CHROMIUM_PATH` for an existing compatible Chromium. For fixed-release
+drills only, `--preloaded` accepts `ORBIT_HELM_TEST_REGISTRY` and
+`ORBIT_HELM_TEST_TAG` together for all three application images. Record the
+actual image revision separately when it differs from the chart version.
+
+| Boundary | Expected result |
+| --- | --- |
+| Direct API before and after upgrade | Spoofed forwarded headers cannot change the configured HTTPS callback |
+| Browser → loopback forward → temporary TLS Service → web → API | Only the trial origin is accessible. The proxy replaces forwarded headers and denies worker, launcher, metrics and MCP paths |
+| Browser → authorization → callback, API → issuer | One-use PKCE exchange, authenticated API, no browser cookies, sign-out clears the local token |
+| Guide and work at 360 and 1280 pixels | No horizontal overflow. A new execution yields a matching SSE snapshot before and after a client disconnect |
+
+The synthetic issuer uses throwaway credentials. Keep traces private. Python
+checks the CA and hostname including a wrong-host refusal. Chromium allows
+the ephemeral leaf public key for this process only. This exercises the
+configured edge, without certifying browser trust stores, a real ingress
+controller or site policy. Run `node --test scripts/helm/ingress.test.mjs`
+for invalid origins, TLS configuration and path refusals.
+
+## Certificate rotation
+
+Run `python3 scripts/helm/trust.py` with the same repeat flags. Use an
+OpenSSL with `x509 -not_before` and `-not_after` for the expired leaf.
+The fixture creates synthetic GitLab connections and temporary private CAs.
+
+| Mounted roots | Old endpoint | New endpoint | Wrong hostname or expired leaf |
+| --- | --- | --- | --- |
+| Old, including after Secret replacement before rollout | pass | refuse | refuse |
+| Overlap after rollout | pass | pass | refuse |
+| Malformed after rollout | refuse | refuse | refuse |
+| New after recovery rollout | refuse | pass | refuse |
+
+Check each row through the API connection test and the fixed worker's
+Git and curl clients. A mock task proves worker recovery independently.
+These checks leave broker calls inside launcher-created Jobs to a separate
+exercise. Use only a disposable release and synthetic endpoints.

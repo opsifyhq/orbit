@@ -1157,3 +1157,90 @@ async fn old_content_expires_once_its_run_and_team_run_have_ended() {
             .unwrap();
     assert_eq!(left, 0);
 }
+
+#[tokio::test]
+async fn internal_acceptance_is_scoped_to_the_reader_and_exact_report() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let user = token_for(&app.store, app.org_id, owner.id, "recipient").await;
+    let viewer = token_with_scopes(
+        &app.store,
+        app.org_id,
+        owner.id,
+        "read-only",
+        &["executions:read"],
+    )
+    .await;
+    let worker = worker_token(&app.store, app.org_id, "report-worker").await;
+    let run = running_execution(&app, app.agent_id).await;
+    let (status, result) = store(&app, &worker, run, large("report", 1)).await;
+    assert_eq!(status, StatusCode::OK);
+    let id: Uuid = result["artifact"]["id"].as_str().unwrap().parse().unwrap();
+    let digest = result["artifact"]["digest"].as_str().unwrap();
+    let path = format!("/api/v1/artifacts/{id}/accept-report");
+    let request = || auth_post(&path, &user, json!({"digest":digest}));
+    let count = || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM report_acceptances WHERE artifact_id=$1")
+            .bind(id)
+            .fetch_one(app.store.pool())
+    };
+    assert_eq!(count().await.unwrap(), 0);
+    for (who, body, expected) in [
+        (&viewer, json!({"digest":digest}), StatusCode::FORBIDDEN),
+        (
+            &user,
+            json!({"digest":"0".repeat(64)}),
+            StatusCode::CONFLICT,
+        ),
+        (
+            &user,
+            json!({"digest":digest,"recipientId":Uuid::now_v7()}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let (status, _) = send(&app.router, auth_post(&path, who, body)).await;
+        assert_eq!(status, expected);
+    }
+    assert!(app
+        .store
+        .accept_report(Uuid::now_v7(), id, owner.id, digest)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(count().await.unwrap(), 0);
+    let (first, second) = tokio::join!(send(&app.router, request()), send(&app.router, request()));
+    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+    assert_eq!(first, second);
+    assert_eq!(first.1["recipientId"], json!(owner.id));
+    assert_eq!(first.1["digest"], digest);
+    assert!(first.1.get("content").is_none());
+    assert_eq!(send(&app.router, request()).await, first);
+    assert_eq!(count().await.unwrap(), 1);
+    let (status, other) = store(&app, &worker, run, findings("example")).await;
+    assert_eq!(status, StatusCode::OK);
+    let other_path = format!(
+        "/api/v1/artifacts/{}/accept-report",
+        other["artifact"]["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        send(
+            &app.router,
+            auth_post(
+                &other_path,
+                &user,
+                json!({"digest":other["artifact"]["digest"]})
+            )
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    app.store
+        .revoke_artifact(app.org_id, id, owner.id, "withdrawn")
+        .await
+        .unwrap();
+    assert_eq!(send(&app.router, request()).await.0, StatusCode::CONFLICT);
+    assert_eq!(count().await.unwrap(), 1);
+}

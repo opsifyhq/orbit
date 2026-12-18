@@ -7,7 +7,7 @@
 
 use async_trait::async_trait;
 use orbit_contracts::intake::{
-    Admission, Admitted, Batch, BatchRefusal, Checkpoint, Lease, LeaseGrant, LeaseRef,
+    Admission, Admitted, Batch, BatchRefusal, Lease, LeaseGrant, LeaseRef, LeaseRenewal,
     LeaseRequest, LeaseStatus, Place, Unavailable, MAX_REQUEST_BYTES,
 };
 use uuid::Uuid;
@@ -67,11 +67,13 @@ impl WorkerIntake {
         })
     }
 
-    /// Whether the lease still stands.
-    pub async fn renew(&self, lease: &Lease) -> Result<bool, Unavailable> {
+    /// Whether the lease still stands. `caught_up`: a read succeeded since the last
+    /// renewal and found nothing more to read.
+    pub async fn renew(&self, lease: &Lease, caught_up: bool) -> Result<bool, Unavailable> {
         let path = format!("/api/v1/worker/intake/sources/{}/renew", lease.source);
-        let request = LeaseRef {
+        let request = LeaseRenewal {
             generation: lease.generation,
+            caught_up,
         };
         let status: LeaseStatus = self
             .client
@@ -95,17 +97,12 @@ impl WorkerIntake {
 
 #[async_trait]
 impl Admission for WorkerIntake {
-    async fn checkpoint(&self, lease: &Lease) -> Result<Option<Checkpoint>, Unavailable> {
+    async fn checkpoint(&self, lease: &Lease) -> Result<Place, Unavailable> {
         let path = format!(
             "/api/v1/worker/intake/sources/{}/checkpoint?generation={}",
             lease.source, lease.generation
         );
-        Ok(
-            match self.client.get_json(&path).await.map_err(unavailable)? {
-                Place::Held { sequence, position } => Some(Checkpoint { sequence, position }),
-                Place::Lost => None,
-            },
-        )
+        self.client.get_json(&path).await.map_err(unavailable)
     }
 
     async fn admit(&self, batch: Batch) -> Result<Admitted, Unavailable> {
@@ -134,10 +131,11 @@ mod tests {
         FakeIssues, FakeLog, FakeQueue, FakeResources, Picture, StateRow,
     };
     use orbit_contracts::intake::{
-        Gap, Order, Position, Record, RecordRefusal, Rejected, Revision, Scope, SourceDescriptor,
-        INTAKE_CONTRACT_VERSION, MAX_KEY_CHARS, MAX_RECORD_BYTES,
+        Checkpoint, Gap, Order, Position, Record, RecordRefusal, Rejected, Revision, Scope,
+        SourceDescriptor, INTAKE_CONTRACT_VERSION, MAX_KEY_CHARS, MAX_RECORD_BYTES,
     };
     use orbit_domain::UserRole;
+    use orbit_store::intake_control::{IntakeChange, IntakeOperator};
     use orbit_store::Store;
     use serde_json::{json, Value};
     use sqlx::types::Json;
@@ -154,6 +152,8 @@ mod tests {
         /// By organization: the profile and its token.
         readers: Mutex<HashMap<Uuid, (Uuid, String)>>,
         sources: Mutex<HashMap<Uuid, Uuid>>,
+        /// Sources that another profile reads by now, and its token.
+        moved: Mutex<HashMap<Uuid, String>>,
     }
 
     impl Drop for Replicas {
@@ -193,6 +193,7 @@ mod tests {
                 calls: AtomicUsize::new(0),
                 readers: Mutex::default(),
                 sources: Mutex::default(),
+                moved: Mutex::default(),
             })
         }
 
@@ -226,6 +227,9 @@ mod tests {
         /// The source's reader, at the next replica.
         fn reader(&self, source: Uuid, worker_id: &str) -> WorkerIntake {
             let replica = self.calls.fetch_add(1, Ordering::Relaxed);
+            if let Some(token) = self.moved.lock().unwrap().get(&source) {
+                return self.at(replica, token, worker_id);
+            }
             let readers = self.readers.lock().unwrap();
             let org = self.sources.lock().unwrap().get(&source).copied();
             // A source nobody registered: any reader may ask for it.
@@ -250,7 +254,7 @@ mod tests {
 
     #[async_trait]
     impl Admission for Replicas {
-        async fn checkpoint(&self, lease: &Lease) -> Result<Option<Checkpoint>, Unavailable> {
+        async fn checkpoint(&self, lease: &Lease) -> Result<Place, Unavailable> {
             self.reader(lease.source, "reader").checkpoint(lease).await
         }
         async fn admit(&self, batch: Batch) -> Result<Admitted, Unavailable> {
@@ -312,6 +316,39 @@ mod tests {
             .unwrap()
             .rows_affected()
                 == 1
+        }
+
+        async fn pause(&self, source: Uuid, paused: bool) {
+            let org = self.sources.lock().unwrap()[&source];
+            let by = IntakeOperator {
+                reason: "the suite".into(),
+                ..Default::default()
+            };
+            self.store
+                .pause_intake_source(org, source, paused, &by)
+                .await
+                .unwrap();
+        }
+
+        async fn reconfigure(&self, source: Uuid, start_over: Option<&str>) {
+            let org = self.sources.lock().unwrap()[&source];
+            let version = self.store.intake_status(org, source).await.unwrap().version;
+            let profile = self.profile(org).await;
+            let token = self.token(org, Some(profile)).await;
+            let change = IntakeChange {
+                worker_profile_id: Some(Some(profile)),
+                start_over: start_over.is_some(),
+                ..Default::default()
+            };
+            let by = IntakeOperator {
+                reason: start_over.unwrap_or("other readers").into(),
+                ..Default::default()
+            };
+            self.store
+                .change_intake_source(org, source, version, &change, &by)
+                .await
+                .unwrap();
+            self.moved.lock().unwrap().insert(source, token);
         }
 
         async fn picture(&self, source: Uuid) -> Picture {
@@ -551,10 +588,10 @@ mod tests {
             namesake.admit(batch(&lease, 0, records())).await.unwrap(),
             Admitted::Fenced { .. }
         ));
-        assert!(!namesake.renew(&lease).await.unwrap());
+        assert!(!namesake.renew(&lease, false).await.unwrap());
         namesake.release(&lease).await.unwrap();
         assert!(
-            one.renew(&lease).await.unwrap(),
+            one.renew(&lease, false).await.unwrap(),
             "it was released by another"
         );
 
@@ -569,8 +606,8 @@ mod tests {
             let stranger = api.at(0, &token, "one");
             let refused = stranger.acquire(source).await;
             assert!(matches!(refused, Err(NotGranted::Unavailable(_))));
-            assert_eq!(stranger.checkpoint(&lease).await.unwrap(), None);
-            assert!(!stranger.renew(&lease).await.unwrap());
+            assert_eq!(stranger.checkpoint(&lease).await.unwrap(), Place::Lost);
+            assert!(!stranger.renew(&lease, false).await.unwrap());
             assert_eq!(
                 stranger.admit(batch(&lease, 0, records())).await.unwrap(),
                 Admitted::Refused(BatchRefusal::UnknownSource)
@@ -617,9 +654,9 @@ mod tests {
         one.release(&lease).await.unwrap();
         let next = api.at(1, &second_token, "two");
         let after = next.acquire(source).await.unwrap();
-        let place = next.checkpoint(&after).await.unwrap().unwrap();
+        let place = next.checkpoint(&after).await.unwrap().checkpoint().unwrap();
         assert_eq!(place.sequence, 1);
-        assert_eq!(one.checkpoint(&lease).await.unwrap(), None);
+        assert_eq!(one.checkpoint(&lease).await.unwrap(), Place::Lost);
     }
 
     /// Storage fails inside the transaction: the worker is told to try again and not what
@@ -684,7 +721,7 @@ mod tests {
             (413, json!("<html>")),
             (502, json!(null)),
             (200, json!({})),
-            (200, json!({ "answer": "later", "lease": "paused" })),
+            (200, json!({ "answer": "later", "lease": "later" })),
         ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
@@ -705,7 +742,7 @@ mod tests {
                 "{case}"
             );
             assert!(intake.checkpoint(&lease).await.is_err(), "{case}");
-            assert!(intake.renew(&lease).await.is_err(), "{case}");
+            assert!(intake.renew(&lease, false).await.is_err(), "{case}");
             assert!(
                 matches!(
                     intake.acquire(lease.source).await,
