@@ -852,8 +852,9 @@ jobs:
     name: Package Helm chart
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
-    # The chart's appVersion names these images: publish it only after all six exist.
-    needs: [rust, msrv, web, images, worker-image, harness-images, image-scan]
+    # Wait for the binary job to create the GitHub release, so concurrent asset uploads
+    # cannot race release creation. Both jobs share the same verified tree and images.
+    needs: [release]
     permissions:
       contents: write
     steps:
