@@ -349,3 +349,55 @@ impl Store {
         .await?)
     }
 }
+
+impl Store {
+    /// Caller checks execution access. Serialize with removal of content and
+    /// return the original receipt even when two clients retry concurrently.
+    pub async fn accept_report(
+        &self,
+        org: Uuid,
+        id: Uuid,
+        recipient: Uuid,
+        digest: &str,
+    ) -> StoreResult<Option<orbit_contracts::artifact::ReportAcceptance>> {
+        let mut tx = self.pool.begin().await?;
+        let content: Option<String> = sqlx::query_scalar(
+            "SELECT c.content FROM artifacts a JOIN artifact_contents c ON c.artifact_id=a.id
+             JOIN users u ON u.org_id=a.org_id AND u.id=$3 AND u.status='active'
+             WHERE a.org_id=$1 AND a.id=$2 AND a.kind='report' AND a.version=1 AND a.digest=$4
+             FOR SHARE OF c,u",
+        )
+        .bind(org)
+        .bind(id)
+        .bind(recipient)
+        .bind(digest)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if !content.is_some_and(|c| orbit_contracts::artifact::digest_of(&c) == digest) {
+            return Ok(None);
+        }
+        sqlx::query(
+            "INSERT INTO report_acceptances (artifact_id, recipient_id) VALUES ($1,$2)
+                     ON CONFLICT DO NOTHING",
+        )
+        .bind(id)
+        .bind(recipient)
+        .execute(&mut *tx)
+        .await?;
+        let accepted_at = sqlx::query_scalar(
+            "SELECT accepted_at FROM report_acceptances
+                     WHERE artifact_id=$1 AND recipient_id=$2",
+        )
+        .bind(id)
+        .bind(recipient)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(Some(orbit_contracts::artifact::ReportAcceptance {
+            artifact_id: id,
+            recipient_id: recipient,
+            digest: digest.into(),
+            accepted_at,
+        }))
+    }
+}

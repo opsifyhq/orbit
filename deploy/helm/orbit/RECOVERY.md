@@ -47,14 +47,33 @@ durable record with the recorded cutoff before reopening intake.
 
 ## Synthetic rehearsal
 
-Run scripts/helm/restore.py with lifecycle.py repeat arguments in a test
-namespace supporting two releases and disposable dynamic storage. It accepts
-no existing dump or release name. Only a mock task and a newly created
-database are used. The dump stays in memory. An independent release remains
-running while a second release is removed and installed under its old name.
-The drill requires new claim UIDs, empty history, an intact backup, matching
-migration versions and the original key fingerprint. It restores into a
-separate database before switching the disposable API and verifying exact
-output. Its negative checks are harness safeguards, not product admission
-controls. It does not validate production isolation, trust renewal, retained
-volume adoption, external effects or a site recovery objective.
+Set `ORBIT_RESTORE_NAMESPACE` to a second preassigned disposable namespace.
+Run `python3 scripts/helm/restore.py` with the lifecycle repeat flags for the
+source namespace. Both need disposable dynamic storage and permissions
+for the fixed release, a TLS fixture Pod, its Service and Secrets. Stage
+OpenSSL with x509 -not_before and -not_after support. Keep the fixture
+reachable inside the recovery namespace. Use no external integrations.
+The drill accepts no existing dump, key, database or release.
+
+1. Keep a witness release running. Complete one mock task in a separate
+   source release. Create an encrypted synthetic connection and insert
+   database sentinels for an approval, artifact and confirmed receipt.
+   Stop the worker and API, check quiescence and catalog an in-memory dump.
+2. Remove the source. Install the same name in the recovery namespace.
+   Require new claim UIDs and empty history. Reject an invalid archive,
+   missing or mismatched key fingerprint and mismatched migration ledger
+   in preflight. Restore into a new database with the API stopped.
+3. Exercise a deliberate wrong-key control on this synthetic copy alone.
+   Require a failed API credential probe. Stop the API, verify the release
+   Secret owner and trial key, then restore the original backed-up key.
+   A stale CA must still prevent the HTTPS probe. Replace trust and roll
+   out. Require the fixture to verify the original credential by digest.
+4. Check the original agent, pending approval, artifact digest and single
+   receipt. Admit one mock worker and require exactly one fresh result,
+   two successful executions total and an unchanged receipt. Check the
+   witness and cleanup. Record elapsed database restore through new result
+   and any missing records relative to the quiesced cutoff.
+
+The fixture uses synthetic records, an internal HTTPS endpoint and a
+mock-only token. It cannot certify network isolation, retained volume
+adoption, external delivery deduplication or a site recovery objective.

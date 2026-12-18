@@ -402,6 +402,7 @@ fn kubernetes_tool_specs(
                 .unwrap_or(CapabilityEffect::Read);
             let input_schema = match capability.as_str() {
                 "namespaces.list" => json!({ "type": "object", "properties": {} }),
+                "workloads.inventory" | "deployments.inventory" => json!({"type":"object","properties":{"namespace":{"type":"string"},"artifactName":{"type":"string"},"compareWith":{"type":"string","format":"uuid"}},"additionalProperties":false}),
                 "pods.list" => json!({
                     "type": "object",
                     "properties": {
@@ -415,11 +416,30 @@ fn kubernetes_tool_specs(
                     "properties": { "namespace": { "type": "string" }, "name": { "type": "string" } },
                     "required": ["name"]
                 }),
+                "pods.revision_signals" => json!({
+                    "type":"object","additionalProperties":false,
+                    "required":["namespace","name","container","podUid","revision"],
+                    "properties":{
+                      "namespace":{"type":"string"},"name":{"type":"string"},"container":{"type":"string"},
+                      "podUid":{"type":"string"},"revision":{"type":"string"},
+                      "sinceSeconds":{"type":"integer","minimum":1,"maximum":3600},"previous":{"type":"boolean"}
+                    }
+                }),
+                "pods.log_signals" => json!({
+                    "type":"object","additionalProperties":false,
+                    "required":["namespace","name","container"],
+                    "properties":{
+                      "namespace":{"type":"string"},"name":{"type":"string"},"container":{"type":"string"},
+                      "sinceSeconds":{"type":"integer","minimum":1,"maximum":3600},"previous":{"type":"boolean"}
+                    }
+                }),
                 "pods.logs" => json!({
                     "type": "object",
                     "properties": {
                         "namespace": { "type": "string" },
                         "name": { "type": "string" },
+                        "container": {"type":"string"},
+                        "sinceSeconds": {"type":"integer","minimum":1,"maximum":3600},
                         "tailLines": { "type": "integer" },
                         "previous": { "type": "boolean" }
                     },
@@ -466,6 +486,8 @@ fn kubernetes_tool_specs(
                 _ => json!({ "type": "object" }),
             };
             let description = match capability.as_str() {
+                "pods.revision_signals" => "Check pod UID, revision and container identity around a signal-only log read.",
+                "pods.log_signals" => "Read container signal categories and coverage without raw log text.",
                 "deployments.restart" => "Restart a deployment with a rolling update.",
                 "pods.delete" => "Delete one pod so its controller recreates it. Without gracePeriodSeconds the pod's own grace period applies; 0 force-deletes.",
                 "secrets.list" => "List secret names and metadata in a namespace; the secret data is not included.",
@@ -1491,8 +1513,37 @@ async fn call_tool(
                     gitlab::invoke(&state.http, config, &tool.capability, &call.arguments).await
                 }
             },
+            ConnectorClient::Kubernetes(config)
+                if matches!(
+                    tool.capability.as_str(),
+                    "workloads.inventory" | "deployments.inventory"
+                ) =>
+            {
+                workload_inventory(
+                    &state,
+                    config,
+                    connection.id,
+                    &call.arguments,
+                    tool.capability == "deployments.inventory",
+                )
+                .await
+            }
             ConnectorClient::Kubernetes(config) => {
-                config.invoke(&tool.capability, &call.arguments).await
+                if tool.capability == "pods.revision_signals" {
+                    orbit_worker::telemetry::revision_signals(
+                        config,
+                        connection.id,
+                        &call.arguments,
+                    )
+                    .await
+                    .map_err(String::from)
+                } else if tool.capability == "pods.log_signals" {
+                    orbit_worker::telemetry::pod_signals(config, connection.id, &call.arguments)
+                        .await
+                        .map_err(String::from)
+                } else {
+                    config.invoke(&tool.capability, &call.arguments).await
+                }
             }
             ConnectorClient::X(config) => {
                 x::invoke(&state.http, config, &tool.capability, &call.arguments).await
@@ -2113,6 +2164,99 @@ async fn artifact_refused(
     )
     .await;
     mcp_text(json!({ "error": message }), true)
+}
+
+async fn workload_inventory(
+    state: &BrokerState,
+    config: &KubernetesClientConfig,
+    connection: Uuid,
+    args: &Value,
+    deployments: bool,
+) -> Result<Value, String> {
+    use orbit_contracts::{
+        artifact::StoreArtifact,
+        operations::inventory::{DeploymentSnapshot, Snapshot},
+    };
+    let output = match args.get("artifactName") {
+        None => None,
+        Some(value) => Some(
+            state
+                .step_artifacts
+                .iter()
+                .find(|a| a.kind == "inventory" && value.as_str() == Some(a.name.as_str()))
+                .ok_or("declare an inventory output first")?,
+        ),
+    };
+    let prior = match args.get("compareWith") {
+        None => None,
+        Some(value) => {
+            let id = value
+                .as_str()
+                .and_then(|v| v.parse::<Uuid>().ok())
+                .filter(|id| {
+                    state.handed_artifacts.iter().any(|a| {
+                        a.artifact.id == *id
+                            && a.artifact.kind == orbit_contracts::artifact::ArtifactKind::Inventory
+                    })
+                })
+                .ok_or("expected an inventory handed to this step")?;
+            let read = state
+                .client
+                .read_artifact(state.execution.id, id)
+                .await
+                .map_err(|_| "inventory is no longer readable")?;
+            Some(read.content)
+        }
+    };
+    let (mut result, changes, content) = if deployments {
+        let snapshot = config
+            .deployment_inventory(connection.to_string(), args)
+            .await?;
+        let changes = prior
+            .map(|value| {
+                DeploymentSnapshot::from_artifact(value)
+                    .and_then(|old| snapshot.compare(&old))
+                    .ok_or("incompatible deployment inventory")
+            })
+            .transpose()?;
+        (
+            json!(&snapshot),
+            changes,
+            output.map(|_| snapshot.artifact()).transpose()?,
+        )
+    } else {
+        let snapshot = config.inventory(connection.to_string(), args).await?;
+        let changes = prior
+            .map(|value| {
+                Snapshot::from_artifact(value)
+                    .and_then(|old| snapshot.compare(&old))
+                    .ok_or("incompatible inventory scope")
+            })
+            .transpose()?;
+        (
+            json!(&snapshot),
+            changes,
+            output.map(|_| snapshot.artifact()).transpose()?,
+        )
+    };
+    if let Some(diff) = changes {
+        result["advisoryChanges"] = json!(diff);
+    }
+    if let (Some(declared), Some(content)) = (output, content) {
+        let request = StoreArtifact {
+            name: declared.name.clone(),
+            kind: declared.kind.clone(),
+            version: 1,
+            content,
+        };
+        let stored = state
+            .client
+            .store_artifact(state.execution.id, &request)
+            .await
+            .map_err(|_| "inventory storage unconfirmed")?;
+        result["artifactId"] = json!(stored.artifact.id);
+    }
+    Ok(result)
 }
 
 /// #740: `store_artifact`. The name is one the step declares and the kind follows
@@ -2848,9 +2992,9 @@ fn truncate(value: &str, limit: usize) -> String {
 /// Tool results go into the execution event log, which is readable beyond the agent.
 /// Secret payloads are returned to the harness but never copied into that log.
 fn event_result(capability: &str, result: &Value) -> Value {
-    if capability == "secrets.get" {
+    if orbit_contracts::private_kubernetes_result(capability) {
         return json!({
-            "redacted": "Kubernetes Secret data is omitted from execution events"
+            "redacted": "Kubernetes payload is omitted from execution events"
         });
     }
     truncate_json(result, 8000)
@@ -6991,6 +7135,16 @@ mod event_result_tests {
         let logged = event_result("secrets.get", &secret);
         assert!(!logged.to_string().contains("aHVudGVyMg=="), "{logged}");
         assert!(logged["redacted"].is_string());
+        for capability in [
+            "pods.logs",
+            "configmaps.list",
+            "configmaps.get",
+            "events.list",
+            "workloads.inventory",
+            "deployments.inventory",
+        ] {
+            assert!(event_result(capability, &secret)["redacted"].is_string());
+        }
         let normal = event_result("pods.get", &json!({ "kind": "Pod" }));
         assert_eq!(normal["kind"], "Pod");
     }

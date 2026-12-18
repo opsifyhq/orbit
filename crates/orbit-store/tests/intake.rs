@@ -10,10 +10,12 @@ use orbit_contracts::intake::testing::{
     FakeIssues, FakeLog, FakeQueue, FakeResources, Picture, StateRow,
 };
 use orbit_contracts::intake::{
-    Admission, Admitted, Batch, BatchRefusal, Checkpoint, Gap, IntakeMode, Lease, Order, Position,
-    Record, RecordRefusal, Revision, Scope, SourceDescriptor, Unavailable, INTAKE_CONTRACT_VERSION,
+    delivery_answer, Acknowledgement, Admission, Admitted, Batch, BatchRefusal, Checkpoint,
+    DeliveryAnswer, Gap, IntakeMode, Lease, Order, Place, Position, Record, RecordRefusal,
+    Redelivery, Revision, Scope, SourceDescriptor, Unavailable, INTAKE_CONTRACT_VERSION,
 };
 use orbit_store::intake::IntakeWorker;
+use orbit_store::intake_control::{IntakeChange, IntakeOperator};
 use orbit_store::{Store, StoreError};
 use serde_json::{json, Value};
 use sqlx::types::Json;
@@ -51,6 +53,27 @@ async fn profile(store: &Store, org: Uuid) -> Uuid {
     .unwrap()
 }
 
+fn because(reason: &str) -> IntakeOperator {
+    IntakeOperator {
+        reason: reason.into(),
+        ..Default::default()
+    }
+}
+
+/// Another profile of the same organization reads the source from now on, under the
+/// token the suite uses for whoever reads.
+async fn reconfigure(store: &Store, org: Uuid, source: Uuid, start_over: Option<&str>) -> i64 {
+    let version = store.intake_status(org, source).await.unwrap().version;
+    let change = IntakeChange {
+        worker_profile_id: Some(Some(profile(store, org).await)),
+        start_over: start_over.is_some(),
+        ..Default::default()
+    };
+    let by = because(start_over.unwrap_or("other readers"));
+    let changed = store.change_intake_source(org, source, version, &change, &by);
+    changed.await.unwrap()
+}
+
 /// The store as the contract's suite sees it: batches of readers come from a worker of
 /// the source's profile, deliveries from the platform itself.
 struct Stored {
@@ -85,7 +108,7 @@ impl Stored {
 
 #[async_trait]
 impl Admission for Stored {
-    async fn checkpoint(&self, lease: &Lease) -> Result<Option<Checkpoint>, Unavailable> {
+    async fn checkpoint(&self, lease: &Lease) -> Result<Place, Unavailable> {
         let worker = self.worker(lease.source).await;
         self.store.intake_for_worker(worker).checkpoint(lease).await
     }
@@ -128,6 +151,7 @@ impl AdmissionUnderTest for Stored {
             .await
             .unwrap()
             .expect("the lease had lapsed")
+            .0
     }
 
     async fn close_work(&self, source: Uuid, key: &str) -> bool {
@@ -142,6 +166,19 @@ impl AdmissionUnderTest for Stored {
         .unwrap()
         .rows_affected()
             == 1
+    }
+
+    async fn pause(&self, source: Uuid, paused: bool) {
+        let org = self.worker(source).await.org_id;
+        self.store
+            .pause_intake_source(org, source, paused, &because("the suite"))
+            .await
+            .unwrap();
+    }
+
+    async fn reconfigure(&self, source: Uuid, start_over: Option<&str>) {
+        let org = self.worker(source).await.org_id;
+        reconfigure(&self.store, org, source, start_over).await;
     }
 
     async fn picture(&self, source: Uuid) -> Picture {
@@ -359,7 +396,7 @@ async fn a_batch_waits_for_a_takeover_and_is_fenced_by_it() {
         }
     );
     assert_eq!(real.picture(source).await, Picture::default());
-    assert_eq!(store.checkpoint(&old).await.unwrap(), None);
+    assert_eq!(store.checkpoint(&old).await.unwrap(), Place::Lost);
 }
 
 /// The last write of the transaction fails: nothing of the batch is there, and the same
@@ -437,7 +474,10 @@ async fn a_lease_is_held_by_one_reader_and_its_fence_only_grows() {
     };
     let acquire = |worker: IntakeWorker, id: &'static str| {
         let store = store.clone();
-        async move { store.acquire_intake_lease(&worker, source, id, 60).await }
+        async move {
+            let granted = store.acquire_intake_lease(&worker, source, id, 60).await;
+            granted.map(|granted| granted.map(|(lease, _)| lease))
+        }
     };
     // Before anybody holds it, nobody writes: 0 is not a generation that was granted.
     let nobody = Lease {
@@ -446,7 +486,7 @@ async fn a_lease_is_held_by_one_reader_and_its_fence_only_grows() {
         generation: 0,
     };
     let readers_side = store.intake_for_worker(worker);
-    assert_eq!(readers_side.checkpoint(&nobody).await.unwrap(), None);
+    assert_eq!(readers_side.checkpoint(&nobody).await.unwrap(), Place::Lost);
     let unheld = readers_side.admit(batch(&nobody, 0, "1", vec![])).await;
     assert_eq!(unheld.unwrap(), Admitted::Fenced { generation: 0 });
 
@@ -462,7 +502,7 @@ async fn a_lease_is_held_by_one_reader_and_its_fence_only_grows() {
         let store = store.clone();
         async move {
             store
-                .renew_intake_lease(&worker, source, generation, seconds)
+                .renew_intake_lease(&worker, source, generation, seconds, false)
                 .await
                 .unwrap()
         }
@@ -492,10 +532,10 @@ async fn a_lease_is_held_by_one_reader_and_its_fence_only_grows() {
     // The next one goes on where the last one stopped.
     assert_eq!(
         readers_side.checkpoint(&second).await.unwrap(),
-        Some(Checkpoint {
+        Place::Held {
             sequence: 1,
             position: Some(Position("1".into()))
-        })
+        }
     );
 
     // Given back: what its holder still had on the way is not stored.
@@ -510,7 +550,7 @@ async fn a_lease_is_held_by_one_reader_and_its_fence_only_grows() {
         generation: second.generation + 1,
         ..second
     };
-    assert_eq!(readers_side.checkpoint(&freed).await.unwrap(), None);
+    assert_eq!(readers_side.checkpoint(&freed).await.unwrap(), Place::Lost);
     let third = acquire(worker, "three").await.unwrap().unwrap();
     assert!(third.generation > freed.generation);
     // The database keeps the fence, whoever writes.
@@ -536,7 +576,7 @@ async fn a_source_is_read_by_the_workers_of_its_profile_only() {
         token_id: Uuid::now_v7(),
         profile_id: Some(readers),
     };
-    let lease = store
+    let (lease, _) = store
         .acquire_intake_lease(&worker, source, "one", 60)
         .await
         .unwrap()
@@ -591,9 +631,13 @@ async fn a_source_is_read_by_the_workers_of_its_profile_only() {
     ));
     for other in strangers.into_iter().chain([other_token]) {
         let side = store.intake_for_worker(other);
-        assert_eq!(side.checkpoint(&lease).await.unwrap(), None, "{other:?}");
+        assert_eq!(
+            side.checkpoint(&lease).await.unwrap(),
+            Place::Lost,
+            "{other:?}"
+        );
         let generation = lease.generation;
-        let renewed = store.renew_intake_lease(&other, source, generation, 60);
+        let renewed = store.renew_intake_lease(&other, source, generation, 60, false);
         assert!(!renewed.await.unwrap(), "{other:?}");
         let released = store.release_intake_lease(&other, source, generation);
         assert!(!released.await.unwrap(), "{other:?}");
@@ -645,7 +689,7 @@ async fn a_source_is_read_by_the_workers_of_its_profile_only() {
     };
     for gone in [worker, orphan] {
         let side = store.intake_for_worker(gone);
-        assert_eq!(side.checkpoint(&lease).await.unwrap(), None);
+        assert_eq!(side.checkpoint(&lease).await.unwrap(), Place::Lost);
         assert_eq!(
             side.admit(batch(&lease, 0, "1", records())).await.unwrap(),
             Admitted::Refused(BatchRefusal::UnknownSource)
@@ -788,4 +832,531 @@ async fn a_delivery_while_a_picture_is_drawn_is_not_removed_by_it() {
         .map(|(key, _)| key)
         .collect();
     assert_eq!(present, ["a", "b", "new"]);
+}
+
+#[tokio::test]
+async fn incidents_are_fenced_per_opening_and_survive_a_reader_restart() {
+    use orbit_contracts::incident::{Advance, Phase, Severity};
+    let Some(db) = store().await else { return };
+    let real = Stored::new(db.clone());
+    let tenant = real.tenant().await;
+    let other = real.tenant().await;
+    let owner = db
+        .ensure_user(
+            tenant,
+            "owner@example.test",
+            "Owner",
+            orbit_domain::UserRole::Owner,
+        )
+        .await
+        .unwrap();
+    let source = real.add_source(tenant, &shapes::kubernetes()).await;
+    let lease = real.take_lease(source).await;
+    let observe = |after: u64, attention: bool| {
+        batch(
+            &lease,
+            after,
+            &after.to_string(),
+            vec![Record::State {
+                key: "pod-uid".into(),
+                revision: Revision::Opaque {
+                    value: after.to_string(),
+                },
+                present: true,
+                attention,
+                payload: Value::Null,
+            }],
+        )
+    };
+    let first = observe(0, true);
+    let (a, b) = tokio::join!(real.admit(first.clone()), real.admit(first));
+    assert!(a.unwrap().durable() && b.unwrap().durable());
+    let ids = || async {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM incidents WHERE org_id=$1 AND source_id=$2 ORDER BY occurrence",
+        )
+        .bind(tenant)
+        .bind(source)
+        .fetch_all(db.pool())
+        .await
+        .unwrap()
+    };
+    let id = ids().await;
+    assert_eq!(id.len(), 1);
+    let id = id[0];
+    assert!(db.incident_history(other, id).await.unwrap().is_empty());
+    let investigate = Advance {
+        owner: owner.id,
+        expected_version: 1,
+        observed_sequence: 1,
+        phase: Phase::Investigating,
+        severity: Severity::Warning,
+    };
+    assert!(matches!(
+        db.advance_incident(other, id, &investigate).await,
+        Err(StoreError::NotFound(_))
+    ));
+    let replica = store().await.unwrap();
+    let (a, b) = tokio::join!(
+        db.advance_incident(tenant, id, &investigate),
+        replica.advance_incident(tenant, id, &investigate)
+    );
+    assert!(matches!(
+        (a, b),
+        (Ok(2), Err(StoreError::Conflict(_))) | (Err(StoreError::Conflict(_)), Ok(2))
+    ));
+    let observing = Advance {
+        expected_version: 2,
+        phase: Phase::Observing,
+        ..investigate
+    };
+    replica
+        .advance_incident(tenant, id, &observing)
+        .await
+        .unwrap();
+    let mut resolve = Advance {
+        expected_version: 3,
+        phase: Phase::Resolved,
+        ..observing
+    };
+    assert!(db.advance_incident(tenant, id, &resolve).await.is_err());
+    assert!(real.admit(observe(1, false)).await.unwrap().durable());
+    assert!(db.advance_incident(tenant, id, &resolve).await.is_err());
+    resolve.observed_sequence = 2;
+    assert_eq!(db.advance_incident(tenant, id, &resolve).await.unwrap(), 4);
+    let history = replica.incident_history(tenant, id).await.unwrap();
+    assert_eq!(
+        history.iter().map(|t| t.phase.as_str()).collect::<Vec<_>>(),
+        ["open", "investigating", "observing", "resolved"]
+    );
+    assert!(real.admit(observe(2, true)).await.unwrap().durable());
+    let both = ids().await;
+    assert_eq!(both.len(), 2);
+    assert_eq!(
+        db.incident_history(tenant, both[1]).await.unwrap()[0].phase,
+        "reopened"
+    );
+}
+
+async fn audited(store: &Store, source: Uuid) -> Vec<(String, Value)> {
+    sqlx::query_as("SELECT action, metadata FROM audit_logs WHERE target_id = $1 ORDER BY id")
+        .bind(source)
+        .fetch_all(store.pool())
+        .await
+        .unwrap()
+}
+
+/// A pause stops a source where it is, says why, and is undone without a trace in what
+/// was read. Who did it is on record, or it did not happen.
+#[tokio::test]
+async fn a_paused_source_stores_nothing_and_goes_on_where_it_was() {
+    let Some(store) = store().await else { return };
+    let real = Stored::new(store.clone());
+    let org = organization(&store).await;
+    let source = real.add_source(org, &shapes::kafka()).await;
+    let lease = real.take_lease(source).await;
+    let first = batch(&lease, 0, "1", vec![event("a", true)]);
+    assert!(real.admit(first.clone()).await.unwrap().durable());
+    let before = store.intake_status(org, source).await.unwrap();
+    assert!(before.last_admitted_at.is_some());
+    assert_eq!(
+        (before.paused_at, before.open, before.version),
+        (None, 1, 1)
+    );
+
+    let user = Uuid::now_v7();
+    let by = IntakeOperator {
+        user_id: Some(user),
+        email: Some("operator@test.local".into()),
+        ..because("broker maintenance")
+    };
+    let pause = |paused: bool, by: IntakeOperator| {
+        let store = store.clone();
+        async move { store.pause_intake_source(org, source, paused, &by).await }
+    };
+    // No reason, no change. And none that is too long or that cannot be stored.
+    for reason in ["", "  ", "a\u{0}b", &"x".repeat(2001)] {
+        assert!(matches!(
+            pause(true, because(reason)).await,
+            Err(StoreError::Invalid(_))
+        ));
+    }
+    // The audit entry cannot be written: the source is not paused either.
+    let unwritable = IntakeOperator {
+        email: Some("a\u{0}".into()),
+        ..because("no trace")
+    };
+    assert!(pause(true, unwritable).await.is_err());
+    assert_eq!(store.intake_status(org, source).await.unwrap(), before);
+    let elsewhere = organization(&store).await;
+    assert!(matches!(
+        store
+            .pause_intake_source(elsewhere, source, true, &by)
+            .await,
+        Err(StoreError::NotFound(_))
+    ));
+    assert!(matches!(
+        store.intake_status(elsewhere, source).await,
+        Err(StoreError::NotFound(_))
+    ));
+
+    assert!(pause(true, by.clone()).await.unwrap());
+    assert!(!pause(true, because("again")).await.unwrap());
+    let paused = store.intake_status(org, source).await.unwrap();
+    assert_eq!(paused.pause_reason.as_deref(), Some("broker maintenance"));
+    let second = batch(&lease, 1, "2", vec![event("b", true)]);
+    assert_eq!(real.admit(second.clone()).await.unwrap(), Admitted::Paused);
+    // Stored before the pause: still safe to acknowledge.
+    assert_eq!(real.admit(first).await.unwrap(), Admitted::Duplicate);
+    assert_eq!(real.checkpoint(&lease).await.unwrap(), Place::Paused);
+    let worker = real.worker(source).await;
+    assert!(store
+        .renew_intake_lease(&worker, source, lease.generation, 60, true)
+        .await
+        .unwrap());
+    let status = store.intake_status(org, source).await.unwrap();
+    assert_eq!(status.caught_up_at, None, "a paused source is not current");
+    // An API replica that knows no pause would count the batch. The database refuses.
+    let older = sqlx::query("UPDATE intake_sources SET sequence = sequence + 1 WHERE id = $1")
+        .bind(source)
+        .execute(store.pool())
+        .await;
+    assert!(older.is_err());
+
+    assert!(pause(false, because("done")).await.unwrap());
+    assert!(!pause(false, because("done")).await.unwrap());
+    assert_eq!(
+        real.checkpoint(&lease).await.unwrap(),
+        Place::Held {
+            sequence: 1,
+            position: Some(Position("1".into()))
+        }
+    );
+    assert!(real.admit(second).await.unwrap().durable());
+    let log = audited(&store, source).await;
+    let actions: Vec<&str> = log.iter().map(|(action, _)| action.as_str()).collect();
+    assert_eq!(actions, ["intake_source.paused", "intake_source.resumed"]);
+    assert_eq!(log[0].1["reason"], "broker maintenance");
+    let (kind, actor): (String, Option<Uuid>) = sqlx::query_as(
+        "SELECT actor_type, actor_id FROM audit_logs \
+         WHERE target_id = $1 AND action = 'intake_source.paused'",
+    )
+    .bind(source)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!((kind.as_str(), actor), ("user", Some(user)));
+
+    // A sender's delivery is asked for again, and is not known when it comes.
+    let pushed = real.add_source(org, &shapes::webhook()).await;
+    let delivery = Batch {
+        order: Order::Delivery { id: "d-1".into() },
+        source: pushed,
+        checkpoint: None,
+        ..batch(&lease, 0, "", vec![event("a", true)])
+    };
+    real.pause(pushed, true).await;
+    let answer = real.admit(delivery.clone()).await.unwrap();
+    assert_eq!(answer, Admitted::Paused);
+    assert_eq!(delivery_answer(&answer), DeliveryAnswer::Retry);
+    real.pause(pushed, false).await;
+    assert!(matches!(
+        real.admit(delivery).await.unwrap(),
+        Admitted::Stored(_)
+    ));
+}
+
+/// A batch that meets a change in progress waits for it and is answered by it.
+#[tokio::test]
+async fn a_batch_that_meets_a_pause_waits_and_is_not_stored() {
+    let Some(store) = store().await else { return };
+    let real = Stored::new(store.clone());
+    let org = organization(&store).await;
+    let source = real.add_source(org, &shapes::kafka()).await;
+    let lease = real.take_lease(source).await;
+    let mut pausing = store.pool().begin().await.unwrap();
+    sqlx::query("UPDATE intake_sources SET paused_at = now(), pause_reason = 'now' WHERE id = $1")
+        .bind(source)
+        .execute(&mut *pausing)
+        .await
+        .unwrap();
+    let worker = real.worker(source).await;
+    let other = store.clone();
+    let meets = tokio::spawn(async move {
+        other
+            .intake_for_worker(worker)
+            .admit(batch(&lease, 0, "1", vec![event("a", true)]))
+            .await
+            .unwrap()
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !meets.is_finished(),
+        "it does not answer before the pause is decided"
+    );
+    pausing.commit().await.unwrap();
+    assert_eq!(meets.await.unwrap(), Admitted::Paused);
+    assert_eq!(real.picture(source).await, Picture::default());
+}
+
+#[tokio::test]
+async fn a_changed_source_keeps_its_place_or_says_that_it_is_gone() {
+    let Some(store) = store().await else { return };
+    let real = Stored::new(store.clone());
+    let org = organization(&store).await;
+    let source = real.add_source(org, &shapes::kafka()).await;
+    let lease = real.take_lease(source).await;
+    let first = real.admit(batch(&lease, 0, "1", vec![event("a", true)]));
+    assert!(first.await.unwrap().durable());
+    let worker = real.worker(source).await;
+    let renewed = store.renew_intake_lease(&worker, source, lease.generation, 60, true);
+    assert!(renewed.await.unwrap());
+    let before = store.intake_status(org, source).await.unwrap();
+    assert!(before.caught_up_at.is_some());
+    // A renewal that does not say so leaves the time as it was.
+    let renewed = store.renew_intake_lease(&worker, source, lease.generation, 60, false);
+    assert!(renewed.await.unwrap());
+    let after = store.intake_status(org, source).await.unwrap();
+    assert_eq!(after.caught_up_at, before.caught_up_at);
+    let before = after;
+
+    let change = |expected: i64, change: IntakeChange| {
+        let store = store.clone();
+        async move {
+            store
+                .change_intake_source(org, source, expected, &change, &because("another scope"))
+                .await
+        }
+    };
+    let descriptor = |edit: fn(&mut SourceDescriptor)| {
+        let mut descriptor = shapes::kafka();
+        edit(&mut descriptor);
+        IntakeChange {
+            descriptor: Some(descriptor),
+            ..Default::default()
+        }
+    };
+    let no_positions = descriptor(|d| {
+        d.positions = false;
+        d.redelivery = Redelivery::UntilAcknowledged;
+        d.acknowledgement = Acknowledgement::PerRecord;
+        d.detects_loss = false;
+    });
+    let refused = [
+        IntakeChange::default(),
+        descriptor(|_| {}),
+        descriptor(|d| d.modes.clear()),
+        descriptor(|d| d.kind = "kafka.other".into()),
+        IntakeChange {
+            descriptor: Some(shapes::kubernetes()),
+            ..Default::default()
+        },
+        no_positions.clone(),
+    ];
+    for refused in refused {
+        let answer = change(1, refused.clone()).await;
+        assert!(matches!(answer, Err(StoreError::Invalid(_))), "{refused:?}");
+    }
+    let elsewhere = organization(&store).await;
+    let foreign = IntakeChange {
+        worker_profile_id: Some(Some(profile(&store, elsewhere).await)),
+        ..Default::default()
+    };
+    assert!(matches!(
+        change(1, foreign).await,
+        Err(StoreError::NotFound(_))
+    ));
+    let start_over = IntakeChange {
+        start_over: true,
+        ..Default::default()
+    };
+    let by = because("another scope");
+    assert!(matches!(
+        store
+            .change_intake_source(elsewhere, source, 1, &start_over, &by)
+            .await,
+        Err(StoreError::NotFound(_))
+    ));
+    // Nothing of that left a trace, and the reader still reads.
+    assert_eq!(store.intake_status(org, source).await.unwrap(), before);
+    assert!(audited(&store, source).await.is_empty());
+
+    // Two operators change what they both saw: one of them is told.
+    let other_readers = IntakeChange {
+        worker_profile_id: Some(Some(profile(&store, org).await)),
+        ..Default::default()
+    };
+    let (one, two) = tokio::join!(
+        change(1, other_readers.clone()),
+        change(1, start_over.clone())
+    );
+    let won = [&one, &two]
+        .iter()
+        .filter(|answer| matches!(answer, Ok(2)))
+        .count();
+    let told = [&one, &two]
+        .iter()
+        .filter(|answer| matches!(answer, Err(StoreError::Conflict(_))))
+        .count();
+    assert_eq!((won, told), (1, 1), "{one:?} {two:?}");
+
+    // Whoever read it before is fenced, also one whose profile still reads it.
+    let late = batch(&lease, 1, "2", vec![event("b", true)]);
+    assert!(matches!(
+        real.admit(late).await.unwrap(),
+        Admitted::Fenced { .. }
+    ));
+    let worker = real.worker(source).await;
+    let granted = store
+        .acquire_intake_lease(&worker, source, "next", 60)
+        .await;
+    assert_eq!(
+        granted.unwrap().unwrap().1,
+        2,
+        "the version comes with the lease"
+    );
+
+    // Without positions there is nothing to go on from, and that is on record.
+    let gone = IntakeChange {
+        start_over: true,
+        ..no_positions
+    };
+    assert_eq!(change(2, gone).await.unwrap(), 3);
+    let status = store.intake_status(org, source).await.unwrap();
+    assert_eq!((status.holder, status.caught_up_at), (None, None));
+    assert_eq!(
+        (status.sequence, status.open),
+        (1, 1),
+        "what was read stays"
+    );
+    assert!(status.gaps >= 1 && status.last_gap_at.is_some());
+    let log = audited(&store, source).await;
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[1].0, "intake_source.changed");
+    assert_eq!(log[1].1["change"]["version"], json!({ "from": 2, "to": 3 }));
+    assert_eq!(log[1].1["change"]["startOver"], true);
+    let back = sqlx::query("UPDATE intake_sources SET version = 1 WHERE id = $1")
+        .bind(source)
+        .execute(store.pool())
+        .await;
+    assert!(back.is_err(), "a version only grows");
+}
+
+/// A worker's token is replaced while it reads: the next one waits for the lease and
+/// goes on from the same place, and the old one stores nothing after that.
+#[tokio::test]
+async fn a_replaced_token_goes_on_where_the_old_one_stopped() {
+    let Some(store) = store().await else { return };
+    let org = organization(&store).await;
+    let readers = profile(&store, org).await;
+    let source = store
+        .create_intake_source(org, Some(readers), &shapes::kafka())
+        .await
+        .unwrap();
+    let old = IntakeWorker {
+        org_id: org,
+        token_id: Uuid::now_v7(),
+        profile_id: Some(readers),
+    };
+    let new = IntakeWorker {
+        token_id: Uuid::now_v7(),
+        ..old
+    };
+    let acquire = |worker: IntakeWorker| {
+        let store = store.clone();
+        async move {
+            let granted = store.acquire_intake_lease(&worker, source, "reader", 60);
+            granted.await.unwrap().map(|(lease, _)| lease)
+        }
+    };
+    let lease = acquire(old).await.unwrap();
+    let first = batch(&lease, 0, "1", vec![event("a", true)]);
+    let side = store.intake_for_worker(old);
+    assert!(side.admit(first).await.unwrap().durable());
+    assert_eq!(acquire(new).await, None, "the old lease still stands");
+    sqlx::query("UPDATE intake_sources SET lease_until = now() WHERE id = $1")
+        .bind(source)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let next = acquire(new).await.unwrap();
+    let late = batch(&lease, 1, "2", vec![event("b", true)]);
+    assert!(matches!(
+        side.admit(late).await.unwrap(),
+        Admitted::Fenced { .. }
+    ));
+    let place = store.intake_for_worker(new).checkpoint(&next).await;
+    assert_eq!(
+        place.unwrap(),
+        Place::Held {
+            sequence: 1,
+            position: Some(Position("1".into()))
+        }
+    );
+}
+
+/// Reading starts over while an incident is observed: what was seen before does not
+/// resolve it, and neither does the next read. It is looked at again first.
+#[tokio::test]
+async fn no_incident_is_resolved_across_a_source_that_started_over() {
+    use orbit_contracts::incident::{Advance, Phase, Severity};
+    let Some(store) = store().await else { return };
+    let real = Stored::new(store.clone());
+    let org = organization(&store).await;
+    let email = format!("{}@test.local", Uuid::now_v7());
+    let owner = store
+        .ensure_user(org, &email, "Owner", orbit_domain::UserRole::Owner)
+        .await
+        .unwrap()
+        .id;
+    let source = real.add_source(org, &shapes::kubernetes()).await;
+    let seen = |lease: &Lease, after: u64, attention: bool| {
+        let record = Record::State {
+            key: "pod-uid".into(),
+            revision: Revision::Opaque {
+                value: after.to_string(),
+            },
+            present: true,
+            attention,
+            payload: Value::Null,
+        };
+        batch(lease, after, &after.to_string(), vec![record])
+    };
+    let lease = real.take_lease(source).await;
+    let warning = real.admit(seen(&lease, 0, true)).await.unwrap();
+    assert!(warning.durable());
+    let incident: Uuid = sqlx::query_scalar("SELECT id FROM incidents WHERE source_id = $1")
+        .bind(source)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    let advance = |version: i64, sequence: i64, phase: Phase| {
+        let store = store.clone();
+        async move {
+            let change = Advance {
+                owner,
+                expected_version: version,
+                observed_sequence: sequence,
+                phase,
+                severity: Severity::Warning,
+            };
+            store.advance_incident(org, incident, &change).await
+        }
+    };
+    assert_eq!(advance(1, 1, Phase::Investigating).await.unwrap(), 2);
+    assert_eq!(advance(2, 1, Phase::Observing).await.unwrap(), 3);
+
+    real.reconfigure(source, Some("the history was lost")).await;
+    let lease = real.take_lease(source).await;
+    let healthy = real.admit(seen(&lease, 1, false)).await.unwrap();
+    assert!(healthy.durable());
+    assert!(matches!(
+        advance(3, 2, Phase::Resolved).await,
+        Err(StoreError::Conflict(_))
+    ));
+    // Observed again since then, and healthy since that.
+    assert_eq!(advance(3, 2, Phase::Investigating).await.unwrap(), 4);
+    assert_eq!(advance(4, 2, Phase::Observing).await.unwrap(), 5);
+    assert!(real.admit(seen(&lease, 2, false)).await.unwrap().durable());
+    assert_eq!(advance(5, 3, Phase::Resolved).await.unwrap(), 6);
 }

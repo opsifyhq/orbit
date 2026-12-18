@@ -219,6 +219,14 @@ decided here.
 - `a_teams_report_runs_through_its_steps_and_completes_when_its_output_was_delivered`:
   the decision of a team's work is bound to the team's run.
 
-Controlled integration only: a worker's calls made by hand, a local receiver,
-PostgreSQL in a container. "Restart" here is a new connection pool on the same
-database; the database process was not restarted.
+These controlled tests simulate worker calls and use a local receiver. The
+pool reconnection test leaves the database process running.
+
+Run `scripts/test-decision-restart.sh` with Docker for a separate process
+restart check. It creates a disposable PostgreSQL container, records agent
+and team report decisions through the API tests, restarts PostgreSQL and
+checks the server start time. A fresh process replays each saved contract and
+decision and checks for exact agreement. The script compares the decision
+rows before and after restart and replay, then removes the container and its
+volume. This covers a clean restart. Crash recovery and live worker delivery
+remain separate checks.

@@ -45,6 +45,9 @@ struct Source {
     tenant: Uuid,
     descriptor: SourceDescriptor,
     generation: u64,
+    /// Whether the generation is a reader's. Another configuration ends it.
+    held: bool,
+    paused: bool,
     /// The digest of the batch that made the latest checkpoint.
     last_batch: Option<String>,
     deliveries: BTreeSet<String>,
@@ -85,6 +88,8 @@ impl ReferenceAdmission {
                 tenant,
                 descriptor,
                 generation: 0,
+                held: false,
+                paused: false,
                 last_batch: None,
                 deliveries: BTreeSet::new(),
                 snapshot: None,
@@ -99,10 +104,33 @@ impl ReferenceAdmission {
         let mut inner = self.inner.lock().unwrap();
         let entry = inner.sources.get_mut(&source).expect("a registered source");
         entry.generation += 1;
+        entry.held = true;
         Lease {
             tenant: entry.tenant,
             source,
             generation: entry.generation,
+        }
+    }
+
+    /// Pause the source or let it go on. Its lease and its place stay as they are.
+    pub fn pause(&self, source: Uuid, paused: bool) {
+        let mut inner = self.inner.lock().unwrap();
+        let entry = inner.sources.get_mut(&source).expect("a registered source");
+        entry.paused = paused;
+    }
+
+    /// Another configuration: whoever reads is fenced. The place is kept, or given up
+    /// for a stated reason, and then that is a gap.
+    pub fn reconfigure(&self, source: Uuid, start_over: Option<&str>) {
+        let mut inner = self.inner.lock().unwrap();
+        let entry = inner.sources.get_mut(&source).expect("a registered source");
+        entry.generation += 1;
+        entry.held = false;
+        if let Some(reason) = start_over {
+            entry.picture.gaps.push(Gap {
+                after: entry.picture.checkpoint.position.take(),
+                reason: reason.to_owned(),
+            });
         }
     }
 
@@ -197,18 +225,17 @@ fn store(picture: &mut Picture, record: Record, stored: &mut Stored) {
 
 #[async_trait]
 impl Admission for ReferenceAdmission {
-    async fn checkpoint(&self, lease: &Lease) -> Result<Option<Checkpoint>, Unavailable> {
+    async fn checkpoint(&self, lease: &Lease) -> Result<Place, Unavailable> {
         let mut inner = self.inner.lock().unwrap();
         inner.available()?;
-        Ok(inner
-            .sources
-            .get(&lease.source)
-            .filter(|entry| {
-                entry.generation > 0
-                    && entry.tenant == lease.tenant
-                    && entry.generation == lease.generation
-            })
-            .map(|entry| entry.picture.checkpoint.clone()))
+        let held = inner.sources.get(&lease.source).filter(|entry| {
+            entry.held && entry.tenant == lease.tenant && entry.generation == lease.generation
+        });
+        Ok(match held {
+            Some(entry) if entry.paused => Place::Paused,
+            Some(entry) => Place::held(entry.picture.checkpoint.clone()),
+            None => Place::Lost,
+        })
     }
 
     async fn admit(&self, batch: Batch) -> Result<Admitted, Unavailable> {
@@ -223,8 +250,8 @@ impl Admission for ReferenceAdmission {
         let digest = canonical_checksum(&batch);
         match &batch.order {
             Order::Reader { generation, after } => {
-                // Generation 0 was never granted to anybody.
-                if entry.generation == 0 || *generation != entry.generation {
+                // A generation that nobody holds is nobody's to write under.
+                if !entry.held || *generation != entry.generation {
                     return Ok(Admitted::Fenced {
                         generation: entry.generation,
                     });
@@ -248,6 +275,10 @@ impl Admission for ReferenceAdmission {
                     return Ok(Admitted::Duplicate);
                 }
             }
+        }
+        // Last: what was stored before is safe, also while the source is paused.
+        if entry.paused {
+            return Ok(Admitted::Paused);
         }
 
         // From here on everything is one transaction: it cannot fail half-way.
@@ -926,6 +957,7 @@ pub struct Lossy<R> {
     pub inner: R,
     /// Lose every acknowledgement whose number (from 1) divides by this. 1 loses all.
     pub lose_every: usize,
+    pub reads: usize,
     pub asked: usize,
     pub passed_on: usize,
 }
@@ -935,6 +967,7 @@ impl<R> Lossy<R> {
         Self {
             inner,
             lose_every,
+            reads: 0,
             asked: 0,
             passed_on: 0,
         }
@@ -948,6 +981,7 @@ impl<R: SourceReader> SourceReader for Lossy<R> {
     }
 
     async fn read(&mut self, from: Option<&Position>, limit: usize) -> Result<Read, ReadError> {
+        self.reads += 1;
         self.inner.read(from, limit).await
     }
 
@@ -972,6 +1006,10 @@ pub trait AdmissionUnderTest: Admission {
     async fn picture(&self, source: Uuid) -> Picture;
     /// Somebody finished the work on `key`. False when none was open.
     async fn close_work(&self, source: Uuid, key: &str) -> bool;
+    /// Pause the source or let it go on.
+    async fn pause(&self, source: Uuid, paused: bool);
+    /// Another configuration. With a reason, reading starts over.
+    async fn reconfigure(&self, source: Uuid, start_over: Option<&str>);
 }
 
 #[async_trait]
@@ -992,6 +1030,12 @@ impl AdmissionUnderTest for ReferenceAdmission {
     async fn close_work(&self, source: Uuid, key: &str) -> bool {
         ReferenceAdmission::close_work(self, source, key)
     }
+    async fn pause(&self, source: Uuid, paused: bool) {
+        ReferenceAdmission::pause(self, source, paused);
+    }
+    async fn reconfigure(&self, source: Uuid, start_over: Option<&str>) {
+        ReferenceAdmission::reconfigure(self, source, start_over);
+    }
 }
 
 /// Storage that is down: no call arrives.
@@ -999,7 +1043,7 @@ struct Down;
 
 #[async_trait]
 impl Admission for Down {
-    async fn checkpoint(&self, _: &Lease) -> Result<Option<Checkpoint>, Unavailable> {
+    async fn checkpoint(&self, _: &Lease) -> Result<Place, Unavailable> {
         Err(Unavailable("storage is down".into()))
     }
     async fn admit(&self, _: Batch) -> Result<Admitted, Unavailable> {
@@ -1012,7 +1056,7 @@ struct DownForBatches<'a, A>(&'a A);
 
 #[async_trait]
 impl<A: Admission> Admission for DownForBatches<'_, A> {
-    async fn checkpoint(&self, lease: &Lease) -> Result<Option<Checkpoint>, Unavailable> {
+    async fn checkpoint(&self, lease: &Lease) -> Result<Place, Unavailable> {
         self.0.checkpoint(lease).await
     }
     async fn admit(&self, batch: Batch) -> Result<Admitted, Unavailable> {
@@ -1027,19 +1071,28 @@ struct Outdated<'a, A> {
     inner: &'a A,
     /// Take the source's lease once the reader was told that it holds it.
     take: Mutex<Option<Uuid>>,
+    /// Pause the source once the reader was told that it may read.
+    pause: Mutex<Option<Uuid>>,
     /// Hand out this checkpoint instead of the stored one.
     checkpoint: Option<Checkpoint>,
 }
 
 #[async_trait]
 impl<A: AdmissionUnderTest> Admission for Outdated<'_, A> {
-    async fn checkpoint(&self, lease: &Lease) -> Result<Option<Checkpoint>, Unavailable> {
+    async fn checkpoint(&self, lease: &Lease) -> Result<Place, Unavailable> {
         let answer = self.inner.checkpoint(lease).await?;
         let taken = self.take.lock().unwrap().take();
         if let Some(source) = taken {
             self.inner.take_lease(source).await;
         }
-        Ok(answer.map(|stored| self.checkpoint.clone().unwrap_or(stored)))
+        let paused = self.pause.lock().unwrap().take();
+        if let Some(source) = paused {
+            self.inner.pause(source, true).await;
+        }
+        Ok(match (&self.checkpoint, answer) {
+            (Some(other), Place::Held { .. }) => Place::held(other.clone()),
+            (_, answer) => answer,
+        })
     }
 
     async fn admit(&self, batch: Batch) -> Result<Admitted, Unavailable> {
@@ -1060,6 +1113,7 @@ pub async fn drain<R: SourceReader, A: Admission>(
             Ok(Turn::Idle) => return turns,
             Ok(Turn::Behind) => {}
             Ok(Turn::Fenced) => panic!("fenced while draining"),
+            Ok(Turn::Paused) => panic!("paused while draining"),
             Ok(Turn::Refused(refusal)) => panic!("refused while draining: {refusal}"),
             Ok(turn) => turns.push(turn),
             Err(error) => panic!("{error}"),
@@ -1190,7 +1244,12 @@ pub async fn assert_source_contract_with<S: OtherSide, A: AdmissionUnderTest>(
     let mut reader = Lossy::new(side.connect(), 0);
     // The checkpoint is read, the batch is not stored.
     let batch_lost = {
-        let stored = admission.checkpoint(&lease).await.unwrap().unwrap();
+        let stored = admission
+            .checkpoint(&lease)
+            .await
+            .unwrap()
+            .checkpoint()
+            .unwrap();
         let read = reader.read(stored.position.as_ref(), limit).await.unwrap();
         let Read::Records {
             records,
@@ -1245,7 +1304,12 @@ pub async fn assert_source_contract_with<S: OtherSide, A: AdmissionUnderTest>(
     let side = make();
     let (source, old) = start().await;
     let mut stale = Lossy::new(side.connect(), 0);
-    let stored = admission.checkpoint(&old).await.unwrap().unwrap();
+    let stored = admission
+        .checkpoint(&old)
+        .await
+        .unwrap()
+        .checkpoint()
+        .unwrap();
     let read = stale.read(stored.position.as_ref(), limit).await.unwrap();
     let new = admission.take_lease(source).await;
     if let Read::Records {
@@ -1312,6 +1376,7 @@ pub async fn assert_source_contract_with<S: OtherSide, A: AdmissionUnderTest>(
     let moment = Outdated {
         inner: admission,
         take: Mutex::new(Some(source)),
+        pause: Mutex::new(None),
         checkpoint: None,
     };
     assert_eq!(
@@ -1325,6 +1390,114 @@ pub async fn assert_source_contract_with<S: OtherSide, A: AdmissionUnderTest>(
     );
     assert_eq!(batches(&admission.picture(source).await), 0, "{kind}");
     assert_eq!(side.acknowledged(), 0, "{kind}");
+
+    // A pause, after the first batch. A reader that asks is not sent to the other side,
+    // and one that has read already stores and acknowledges nothing. The lease and the
+    // place stay, so the same lease goes on where it was.
+    let side = make();
+    let (source, lease) = start().await;
+    let first = turn(&mut side.connect(), admission, &lease, limit).await;
+    assert!(matches!(first, Ok(Turn::Admitted(_))), "{kind}: {first:?}");
+    let before = (
+        admission.checkpoint(&lease).await.unwrap(),
+        admission.picture(source).await,
+        side.acknowledged(),
+    );
+    assert!(matches!(before.0, Place::Held { .. }), "{kind}");
+    if turns.len() >= 2 {
+        let mut reader = Lossy::new(side.connect(), 0);
+        let moment = Outdated {
+            inner: admission,
+            take: Mutex::new(None),
+            pause: Mutex::new(Some(source)),
+            checkpoint: None,
+        };
+        assert_eq!(
+            turn(&mut reader, &moment, &lease, limit).await,
+            Ok(Turn::Paused),
+            "{kind}"
+        );
+        assert_eq!(reader.asked, 0, "{kind}: acknowledged while paused");
+    }
+    admission.pause(source, true).await;
+    let mut reader = Lossy::new(side.connect(), 0);
+    assert_eq!(
+        turn(&mut reader, admission, &lease, limit).await,
+        Ok(Turn::Paused),
+        "{kind}"
+    );
+    assert_eq!(
+        (reader.reads, reader.asked),
+        (0, 0),
+        "{kind}: read while paused"
+    );
+    drop(reader);
+    admission.pause(source, false).await;
+    assert_eq!(
+        (
+            admission.checkpoint(&lease).await.unwrap(),
+            admission.picture(source).await,
+            side.acknowledged(),
+        ),
+        before,
+        "{kind}: a pause moved something"
+    );
+    drain(&mut side.connect(), admission, &lease, limit).await;
+    assert_eq!(
+        content(&admission.picture(source).await),
+        expected,
+        "{kind}: a pause lost or doubled a record"
+    );
+
+    // Another configuration fences whoever reads. Reading goes on from the same place,
+    // or starts over, and then what is not known is on record as a gap.
+    for start_over in [None, Some("another scope")] {
+        let side = make();
+        let (source, old) = start().await;
+        turn(&mut side.connect(), admission, &old, limit)
+            .await
+            .unwrap();
+        let place = admission
+            .checkpoint(&old)
+            .await
+            .unwrap()
+            .checkpoint()
+            .unwrap();
+        admission.reconfigure(source, start_over).await;
+        assert_eq!(
+            turn(&mut side.connect(), admission, &old, limit).await,
+            Ok(Turn::Fenced),
+            "{kind}"
+        );
+        let new = admission.take_lease(source).await;
+        let now = admission
+            .checkpoint(&new)
+            .await
+            .unwrap()
+            .checkpoint()
+            .unwrap();
+        assert_eq!(now.sequence, place.sequence, "{kind}");
+        let gaps = admission.picture(source).await.gaps;
+        match start_over {
+            None => {
+                assert_eq!((now.position, gaps), (place.position, vec![]), "{kind}");
+                drain(&mut side.connect(), admission, &new, limit).await;
+                assert_eq!(
+                    content(&admission.picture(source).await),
+                    expected,
+                    "{kind}"
+                );
+            }
+            Some(reason) => {
+                assert_eq!(now.position, None, "{kind}");
+                let gap = Gap {
+                    after: place.position,
+                    reason: reason.into(),
+                };
+                assert_eq!(gaps, [gap], "{kind}");
+            }
+        }
+    }
 
     // A reader that works from a checkpoint that is no longer the latest: its batch
     // is not stored and not acknowledged. Needs a source of more than one batch.
@@ -1345,6 +1518,7 @@ pub async fn assert_source_contract_with<S: OtherSide, A: AdmissionUnderTest>(
         let moment = Outdated {
             inner: admission,
             take: Mutex::new(None),
+            pause: Mutex::new(None),
             checkpoint: Some(Checkpoint::default()),
         };
         assert_eq!(
@@ -1472,6 +1646,17 @@ pub async fn assert_answers_like_the_reference<A: AdmissionUnderTest>(real: &A) 
                 let closed = real.close_work(pairs.1, &key).await;
                 assert_eq!(reference.close_work(pairs.0, &key), closed);
             }
+            if dice.one_in(8) {
+                // Pausing twice, or going on when nothing is paused, changes nothing.
+                let paused = dice.one_in(3);
+                reference.pause(pairs.0, paused);
+                real.pause(pairs.1, paused).await;
+            }
+            if dice.one_in(25) {
+                let start_over = dice.one_in(2).then_some("another scope");
+                reference.reconfigure(pairs.0, start_over);
+                real.reconfigure(pairs.1, start_over).await;
+            }
             let sequence = reference.picture(pairs.0).checkpoint.sequence;
             let push =
                 descriptor.has(IntakeMode::Push) && (descriptor.modes.len() == 1 || dice.one_in(2));
@@ -1545,13 +1730,14 @@ pub async fn assert_answers_like_the_reference<A: AdmissionUnderTest>(real: &A) 
                     Admitted::Duplicate => "duplicate",
                     Admitted::Fenced { .. } => "fenced",
                     Admitted::Behind { .. } => "behind",
+                    Admitted::Paused => "paused",
                     Admitted::Refused(_) => "refused",
                 })
                 .or_default() += 1;
         }
     }
     // The dice reached every answer and every kind of change, or this shows little.
-    assert_eq!(answers.len(), 5, "{answers:?}");
+    assert_eq!(answers.len(), 6, "{answers:?}");
     assert!(answers.values().all(|n| *n >= 5), "{answers:?}");
     assert!(changes.iter().all(|n| *n >= 10), "{changes:?}");
 }
@@ -2049,6 +2235,20 @@ mod tests {
             "a delivery moves no position"
         );
 
+        // Paused: nothing is stored and nothing is wrong with it, so it is asked for again.
+        // What was stored before is still accepted.
+        admission.pause(source, true);
+        let early = delivery(tenant, source, "d-3", &["evt-3"]);
+        let paused = admission.admit(early).await.unwrap();
+        assert_eq!(paused, Admitted::Paused);
+        assert!(!paused.durable());
+        assert_eq!(delivery_answer(&paused), DeliveryAnswer::Retry);
+        let known = delivery(tenant, source, "d-1", &["evt-1"]);
+        let known = admission.admit(known).await.unwrap();
+        assert_eq!(delivery_answer(&known), DeliveryAnswer::Accepted);
+        admission.pause(source, false);
+        assert_eq!(admission.picture(source), picture);
+
         // Refusals are a client error and store nothing, not even the delivery id.
         let other_tenant = delivery(Uuid::now_v7(), source, "d-3", &["evt-3"]);
         let refused = admission.admit(other_tenant).await.unwrap();
@@ -2242,7 +2442,7 @@ mod tests {
             source,
             generation: 0,
         };
-        assert_eq!(admission.checkpoint(&nobody).await.unwrap(), None);
+        assert_eq!(admission.checkpoint(&nobody).await.unwrap(), Place::Lost);
         let batch = Batch {
             contract: INTAKE_CONTRACT_VERSION,
             omitted: vec![],
@@ -2439,6 +2639,7 @@ mod tests {
                     "rejected": [{ "index": 1, "refusal": "payload_too_large" }] }),
             ),
             (Admitted::Duplicate, json!({ "answer": "duplicate" })),
+            (Admitted::Paused, json!({ "answer": "paused" })),
             (
                 Admitted::Fenced { generation: 4 },
                 json!({ "answer": "fenced", "generation": 4 }),
@@ -2480,6 +2681,12 @@ mod tests {
         };
         assert_eq!(serde_json::to_value(&place).unwrap(), held);
         assert_eq!(serde_json::from_value::<Place>(held).unwrap(), place);
+        let paused = json!({ "lease": "paused" });
+        assert_eq!(serde_json::to_value(Place::Paused).unwrap(), paused);
+        assert_eq!(
+            serde_json::from_value::<Place>(paused).unwrap(),
+            Place::Paused
+        );
         let lost_field = json!({ "lease": "held", "sequence": 0 });
         assert!(serde_json::from_value::<Place>(lost_field).is_err());
     }

@@ -2,6 +2,7 @@
 
 import base64
 import json
+import os
 import secrets
 
 import lifecycle as lab
@@ -25,6 +26,16 @@ def fixed():
     ]:
         if image:
             values.setdefault(component, {})["image"] = image
+    registry = os.environ.get("ORBIT_HELM_TEST_REGISTRY")
+    tag = os.environ.get("ORBIT_HELM_TEST_TAG")
+    if registry or tag:
+        lab.check(
+            registry and tag and lab.args.preloaded,
+            "preloaded registry and tag required together",
+        )
+        values["imageRegistry"] = registry
+        for part in ("api", "web", "worker"):
+            values.setdefault(part, {})["tag"] = tag
     return values
 
 

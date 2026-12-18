@@ -182,6 +182,10 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::artifacts::get_artifact),
         )
         .route(
+            "/api/v1/artifacts/{artifact_id}/accept-report",
+            post(handlers::artifacts::accept_report),
+        )
+        .route(
             "/api/v1/artifacts/{artifact_id}/revoke",
             post(handlers::artifacts::revoke_artifact),
         )
@@ -468,6 +472,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/triggers/{trigger_id}",
             patch(handlers::triggers::update_trigger).delete(handlers::triggers::delete_trigger),
+        )
+        .route(
+            "/api/v1/incidents",
+            get(handlers::incidents::list_incidents),
+        )
+        .route(
+            "/api/v1/incidents/{id}/history",
+            get(handlers::incidents::incident_history).post(handlers::incidents::review_incident),
         )
         .route(
             "/api/v1/work",

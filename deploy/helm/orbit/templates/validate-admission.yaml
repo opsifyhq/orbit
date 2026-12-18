@@ -4,6 +4,14 @@
 {{- fail "images.allowedPrefixes requires the v1 ValidatingAdmissionPolicy API. Supply --kube-version 1.30.0 or later only for a compatible cluster" -}}
 {{- end -}}
 {{- end -}}
+{{- if .Values.launcher.admissionPolicy.preinstalled -}}
+{{- if or .Values.namespaceOnly (not .Values.launcher.enabled) .Values.launcher.admissionPolicy.enabled (not .Values.images.requireDigest) .Values.platform.seedWorkerProfile -}}
+{{- fail "preinstalled admission requires a dynamic launcher, chart admission disabled, strict image digests and no seeded profile. Keep namespaceOnly for fixed workers" -}}
+{{- end -}}
+{{- if and .Values.monitoring.serviceMonitor.enabled .Values.monitoring.serviceMonitor.namespace (ne .Values.monitoring.serviceMonitor.namespace .Release.Namespace) -}}
+{{- fail "preinstalled admission requires namespace-local monitoring" -}}
+{{- end -}}
+{{- end -}}
 {{- if .Values.namespaceOnly -}}
 {{- if or .Values.launcher.enabled .Values.launcher.admissionPolicy.enabled .Values.platform.seedWorkerProfile -}}
 {{- fail "namespaceOnly requires launcher.enabled=false, launcher.admissionPolicy.enabled=false and platform.seedWorkerProfile=false. Apply values-namespace.yaml last" -}}

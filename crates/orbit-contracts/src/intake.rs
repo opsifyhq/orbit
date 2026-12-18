@@ -26,7 +26,7 @@
 //! reader holds the connection's secret, and nothing in a batch may repeat it.
 //!
 //! The store implements [`Admission`] on PostgreSQL, and workers reach it through the worker
-//! API (#743). [`SourceReader`] is a target contract: this release has no adapter. #745 reads
+//! API (#743). [`SourceReader`] has a namespaced Kubernetes implementation. #745 reads
 //! Kubernetes, #746 receives webhooks.
 //! [`testing`] has a reference admission in memory and the suite an adapter must pass.
 
@@ -810,6 +810,9 @@ pub enum Admitted {
         sequence: u64,
         position: Option<Position>,
     },
+    /// Somebody paused the source. Nothing was stored, and nothing is wrong with the
+    /// batch: it is handed over again once the source goes on.
+    Paused,
     /// Nothing was stored and handing it over again will not help.
     Refused(BatchRefusal),
 }
@@ -838,7 +841,10 @@ pub enum DeliveryAnswer {
 pub fn delivery_answer(admitted: &Admitted) -> DeliveryAnswer {
     match admitted {
         Admitted::Stored(_) | Admitted::Duplicate => DeliveryAnswer::Accepted,
-        Admitted::Fenced { .. } | Admitted::Behind { .. } => DeliveryAnswer::Retry,
+        // A sender that gives up before the source goes on loses the delivery.
+        Admitted::Fenced { .. } | Admitted::Behind { .. } | Admitted::Paused => {
+            DeliveryAnswer::Retry
+        }
         Admitted::Refused(_) => DeliveryAnswer::Rejected,
     }
 }
@@ -872,11 +878,25 @@ pub struct LeaseRequest {
 pub struct LeaseGrant {
     pub tenant: Uuid,
     pub generation: u64,
+    /// The version of the source's configuration it was granted for. Another
+    /// configuration ends the lease.
+    pub version: u64,
     /// Seconds until it lapses unless renewed.
     pub lease_seconds: u64,
 }
 
-/// Names the grant to renew or give back.
+/// Extends the grant, and says how reading goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LeaseRenewal {
+    pub generation: u64,
+    /// Since the last renewal a read succeeded and found nothing more to read. This is
+    /// what tells a quiet source from one that cannot be reached: both renew.
+    #[serde(default)]
+    pub caught_up: bool,
+}
+
+/// Names the grant to give back or to ask about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LeaseRef {
@@ -903,7 +923,27 @@ pub enum Place {
         #[serde(deserialize_with = "Option::deserialize")]
         position: Option<Position>,
     },
+    /// The lease stands and somebody paused the source. The reader reads nothing, so it
+    /// takes nothing from the other side that could not be stored.
+    Paused,
     Lost,
+}
+
+impl Place {
+    pub fn held(checkpoint: Checkpoint) -> Self {
+        Self::Held {
+            sequence: checkpoint.sequence,
+            position: checkpoint.position,
+        }
+    }
+
+    /// Where to resume, when the reader may read.
+    pub fn checkpoint(self) -> Option<Checkpoint> {
+        match self {
+            Self::Held { sequence, position } => Some(Checkpoint { sequence, position }),
+            Self::Paused | Self::Lost => None,
+        }
+    }
 }
 
 /// Admission could not answer: storage is down, the request did not arrive. Nothing
@@ -920,9 +960,8 @@ impl std::fmt::Display for Unavailable {
 /// The platform's side. One transaction per batch.
 #[async_trait]
 pub trait Admission: Send + Sync {
-    /// The checkpoint a reader with this lease resumes from. `None` when the lease is
-    /// not the current one.
-    async fn checkpoint(&self, lease: &Lease) -> Result<Option<Checkpoint>, Unavailable>;
+    /// Where a reader with this lease resumes from, if it may read.
+    async fn checkpoint(&self, lease: &Lease) -> Result<Place, Unavailable>;
     async fn admit(&self, batch: Batch) -> Result<Admitted, Unavailable>;
 }
 
@@ -989,6 +1028,9 @@ pub enum Turn {
     Admitted(Stored),
     /// A batch that was stored before was acknowledged.
     Repeated,
+    /// The source is paused. Nothing was read, or what was read is not stored and not
+    /// acknowledged. The reader keeps its lease and asks again later.
+    Paused,
     /// The lease is gone. The reader stops and acknowledges nothing.
     Fenced,
     /// The reader was behind the stored checkpoint. Nothing was stored; the next turn
@@ -1029,12 +1071,14 @@ where
     R: SourceReader + ?Sized,
     A: Admission + ?Sized,
 {
-    let Some(stored) = admission
+    let stored = match admission
         .checkpoint(lease)
         .await
         .map_err(TurnError::Admission)?
-    else {
-        return Ok(Turn::Fenced);
+    {
+        Place::Held { sequence, position } => Checkpoint { sequence, position },
+        Place::Paused => return Ok(Turn::Paused),
+        Place::Lost => return Ok(Turn::Fenced),
     };
     let limit = limit.clamp(1, MAX_BATCH_RECORDS);
     let mut gap = None;
@@ -1091,6 +1135,7 @@ where
         Admitted::Duplicate => Turn::Repeated,
         Admitted::Fenced { .. } => return Ok(Turn::Fenced),
         Admitted::Behind { .. } => return Ok(Turn::Behind),
+        Admitted::Paused => return Ok(Turn::Paused),
         Admitted::Refused(refusal) => return Ok(Turn::Refused(refusal)),
     };
     // Stored. A failed acknowledgement only means the records come again.

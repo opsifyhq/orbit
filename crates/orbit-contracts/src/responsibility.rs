@@ -48,8 +48,9 @@ pub enum Occurs {
     Source { source: Uuid },
 }
 
-/// The most one occurrence may cost. Stored with every version; nothing enforces them
-/// until occurrences run.
+/// Frozen admission and execution limits. A day is the scheduled local date
+/// in this version's cadence timezone (UTC by default). Count each admitted
+/// occurrence once across versions, independent of scopes and retries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Budgets {

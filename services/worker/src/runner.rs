@@ -1527,6 +1527,15 @@ async fn append_harness_event(
 fn map_harness_event(
     event: HarnessEvent,
 ) -> (ExecutionEventKind, LogLevel, String, serde_json::Value) {
+    if event.kind == HarnessEventKind::ToolCall && orbit_contracts::private_tool_event(&event.data)
+    {
+        return (
+            ExecutionEventKind::ToolCall,
+            event.level,
+            "Private tool call".into(),
+            serde_json::json!({"redacted":true}),
+        );
+    }
     let kind = match event.kind {
         HarnessEventKind::Started | HarnessEventKind::Status => ExecutionEventKind::Status,
         HarnessEventKind::Log => ExecutionEventKind::Log,

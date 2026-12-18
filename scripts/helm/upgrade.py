@@ -4,9 +4,15 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
+
+import delivery
 import lifecycle as lab
+import trust
+from durable import seed
 from fixed_release import fixed
 
 previous = Path(os.environ["PREVIOUS_CHART"])
@@ -44,7 +50,7 @@ def change(verb, package, values):
     data = json.dumps(values)
     rendered = lab.run(lab.h + ["template", lab.ns, str(package), "-f", "-"], data)
     lab.check(
-        set(re.findall(r"^kind: (.+)$", rendered, re.M))
+        set(re.findall(r"^kind: (.+)$", rendered, re.MULTILINE))
         == {
             "Service",
             "ServiceAccount",
@@ -76,7 +82,7 @@ def running_images():
     return images
 
 
-def forward_upgrade(values, agent, before, claims):
+def forward_upgrade(values, agent, before, claims, verify):
     # Withdraw the old worker while the old application is still in service.
     worker = values.pop("worker")
     del values["namespaceOnly"]
@@ -91,7 +97,48 @@ def forward_upgrade(values, agent, before, claims):
     else:
         raise RuntimeError("worker still active")
     values["namespaceOnly"] = True
+    # Hold the candidate before its process can start or apply SQL.
+    started = time.monotonic()
+    broken = values | {"api": {"tag": "absent-" + lab.ns}, "imagePullPolicy": "Never"}
+    lab.preflight(broken)
+    cmd = lab.h + [
+        "upgrade",
+        lab.ns,
+        str(lab.args.package),
+        "--reset-values",
+        "--wait",
+        "--timeout",
+        "20s",
+        "-f",
+        "-",
+    ]
+    attempt = lab.sp.run(
+        cmd, input=json.dumps(broken), text=True, capture_output=True, timeout=60
+    )
+    lab.check(
+        attempt.returncode
+        and any(
+            c.get("state", {}).get("waiting", {}).get("reason") == "ErrImageNeverPull"
+            and c["image"].endswith(":absent-" + lab.ns)
+            for pod in lab.get("pods")
+            for c in pod["status"].get("containerStatuses", [])
+        ),
+        "expected stalled candidate API",
+    )
+    lab.check(
+        inventory() == before
+        and not any(
+            p["metadata"]["labels"]["app.kubernetes.io/component"] == "worker"
+            for p in lab.get("pods")
+        ),
+        "unsafe work or migration during failed rollout",
+    )
+    values["api"] = {"replicas": 2}
     change("upgrade", lab.args.package, values)
+    lab.report(
+        f"recovered with two API replicas after {time.monotonic() - started:.1f}s"
+    )
+
     current = inventory().split("|")
     prior = before.split("|")
     lab.check(current[:5] == prior[:5], "durable inventory changed")
@@ -102,9 +149,51 @@ def forward_upgrade(values, agent, before, claims):
     lab.check(
         claims == {p["metadata"]["uid"] for p in lab.get("pvc")}, "claims changed"
     )
-    values["worker"] = worker
-    change("upgrade", lab.args.package, values)
-    lab.verify(agent)
+    verify()
+    ready = [
+        pod
+        for pod in lab.get("pods")
+        if pod["metadata"]["labels"]["app.kubernetes.io/component"] == "api"
+        and not pod["metadata"].get("deletionTimestamp")
+        and all(
+            c["ready"] and c["image"].endswith(":0.43.0")
+            for c in pod["status"]["containerStatuses"]
+        )
+    ]
+    lab.check(len(ready) == 2, "candidate replicas not ready")
+    # Exercise version skew with intake closed. No task is submitted until
+    # every old worker is gone and the new worker has checked in.
+    for version in ("0.42.0", "0.43.0"):
+        cutoff = sql("SELECT clock_timestamp()")
+        values["worker"] = worker | {"tag": version}
+        change("upgrade", lab.args.package, values)
+        for _ in range(60):
+            pods = [
+                p
+                for p in lab.get("pods")
+                if p["metadata"]["labels"]["app.kubernetes.io/component"] == "worker"
+            ]
+            if (
+                len(pods) == 1
+                and not pods[0]["metadata"].get("deletionTimestamp")
+                and pods[0]["spec"]["containers"][0]["image"].endswith(":" + version)
+                and sql(
+                    f"SELECT count(*) FROM worker_heartbeats WHERE version='{version}' AND last_heartbeat_at > '{cutoff}'::timestamptz"
+                )
+                == "1"
+            ):
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError(
+                "expected exclusive worker and fresh versioned heartbeat"
+            )
+        lab.check(inventory() == "|".join(current), "work changed during skew")
+        verify()
+        lab.report(f"worker {version} heartbeat with intake held")
+    delivery.verify(sql, 1)
+    lab.verify(agent, replay=True)
+    delivery.verify(sql, 2)
     lab.check(
         sql("SELECT count(*) FROM executions WHERE status='succeeded'") == "2",
         "unexpected effect count",
@@ -117,12 +206,25 @@ def forward_upgrade(values, agent, before, claims):
 def exercise():
     values = fixed()
     del values["namespaceOnly"]
+    if mode == "forward":
+        roots, trust.material = trust.certificates(Path(directory), expired=False)
+        trust.create("Secret", trust.bundle, stringData={"roots.pem": roots["old"]})
+        values["caCertificates"] = {
+            "enabled": True,
+            "secretName": trust.bundle,
+            "key": "roots.pem",
+        }
     change("install", previous, values)
     agent, issued = lab.verify()
+    if mode == "forward":
+        delivery.register(agent)
     values["worker"] = {"enabled": True, "token": issued}
     change("upgrade", previous, values)
     lab.verify(agent)
+    if mode == "forward":
+        delivery.verify(sql, 1)
     previous_images = running_images()
+    verify = seed(sql)
     before = inventory()
     claims = {obj["metadata"]["uid"] for obj in lab.get("pvc")}
     lab.report(
@@ -146,7 +248,8 @@ def exercise():
         "unsafe configuration accepted",
     )
     if mode == "forward":
-        forward_upgrade(values, agent, before, claims)
+        forward_upgrade(values, agent, before, claims, verify)
+        verify()
         return
     for component in ("api", "web", "worker"):
         values.setdefault(component, {})["tag"] = "0.42.0"
@@ -172,6 +275,7 @@ def exercise():
         sql("SELECT count(*) FROM executions WHERE status='succeeded'") == "4",
         "repeated execution",
     )
+    verify()
     lab.report("chart rollback and re-upgrade verified")
     # Validate the SQL changes in a transaction without changing SQLx history.
     migrations = Path(__file__).resolve().parents[2] / "crates/orbit-store/migrations"
@@ -214,17 +318,31 @@ if __name__ == "__main__":
         hashlib.sha256(previous.read_bytes()).hexdigest() == published,
         "wrong published package",
     )
+
+    lab.check(
+        not os.environ.get("ORBIT_HELM_TEST_TAG")
+        and not os.environ.get("ORBIT_HELM_TEST_REGISTRY"),
+        "use published application versions",
+    )
     mode = os.environ.get("UPGRADE_MODE", "chart")
     lab.check(mode in ("chart", "forward"), "choose chart or forward")
     target = lab.run(["helm", "show", "chart", str(lab.args.package)])
-    version = re.search(r'^appVersion: "?([0-9.]+)"?$', target, re.M)
+    version = re.search(r'^appVersion: "?([0-9.]+)"?$', target, re.MULTILINE)
     lab.check(version and version[1] in ("0.42.0", "0.43.0"), "unsupported candidate")
     if mode == "forward":
         lab.check(version[1] == "0.43.0", "forward requires 0.43.0")
+        lab.check(
+            hashlib.sha256(lab.args.package.read_bytes()).hexdigest()
+            == "cf55a2718274f97c1a2b05e4a53921109bde335907bd1b9a29b095f95957978d",
+            "expected published 0.43.0",
+        )
         lab.report("forward mode, application rollback disabled")
     else:
         lab.report("chart-only mode, explicitly pinning 0.42.0 application images")
     lab.report(
         "candidate SHA256 " + hashlib.sha256(lab.args.package.read_bytes()).hexdigest()
     )
-    lab.cycle(exercise)
+    with ExitStack() as stack:
+        trust.cleanup = stack
+        directory = stack.enter_context(tempfile.TemporaryDirectory())
+        lab.cycle(exercise)

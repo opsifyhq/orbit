@@ -14,8 +14,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use async_trait::async_trait;
 use orbit_contracts::intake::{
-    state_is_known, Admission, Admitted, Batch, BatchRefusal, Checkpoint, Lease, Order, Position,
-    Record, RecordRefusal, Rejected, Revision, Scope, SourceDescriptor, Stored, Unavailable,
+    state_is_known, Admission, Admitted, Batch, BatchRefusal, Checkpoint, Lease, Order, Place,
+    Position, Record, RecordRefusal, Rejected, Revision, Scope, SourceDescriptor, Stored,
+    Unavailable,
 };
 use orbit_domain::canonical_checksum;
 use serde::Serialize;
@@ -46,6 +47,7 @@ struct SourceRow {
     lease_token_id: Option<Uuid>,
     generation: i64,
     held: bool,
+    paused: bool,
     sequence: i64,
     position: Option<Json<Position>>,
     last_batch: Option<String>,
@@ -112,15 +114,16 @@ impl Store {
     /// Grant the source's lease to a worker: when nobody holds it, when it lapsed, or
     /// when the same worker asks again (it started again and lost its place). Every grant
     /// moves the fence, so whoever held the one before stores nothing any more. `None`:
-    /// somebody else holds it. A source that is not this worker's is not found.
+    /// somebody else holds it. A source that is not this worker's is not found. Returns the
+    /// version of the configuration with the lease.
     pub async fn acquire_intake_lease(
         &self,
         worker: &IntakeWorker,
         source: Uuid,
         worker_id: &str,
         lease_seconds: u64,
-    ) -> StoreResult<Option<Lease>> {
-        let generation = sqlx::query_scalar::<_, i64>(
+    ) -> StoreResult<Option<(Lease, u64)>> {
+        let granted = sqlx::query_as::<_, (i64, i64)>(
             r#"
             UPDATE intake_sources
             SET generation = generation + 1, holder = $5, lease_token_id = $4,
@@ -128,7 +131,7 @@ impl Store {
             WHERE id = $1 AND org_id = $2 AND worker_profile_id = $3
               AND (holder IS NULL OR lease_until <= now()
                    OR (holder = $5 AND lease_token_id = $4))
-            RETURNING generation
+            RETURNING generation, version
             "#,
         )
         .bind(source)
@@ -139,12 +142,13 @@ impl Store {
         .bind(lease_seconds as f64)
         .fetch_optional(&self.pool)
         .await?;
-        if let Some(generation) = generation {
-            return Ok(Some(Lease {
+        if let Some((generation, version)) = granted {
+            let lease = Lease {
                 tenant: worker.org_id,
                 source,
                 generation: unsigned(generation),
-            }));
+            };
+            return Ok(Some((lease, unsigned(version))));
         }
         let held: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM intake_sources \
@@ -164,13 +168,15 @@ impl Store {
 
     /// Extend the lease of the worker it was granted to. A lease that lapsed and was
     /// granted to nobody else is still its holder's to renew, and its batches are still
-    /// admitted: the fence decides, not the clock.
+    /// admitted: the fence decides, not the clock. `caught_up`: the reader found nothing
+    /// more to read since it renewed last.
     pub async fn renew_intake_lease(
         &self,
         worker: &IntakeWorker,
         source: Uuid,
         generation: u64,
         lease_seconds: u64,
+        caught_up: bool,
     ) -> StoreResult<bool> {
         let Ok(generation) = i64::try_from(generation) else {
             return Ok(false);
@@ -178,7 +184,8 @@ impl Store {
         let renewed = sqlx::query(
             r#"
             UPDATE intake_sources
-            SET lease_until = now() + make_interval(secs => $6), updated_at = now()
+            SET lease_until = now() + make_interval(secs => $6), updated_at = now(),
+                caught_up_at = CASE WHEN $7 AND paused_at IS NULL THEN now() ELSE caught_up_at END
             WHERE id = $1 AND org_id = $2 AND worker_profile_id = $3
               AND lease_token_id = $4 AND generation = $5 AND holder IS NOT NULL
             "#,
@@ -189,6 +196,7 @@ impl Store {
         .bind(worker.token_id)
         .bind(generation)
         .bind(lease_seconds as f64)
+        .bind(caught_up)
         .execute(&self.pool)
         .await?;
         Ok(renewed.rows_affected() == 1)
@@ -237,12 +245,12 @@ impl Store {
         &self,
         lease: &Lease,
         worker: Option<&IntakeWorker>,
-    ) -> StoreResult<Option<Checkpoint>> {
+    ) -> StoreResult<Place> {
         let Ok(generation) = i64::try_from(lease.generation) else {
-            return Ok(None);
+            return Ok(Place::Lost);
         };
-        let row = sqlx::query_as::<_, (i64, Option<Json<Position>>)>(
-            "SELECT sequence, position FROM intake_sources \
+        let row = sqlx::query_as::<_, (i64, Option<Json<Position>>, bool)>(
+            "SELECT sequence, position, paused_at IS NOT NULL FROM intake_sources \
              WHERE id = $1 AND org_id = $2 AND generation = $3 AND holder IS NOT NULL \
                AND (NOT $4 OR (org_id = $5 AND worker_profile_id = $6 AND lease_token_id = $7))",
         )
@@ -255,10 +263,14 @@ impl Store {
         .bind(worker.map(|worker| worker.token_id))
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.map(|(sequence, position)| Checkpoint {
-            sequence: unsigned(sequence),
-            position: position.map(|position| position.0),
-        }))
+        Ok(match row {
+            Some((_, _, true)) => Place::Paused,
+            Some((sequence, position, false)) => Place::held(Checkpoint {
+                sequence: unsigned(sequence),
+                position: position.map(|position| position.0),
+            }),
+            None => Place::Lost,
+        })
     }
 
     /// One batch, in one transaction. Every return before the commit leaves nothing.
@@ -270,7 +282,8 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         // The lock comes first and everything else is read after it.
         let Some(source) = sqlx::query_as::<_, SourceRow>(
-            "SELECT org_id, descriptor, worker_profile_id, lease_token_id, generation, holder IS NOT NULL AS held, sequence, \
+            "SELECT org_id, descriptor, worker_profile_id, lease_token_id, generation, holder IS NOT NULL AS held, \
+                    paused_at IS NOT NULL AS paused, sequence, \
                     position, last_batch, \
                     snapshot_id, snapshot_seq \
              FROM intake_sources WHERE id = $1 FOR UPDATE",
@@ -339,6 +352,10 @@ impl Store {
                     return Ok(Admitted::Duplicate);
                 }
             }
+        }
+        // Last: what was stored before is safe, also while the source is paused.
+        if source.paused {
+            return Ok(Admitted::Paused);
         }
         let (sequence, delivery) = match &batch.order {
             Order::Reader { .. } => (Some(source.sequence + 1), None),
@@ -499,6 +516,27 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         }
+        if descriptor.kind == "kubernetes.watch" && sequence.is_some() && !open.is_empty() {
+            // Include existing openings so a new replica can catch up after a
+            // previous build admitted the first warning during a rolling upgrade.
+            sqlx::query(
+                "WITH inserted AS (
+                    INSERT INTO incidents(org_id, source_id, key, occurrence)
+                    SELECT $1, source_id, key, occurrence FROM intake_openings
+                    WHERE source_id = $2 AND key = ANY($3) AND closed_at IS NULL
+                    ON CONFLICT (source_id, key, occurrence) DO NOTHING RETURNING id, occurrence
+                )
+                INSERT INTO incident_transitions(incident_id, version, observed_sequence, phase, severity)
+                SELECT id, 1, $4, CASE WHEN occurrence = 1 THEN 'open' ELSE 'reopened' END, 'warning'
+                FROM inserted",
+            )
+            .bind(source.org_id)
+            .bind(batch.source)
+            .bind(open.into_iter().collect::<Vec<_>>())
+            .bind(sequence)
+            .execute(&mut *tx)
+            .await?;
+        }
         if !stored.rejected.is_empty() {
             let places: Vec<i32> = stored
                 .rejected
@@ -587,7 +625,8 @@ impl Store {
             SET sequence = COALESCE($2, sequence),
                 last_batch = CASE WHEN $2::bigint IS NULL THEN last_batch ELSE $3 END,
                 position = CASE WHEN $4 THEN $5::json ELSE position END,
-                snapshot_id = $6, snapshot_seq = $7, updated_at = now()
+                snapshot_id = $6, snapshot_seq = $7, updated_at = now(),
+                last_admitted_at = clock_timestamp()
             WHERE id = $1
             "#,
         )
@@ -608,7 +647,7 @@ impl Store {
 
 #[async_trait]
 impl Admission for WorkerIntake<'_> {
-    async fn checkpoint(&self, lease: &Lease) -> Result<Option<Checkpoint>, Unavailable> {
+    async fn checkpoint(&self, lease: &Lease) -> Result<Place, Unavailable> {
         self.store
             .intake_checkpoint(lease, Some(&self.worker))
             .await
@@ -627,7 +666,7 @@ impl Admission for WorkerIntake<'_> {
 /// worker goes through [`Store::intake_for_worker`].
 #[async_trait]
 impl Admission for Store {
-    async fn checkpoint(&self, lease: &Lease) -> Result<Option<Checkpoint>, Unavailable> {
+    async fn checkpoint(&self, lease: &Lease) -> Result<Place, Unavailable> {
         self.intake_checkpoint(lease, None)
             .await
             .map_err(unavailable)
