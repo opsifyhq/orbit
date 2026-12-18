@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { changeKeys, isReviewRequired, proposeAgentChange } from "@/lib/changes";
 
 import { ScheduleEditor, type ScheduleValue } from "@/components/schedule-editor";
+import { GuidedComposer } from "@/components/composer/guided-composer";
 import { Badge } from "@/components/ui/badge";
 import {
   SectionCard,
@@ -22,6 +23,7 @@ import {
 } from "@/components/ui/section-nav";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ChoiceCard } from "@/components/ui/choice-card";
 import { Field } from "@/components/ui/field";
@@ -160,6 +162,14 @@ export default function WorkPage() {
     );
   }
 
+  function applyGuidedDraft(resource: "agent" | "skill" | "team", rendered: Record<string, unknown>) {
+    saveWorkDraft();
+    window.sessionStorage.setItem(`orbit:composer:${resource}`, JSON.stringify(rendered));
+    setGuidedOpen(false);
+    if (resource === "team") router.push("/agent-teams/new?composer=1&returnTo=work");
+    else if (resource === "agent") router.push("/agents/new?composer=1&returnTo=work");
+  }
+
   // New schedules start in the viewer's own time zone (set after mount: the server
   // render cannot know it).
   useEffect(() => {
@@ -177,6 +187,7 @@ export default function WorkPage() {
 
   const queryClient = useQueryClient();
   const [creating, setCreating] = useState(false);
+  const [guidedOpen, setGuidedOpen] = useState(false);
   // Identifies this attempt to start work; renewed whenever what is being started changes.
   const runKey = useRef(randomId());
   useEffect(() => {
@@ -544,14 +555,19 @@ export default function WorkPage() {
               <p className="text-[13px] text-muted-foreground">
                 {whoType === "agent" ? "Choose an existing agent, or create one here." : "Choose an existing team, or create one here."}
               </p>
-              <Button asChild size="sm" variant="outline">
-                <Link
-                  href={`${whoType === "agent" ? "/agents/new" : "/agent-teams/new"}?returnTo=work`}
-                  onClick={saveWorkDraft}
-                >
-                  <Plus /> {whoType === "agent" ? "New agent" : "New team"}
-                </Link>
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" size="sm" variant="outline" onClick={() => setGuidedOpen(true)}>
+                  <Sparkles /> Guided setup
+                </Button>
+                <Button asChild size="sm" variant="outline">
+                  <Link
+                    href={`${whoType === "agent" ? "/agents/new" : "/agent-teams/new"}?returnTo=work`}
+                    onClick={saveWorkDraft}
+                  >
+                    <Plus /> {whoType === "agent" ? "New agent" : "New team"}
+                  </Link>
+                </Button>
+              </div>
             </div>
             {whoType === "agent" ? (
               agents.isLoading ? (
@@ -848,6 +864,20 @@ export default function WorkPage() {
           </Button>
         </div>
       </div>
+
+      <Dialog open={guidedOpen} onOpenChange={setGuidedOpen}>
+        <DialogContent className="max-h-[92vh] max-w-3xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Create with guided setup</DialogTitle>
+          </DialogHeader>
+          <GuidedComposer
+            resources={["agent", "team"]}
+            initialResource={whoType === "team" ? "team" : "agent"}
+            onApply={applyGuidedDraft}
+            compact
+          />
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
