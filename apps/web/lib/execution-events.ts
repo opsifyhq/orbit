@@ -187,6 +187,41 @@ export function describeEvent(event: ExecutionEventRecord): EventView {
     return { label: "Agent", tone: "agent", title: event.message, prose: true };
   }
 
+  if (event.kind === "log" && d.source === "memory") {
+    const memoryEvent = typeof d.event === "string" ? d.event : "event";
+    const count = typeof d.count === "number" ? d.count : null;
+    const bytes = typeof d.bytes === "number" ? d.bytes : null;
+    const previews = Array.isArray(d.entries)
+      ? d.entries
+          .map((entry) => {
+            const item = record(entry);
+            const kind = typeof item.kind === "string" ? item.kind : "memory";
+            const preview = typeof item.preview === "string" ? item.preview : "";
+            return preview ? `${kind}: ${preview}` : kind;
+          })
+          .join(" · ")
+      : typeof d.preview === "string"
+        ? d.preview
+        : "";
+    const error = typeof d.error === "string" ? d.error : "";
+    const detail =
+      previews ||
+      error ||
+      [count !== null ? `${count} ${count === 1 ? "entry" : "entries"}` : null, bytes !== null ? `${bytes} bytes` : null]
+        .filter(Boolean)
+        .join(" · ");
+    return {
+      label: "Memory",
+      tone: memoryEvent.endsWith("_failed") ? "warning" : "plain",
+      title: event.message,
+      detail: detail ? oneLine(detail, 300) : undefined,
+      badge: {
+        text: memoryEvent === "retrieved" ? "Retrieved" : memoryEvent === "stored" ? "Stored" : "Warning",
+        tone: memoryEvent === "retrieved" ? "neutral" : memoryEvent === "stored" ? "success" : "warning",
+      },
+    };
+  }
+
   if (event.kind === "log" && d.source === "auto_mode") {
     const outcome = typeof d.outcome === "string" ? d.outcome : "ask";
     const decisionSource = typeof d.decisionSource === "string" ? d.decisionSource : "unknown";
@@ -353,7 +388,8 @@ export function isKeyEvent(event: ExecutionEventRecord): boolean {
     return true;
   }
   if (event.kind === "log") {
-    return data(event).source === "auto_mode" || event.level === "warn" || event.level === "error";
+    const source = data(event).source;
+    return source === "auto_mode" || source === "memory" || event.level === "warn" || event.level === "error";
   }
   return false;
 }

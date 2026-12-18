@@ -99,7 +99,9 @@ task-relevant selection into each run's payload:
 Retrieval ranks entries by task-token overlap, kind (preferences/facts/state first) and
 recency, then enforces `maxEntries` and a strict `maxContextBytes` budget. Expired entries
 and entries older than `retentionDays` are not retrieved. The hourly memory pruner removes
-expired rows.
+expired rows. Each execution timeline shows **Memory** events for what was retrieved
+(count, kinds, byte size and bounded previews) and what was stored after a successful run;
+failed retrieval/storage is a warning and never fails the run.
 
 **Agent Studio** (Autonomy and limits → Memory) sets enabled, strategy, retention, entries
 and byte budget. The agent page **Memory** tab lists stored entries and lets an editor add,

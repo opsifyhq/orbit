@@ -56,3 +56,36 @@ test("auto mode events show classifier rationale without exposing arguments", ()
   assert.match(view.detail ?? "", /model reviewer/);
   assert.equal(view.badge?.text, "Allowed");
 });
+
+test("memory retrieved and stored events show counts and previews", () => {
+  const retrieved = describeEvent({
+    ...status("memory retrieved: 2 entries (42 bytes)", {
+      source: "memory",
+      event: "retrieved",
+      count: 2,
+      bytes: 42,
+      entries: [
+        { id: "a", kind: "preference", bytes: 20, preview: "Report amounts in EUR" },
+        { id: "b", kind: "summary", bytes: 22, preview: "Last run saw pod-1 unhealthy" },
+      ],
+    }),
+    kind: "log",
+  });
+  assert.equal(retrieved.label, "Memory");
+  assert.equal(retrieved.badge?.text, "Retrieved");
+  assert.match(retrieved.detail ?? "", /preference: Report amounts in EUR/);
+  assert.match(retrieved.detail ?? "", /summary: Last run saw pod-1 unhealthy/);
+
+  const stored = describeEvent({
+    ...status("memory stored: run summary (30 bytes)", {
+      source: "memory",
+      event: "stored",
+      kind: "summary",
+      bytes: 30,
+      preview: "Task: check pods\nOutcome: all healthy",
+    }),
+    kind: "log",
+  });
+  assert.equal(stored.badge?.text, "Stored");
+  assert.match(stored.detail ?? "", /Task: check pods/);
+});

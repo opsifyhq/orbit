@@ -623,7 +623,8 @@ async fn run_execution_inner(
     let grants = context.grants;
 
     // Memory v2: retrieve the most relevant curated/episodic entries for this task and
-    // inject a bounded memory block into the execution input.
+    // inject a bounded memory block into the execution input. Record what was retrieved
+    // (bounded previews, ids and kinds) in the timeline for observability.
     if spec.memory.enabled && spec.memory.strategy != orbit_domain::MemoryStrategy::None {
         let task = execution
             .input
@@ -631,20 +632,81 @@ async fn run_execution_inner(
             .or_else(|| execution.input.get("prompt"))
             .and_then(|value| value.as_str())
             .unwrap_or("");
-        if let Ok(entries) = state
+        match state
             .client
             .list_memory(execution_id, execution.agent_id, Some(task))
             .await
         {
-            if !entries.is_empty() {
-                let memory_text = entries
+            Ok(entries) => {
+                let bytes: usize = entries.iter().map(|entry| entry.content.len()).sum();
+                let entries_meta: Vec<serde_json::Value> = entries
                     .iter()
-                    .map(|e| format!("[{}] {}", e.kind, e.content))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if let Some(payload) = input.payload.as_object_mut() {
-                    payload.insert("memory".into(), serde_json::json!(memory_text));
+                    .map(|entry| {
+                        serde_json::json!({
+                            "id": entry.id,
+                            "kind": entry.kind,
+                            "bytes": entry.content.len(),
+                            "preview": truncate_utf8(&entry.content, 180),
+                        })
+                    })
+                    .collect();
+                if !entries.is_empty() {
+                    let memory_text = entries
+                        .iter()
+                        .map(|e| format!("[{}] {}", e.kind, e.content))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if let Some(payload) = input.payload.as_object_mut() {
+                        payload.insert("memory".into(), serde_json::json!(memory_text));
+                    }
                 }
+                let _ = state
+                    .client
+                    .event(
+                        execution_id,
+                        &crate::client::EventRequest {
+                            kind: "log",
+                            level: "info",
+                            message: &format!(
+                                "memory retrieved: {} {} ({} bytes)",
+                                entries.len(),
+                                if entries.len() == 1 {
+                                    "entry"
+                                } else {
+                                    "entries"
+                                },
+                                bytes
+                            ),
+                            data: serde_json::json!({
+                                "source": "memory",
+                                "event": "retrieved",
+                                "count": entries.len(),
+                                "bytes": bytes,
+                                "maxEntries": spec.memory.max_entries_or_default(),
+                                "maxContextBytes": spec.memory.max_context_bytes_or_default(),
+                                "entries": entries_meta,
+                            }),
+                        },
+                    )
+                    .await;
+            }
+            Err(error) => {
+                let _ = state
+                    .client
+                    .event(
+                        execution_id,
+                        &crate::client::EventRequest {
+                            kind: "log",
+                            level: "warn",
+                            message: "memory retrieval failed; continuing without memory",
+                            data: serde_json::json!({
+                                "source": "memory",
+                                "event": "retrieval_failed",
+                                "error": truncate_utf8(&error.to_string(), 300),
+                            }),
+                        },
+                    )
+                    .await;
             }
         }
     }
@@ -1260,12 +1322,56 @@ async fn run_execution_inner(
                     "source": "run",
                     "strategy": if kind == "summary" { "summary" } else { "short_term" },
                 });
-                if let Err(error) = state
+                match state
                     .client
                     .store_memory(execution_id, execution.agent_id, kind, &summary, &metadata)
                     .await
                 {
-                    tracing::warn!(%error, %execution_id, "could not store execution memory");
+                    Ok(()) => {
+                        let _ = state
+                            .client
+                            .event(
+                                execution_id,
+                                &crate::client::EventRequest {
+                                    kind: "log",
+                                    level: "info",
+                                    message: &format!(
+                                        "memory stored: {} ({} bytes)",
+                                        if kind == "summary" { "run summary" } else { "recent episode" },
+                                        summary.len()
+                                    ),
+                                    data: serde_json::json!({
+                                        "source": "memory",
+                                        "event": "stored",
+                                        "kind": kind,
+                                        "bytes": summary.len(),
+                                        "strategy": if kind == "summary" { "summary" } else { "short_term" },
+                                        "preview": truncate_utf8(&summary, 180),
+                                    }),
+                                },
+                            )
+                            .await;
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, %execution_id, "could not store execution memory");
+                        let _ = state
+                            .client
+                            .event(
+                                execution_id,
+                                &crate::client::EventRequest {
+                                    kind: "log",
+                                    level: "warn",
+                                    message: "memory storage failed",
+                                    data: serde_json::json!({
+                                        "source": "memory",
+                                        "event": "storage_failed",
+                                        "kind": kind,
+                                        "error": truncate_utf8(&error.to_string(), 300),
+                                    }),
+                                },
+                            )
+                            .await;
+                    }
                 }
             }
         }
