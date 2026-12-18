@@ -101,8 +101,8 @@ impl Store {
             .0)
     }
 
-    /// Delete a skill that nothing references. Agents and worker profiles name skills
-    /// by slug, so a deleted slug could be registered again by someone else and silently
+    /// Delete a skill that nothing references. Agents and agent teams name skills by
+    /// slug, so a deleted slug could be registered again by someone else and silently
     /// load their content into those agents (#322); a referenced skill is a conflict.
     pub async fn delete_skill(&self, org_id: Uuid, skill_id: Uuid) -> StoreResult<()> {
         let mut tx = self.begin().await?;
@@ -127,8 +127,7 @@ impl Store {
         Ok(())
     }
 
-    /// Agents (current version), agent teams and worker profiles that reference the
-    /// skill's slug.
+    /// Agents (current version) and agent teams that reference the skill's slug.
     async fn refuse_referenced_skill(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         org_id: Uuid,
@@ -147,11 +146,6 @@ impl Store {
             FROM agent_teams tm
             JOIN target t ON tm.definition -> 'skills' ? t.slug
             WHERE tm.org_id = $1
-            UNION ALL
-            SELECT 'worker profile ' || p.name
-            FROM worker_profiles p
-            JOIN target t ON t.slug = ANY(p.skill_slugs)
-            WHERE p.org_id = $1
             ORDER BY 1
             LIMIT 5
             "#,

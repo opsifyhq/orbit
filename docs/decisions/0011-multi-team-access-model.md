@@ -40,7 +40,7 @@ Enforcement is server-side in repositories and handlers, never UI-only:
 
 - List/get/update/delete/execute/export apply an access predicate
 - Execution creation checks access to the agent and every referenced connection
-- Worker profiles may only reference visible agents/skills/connections
+- Worker profiles may only reference visible agents/connections
 - Workers claim only executions visible to their profile's team; no cross-team claims
 - SSE/logs/approvals use the same visibility
 - IDOR tests prove inaccessible IDs return 404/403 (no existence leak)

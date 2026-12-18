@@ -106,7 +106,7 @@ export function BulkActionsBar({
             <li>
               {noun(failed, item)} cannot be{" "}
               {action === "activate" ? "activated" : action === "archive" ? "archived" : "deleted"} and will stay selected.
-              {/* The server says why, e.g. which agents or worker profiles still use a skill. */}
+              {/* The server says why, e.g. which agents or teams still use a skill. */}
               <ul className="mt-1 list-[circle] space-y-0.5 pl-5 text-muted-foreground">
                 {preview.failed.slice(0, 5).map((failure) => (
                   <li key={failure.id}>{failure.message}</li>

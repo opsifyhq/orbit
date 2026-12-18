@@ -133,7 +133,6 @@ async fn seed_worker_profile(
             &config.image_tag,
             "all",
             &[],
-            &[],
             None,
             None,
             None,

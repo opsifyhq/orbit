@@ -141,7 +141,7 @@ function Skills() {
             <span className="sm:hidden">Reusable SKILL.md packages agents load by description.</span>
             <span className="hidden sm:inline">
               Reusable SKILL.md packages. An agent loads a skill when its description fits the task; attach
-              skills to agents, teams or worker profiles.
+              skills to agents or teams.
             </span>{" "}
             <Link
               href={docRoute("guide/skills")}
@@ -265,7 +265,7 @@ function Skills() {
             </Button>
           }
         >
-          Which agents, teams and worker profiles use each skill is unknown until it loads, so In use and Not
+          Which agents and teams use each skill is unknown until it loads, so In use and Not
           used cannot be shown.
         </Callout>
       ) : null}
@@ -391,7 +391,7 @@ function Skills() {
         <EmptyState
           icon={<BookOpen />}
           title="No skills yet"
-          description="Write a SKILL.md or import one, then attach it to agents, teams or worker profiles. ORBIT copies attached skills into each harness's skills folder: .pi/skills for Pi, .opencode/skills for OpenCode."
+          description="Write a SKILL.md or import one, then attach it to agents or teams. ORBIT copies attached skills into each harness's skills folder: .pi/skills for Pi, .opencode/skills for OpenCode."
           action={
             <div className="flex flex-wrap justify-center gap-2">
               <ImportPortableButton label="Import SKILL.md" />

@@ -75,16 +75,13 @@ test("a run is unmet only when no single live worker has every tool", () => {
   assert.equal(joinTools(["a", "b", "c"]), "a, b and c");
 });
 
-test("profile gaps name the tools skills and agents need that the profile lacks", () => {
+test("profile gaps name the tools selected agents and their skills need that the profile lacks", () => {
   const skills = [
     { slug: "deploy", name: "Deploy", requiredTools: ["kubectl", "helm", "git"] },
     { slug: "plan", name: "Plan", requiredTools: ["tofu"] },
   ];
-  const base = { harness: "opencode", image: "", tools: ["kubectl"], skills, skillSlugs: ["deploy"], agents: [] };
-  assert.deepEqual(profileToolGaps(base), {
-    gaps: [{ tool: "helm", neededBy: ["skill Deploy"] }],
-    imageKnown: true,
-  });
+  const base = { harness: "opencode", image: "", tools: ["kubectl"], skills, agents: [] };
+  assert.deepEqual(profileToolGaps(base), { gaps: [], imageKnown: true });
   assert.equal(profileToolGaps({ ...base, image: "ghcr.io/opsifyhq/orbit/orbit-worker-opencode" }).imageKnown, true);
   assert.equal(isHarnessImage("192.0.2.10:5000/orbit/orbit-worker-pi:0.37.0", "pi"), true);
   assert.equal(isHarnessImage("orbit-worker-claude:0.40.0", "claude_code"), true);
@@ -96,8 +93,7 @@ test("profile gaps name the tools skills and agents need that the profile lacks"
   });
   assert.equal(custom.imageKnown, false);
   assert.deepEqual(custom.gaps, [
-    { tool: "git", neededBy: ["skill Deploy"] },
-    { tool: "helm", neededBy: ["skill Deploy", "agent Infra"] },
+    { tool: "helm", neededBy: ["agent Infra"] },
     { tool: "tofu", neededBy: ["Infra's skill Plan"] },
   ]);
 });

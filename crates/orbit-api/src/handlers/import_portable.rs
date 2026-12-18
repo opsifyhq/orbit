@@ -533,16 +533,6 @@ async fn translate(
                         .await,
                 );
             }
-            for (index, skill) in spec.skills.iter().enumerate() {
-                resolver
-                    .resolve(
-                        Ref::Skill,
-                        skill,
-                        &format!("spec.skills[{index}]"),
-                        &mut found.unresolved,
-                    )
-                    .await;
-            }
             let mut env_mapping_ids = Vec::new();
             for (index, mapping) in spec.env_mappings.iter().enumerate() {
                 env_mapping_ids.push(
@@ -577,7 +567,6 @@ async fn translate(
                     image_tag: spec.image_tag.unwrap_or_default(),
                     agent_scope: spec.agent_scope,
                     agent_ids,
-                    skill_slugs: spec.skills,
                     auth_secret_name: None,
                     env: Value::Object(env),
                     env_mappings: Value::Null,
@@ -709,16 +698,6 @@ async fn translate(
                         )
                         .await,
                 );
-            }
-            for (index, skill) in spec.skills.iter().enumerate() {
-                resolver
-                    .resolve(
-                        Ref::Skill,
-                        skill,
-                        &format!("spec.skills[{index}]"),
-                        &mut found.unresolved,
-                    )
-                    .await;
             }
             let work_source = match spec.work_source.clone() {
                 Some(mut value) => {

@@ -23,7 +23,6 @@ import {
   useEnvMappings,
   useHarnesses,
   useMeta,
-  useSkills,
   useWorkerProfileEnvMappings,
 } from "@/lib/queries";
 import type { WorkerLaunch, WorkerProfile } from "@/lib/types";
@@ -46,7 +45,7 @@ import { AuthSecretField } from "./model-section";
 import { PermissionGroups } from "./permissions-section";
 import { ResourceFields } from "./resources-section";
 import { BasicsFields, ImageFields, VersionFields } from "./runtime-section";
-import { AgentScopeFields, SkillFields } from "./scope-section";
+import { AgentScopeFields } from "./scope-section";
 import { FormGroup, isActive } from "./shared";
 import { fieldForServerIssue, FIELD_SECTION, type ProfileField } from "@/lib/worker-profile-validation";
 import {
@@ -109,7 +108,6 @@ export function WorkerEditor({
   const confirm = useConfirm();
 
   const agents = useAllAgents({ status: "current" });
-  const skills = useSkills();
   const connections = useConnections();
   const harnesses = useHarnesses();
   const meta = useMeta();
@@ -512,9 +510,6 @@ export function WorkerEditor({
             >
               <AgentScopeFields form={form} agents={agents.data?.items ?? []} />
             </FormGroup>
-            <FormGroup title="Skills" description="Shared skills the worker prepares at startup.">
-              <SkillFields form={form} skills={skills.data ?? []} />
-            </FormGroup>
           </SectionCard>
 
           <SectionCard id="permissions" active={active} onGo={goToSection}>
@@ -584,7 +579,6 @@ const FIELD_LABELS: Partial<Record<ProfileField, string>> = {
   memoryLimit: "Memory limit",
   workspaceSize: "Workspace size",
   agents: "Agents",
-  skills: "Skills",
 };
 
 function sameIds(a: string[], b: string[]): boolean {

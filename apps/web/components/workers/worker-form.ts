@@ -39,7 +39,6 @@ export type WorkerFormValues = {
   envMappingIds: string[];
   agentScope: "all" | "selected";
   agentIds: string[];
-  skillSlugs: string[];
   cpuRequest: string;
   memoryRequest: string;
   cpuLimit: string;
@@ -91,7 +90,6 @@ export const DEFAULT_WORKER_FORM: WorkerFormValues = {
   envMappingIds: [],
   agentScope: "all",
   agentIds: [],
-  skillSlugs: [],
   cpuRequest: "100m",
   memoryRequest: "256Mi",
   cpuLimit: "1",
@@ -139,7 +137,6 @@ export function valuesFromProfile(profile: WorkerProfile): WorkerFormValues {
     envMappingIds: [],
     agentScope: scoped ? "selected" : "all",
     agentIds: profile.agentIds,
-    skillSlugs: profile.skillSlugs,
     cpuRequest: resources.requests?.cpu ?? "100m",
     memoryRequest: resources.requests?.memory ?? "256Mi",
     cpuLimit: resources.limits?.cpu ?? "1",
@@ -264,7 +261,6 @@ export function buildProfileBody(values: WorkerFormValues, editing: WorkerProfil
     imageTag: values.tag.trim(),
     agentScope: values.agentScope,
     agentIds: values.agentScope === "selected" ? values.agentIds : [],
-    skillSlugs: values.skillSlugs,
     authSecretName: values.authSecret.trim() || undefined,
     // Stored values are never sent back by the API. `null` keeps each one as it is; this
     // form does not edit them (they are set through the API or an import).

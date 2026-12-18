@@ -329,7 +329,6 @@ async fn seed(env: &Env, org: &Org, suffix: &str) -> Seeded {
             "target": "docker",
             "executionDriver": "process",
             "agentIds": [agent["id"]],
-            "skillSlugs": [format!("docs-{suffix}")],
             "provider": format!("Gateway {suffix}"),
             "authSecretName": SECRET_VALUES[5],
             "env": { "API_TOKEN": SECRET_VALUES[2], "LOG_LEVEL": "debug" },

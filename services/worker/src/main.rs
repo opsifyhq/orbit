@@ -224,7 +224,6 @@ async fn main() -> anyhow::Result<()> {
         execution_driver,
         target,
         profile_agent_ids: session.agent_ids.clone(),
-        profile_skill_slugs: session.skill_slugs.clone(),
         allow_web_search: session.allow_web_search,
         allow_web_fetch: session.allow_web_fetch,
         native_tool_permissions: session.native_tool_permissions,

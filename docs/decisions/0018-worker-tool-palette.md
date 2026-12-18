@@ -136,8 +136,8 @@ installed from the pinned Debian base, as `curl` and `git` are today.
     worker compares the snapshot with what it detected and fails the run with the missing
     tools named, instead of letting the agent find out halfway.
 - **Missing tools are visible before a run is stuck.**
-  - The worker editor warns when a skill on the profile, or on an agent it claims, needs a
-    tool the profile doesn't provide.
+  - The worker editor warns when an agent the profile claims needs a tool the profile
+    doesn't provide.
   - A queued execution that no live worker can claim says which tools are missing.
 
 ### 5. Credentials stay where they are
@@ -222,9 +222,8 @@ actions. `kubectl` in a worker is the escape hatch.
    worker editor warning. The skill's `requiredTools` field is the source of truth;
    `orbit-requires-tools` is translated only at the SKILL.md import and export boundary,
    not read from frontmatter stored in a skill's content. A requirement names any tool workers report
-   (`orbit_domain::WORKER_TOOL_SLUGS`), not only catalog tools. The editor checks the
-   profile's skills and, when it is limited to selected agents, theirs; for a profile with
-   its own image it says the tools are unconfirmed.
+   (`orbit_domain::WORKER_TOOL_SLUGS`), not only catalog tools. The editor checks the skills
+   of selected agents; for a profile with its own image it says the tools are unconfirmed.
 
 **Open questions**
 - Should `infrastructure` tools also need an explicit per-agent grant (like connector

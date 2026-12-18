@@ -130,7 +130,7 @@ export function ProfilesSection({
         <EmptyState
           icon={<Server />}
           title="No worker profiles yet"
-          description="A profile says what a worker runs: its harness, where it starts, and which agents and skills it serves. Create one, then launch it."
+          description="A profile says what a worker runs: its harness, where it starts, and which agents it may claim. Create one, then launch it."
           action={
             <Button variant="outline" onClick={onCreate}>
               <Plus /> New worker profile

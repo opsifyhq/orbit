@@ -22,8 +22,7 @@ export type ProfileField =
   | "workspaceSize"
   | "envMappings"
   | "nativeTools"
-  | "agents"
-  | "skills";
+  | "agents";
 
 export type ProfileSection = "runtime" | "scope" | "permissions" | "environment" | "resources";
 
@@ -43,7 +42,6 @@ export const FIELD_SECTION: Record<ProfileField, ProfileSection> = {
   envMappings: "environment",
   nativeTools: "permissions",
   agents: "scope",
-  skills: "scope",
 };
 
 // ---------------------------------------------------------------------------------------
@@ -391,7 +389,6 @@ const PATH_FIELDS: Record<string, ProfileField> = {
   nativeToolPermissions: "nativeTools",
   agentIds: "agents",
   agentScope: "agents",
-  skillSlugs: "skills",
 };
 
 /**

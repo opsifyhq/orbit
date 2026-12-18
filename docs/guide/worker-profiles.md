@@ -13,7 +13,6 @@ in-cluster launcher; the API mints a scoped token per launch and revokes it on s
 | `target` / `executionDriver` | `local`, `docker`, `kubernetes` (default `docker`); `process` or `docker` (default `process`). Kubernetes worker pods have no Docker socket, so the editor offers only `process` there |
 | `agentScope` | `all` (dynamic: new agents included) or `selected` |
 | `agentIds` | Allowlist when scope is `selected` |
-| `skillSlugs`, `agentIds` | What the worker may run |
 | `authSecretName` | Existing Secret with harness auth (OpenCode/Pi). Must be allowed by the installer (`launcher.authSecrets`, default `orbit-opencode-auth*,orbit-pi-auth*`). Binding a new Secret takes an Owner or Admin; other profile editors can keep, clear or reuse a Secret already bound to a profile they manage. See [Kubernetes launcher](../development/kubernetes-launcher.md) |
 | `env` | Static env. Values are write-only: responses list names as `{ "NAME": { "hasValue": true } }` and never return a value |
 | `envMappings` | Connection/secret → env mappings (inline). References only (`envVar` plus `connectionId`, `secretKey` or `secretRef`); other keys are rejected |
@@ -103,8 +102,8 @@ may be interrupted). API: `GET/POST /api/v1/env-mappings`,
   disabled first). The card lists the workers running from the profile, each with **Logs**
   and **Stop**, and says when its last launch failed. **New worker profile** opens the
   worker editor; **Import** loads a profile from YAML. The editor has the sections Runtime
-  (which includes the harness auth secret), Agents and skills, Permissions, Environment,
-  Resources and Access control, and asks before you leave with unsaved changes.
+  (which includes the harness auth secret), Agents, Permissions, Environment, Resources
+  and Access control, and asks before you leave with unsaved changes.
 - **Launch history**: launches that have ended, with a "History" / "Archived" switch.
   Each launch shows its status and, when it failed, the error. **Launch again** starts a
   fresh one and **Logs** shows its container log. An ended (stopped or failed) launch
@@ -192,8 +191,7 @@ restricted to queued executions whose agent is `org`-visible or owned by that te
 profile can never claim another team's private agent. **Profile visibility is not claim
 scope:** making the profile organization-visible does not let it claim agents from other
 teams. Execution context/running/events/completion/cancel endpoints re-check the same rule,
-so knowing an execution ID is not enough. Agent and skill references on create/update must
-be visible to the caller.
+so knowing an execution ID is not enough. Agent references on create/update must be visible to the caller.
 
 If a run stays queued while its worker is online, check the agent's `visibility` and
 `ownerTeamId` against the profile's owning team. Move the agent, change its visibility, add

@@ -919,7 +919,6 @@ pub struct WorkerProfile {
     #[sqlx(default)]
     pub agent_scope: String,
     pub agent_ids: Vec<Uuid>,
-    pub skill_slugs: Vec<String>,
     pub provider: Option<String>,
     pub model: Option<String>,
     pub auth_secret_name: Option<String>,
@@ -1111,7 +1110,6 @@ mod redaction_tests {
             image_tag: "".into(),
             agent_scope: "all".into(),
             agent_ids: vec![],
-            skill_slugs: vec![],
             provider: None,
             model: None,
             auth_secret_name: None,

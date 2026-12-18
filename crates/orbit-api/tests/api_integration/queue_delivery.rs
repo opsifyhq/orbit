@@ -14733,7 +14733,6 @@ async fn cli_profile(app: &TestApp, name: &str, glab: bool, gh: bool, mappings: 
             "test",
             "all",
             &[],
-            &[],
             None,
             None,
             None,
