@@ -4,7 +4,7 @@ import { Fragment, Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, Plus, RotateCcw, SlidersHorizontal } from "lucide-react";
+import { BookOpen, Plus, RotateCcw, SlidersHorizontal , Sparkles} from "lucide-react";
 
 import { BulkActionsBar } from "@/components/bulk-actions-bar";
 import { BulkAccessDialog } from "@/components/bulk-access-dialog";
@@ -153,6 +153,11 @@ function Skills() {
         }
         actions={
           <div className="flex flex-wrap gap-2">
+            <Button asChild variant="outline">
+              <Link href="/composer?resource=skill">
+                <Sparkles /> Guided setup
+              </Link>
+            </Button>
             <Button asChild className={HEADER_PRIMARY}>
               <Link href="/skills/new">
                 <Plus /> New skill

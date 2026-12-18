@@ -11,7 +11,6 @@ import {
   Megaphone,
   Server,
   Settings,
-  Sparkles,
   ShieldCheck,
   Terminal,
   UsersRound,
@@ -58,7 +57,6 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: "/agents", label: "Agents", icon: Bot, keywords: "definitions studio" },
       { href: "/agent-teams", label: "Agent teams", icon: Workflow, keywords: "pipeline orchestration" },
       { href: "/skills", label: "Skills", icon: BookOpen, keywords: "skill.md packages" },
-      { href: "/composer", label: "Guided setup", icon: Sparkles, keywords: "composer ai draft guided create" },
     ],
   },
   {
