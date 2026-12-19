@@ -46,7 +46,8 @@ pub use runtime::{
     RUNTIME_STALE_AFTER_SECONDS,
 };
 pub use schedule::{
-    next_occurrence, parse_timezone, schedule_issues, validate_schedule, ScheduleError,
+    next_occurrence, parse_timezone, schedule_issues, stored_schedule_issues, validate_schedule,
+    ScheduleError,
 };
 pub use tool_policy::*;
 pub use worker_resources::*;

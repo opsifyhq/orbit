@@ -218,8 +218,11 @@ impl ResponsibilitySpec {
         }
         match &self.occurs {
             Occurs::Cadence { cron, timezone } => {
+                // Frozen versions are parsed again when an occurrence runs, so this also
+                // accepts the seconds and year fields older validation stored; they run
+                // at most once a minute (`orbit_domain::next_occurrence`).
                 if let Some(issue) =
-                    orbit_domain::schedule_issues(cron, timezone.as_deref(), "occurs.")
+                    orbit_domain::stored_schedule_issues(cron, timezone.as_deref(), "occurs.")
                         .into_iter()
                         .next()
                 {
