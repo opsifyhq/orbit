@@ -8200,6 +8200,10 @@ export interface components {
             name?: string | null;
             requiredTools?: string[] | null;
         };
+        /**
+         * @description Only `enabled` can be changed; a trigger's kind and config are fixed. Other fields are
+         *     refused instead of being ignored with a 200.
+         */
         UpdateTriggerRequest: {
             enabled?: boolean | null;
         };
@@ -9162,9 +9166,64 @@ export interface operations {
             };
             cookie?: never;
         };
+        /** @description Any fields of a team to change, and optionally expectedUpdatedAt */
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CreateTeamRequest"];
+                "application/json": {
+                    autoLaunch?: boolean;
+                    autonomy?: components["schemas"]["TeamAutonomy"] | null;
+                    /** @description Optional base/working branch for repository checkout. */
+                    branch?: string | null;
+                    connectionIds?: string[];
+                    description?: string;
+                    envMappingIds?: string[];
+                    /**
+                     * Format: date-time
+                     * @description The team's updatedAt as read; a write over a later change is a 409.
+                     */
+                    expectedUpdatedAt?: string;
+                    /** @description Harness for team steps. Falls back to the legacy agent harness or org default. */
+                    harness?: string | null;
+                    /**
+                     * @description Shared goal/instruction for the team. Passed to every step as configured system
+                     *     context, never mixed into the run instruction shown as the task.
+                     */
+                    instructions?: string;
+                    /**
+                     * @description `pipeline` runs each agent once in order. `native` runs the primary agent only
+                     *     and materializes the remaining agents as harness-native subagents. `workflow` runs
+                     *     the graph in `workflow`: steps joined by conditional lines, with parallel
+                     *     branches, joins and bounded loops.
+                     */
+                    mode?: string;
+                    model?: components["schemas"]["TeamModelOverride"] | null;
+                    name?: string;
+                    /** @description Multi-repository workspace. When empty, `repository`/`branch` are used. */
+                    repositories?: components["schemas"]["RepositorySpec"][];
+                    /**
+                     * @description Structured workspace repository (owner/repo). Instructions alone cannot drive
+                     *     repository checkout; this is passed to the worker.
+                     */
+                    repository?: string | null;
+                    /** @description Skills materialized for every step in the team. */
+                    skills?: string[];
+                    /** @description The agents in order. Not needed for a workflow. */
+                    steps?: components["schemas"]["TeamStepInput"][];
+                    /**
+                     * Format: int64
+                     * @description Per-step wall-clock timeout; defaults to 1 hour for team runs.
+                     */
+                    timeoutSeconds?: number | null;
+                    /** @description Schedule triggers for automatic team runs. Team triggers are schedule-only. */
+                    triggers?: components["schemas"]["TriggerSpec"][];
+                    workSource?: components["schemas"]["WorkSourceDefinition"] | null;
+                    /**
+                     * Format: uuid
+                     * @description Worker profile used for automatic launch.
+                     */
+                    workerProfileId?: string | null;
+                    workflow?: components["schemas"]["WorkflowDefinition"] | null;
+                };
             };
         };
         responses: {

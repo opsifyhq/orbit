@@ -776,10 +776,161 @@
           }
         ],
         "requestBody": {
+          "description": "Any fields of a team to change, and optionally expectedUpdatedAt",
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CreateTeamRequest"
+                "type": "object",
+                "description": "Unknown fields are refused (#E14): a client that posted the GET shape (fields under\n`spec`) used to get a misleading \"at least one step is required\".",
+                "properties": {
+                  "autoLaunch": {
+                    "type": "boolean"
+                  },
+                  "autonomy": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/TeamAutonomy",
+                        "description": "Team-wide autonomy policy. Omitted/follow_primary keeps each step agent's own level."
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "branch": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Optional base/working branch for repository checkout."
+                  },
+                  "connectionIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "envMappingIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "expectedUpdatedAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "The team's updatedAt as read; a write over a later change is a 409."
+                  },
+                  "harness": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Harness for team steps. Falls back to the legacy agent harness or org default."
+                  },
+                  "instructions": {
+                    "type": "string",
+                    "description": "Shared goal/instruction for the team. Passed to every step as configured system\ncontext, never mixed into the run instruction shown as the task."
+                  },
+                  "mode": {
+                    "type": "string",
+                    "description": "`pipeline` runs each agent once in order. `native` runs the primary agent only\nand materializes the remaining agents as harness-native subagents. `workflow` runs\nthe graph in `workflow`: steps joined by conditional lines, with parallel\nbranches, joins and bounded loops."
+                  },
+                  "model": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/TeamModelOverride",
+                        "description": "Team-level model override (optional)."
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "repositories": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/RepositorySpec"
+                    },
+                    "description": "Multi-repository workspace. When empty, `repository`/`branch` are used."
+                  },
+                  "repository": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Structured workspace repository (owner/repo). Instructions alone cannot drive\nrepository checkout; this is passed to the worker."
+                  },
+                  "skills": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Skills materialized for every step in the team."
+                  },
+                  "steps": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/TeamStepInput"
+                    },
+                    "description": "The agents in order. Not needed for a workflow."
+                  },
+                  "timeoutSeconds": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "format": "int64",
+                    "description": "Per-step wall-clock timeout; defaults to 1 hour for team runs.",
+                    "minimum": 0
+                  },
+                  "triggers": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/TriggerSpec"
+                    },
+                    "description": "Schedule triggers for automatic team runs. Team triggers are schedule-only."
+                  },
+                  "workSource": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/WorkSourceDefinition",
+                        "description": "Automatic issue discovery/claiming configuration."
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "workerProfileId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "uuid",
+                    "description": "Worker profile used for automatic launch."
+                  },
+                  "workflow": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/WorkflowDefinition",
+                        "description": "The workflow graph. Required when `mode` is `workflow`; `steps` is then derived\nfrom it and may be left out."
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
               }
             }
           },
@@ -27709,6 +27860,7 @@
       },
       "UpdateTriggerRequest": {
         "type": "object",
+        "description": "Only `enabled` can be changed; a trigger's kind and config are fixed. Other fields are\nrefused instead of being ignored with a 200.",
         "properties": {
           "enabled": {
             "type": [
@@ -27716,7 +27868,8 @@
               "null"
             ]
           }
-        }
+        },
+        "additionalProperties": false
       },
       "UpdateUserRoleRequest": {
         "type": "object",
