@@ -56,3 +56,9 @@
   admins, who are the only roles the API lets manage an organization-wide output.
 - Replacing an output's stored SMTP or S3 credential requires both parts. Typing only
   one of them no longer sends an incomplete credential.
+- Cancelling a run, deciding its approval or watching it finish no longer rereads its
+  whole event history page by page. The live stream continues the history instead.
+- Approving or rejecting a self-learning proposal also refreshes the open change proposal
+  it created.
+- The Start work page no longer says teams cannot run on a schedule. It points to the
+  team's triggers in Team Studio.
