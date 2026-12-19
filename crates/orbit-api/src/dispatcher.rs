@@ -747,7 +747,7 @@ pub fn check_claim(
     issue: &work_sources::ExternalIssue,
     source: &WorkSourceDefinition,
 ) -> ClaimCheck {
-    let has = |label: &String| issue.labels.contains(label);
+    let has = |label: &String| has_label(&issue.labels, label, source.provider == "github");
     if issue.closed {
         return ClaimCheck::Unclear("the issue is closed at the source");
     }
@@ -1373,6 +1373,40 @@ mod tests {
         let locks: std::collections::HashSet<i64> =
             ids.iter().map(|id| advisory_lock_id(*id)).collect();
         assert_eq!(locks.len(), ids.len());
+    }
+
+    /// GitHub compares label names without regard to case, as the rest of the
+    /// dispatcher does for it: a source label written as `ready` matches the issue's
+    /// `Ready`.
+    #[test]
+    fn github_claim_check_ignores_label_case() {
+        let source = WorkSourceDefinition {
+            provider: "github".into(),
+            labels: vec!["ready".into()],
+            ..WorkSourceDefinition::default()
+        };
+        let issue = |labels: Vec<String>| work_sources::ExternalIssue {
+            key: "acme/app#1".into(),
+            repository: None,
+            repository_id: None,
+            project: None,
+            number: 1,
+            title: String::new(),
+            labels,
+            url: None,
+            closed: false,
+        };
+        assert_eq!(
+            check_claim(&issue(vec!["Ready".into()]), &source),
+            ClaimCheck::Apply
+        );
+        assert_eq!(
+            check_claim(
+                &issue(vec![source.claim_label.to_ascii_uppercase()]),
+                &source
+            ),
+            ClaimCheck::Confirmed
+        );
     }
 
     #[test]

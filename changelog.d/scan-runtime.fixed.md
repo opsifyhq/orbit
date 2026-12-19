@@ -4,3 +4,6 @@
   fallback applied.
 - GitHub work sources without a credential send a `User-Agent` when they list
   issues, comment and change labels. GitHub refused these requests before.
+- A GitHub issue whose labels differ in case from the work source's labels (for
+  example `Ready` and `ready`) is claimed instead of being marked unclear when an
+  interrupted claim is checked again.
