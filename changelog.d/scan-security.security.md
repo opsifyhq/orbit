@@ -30,3 +30,8 @@
 - The outbound address policy judges a NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`)
   address as the IPv4 address it carries, as it already did for IPv4-mapped addresses.
   `64:ff9b::7f00:1` (loopback) or the metadata address in such a form used to pass.
+- The Exchange connector's `mail.get`, `mail.reply`, `mail.forward`, `mail.mark_read` and
+  `mail.move` act only on a message in one of the connection's `allowedFolders`. Before,
+  only `mail.search` and the move target were checked, so an item id learned elsewhere
+  reached any message in the mailbox. `mail.attachments.get` takes only an attachment id
+  and is not yet bound to a folder.

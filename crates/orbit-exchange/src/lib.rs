@@ -102,6 +102,9 @@ pub struct ExchangeClient {
     http: reqwest::Client,
     /// Checked before every call; the NTLM path also pins curl to the vetted addresses.
     policy: orbit_security::OutboundPolicy,
+    /// EWS ids of the allowed folders, with well-known names resolved on first use and
+    /// shared by clones. See [`Self::require_allowed_parent`].
+    folder_ids: std::sync::Arc<tokio::sync::OnceCell<Vec<String>>>,
 }
 
 impl ExchangeClient {
@@ -169,6 +172,7 @@ impl ExchangeClient {
                 policy.clone(),
             ),
             policy,
+            folder_ids: Default::default(),
         })
     }
 
@@ -364,6 +368,7 @@ impl ExchangeClient {
 
     async fn mark_read(&self, args: &Value) -> Result<Value, ExchangeError> {
         let item_id = required(args, "itemId")?;
+        self.require_item_in_allowed_folder(item_id).await?;
         let read = args.get("read").and_then(Value::as_bool).unwrap_or(true);
         let xml = self.call(&update_read_body(item_id, read)).await?;
         if let Some(error) = parse_ews_error(&xml) {
@@ -386,6 +391,7 @@ impl ExchangeClient {
                 "folder '{folder}' is not in allowedFolders"
             )));
         }
+        self.require_item_in_allowed_folder(item_id).await?;
         let xml = self.call(&move_item_body(item_id, &folder)).await?;
         if let Some(error) = parse_ews_error(&xml) {
             return Err(ExchangeError::Ews(error));
@@ -436,10 +442,60 @@ impl ExchangeClient {
         Ok(parse_find_items(&xml, limit))
     }
 
+    /// Read a message in an allowed folder. `mail.reply` and `mail.forward` read the
+    /// original through here, so they are bound to the allowed folders as well.
     async fn get(&self, args: &Value) -> Result<Value, ExchangeError> {
         let item_id = required(args, "itemId")?;
         let xml = self.call(&get_item_body(item_id)).await?;
+        self.require_allowed_parent(&xml).await?;
         parse_get_item(&xml)
+    }
+
+    /// Refuse a message outside the allowed folders before acting on it: an item id can
+    /// come from anywhere (a message body, another tool), not only from `mail.search`.
+    async fn require_item_in_allowed_folder(&self, item_id: &str) -> Result<(), ExchangeError> {
+        let xml = self.call(&item_parent_body(item_id)).await?;
+        self.require_allowed_parent(&xml).await
+    }
+
+    /// Check the `ParentFolderId` of a GetItem response against the allowed folders.
+    async fn require_allowed_parent(&self, xml: &str) -> Result<(), ExchangeError> {
+        let Some(parent) = parse_parent_folder_id(xml) else {
+            return Err(ExchangeError::Ews(parse_ews_error(xml).unwrap_or_else(
+                || "EWS did not report the message's folder".into(),
+            )));
+        };
+        if self.allowed_folder_ids().await?.contains(&parent) {
+            Ok(())
+        } else {
+            Err(ExchangeError::Config(
+                "the message is not in an allowed folder (allowedFolders)".into(),
+            ))
+        }
+    }
+
+    /// The allowed folders as EWS ids. Well-known names (`inbox`, ...) are resolved with
+    /// one GetFolder per client; a well-known folder the mailbox lacks is left out.
+    async fn allowed_folder_ids(&self) -> Result<&Vec<String>, ExchangeError> {
+        self.folder_ids
+            .get_or_try_init(|| async {
+                let allowed = self.allowed_folders();
+                let (names, mut ids): (Vec<String>, Vec<String>) = allowed
+                    .into_iter()
+                    .partition(|folder| DISTINGUISHED_FOLDERS.contains(&folder.as_str()));
+                if !names.is_empty() {
+                    let xml = self.call(&get_folder_body(&names)).await?;
+                    let resolved = parse_folder_ids(&xml);
+                    if resolved.is_empty() {
+                        return Err(ExchangeError::Ews(parse_ews_error(&xml).unwrap_or_else(
+                            || "EWS did not resolve the allowed folders".into(),
+                        )));
+                    }
+                    ids.extend(resolved);
+                }
+                Ok(ids)
+            })
+            .await
     }
 
     async fn attachment(&self, args: &Value) -> Result<Value, ExchangeError> {
@@ -615,6 +671,9 @@ fn soap_action(xml: &str) -> Option<&'static str> {
     match &rest[..end] {
         "FindItem" => Some("http://schemas.microsoft.com/exchange/services/2006/messages/FindItem"),
         "GetItem" => Some("http://schemas.microsoft.com/exchange/services/2006/messages/GetItem"),
+        "GetFolder" => {
+            Some("http://schemas.microsoft.com/exchange/services/2006/messages/GetFolder")
+        }
         "GetAttachment" => {
             Some("http://schemas.microsoft.com/exchange/services/2006/messages/GetAttachment")
         }
@@ -1008,9 +1067,51 @@ fn find_item_body(
 
 fn get_item_body(item_id: &str) -> String {
     format!(
-        r#"<m:GetItem><m:ItemShape><t:BaseShape>AllProperties</t:BaseShape><t:BodyType>Text</t:BodyType></m:ItemShape><m:ItemIds><t:ItemId Id="{}"/></m:ItemIds></m:GetItem>"#,
+        r#"<m:GetItem><m:ItemShape><t:BaseShape>AllProperties</t:BaseShape><t:BodyType>Text</t:BodyType><t:AdditionalProperties><t:FieldURI FieldURI="item:ParentFolderId"/></t:AdditionalProperties></m:ItemShape><m:ItemIds><t:ItemId Id="{}"/></m:ItemIds></m:GetItem>"#,
         xml_escape(item_id)
     )
+}
+
+/// GetItem for the folder a message is in, and nothing else.
+fn item_parent_body(item_id: &str) -> String {
+    format!(
+        r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="item:ParentFolderId"/></t:AdditionalProperties></m:ItemShape><m:ItemIds><t:ItemId Id="{}"/></m:ItemIds></m:GetItem>"#,
+        xml_escape(item_id)
+    )
+}
+
+/// GetFolder for the ids of well-known folders, one response message per name.
+fn get_folder_body(names: &[String]) -> String {
+    let ids: String = names.iter().map(|name| folder_id_xml(name)).collect();
+    format!(
+        r#"<m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape></m:FolderShape><m:FolderIds>{ids}</m:FolderIds></m:GetFolder>"#
+    )
+}
+
+/// The `Id` of every element named `name` in an EWS response.
+fn element_ids(xml: &str, name: &str) -> Vec<String> {
+    let mut reader = Reader::from_str(xml);
+    let mut ids = Vec::new();
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(event)) | Ok(Event::Empty(event)) if local(&event) == name => {
+                ids.extend(attribute(&event, "Id").filter(|id| !id.is_empty()));
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    ids
+}
+
+/// The folder of the message in a GetItem response.
+fn parse_parent_folder_id(xml: &str) -> Option<String> {
+    element_ids(xml, "ParentFolderId").into_iter().next()
+}
+
+/// The folder ids in a GetFolder response; failed lookups carry none.
+fn parse_folder_ids(xml: &str) -> Vec<String> {
+    element_ids(xml, "FolderId")
 }
 
 fn get_attachment_body(attachment_id: &str) -> String {
@@ -1594,6 +1695,136 @@ mod tests {
         let rendered = format!("{credentials:?}");
         assert!(!rendered.contains("hunter2-pass"), "{rendered}");
         assert!(rendered.contains("svc"), "{rendered}");
+    }
+
+    /// A loopback stand-in for EWS over plain HTTP: answers GetFolder, GetItem,
+    /// UpdateItem and MoveItem from fixed data and records the operations it saw.
+    /// Messages `ITEM-INBOX` and `ITEM-OTHER` live in `FOLDER-INBOX` and `FOLDER-OTHER`;
+    /// the mailbox has no archive folder.
+    async fn fake_ews() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let read = socket.read(&mut buf).await.unwrap_or(0);
+                        if read == 0 {
+                            return;
+                        }
+                        request.extend_from_slice(&buf[..read]);
+                        let text = String::from_utf8_lossy(&request).to_string();
+                        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                            let length = head
+                                .lines()
+                                .find_map(|line| {
+                                    let (name, value) = line.split_once(':')?;
+                                    name.eq_ignore_ascii_case("content-length")
+                                        .then(|| value.trim().parse::<usize>().ok())?
+                                })
+                                .unwrap_or(0);
+                            if body.len() >= length {
+                                break;
+                            }
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&request).to_string();
+                    let op = ["GetFolder", "GetItem", "UpdateItem", "MoveItem"]
+                        .into_iter()
+                        .find(|op| {
+                            text.contains(&format!("<m:{op}>"))
+                                || text.contains(&format!("<m:{op} "))
+                        })
+                        .unwrap_or("unknown");
+                    log.lock().unwrap().push(op.to_string());
+                    let parent = if text.contains(r#"Id="ITEM-OTHER""#) {
+                        "FOLDER-OTHER"
+                    } else {
+                        "FOLDER-INBOX"
+                    };
+                    let body = match op {
+                        "GetFolder" => r#"<m:GetFolderResponse><m:ResponseMessages><m:GetFolderResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:Folders><t:Folder><t:FolderId Id="FOLDER-INBOX" ChangeKey="k"/></t:Folder></m:Folders></m:GetFolderResponseMessage><m:GetFolderResponseMessage ResponseClass="Error"><m:MessageText>The specified folder could not be found in the store.</m:MessageText><m:ResponseCode>ErrorFolderNotFound</m:ResponseCode></m:GetFolderResponseMessage></m:ResponseMessages></m:GetFolderResponse>"#.to_string(),
+                        "GetItem" => format!(r#"<m:GetItemResponse><m:ResponseMessages><m:GetItemResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:Message><t:ItemId Id="ITEM" ChangeKey="c"/><t:ParentFolderId Id="{parent}" ChangeKey="p"/><t:Subject>Hello</t:Subject><t:Body BodyType="Text">Text</t:Body></t:Message></m:Items></m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse>"#),
+                        _ => format!(r#"<m:{op}Response><m:ResponseMessages><m:{op}ResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode></m:{op}ResponseMessage></m:ResponseMessages></m:{op}Response>"#),
+                    };
+                    let envelope = format!(
+                        r#"<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="{SOAP_NS}" xmlns:t="{TYPES_NS}" xmlns:m="{MESSAGES_NS}"><s:Body>{body}</s:Body></s:Envelope>"#
+                    );
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{envelope}",
+                        envelope.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    /// Reading, marking and moving act only on messages in an allowed folder: an item id
+    /// from elsewhere in the mailbox is refused before anything changes. Well-known
+    /// folder names are resolved to ids once per client.
+    #[tokio::test]
+    async fn item_tools_act_only_on_messages_in_allowed_folders() {
+        let (port, seen) = fake_ews().await;
+        let mut client = ExchangeClient::from_connection_with_policy(
+            &json!({
+                "ewsUrl": "https://exchange.example.test/EWS/Exchange.asmx",
+                "mailbox": "a@example.test",
+                "allowedFolders": ["inbox", "archive"]
+            }),
+            Some(r#"{"username":"u","password":"p"}"#.into()),
+            orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
+        )
+        .unwrap();
+        // The fake speaks plain HTTP; the HTTPS rule is checked at parse time.
+        client.config.ews_url = format!("http://127.0.0.1:{port}/EWS/Exchange.asmx");
+
+        let message = client
+            .invoke("mail.get", &json!({ "itemId": "ITEM-INBOX" }))
+            .await
+            .unwrap();
+        assert_eq!(message["subject"], "Hello");
+        for (capability, args) in [
+            ("mail.get", json!({ "itemId": "ITEM-OTHER" })),
+            ("mail.mark_read", json!({ "itemId": "ITEM-OTHER" })),
+            (
+                "mail.move",
+                json!({ "itemId": "ITEM-OTHER", "folder": "archive" }),
+            ),
+            (
+                "mail.reply",
+                json!({ "itemId": "ITEM-OTHER", "body": "hi" }),
+            ),
+        ] {
+            let error = client.invoke(capability, &args).await.unwrap_err();
+            assert!(
+                error.contains("not in an allowed folder"),
+                "{capability}: {error}"
+            );
+        }
+        client
+            .invoke("mail.mark_read", &json!({ "itemId": "ITEM-INBOX" }))
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(
+            seen.iter().filter(|op| *op == "GetFolder").count(),
+            1,
+            "{seen:?}"
+        );
+        assert_eq!(
+            seen.iter().filter(|op| *op == "UpdateItem").count(),
+            1,
+            "{seen:?}"
+        );
+        assert!(!seen.iter().any(|op| op == "MoveItem"), "{seen:?}");
     }
 
     #[test]
