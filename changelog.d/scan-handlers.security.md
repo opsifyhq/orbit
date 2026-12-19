@@ -5,3 +5,6 @@
   with the `*` scope, which would have held the whole role.
 - A disabled worker profile's token no longer receives the profile's environment
   secrets from `GET /api/v1/worker/env`.
+- Drafting with a model in the composer, and choosing the provider for self-learning or
+  auto mode, need use rights on the provider: a provider the caller cannot see reads as
+  not found and is not called.

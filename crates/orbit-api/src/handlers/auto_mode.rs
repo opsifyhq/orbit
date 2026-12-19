@@ -102,6 +102,10 @@ async fn merged_settings(
         .get_platform_setting(AUTO_MODE_SETTING_KEY)
         .await?
         .unwrap_or_else(|| serde_json::json!({}));
+    let stored_provider = stored
+        .get("providerId")
+        .and_then(Value::as_str)
+        .and_then(|id| id.parse::<Uuid>().ok());
     let mut merged = match stored {
         Value::Object(map) => map,
         _ => serde_json::Map::new(),
@@ -132,16 +136,7 @@ async fn merged_settings(
         ));
     }
     if let Some(provider_id) = settings.provider_id {
-        let provider = state
-            .store
-            .get_provider(auth.org_id, provider_id)
-            .await
-            .map_err(|_| {
-                ApiError::validation(vec![ValidationIssue::new(
-                    "providerId",
-                    "provider not found",
-                )])
-            })?;
+        let provider = super::settings_provider(state, auth, provider_id, stored_provider).await?;
         if ProviderKind::parse(&provider.kind) != Some(ProviderKind::OpenAiCompatible) {
             return Err(ApiError::validation(vec![ValidationIssue::new(
                 "providerId",

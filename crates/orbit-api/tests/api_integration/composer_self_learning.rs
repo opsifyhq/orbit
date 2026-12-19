@@ -144,3 +144,146 @@ async fn self_learning_settings_default_off_and_validate() {
     // Reset the org-wide setting for shared test databases.
     let _ = app.store.delete_platform_setting("self_learning").await;
 }
+
+/// Drafting with a model spends the provider's credential, so it needs use rights on
+/// the provider like an execution does. Someone who cannot see a private provider gets
+/// the deterministic template, and the provider is never called.
+#[tokio::test]
+async fn composer_does_not_call_a_provider_the_caller_cannot_use() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    let mock = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move || {
+            let seen = seen.clone();
+            async move {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                axum::Json(json!({
+                    "choices": [{"message": {"content": "not json at all"}}],
+                    "usage": {"total_tokens": 7}
+                }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let provider = app
+        .store
+        .create_provider(
+            app.org_id,
+            &format!("composer-private-{}", Uuid::now_v7()),
+            "openai_compatible",
+            &json!({ "baseUrl": format!("http://{addr}/v1") }),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    let owner = owner_user(&app).await;
+    make_private(&app.store, app.org_id, "providers", provider.id, owner.id).await;
+    let member = operator(&app, "composer-member@test.local").await;
+    let token = token_for(&app.store, app.org_id, member.id, "composer").await;
+    let (status, body) = send(
+        &app.router,
+        auth_json(
+            "POST",
+            "/api/v1/composer/draft",
+            &token,
+            json!({
+                "resource": "skill",
+                "providerId": provider.id,
+                "model": "test-model",
+                "useModel": true,
+                "answers": { "purpose": "Triage issues", "requiredTools": [] }
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["provenance"]["fallback"], true, "{body}");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "{body}");
+    assert!(
+        body["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("not found")),
+        "{body}"
+    );
+}
+
+/// Choosing the self-learning provider makes the platform spend its credential, so a
+/// settings writer needs use rights on it; a private provider of someone else reads as
+/// not found.
+#[tokio::test]
+async fn self_learning_settings_refuse_a_provider_the_caller_cannot_use() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let provider = app
+        .store
+        .create_provider(
+            app.org_id,
+            &format!("learning-private-{}", Uuid::now_v7()),
+            "openai_compatible",
+            &json!({ "baseUrl": "http://provider.example.test/v1" }),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    let owner = owner_user(&app).await;
+    make_private(&app.store, app.org_id, "providers", provider.id, owner.id).await;
+    let writer = app
+        .store
+        .ensure_user(
+            app.org_id,
+            "learning-writer@test.local",
+            "Writer",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let role = format!("Settings writer {}", Uuid::now_v7());
+    app.store
+        .create_custom_role(
+            app.org_id,
+            &role,
+            &["settings:read".to_string(), "settings:write".to_string()],
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, writer.id, &role)
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, writer.id, "learning").await;
+    let (status, body) = send(
+        &app.router,
+        auth_json(
+            "PUT",
+            "/api/v1/settings/self-learning",
+            &token,
+            json!({ "settings": { "providerId": provider.id, "model": "m" } }),
+        ),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    assert_eq!(body["error"]["details"][0]["path"], "providerId", "{body}");
+    let stored = app
+        .store
+        .get_platform_setting("self_learning")
+        .await
+        .unwrap()
+        .unwrap_or_default();
+    assert_ne!(stored["providerId"], json!(provider.id), "{stored}");
+}

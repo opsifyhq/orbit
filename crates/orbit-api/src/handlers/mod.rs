@@ -84,6 +84,44 @@ pub(crate) fn limit_i64(value: Option<i64>, default: i64) -> Result<i64, ApiErro
     Ok(limit)
 }
 
+/// The provider a settings form names. A provider other than the stored one needs use
+/// rights, because the platform then spends its credential on the caller's say-so; one
+/// the caller cannot see reads as not found. Failures are validation issues at
+/// `providerId`.
+pub(crate) async fn settings_provider(
+    state: &AppState,
+    auth: &AuthContext,
+    provider_id: Uuid,
+    stored: Option<Uuid>,
+) -> Result<orbit_store::Provider, ApiError> {
+    let issue = |message: &str| {
+        ApiError::validation(vec![orbit_domain::ValidationIssue::new(
+            "providerId",
+            message,
+        )])
+    };
+    let provider = state
+        .store
+        .get_provider(auth.org_id, provider_id)
+        .await
+        .map_err(|_| issue("provider not found"))?;
+    if stored != Some(provider_id) {
+        crate::access::AccessScope::load(state, auth)
+            .await?
+            .require_use(
+                "provider",
+                provider.owner_user_id,
+                provider.owner_team_id,
+                &provider.visibility,
+            )
+            .map_err(|error| match error.status() {
+                axum::http::StatusCode::NOT_FOUND => issue("provider not found"),
+                _ => issue(&error.message),
+            })?;
+    }
+    Ok(provider)
+}
+
 /// Load an agent the caller may view; invisible agents are indistinguishable from missing (404).
 pub(crate) async fn load_visible_agent(
     state: &AppState,

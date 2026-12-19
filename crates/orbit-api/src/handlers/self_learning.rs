@@ -102,16 +102,8 @@ pub async fn update_settings(
         ));
     }
     if let Some(provider_id) = settings.provider_id {
-        let provider = state
-            .store
-            .get_provider(auth.org_id, provider_id)
-            .await
-            .map_err(|_| {
-                ApiError::validation(vec![ValidationIssue::new(
-                    "providerId",
-                    "provider not found",
-                )])
-            })?;
+        let provider =
+            super::settings_provider(&state, &auth, provider_id, before.provider_id).await?;
         if !provider.enabled
             || orbit_contracts::ProviderKind::parse(&provider.kind)
                 == Some(orbit_contracts::ProviderKind::HarnessManaged)
