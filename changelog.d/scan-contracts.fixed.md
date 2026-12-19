@@ -4,3 +4,5 @@
   **Upgrade:** a trigger, team or responsibility already saved with a seconds field
   keeps running, but at most once a minute; edit it to five fields (saving a team or
   an agent that still has one is refused until then).
+- An agent whose stored definition has a legacy `harness` without `config` opens again
+  in the web app; it used to show "This agent's configuration cannot be shown".

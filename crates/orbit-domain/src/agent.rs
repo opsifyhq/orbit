@@ -96,7 +96,9 @@ pub struct HarnessSpec {
     #[serde(default)]
     pub placement: PlacementTarget,
     /// Harness-specific configuration. Validated by the adapter, opaque to the core.
-    #[serde(default)]
+    /// Left out when not given (it is never written as `null`, which clients read as an
+    /// object).
+    #[serde(default, skip_serializing_if = "Value::is_null")]
     pub config: Value,
 }
 
@@ -742,6 +744,35 @@ spec:
         let roundtrip = AgentDefinition::from_yaml(&definition.to_yaml().unwrap()).unwrap();
         assert_eq!(roundtrip, definition);
         assert_eq!(roundtrip.checksum(), definition.checksum());
+    }
+
+    #[test]
+    fn legacy_harness_without_config_never_serializes_null() {
+        // The web schema reads `harness.config` as an object; a stored `null` made the
+        // agent page unable to render.
+        let spec: AgentSpec = serde_json::from_value(serde_json::json!({
+            "harness": { "type": "opencode" },
+            "instructions": { "system": "s" }
+        }))
+        .unwrap();
+        let value = serde_json::to_value(&spec).unwrap();
+        assert!(
+            value["harness"]
+                .get("config")
+                .is_none_or(serde_json::Value::is_object),
+            "{value}"
+        );
+        // The generic harness still has to name its config explicitly.
+        let generic: AgentSpec = serde_json::from_value(serde_json::json!({
+            "harness": { "type": "generic" },
+            "instructions": { "system": "s" }
+        }))
+        .unwrap();
+        assert!(generic
+            .validate()
+            .issues
+            .iter()
+            .any(|issue| issue.path == "spec.harness.config"));
     }
 
     #[test]
