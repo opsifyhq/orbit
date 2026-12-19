@@ -63,3 +63,7 @@
   such as `HTTPS_PROXY` could send the call around the addresses the outbound policy
   checked. **Upgrade:** NTLM connections no longer go through a proxy set in the
   environment.
+- The OpenCode adapter writes a repository's own `AGENTS.md` under a heading that marks
+  it as untrusted repository guidance that does not override ORBIT's instructions, and
+  writes that heading once when it rewrites the file in the same workspace. ORBIT's
+  section no longer names a fixed list of GitHub tools; the tools come from the bindings.
