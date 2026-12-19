@@ -33,9 +33,9 @@
 - The worker bootstrap's Compose snippet sets `cpus` and `mem_limit` in the form Docker
   reads (`0.5`, bytes), as the `docker run` command already did. It used to print the
   Kubernetes quantities (`500m`, `256Mi`), which Compose refuses.
-- The Kubernetes connector's list tools ask for at most 500 items per request and accept
-  `limit` (1 to 500) and the `continue` token the API server returns in
-  `metadata.continue`. An answer larger than 8 MiB is refused with a hint to narrow the
+- The Kubernetes connector's list tools ask for at most 500 items per request and read
+  the arguments `limit` (1 to 500) and `continue` (the token the API server returns in
+  `metadata.continue`); the tool schemas agents see do not list them yet. An answer larger than 8 MiB is refused with a hint to narrow the
   query instead of being read whole. An error page that is not JSON is reported by its
   HTTP status, for a tool and for the connection test; it used to read as "invalid
   Kubernetes response".

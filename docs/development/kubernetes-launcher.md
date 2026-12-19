@@ -173,9 +173,11 @@ The launcher adds `imagePullSecrets` to every pod it creates.
   `ORBIT_API_URL`, `ORBIT_WORKER_TOKEN`, `ORBIT_WORKER_ID`, `ORBIT_WORKER_PROFILE_ID`,
   `ORBIT_WORKER_HARNESSES`, `ORBIT_WORKER_TARGET`, `ORBIT_EXECUTION_DRIVER`,
   `ORBIT_SINGLE_EXECUTION_ID`, `ORBIT_MAX_APPROVAL_WAIT_SECONDS`, `ORBIT_WORKSPACE_ROOT`,
-  `ORBIT_TOOLS_VOLUME` and `HOME`. The API refuses them when a profile is saved and the
-  launcher refuses them at launch, so a profile cannot send a worker and its token to
-  another host. In the pod env the profile's entries come first and the launcher's after
+  `ORBIT_TOOLS_VOLUME` and `HOME`. The API refuses a new value for them when a profile is
+  saved and the launcher refuses them at launch, so a profile cannot send a worker and its
+  token to another host. A profile saved with one before this rule can still be edited
+  (the stored value is kept like any other env value) but does not launch until the env
+  is saved without it. In the pod env the profile's entries come first and the launcher's after
   them. Profile env that is not a map of names to strings also fails the launch.
 - A worker profile's `authSecretName` is mounted into the pod, so it is restricted to the
   installer's allowlist (`ORBIT_WORKER_AUTH_SECRETS` / `launcher.authSecrets`): a valid

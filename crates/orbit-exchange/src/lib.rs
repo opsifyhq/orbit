@@ -2235,6 +2235,22 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
             create.contains("<t:CcRecipients><t:Mailbox><t:EmailAddress>cc@example.test"),
             "{create}"
         );
+
+        // A Cc recipient goes through the send allowlist as a To recipient does.
+        let (port, seen) = fake_ews().await;
+        let limited = fake_client(
+            port,
+            json!({ "allowedRecipients": ["s@example.test", "to@example.test"] }),
+        );
+        let error = limited
+            .invoke(
+                "mail.reply",
+                &json!({ "itemId": "ITEM-CC", "body": "Agreed", "replyAll": true }),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.contains("cc@example.test"), "{error}");
+        assert!(!seen.ops().iter().any(|op| op == "CreateItem"));
     }
 
     /// An attachment over `maxAttachmentBytes` is refused by its declared size before
