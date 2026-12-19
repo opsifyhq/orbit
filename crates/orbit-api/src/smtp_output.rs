@@ -4,8 +4,6 @@
 //! server certificate; custom roots come from the same CA bundle variables as the HTTP
 //! clients (`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`).
 
-use std::path::Path;
-
 use lettre::message::{header::ContentType, Mailbox};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Certificate, Tls, TlsParameters};
@@ -290,9 +288,6 @@ pub fn validate_config(config: &serde_json::Value) -> Result<(), String> {
 pub fn validate_credential(secret: &str) -> Result<(), String> {
     Credential::parse(secret).map(|_| ())
 }
-
-#[allow(dead_code)]
-fn _path_marker(_: &Path) {}
 
 #[cfg(test)]
 mod tests {

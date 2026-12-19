@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use orbit_security::AuthConfig;
 
 pub const DEFAULT_ANON_RATE_LIMIT_PER_MINUTE: u32 = 120;
@@ -117,10 +115,6 @@ impl ApiConfig {
 
     pub fn is_production(&self) -> bool {
         self.environment == "production"
-    }
-
-    pub fn request_timeout(&self) -> Duration {
-        Duration::from_secs(30)
     }
 }
 

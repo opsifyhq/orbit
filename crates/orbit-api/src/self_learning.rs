@@ -161,12 +161,7 @@ impl TraceSignals {
     }
 }
 
-pub fn analyze_trace(
-    events: &[orbit_store::ExecutionEventRecord],
-    usage: &Value,
-    min_tool_calls: u32,
-    min_tokens: u32,
-) -> TraceSignals {
+pub fn analyze_trace(events: &[orbit_store::ExecutionEventRecord], usage: &Value) -> TraceSignals {
     let mut signals = TraceSignals::default();
     let mut last_call: Option<String> = None;
     for event in events {
@@ -219,7 +214,6 @@ pub fn analyze_trace(
             (input + output > 0).then_some(input + output)
         })
         .unwrap_or(0);
-    let _ = (min_tool_calls, min_tokens);
     signals
 }
 
@@ -613,12 +607,7 @@ pub async fn analyze_one(
         .list_execution_events(execution.org_id, execution.id, 0, 1_000)
         .await
         .map_err(|e| e.to_string())?;
-    let signals = analyze_trace(
-        &events,
-        &execution.usage,
-        settings.min_tool_calls,
-        settings.min_tokens,
-    );
+    let signals = analyze_trace(&events, &execution.usage);
     if !signals.has_improvement(settings.min_tool_calls, settings.min_tokens) {
         return Ok("no_signals");
     }
@@ -846,7 +835,7 @@ mod tests {
                 json!({"capability":"issues.create","arguments":{}}),
             ),
         ];
-        let signals = analyze_trace(&events, &json!({"totalTokens": 900}), 3, 500);
+        let signals = analyze_trace(&events, &json!({"totalTokens": 900}));
         assert_eq!(signals.tool_calls, 4);
         assert_eq!(signals.duplicate_calls, 1);
         assert_eq!(signals.failed_calls, 1);
