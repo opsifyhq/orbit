@@ -46,6 +46,9 @@ OpenCode.
 A team can have **schedule** triggers, like an agent. Choose the team's **Triggers**
 section, add a schedule (cron plus optional timezone) and optionally a task. When it
 fires, ORBIT starts a normal team run with that task or the team's configured goal.
+The cron expression has five fields, as for agents ([Triggers](agents.md#triggers)); a
+team schedule saved earlier with a seconds field runs at most once a minute until it is
+edited.
 
 - A team with a live run skips that tick instead of stacking overlapping runs.
 - The scheduler evaluates the team owner's current access to the team, its step agents,

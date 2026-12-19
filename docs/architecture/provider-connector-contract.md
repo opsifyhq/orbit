@@ -49,8 +49,11 @@ Config documents use camelCase keys and reject unknown fields (`deny_unknown_fie
 }
 ```
 
-`Authorization` and `X-Api-Key` headers are rejected in `headers`; configure them as a
-credential instead.
+`headers` refuses every credential-like header name (the names exports redact, such as
+`Authorization`, `X-Api-Key`, `api-key`, `Proxy-Authorization`, `Cookie` or
+`X-Auth-Token`) and any value that looks like a key; configure the key as the provider's
+credential instead. For `openai_compatible` and `anthropic`, `baseUrl` must be an
+`http(s)` URL with a host and without `user:key@`, a query string or a fragment.
 
 ### `anthropic` configuration
 

@@ -23,7 +23,9 @@ for tool policies in the web app: manage them through the API or an
 | `commandRegex` | `^rm -rf`, `^git push` |
 
 All configured fields must match. Empty matchers match everything (use for a default
-`require_approval`).
+`require_approval`). Unknown matcher keys are refused when a policy is saved or imported,
+so a misspelled key cannot leave a rule that matches every call, and so is a blank
+`commandRegex`.
 
 The `capability` and `connection` matchers only apply to connector tools. Native harness
 tools (`bash`, `edit` and so on) carry no capability or connection, so a rule that sets
@@ -34,6 +36,7 @@ either never matches them, even a `deny` rule. Use `tool`, `effect`, `pathGlob` 
 
 | Case | `deny` / `require_approval` rule | `allow` rule |
 |---|---|---|
+| `pathGlob` set, several paths in the arguments (the working directory included) | matches when **any** path matches | matches only when **every** path matches |
 | `pathGlob` set, no path can be extracted from the arguments | **matches** | does not match |
 | `commandRegex` set, no command can be extracted | **matches** | does not match |
 | `commandRegex` set but not a valid regex | **matches** | does not match |

@@ -79,7 +79,10 @@ An agent runs when someone starts it, or on a schedule. Only these two start run
 
 - A **manual** run starts from the agent page, [Start work](start-work.md) or the API.
 - A **schedule** trigger fires on its cron expression, but only while the agent is
-  **Active**. A schedule on a Draft, Paused or Archived agent is skipped. A schedule also
+  **Active**. Expressions have the standard five fields (minute to weekday) or are a
+  nickname such as `@daily`; a seconds or year field is refused. A schedule saved with
+  one before this rule keeps running, but at most once a minute, and saving the agent is
+  refused until it has five fields. A schedule on a Draft, Paused or Archived agent is skipped. A schedule also
   skips a tick when the agent is at its concurrent-run limit. After five consecutive
   failures to start a run the trigger is disabled.
 
@@ -169,6 +172,8 @@ shows one section at a time; the section rail on the left shows what is missing:
 1. **Identity**: name, description and labels.
 2. **Instructions**: the system instructions and constraints.
 3. **Model**: who manages the model (harness or ORBIT platform provider), provider and model.
+   Claude Code cannot use an ORBIT provider model
+   ([Harnesses](harnesses.md#harness-cards)).
 4. **Connectors and skills**: bind connectors to a saved connection and choose the
    "Allowed capabilities" (see [Connections](connections.md)); attach skills; under
    "Command-line tools", tick the tools the agent runs itself. Studio lists the tools its
