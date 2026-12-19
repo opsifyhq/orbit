@@ -6,3 +6,6 @@
 - Audit rows of a tool call name the connection of the binding that served it. With
   GitHub and GitLab both bound, a GitLab call was recorded under the GitHub
   connection because both serve capabilities of the same name.
+- A reviewed GitHub pull request is confirmed when GitHub spells the repository in
+  another case than the connection does, instead of being reported as an unconfirmed
+  identity after it was created.

@@ -208,12 +208,18 @@ pub(crate) async fn reviewed_pull(
         return Err(stale.into());
     }
     let result = invoke(client, config, "pulls.create", args).await?;
+    // GitHub answers in the repository's own casing; names are case-insensitive.
+    let same_repository = |key: &str| {
+        result[key]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(&p.repository))
+    };
     if result["headSha"] != p.head
         || result["baseSha"] != p.base_sha
         || result["head"] != p.branch
         || result["base"] != p.base
-        || result["headRepository"] != p.repository
-        || result["baseRepository"] != p.repository
+        || !same_repository("headRepository")
+        || !same_repository("baseRepository")
     {
         return Err("unconfirmed GitHub PR identity".into());
     }
@@ -754,5 +760,49 @@ mod review_tests {
         // A server-side race must never be reported as a verified write.
         assert!(reviewed_pull(&http, &config, &args, &p).await.is_err());
         assert_eq!(posts.load(Ordering::SeqCst), 2);
+    }
+
+    /// GitHub names a repository in its own casing. A connection or argument that spells
+    /// it otherwise is the same repository, not an unconfirmed pull request.
+    #[tokio::test]
+    async fn reviewed_pull_accepts_githubs_casing_of_the_repository() {
+        let server=axum::Router::new()
+            .route("/repos/acme/app/branches/{name}",axum::routing::get(|axum::extract::Path(name):axum::extract::Path<String>|async move{
+                let sha=if name=="main"{"a"}else{"b"};
+                axum::Json(json!({"name":name,"commit":{"sha":sha.repeat(40),"commit":{"tree":{"sha":"c".repeat(40)}}}}))
+            }))
+            .route("/repos/acme/app/pulls",axum::routing::post(||async{
+                axum::Json(json!({"number":12,"html_url":"https://github.com/Acme/App/pull/12",
+                "head":{"ref":"orbit/12","sha":"b".repeat(40),"repo":{"full_name":"Acme/App"}},
+                "base":{"ref":"main","sha":"a".repeat(40),"repo":{"full_name":"Acme/App"}}}))
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let config = GitHubClientConfig::from_connection(
+            &json!({"baseUrl":format!("http://{base}")}),
+            Some("fixture".to_string()),
+        );
+        let args =
+            json!({"owner":"acme","repo":"app","head":"orbit/12","base":"main","title":"fixture"});
+        let p = orbit_contracts::proposal::GitProposal {
+            version: 1,
+            operation: "pulls.create".into(),
+            connection_id: uuid::Uuid::now_v7(),
+            repository: "acme/app".into(),
+            branch: "orbit/12".into(),
+            base: "main".into(),
+            base_sha: "a".repeat(40),
+            head: "b".repeat(40),
+            tree: "c".repeat(40),
+            paths: vec![],
+            arguments_hash: orbit_domain::canonical_checksum(&args),
+            policy_hash: "d".repeat(64),
+            dispatched_at: chrono::Utc::now(),
+        };
+        let pr = reviewed_pull(&reqwest::Client::new(), &config, &args, &p)
+            .await
+            .unwrap();
+        assert_eq!(pr["number"], 12);
     }
 }
