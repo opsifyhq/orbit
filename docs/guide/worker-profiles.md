@@ -125,8 +125,8 @@ run. A profile-bound token still narrows this further to its harness, target and
 
 At startup a worker also looks on its `PATH` for the command-line tools ORBIT knows
 (`git`, `curl`, `gh`, `glab`, `rg`, `jq`, `yq`, `nc`, `kubectl`, `helm`, `tofu`, `python3`,
-`node`) and reports each one it finds, with its version, on every heartbeat. A tool counts
-wherever it came from: the image, a custom image or a mounted volume. Each version check
+`node`, `cargo`) and reports each one it finds, with its version, on every heartbeat. A
+tool counts wherever it came from: the image, a custom image or a mounted volume. Each version check
 runs with a three-second timeout and an empty environment apart from `PATH`, so it never
 sees the worker's credentials. The worker sends the same list with each claim, and a run
 that requires a tool goes only to a worker that reported it (see
@@ -214,8 +214,9 @@ profile can add more from a small catalog of pinned, checksum-verified tools
   lists slugs and classes; the default is `utility`. Set `utility,infrastructure` or `all`
   to offer the rest. The API rejects other tools on save, and the launcher refuses them
   again at launch.
-- **Who can add infrastructure tools.** Only an Owner or Admin can add one to a profile.
-  Other editors can keep or remove it.
+- **Who can add infrastructure tools.** Adding one needs `settings:write` and the owner or
+  admin role, so in practice an Owner (the built-in Admin lacks `settings:write`). Other
+  editors can keep or remove it.
 - **How they arrive.** The launcher copies the selected tools from the
   `orbit-worker-tools` image into a volume mounted read-only at `/opt/orbit/bin`, first
   on `PATH`. On Kubernetes an init container does the copy; on Docker a one-shot

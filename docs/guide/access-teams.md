@@ -39,6 +39,14 @@ tool policy, Agent Team, environment mapping) has `ownerUserId`, `ownerTeamId` a
 | `team` | members of the owning team, plus org owner/admin |
 | `org` | all organization members |
 
+The table applies as written only when a resource has no owning team or
+[strict team isolation](#strict-team-isolation) is off. With isolation on (the default),
+the owning team decides whatever the visibility: every member of that team sees the
+resource, Managers and Contributors can use it, and other teams do not see it. New
+resources belong to the **Default** team unless you choose another, and every user joins
+Default, so `private` narrows nothing for a Default-owned resource. With isolation off, the
+owning team's Managers also see the resource whatever its visibility.
+
 A team worker only claims executions whose agent is `org`-visible or owned by its team.
 Execution context, events, cancellation and approvals use the same rule.
 
@@ -55,7 +63,8 @@ stays readable if a license expires — only new team/share writes are blocked.
 ## Strict team isolation
 
 Enabled by default (**Access → Policy → Strict team isolation**, which shows the impact and
-asks for confirmation before it changes; API `GET/PUT /api/v1/settings/access`; changing it needs `settings:write`).
+asks for confirmation before it changes; API `GET/PUT /api/v1/settings/access`). Changing
+it needs an Owner, or a role with every permission: `settings:write` alone is not enough.
 When enabled, non-admin users only see resources owned by their access teams (or their own
 private resources). Organization visibility no longer exposes a team-owned resource to
 other teams. Org owners/admins still see everything.
