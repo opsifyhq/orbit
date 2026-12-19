@@ -640,7 +640,7 @@ async fn apply_outcome(
             if outcome == "done" && current.contains(&connector.source.done_label) {
                 return Ok(());
             }
-            let change = github_outcome_change(&connector.source, &current, outcome);
+            let change = outcome_label_change(&connector.source, &current, outcome);
             if outcome == "done" {
                 let body = success_comment(github_links);
                 work_sources::comment_github(
@@ -678,7 +678,7 @@ async fn apply_outcome(
             if outcome == "done" && current.contains(&connector.source.done_label) {
                 return Ok(());
             }
-            let (add, remove) = gitlab_outcome_labels(&connector.source, &current, outcome);
+            let change = outcome_label_change(&connector.source, &current, outcome);
             if outcome == "done" {
                 let body = success_comment(&collect_links(output));
                 work_sources::comment_gitlab(
@@ -697,8 +697,8 @@ async fn apply_outcome(
                 connector.token.as_deref(),
                 &project,
                 number,
-                &add,
-                &remove,
+                &change.add,
+                &change.remove,
             )
             .await?;
         }
@@ -758,9 +758,10 @@ async fn current_labels(
     }
 }
 
-/// What an outcome still has to change on a GitHub issue: the labels the work source
-/// owns, and only those the issue lacks or still has.
-fn github_outcome_change(
+/// What an outcome still has to change on the source issue: the labels the work source
+/// owns, and only those the issue lacks or still has. Both code hosts compare label
+/// names without regard to case.
+fn outcome_label_change(
     source: &WorkSourceDefinition,
     current: &[String],
     outcome: &str,
@@ -773,26 +774,6 @@ fn github_outcome_change(
         &source.labels,
     );
     orbit_contracts::source_claim::LabelChange { add, remove }.outstanding(current, true)
-}
-
-fn gitlab_outcome_labels(
-    source: &WorkSourceDefinition,
-    current: &[String],
-    outcome: &str,
-) -> (Vec<String>, Vec<String>) {
-    let mut add = Vec::new();
-    let mut remove = vec![source.claim_label.clone()];
-    match outcome {
-        "done" => add.push(source.done_label.clone()),
-        "failed" | "cancelled" => add.push(source.failed_label.clone()),
-        "retry" => {
-            remove.extend(source.labels.clone());
-            add.extend(source.labels.clone());
-        }
-        _ => {}
-    }
-    let _ = current;
-    (add, remove)
 }
 
 pub(crate) fn parse_number(external_key: &str) -> anyhow::Result<u64> {
@@ -880,17 +861,39 @@ mod tests {
         };
         let s = |values: &[&str]| values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
         let current = s(&["agent-ready", "agent-in-progress", "keep-me"]);
-        let done = github_outcome_change(&source, &current, "done");
+        let done = outcome_label_change(&source, &current, "done");
         // Only labels the source owns are named, and only those that must change.
         assert_eq!(done.add, s(&["agent-done"]));
         assert_eq!(done.remove, s(&["agent-in-progress", "agent-ready"]));
 
         let mut stale = current;
         stale.push(source.done_label.clone());
-        let failed = github_outcome_change(&source, &stale, "failed");
+        let failed = outcome_label_change(&source, &stale, "failed");
         assert_eq!(failed.add, s(&["agent-failed"]));
         assert!(failed.remove.contains(&source.done_label));
         assert!(!failed.remove.contains(&"keep-me".to_string()));
+    }
+
+    /// GitLab names only the labels that must change, as GitHub does: a retry does not
+    /// remove and add the same ready labels, and an outcome takes off what an earlier
+    /// outcome left.
+    #[test]
+    fn gitlab_label_transitions() {
+        let source = WorkSourceDefinition {
+            provider: "gitlab".into(),
+            labels: vec!["ready".into()],
+            ..Default::default()
+        };
+        let s = |values: &[&str]| values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+        let current = s(&["ready", "agent-in-progress", "keep"]);
+        let retry = outcome_label_change(&source, &current, "retry");
+        assert!(retry.add.is_empty(), "{:?}", retry.add);
+        assert_eq!(retry.remove, s(&["agent-in-progress"]));
+
+        let stale = s(&["agent-in-progress", "agent-failed", "ready", "keep"]);
+        let done = outcome_label_change(&source, &stale, "done");
+        assert_eq!(done.add, s(&["agent-done"]));
+        assert_eq!(done.remove, s(&["agent-failed", "agent-in-progress", "ready"]));
     }
 
     #[test]
