@@ -22,3 +22,8 @@
   when `ORBIT_LAUNCHER_TOKEN` is empty. With an empty token it used to accept any request
   that sent an empty bearer. **Upgrade:** set a non-empty `ORBIT_LAUNCHER_TOKEN` on the
   launcher and the API.
+- Boolean auth settings (`ORBIT_OIDC_REQUIRE_VERIFIED_EMAIL`, `ORBIT_ALLOW_API_TOKENS`,
+  `ORBIT_DEV_AUTH_ALLOW_ANONYMOUS` and the other OIDC switches) are read in any case,
+  and also accept `on`/`off`. A value such as `True` used to read as `false`, which
+  switched verified-email checking off. A blank value keeps the default. **Upgrade:**
+  the API refuses to start when one of them holds anything else.

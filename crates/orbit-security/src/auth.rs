@@ -121,7 +121,7 @@ impl AuthConfig {
             org_name: env_or("ORBIT_DEV_ORG_NAME", "ORBIT Development"),
             role: UserRole::from_str(&env_or("ORBIT_DEV_USER_ROLE", "owner"))
                 .map_err(SecurityError::Config)?,
-            allow_anonymous: env_bool("ORBIT_DEV_AUTH_ALLOW_ANONYMOUS", true),
+            allow_anonymous: env_bool("ORBIT_DEV_AUTH_ALLOW_ANONYMOUS", true)?,
             dev_token: env_or("ORBIT_DEV_TOKEN", "orbit-dev-token"),
         };
 
@@ -155,20 +155,20 @@ impl AuthConfig {
                         .split_whitespace()
                         .map(str::to_string)
                         .collect(),
-                    auto_provision: env_bool("ORBIT_OIDC_AUTO_PROVISION", true),
+                    auto_provision: env_bool("ORBIT_OIDC_AUTO_PROVISION", true)?,
                     default_role: UserRole::from_str(&env_or("ORBIT_OIDC_DEFAULT_ROLE", "viewer"))
                         .map_err(SecurityError::Config)?,
                     role_claim: env_or("ORBIT_OIDC_ROLE_CLAIM", "groups"),
                     email_claim: env_or("ORBIT_OIDC_EMAIL_CLAIM", "email"),
                     group_roles: parse_group_roles(&env_or("ORBIT_OIDC_GROUP_ROLES", ""))?,
                     team_groups: parse_team_groups(&env_or("ORBIT_OIDC_TEAM_GROUPS", ""))?,
-                    auto_create_teams: env_bool("ORBIT_OIDC_AUTO_CREATE_TEAMS", false),
-                    require_mapped_group: env_bool("ORBIT_OIDC_REQUIRE_MAPPED_GROUP", false),
-                    sync_roles: env_bool("ORBIT_OIDC_SYNC_ROLES", false),
+                    auto_create_teams: env_bool("ORBIT_OIDC_AUTO_CREATE_TEAMS", false)?,
+                    require_mapped_group: env_bool("ORBIT_OIDC_REQUIRE_MAPPED_GROUP", false)?,
+                    sync_roles: env_bool("ORBIT_OIDC_SYNC_ROLES", false)?,
                     require_verified_email: env_bool(
                         "ORBIT_OIDC_REQUIRE_VERIFIED_EMAIL",
                         DEFAULT_REQUIRE_VERIFIED_EMAIL,
-                    ),
+                    )?,
                     clock_skew_seconds: env_or("ORBIT_OIDC_CLOCK_SKEW_SECONDS", "60")
                         .parse()
                         .unwrap_or(60),
@@ -180,7 +180,7 @@ impl AuthConfig {
             mode,
             dev,
             oidc,
-            allow_api_tokens: env_bool("ORBIT_ALLOW_API_TOKENS", true),
+            allow_api_tokens: env_bool("ORBIT_ALLOW_API_TOKENS", true)?,
         })
     }
 }
@@ -264,10 +264,24 @@ fn env_or(key: &str, default: &str) -> String {
 /// user needs `email_verified: true` unless an operator turns this off (#325).
 pub const DEFAULT_REQUIRE_VERIFIED_EMAIL: bool = true;
 
-fn env_bool(key: &str, default: bool) -> bool {
-    std::env::var(key)
-        .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes"))
-        .unwrap_or(default)
+fn env_bool(key: &str, default: bool) -> Result<bool, SecurityError> {
+    parse_env_bool(key, std::env::var(key).ok().as_deref(), default)
+}
+
+/// A boolean setting in any case (`true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`); unset
+/// or blank keeps the default. Anything else stops startup, as an unknown auth mode does:
+/// read as `false`, a value such as `True` switched verified-email checking off.
+fn parse_env_bool(key: &str, value: Option<&str>, default: bool) -> Result<bool, SecurityError> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(default);
+    };
+    match value.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        _ => Err(SecurityError::Config(format!(
+            "{key} must be true or false (also 1/0, yes/no, on/off)"
+        ))),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -672,6 +686,24 @@ fn parse_team_groups(value: &str) -> Result<Vec<(String, String, String)>, Secur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Booleans read the same in any case: `True` must not switch verified-email checking
+    /// off. Unset or blank keeps the default, and a value that is not a boolean is refused.
+    #[test]
+    fn env_booleans_ignore_case_and_refuse_other_values() {
+        for value in ["1", "true", "True", "TRUE", "yes", "Yes", "on", " true "] {
+            assert!(parse_env_bool("K", Some(value), false).unwrap(), "{value}");
+        }
+        for value in ["0", "false", "False", "NO", "off"] {
+            assert!(!parse_env_bool("K", Some(value), true).unwrap(), "{value}");
+        }
+        assert!(parse_env_bool("K", None, true).unwrap());
+        assert!(!parse_env_bool("K", Some(" "), false).unwrap());
+        for value in ["maybe", "ture", "enabled"] {
+            let error = parse_env_bool("ORBIT_X", Some(value), true).unwrap_err();
+            assert!(error.to_string().contains("ORBIT_X must be true or false"));
+        }
+    }
 
     #[test]
     fn hashes_and_verifies_tokens() {
