@@ -181,9 +181,12 @@ pub async fn list_proposals(
 ) -> Result<Json<Vec<orbit_store::self_learning::SelfLearningProposal>>, ApiError> {
     auth.require(Permission::AgentsRead)?;
     let limit = super::limit_i64(query.limit.map(i64::from), 50)?;
+    // One access scope and one lookup per resource, not per row.
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
     // The store cannot filter by access, so read the most a page may hold and apply the
     // limit to what the caller sees: limiting first returned short or empty pages when
-    // newer proposals were on resources the caller cannot see.
+    // newer proposals were on resources the caller cannot see. A privileged caller sees
+    // every row, so the limit applies in the store.
     let rows = state
         .store
         .list_self_learning_proposals(
@@ -192,11 +195,13 @@ pub async fn list_proposals(
             query.resource_id,
             query.execution_id,
             query.status.as_deref(),
-            crate::paging::MAX_PAGE_LIMIT,
+            if access.is_privileged() {
+                limit
+            } else {
+                crate::paging::MAX_PAGE_LIMIT
+            },
         )
         .await?;
-    // One access scope and one lookup per resource, not per row.
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
     let mut seen: std::collections::HashMap<(String, Uuid), bool> = Default::default();
     let mut visible = Vec::new();
     for row in rows {
