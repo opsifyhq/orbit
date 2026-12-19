@@ -396,6 +396,29 @@ async fn terminal_team_run_can_be_rerun_with_its_original_input() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
 }
 
+/// Someone who cannot use a team learns nothing about its runs from rerun or delivery
+/// verification: both answer not found before saying whether the run is active.
+#[tokio::test]
+async fn a_private_teams_runs_are_not_found_for_rerun_and_verification() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+    let run_id = start_run(&app, team_id).await;
+    make_private(&app.store, app.org_id, "agent_teams", team_id, owner.id).await;
+    let member = operator(&app, "team-outsider@test.local").await;
+    let token = token_for(&app.store, app.org_id, member.id, "outsider").await;
+    for path in [
+        format!("/api/v1/team-runs/{run_id}/rerun"),
+        format!("/api/v1/team-runs/{run_id}/delivery/verify"),
+    ] {
+        let (status, body) = send(&app.router, auth_post(&path, &token, json!({}))).await;
+        assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+        assert!(!body.to_string().contains("terminal"), "{path}: {body}");
+    }
+}
+
 /// ADR 0023: nothing in this build runs a work contract. A caller cannot give a run
 /// one, and a run that carries one (written by a later release, before a rollback) is
 /// refused where its contract is read. It is never run again as work without a policy.

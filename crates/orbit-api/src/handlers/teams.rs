@@ -1350,19 +1350,12 @@ pub async fn verify_run_delivery(
 ) -> Result<Json<GithubDeliveryVerification>, ApiError> {
     auth.require(Permission::ExecutionsCreate)?;
     let run = state.store.get_team_run(auth.org_id, run_id).await?;
+    require_team_use(&state, &auth, run.team_id).await?;
     if !matches!(run.status.as_str(), "succeeded" | "failed" | "cancelled") {
         return Err(ApiError::conflict(
             "only terminal team runs can be verified",
         ));
     }
-    let team = state.store.get_agent_team(auth.org_id, run.team_id).await?;
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
-    access.require_use(
-        "agent team",
-        team.owner_user_id,
-        team.owner_team_id,
-        &team.visibility,
-    )?;
     let result = match crate::gitlab_delivery::reader(&run) {
         crate::gitlab_delivery::Reader::Bound(binding) => {
             crate::gitlab_delivery::verify_run(&state, &run, &binding).await
@@ -1376,7 +1369,7 @@ pub async fn verify_run_delivery(
             )))
         }
     }
-    .map_err(|error| ApiError::internal(error.to_string()))?
+    .map_err(|error| read_failed(error, "delivery verification"))?
     .ok_or_else(|| ApiError::not_found("delivery verification"))?;
     crate::audit::record(
         &state,
@@ -1447,6 +1440,8 @@ pub async fn rerun_run(
 ) -> Result<(StatusCode, Json<TeamRunDetail>), ApiError> {
     auth.require(Permission::ExecutionsCreate)?;
     let original = state.store.get_team_run(auth.org_id, run_id).await?;
+    // Checked before anything about the run is said or written.
+    let team = require_team_use(&state, &auth, original.team_id).await?;
     if !matches!(
         original.status.as_str(),
         "succeeded" | "failed" | "cancelled"
@@ -1460,7 +1455,7 @@ pub async fn rerun_run(
     // which allows exactly one rerun.
     let hold = crate::recovery::run_hold(&state, &original)
         .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
+        .map_err(|error| read_failed(error, "the recovery check"))?;
     let recovered = match hold {
         None => false,
         Some(hold) => {
@@ -1476,7 +1471,7 @@ pub async fn rerun_run(
             true
         }
     };
-    let started = rerun_checked(&state, &auth, original.clone(), recovered).await;
+    let started = rerun_checked(&state, &auth, &team, original.clone(), recovered).await;
     if started.is_err() && recovered {
         // The start did not happen: the resolution still allows one.
         if let Err(error) = state.store.restore_absence_resolution(original.id).await {
@@ -1486,23 +1481,27 @@ pub async fn rerun_run(
     started
 }
 
+/// A failed delivery or recovery read, without its text, which can carry storage
+/// details. A storage error keeps its status and transient flag; anything else is
+/// logged in full and answered with a generic message.
+fn read_failed(error: anyhow::Error, what: &str) -> ApiError {
+    match error.downcast::<orbit_store::StoreError>() {
+        Ok(error) => error.into(),
+        Err(error) => {
+            tracing::error!(error = %error, "{what} failed");
+            ApiError::internal(format!("{what} failed"))
+        }
+    }
+}
+
 async fn rerun_checked(
     state: &AppState,
     auth: &AuthContext,
+    team: &AgentTeam,
     original: orbit_store::TeamRun,
     recovered: bool,
 ) -> Result<(StatusCode, Json<TeamRunDetail>), ApiError> {
-    let team = state
-        .store
-        .get_agent_team(auth.org_id, original.team_id)
-        .await?;
     let access = crate::access::AccessScope::load(state, auth).await?;
-    access.require_use(
-        "agent team",
-        team.owner_user_id,
-        team.owner_team_id,
-        &team.visibility,
-    )?;
     if state.store.belongs_to_completed_item(&original).await? {
         return Err(ApiError::conflict(
             "This queue item is complete. Create a new work item for another delivery.",
@@ -1515,7 +1514,7 @@ async fn rerun_checked(
         state,
         auth.org_id,
         &access,
-        &team,
+        team,
         &step_agent_ids,
         &crate::team_runs::team_connection_ids(&definition),
     )

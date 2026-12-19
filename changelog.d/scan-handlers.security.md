@@ -15,3 +15,6 @@
   connection, and no credentials at all once the run has ended or was asked to stop.
 - Cancelling a team queue item needs `executions:cancel`, like cancelling the team run
   it stops.
+- Rerunning a team run and verifying its delivery check the caller's use of the team
+  first: a run of a team the caller cannot see is not found, instead of answering
+  whether it is active (or using up a recorded recovery resolution).
