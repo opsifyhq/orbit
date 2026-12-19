@@ -82,6 +82,9 @@ profile still uses cannot be removed: the page names them (the API answers `409`
 - GitHub and GitLab: a request to `<baseUrl>/user`.
 - Generic webhook: a `HEAD` request to the URL.
 - Kubernetes: lists the namespaces the credential can see.
+- Exchange: a one-item search of the mailbox's inbox over EWS.
+- S3: lists the buckets the credential can see; if that is refused, lists the objects in
+  the default bucket or the first named allowed bucket.
 - Mock: always passes.
 - Any other connector: "ORBIT cannot test <connector> connections yet". The credential is
   checked the first time an agent uses it, and the status does not change.

@@ -139,6 +139,6 @@ signed-in user:
   `PATCH /api/v1/users/{id}`, `POST /api/v1/users/{id}/deactivate|reactivate`,
   `GET/POST /api/v1/roles`, `PATCH/DELETE /api/v1/roles/{id}`
 - `GET /api/v1/license`, `GET /api/v1/meta`
-- `GET /api/v1/audit-logs`: query `limit` (25 by default, at most 100), `before_id` (the
+- `GET /api/v1/audit-logs`: query `limit` (25 by default, 1 to 500), `before_id` (the
   previous page's `nextCursor`), `action` (exact, such as `agent.deleted`) and `area` (the
   action family before the first dot, such as `agent` or `team_run`)
