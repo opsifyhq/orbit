@@ -951,39 +951,6 @@ impl Store {
         Ok(())
     }
 
-    /// Profile-scoped variant of [`Self::claim_next_queued_with_capabilities`].
-    #[allow(clippy::too_many_arguments)]
-    pub async fn claim_next_queued_for_profile_with_capabilities(
-        &self,
-        org_id: Uuid,
-        worker_id: &str,
-        harnesses: &[String],
-        worker_target: &str,
-        agent_ids: &[Uuid],
-        profile_owner_team_id: Option<Uuid>,
-        worker_token_id: Option<Uuid>,
-        worker_connectors: &[String],
-        worker_version: Option<&str>,
-        worker_tools: &[String],
-    ) -> StoreResult<Option<ExecutionRecord>> {
-        self.claim_next_queued_inner(
-            org_id,
-            worker_id,
-            harnesses,
-            worker_target,
-            agent_ids,
-            true,
-            profile_owner_team_id,
-            worker_token_id,
-            Some(worker_connectors),
-            worker_version,
-            Some(worker_tools),
-            &[],
-            None,
-        )
-        .await
-    }
-
     #[allow(clippy::too_many_arguments)]
     async fn claim_next_queued_inner(
         &self,
