@@ -10,3 +10,6 @@
   to the queue instead of failing it for good, and a connection credential that cannot
   be read fails the run's context instead of starting it without GH_TOKEN or
   GITLAB_TOKEN.
+- A portable import whose documents contain a NUL character (for example the YAML
+  escape `"\0"` in a skill) is refused with a validation error, by the dry run as well,
+  instead of failing with a storage error part-way through the import.

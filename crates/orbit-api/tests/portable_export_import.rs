@@ -627,6 +627,39 @@ async fn skill_markdown_export_and_import() {
 
 const SKILL_DOC: &str = "apiVersion: orbit.io/v1\nkind: Skill\nmetadata:\n  name: Triage\n  description: v1\nspec:\n  slug: triage\n  content: |\n    Triage issues.\n";
 
+/// PostgreSQL text cannot store a NUL character, so an upload with one is refused up
+/// front, by the dry run as well, instead of failing with a storage error mid-apply.
+#[tokio::test]
+async fn an_upload_with_a_nul_character_is_refused_before_anything_is_written() {
+    let Some(env) = env().await else { return };
+    let org = owner_org(&env, "nul").await;
+    let literal = SKILL_DOC.replace("Triage issues.", "Triage\0 issues.");
+    // A YAML escape decodes to the same character.
+    let escaped = SKILL_DOC.replace(
+        "  content: |\n    Triage issues.\n",
+        "  content: \"Triage\\0 issues.\"\n",
+    );
+    assert_ne!(escaped, SKILL_DOC);
+    for (label, content) in [("literal", literal), ("escaped", escaped)] {
+        for query in ["?dryRun=true", ""] {
+            let reply = call(&env, import_request(&org, query, &content, "t.yaml")).await;
+            assert_eq!(
+                reply.status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{label} {query}: {}",
+                reply.text
+            );
+            assert_eq!(reply.json()["error"]["code"], "validation_error", "{label}");
+        }
+    }
+    assert!(env
+        .store
+        .get_skill_by_slug(org.id, "triage")
+        .await
+        .unwrap()
+        .is_none());
+}
+
 #[tokio::test]
 async fn conflicts_are_409_without_mode_and_update_requires_opt_in() {
     let Some(env) = env().await else { return };

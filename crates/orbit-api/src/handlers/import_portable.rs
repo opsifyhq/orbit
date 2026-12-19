@@ -1370,6 +1370,18 @@ async fn apply_item(
 
 // ------------------------------------------------------------------------ route
 
+/// Whether any key or text in a value contains a NUL character.
+fn has_nul(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.contains('\0'),
+        Value::Array(items) => items.iter().any(has_nul),
+        Value::Object(map) => map
+            .iter()
+            .any(|(key, value)| key.contains('\0') || has_nul(value)),
+        _ => false,
+    }
+}
+
 fn extract_upload(headers: &HeaderMap, body: &Bytes) -> Result<(String, String), ApiError> {
     let text = std::str::from_utf8(body)
         .map_err(|_| ApiError::bad_request("the upload must be UTF-8 text"))?;
@@ -1449,6 +1461,19 @@ pub async fn import_portable(
     let dry_run = query.dry_run.unwrap_or(false);
     let (filename, content) = extract_upload(&headers, &body)?;
     let mut parsed = parse_upload(&content, &filename).map_err(ApiError::validation)?;
+    // The raw body skips the JSON extractor's NUL check (#438), and a YAML escape such
+    // as "\0" only becomes a NUL when parsed. PostgreSQL text cannot store one, so it is
+    // refused here, before the plan, instead of failing the apply with a storage error.
+    if parsed
+        .documents
+        .iter()
+        .any(|doc| serde_json::to_value(doc).is_ok_and(|value| has_nul(&value)))
+    {
+        return Err(ApiError::validation(vec![ValidationIssue::new(
+            "content",
+            "text must not contain NUL characters (\\u0000)",
+        )]));
+    }
     // Dependencies first; stable within a kind.
     parsed.documents.sort_by_key(|doc| {
         doc.portable_kind()
