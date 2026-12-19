@@ -494,11 +494,36 @@ const SENSITIVE_KEYS: [&str; 21] = [
     "secretkey",
 ];
 
+/// Whole keys (normalised like [`SENSITIVE_KEYS`]) that name token *budgets or counts*,
+/// which are model parameters, not credentials. Only exact matches are exempt, so
+/// `accessTokens` or `apiTokens` are still redacted.
+const TOKEN_BUDGET_KEYS: [&str; 20] = [
+    "maxtokens",
+    "maxoutputtokens",
+    "maxinputtokens",
+    "maxcompletiontokens",
+    "maxnewtokens",
+    "maxtotaltokens",
+    "maxtokensperexecution",
+    "mintokens",
+    "budgettokens",
+    "tokenlimit",
+    "tokenbudget",
+    "tokencount",
+    "inputtokens",
+    "outputtokens",
+    "totaltokens",
+    "prompttokens",
+    "completiontokens",
+    "cachedtokens",
+    "reasoningtokens",
+    "estimatedtokenssaved",
+];
+
 pub fn sensitive_key(key: &str) -> bool {
-    let mut key = key.to_ascii_lowercase().replace(['-', '_'], "");
-    // Token *budgets* are model parameters, not credentials (`maxTokens`, ...).
-    for benign in ["tokens", "tokenlimit", "tokenbudget", "tokencount"] {
-        key = key.replace(benign, "");
+    let key = key.to_ascii_lowercase().replace(['-', '_'], "");
+    if TOKEN_BUDGET_KEYS.contains(&key.as_str()) {
+        return false;
     }
     SENSITIVE_KEYS.iter().any(|needle| key.contains(needle))
 }
@@ -832,6 +857,46 @@ mod tests {
         assert_eq!(value["hook"], "[redacted]");
         assert!(removed.contains(&"nested.password".to_string()));
         assert!(removed.contains(&"list[0].value".to_string()));
+    }
+
+    #[test]
+    fn token_budgets_are_kept_but_token_credentials_are_not() {
+        for key in [
+            "accessTokens",
+            "refresh_tokens",
+            "authTokens",
+            "apiTokens",
+            "x-auth-tokens",
+            "tokens",
+            "token",
+            "bearerTokens",
+        ] {
+            assert!(sensitive_key(key), "{key} must be redacted");
+        }
+        for key in [
+            "maxTokens",
+            "max_tokens",
+            "maxOutputTokens",
+            "max_completion_tokens",
+            "budget_tokens",
+            "maxTokensPerExecution",
+            "minTokens",
+            "tokenLimit",
+            "tokenBudget",
+            "tokenCount",
+            "inputTokens",
+            "outputTokens",
+        ] {
+            assert!(!sensitive_key(key), "{key} is a budget, not a credential");
+        }
+        let mut value = serde_json::json!({
+            "model": { "params": { "max_tokens": 100 } },
+            "config": { "accessTokens": ["a"], "maxOutputTokens": 10 }
+        });
+        redact(&mut value);
+        assert_eq!(value["model"]["params"]["max_tokens"], 100);
+        assert_eq!(value["config"]["maxOutputTokens"], 10);
+        assert!(value["config"].get("accessTokens").is_none());
     }
 
     #[test]
