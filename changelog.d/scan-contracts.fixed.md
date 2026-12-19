@@ -9,3 +9,7 @@
 - Connector manifests name OAuth 2 authentication `oauth2`, as clients send it; it was
   serialized as `o_auth2` and a manifest that said `oauth2` did not parse. The old
   spelling is still read.
+- Worker profile CPU and memory sizes follow the Kubernetes quantity grammar: `512k`,
+  `1.5Gi`, `1Pi` and `1e3` are accepted, `512K` (which Kubernetes refuses) is not, and a
+  CPU size below a millicore rounds up to `1m` instead of becoming `0`, which Docker
+  reads as no limit.

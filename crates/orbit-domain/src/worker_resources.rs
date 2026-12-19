@@ -81,7 +81,7 @@ impl WorkerResources {
             ("resources.limits.cpu", self.limits.cpu.as_deref()),
         ] {
             if let Some(value) = value {
-                if parse_cpu_millis(value).is_none() {
+                if quantity(value, -3).is_none() {
                     issues.push(format!("{field} must be a CPU quantity like 100m or 1"));
                 }
             }
@@ -95,7 +95,7 @@ impl WorkerResources {
             ),
         ] {
             if let Some(value) = value {
-                if parse_memory_bytes(value).is_none() {
+                if quantity(value, 0).is_none() {
                     issues.push(format!(
                         "{field} must be a memory quantity like 256Mi or 1Gi"
                     ));
@@ -122,41 +122,84 @@ impl WorkerResources {
     }
 }
 
-/// Parse a Kubernetes CPU quantity into millicores.
+/// Parse a Kubernetes CPU quantity into millicores, rounded up like Kubernetes does
+/// (`0.0001` is `1m`). `None` for zero, which Docker would read as "no limit".
 pub fn parse_cpu_millis(value: &str) -> Option<u64> {
-    let value = value.trim();
-    if let Some(millis) = value.strip_suffix('m') {
-        return millis.parse::<u64>().ok().filter(|millis| *millis > 0);
-    }
-    let cores = value.parse::<f64>().ok()?;
-    if !cores.is_finite() || cores <= 0.0 {
-        return None;
-    }
-    Some((cores * 1000.0).round() as u64)
+    quantity(value.trim(), -3)
 }
 
-/// Parse a Kubernetes memory quantity into bytes.
+/// Parse a Kubernetes memory quantity into bytes, rounded up. `None` for zero.
+///
+/// Older validation accepted an uppercase `K` (which Kubernetes refuses); such a stored
+/// value is still read as `k` so the profile keeps its Docker limit. Validation
+/// ([`WorkerResources::validate`]) refuses it.
 pub fn parse_memory_bytes(value: &str) -> Option<u64> {
     let value = value.trim();
-    let units = [
-        ("Ki", 1024u64),
-        ("Mi", 1024u64.pow(2)),
-        ("Gi", 1024u64.pow(3)),
-        ("Ti", 1024u64.pow(4)),
-        ("K", 1000),
-        ("M", 1000u64.pow(2)),
-        ("G", 1000u64.pow(3)),
-        ("T", 1000u64.pow(4)),
-    ];
-    for (suffix, multiplier) in units {
-        if let Some(number) = value.strip_suffix(suffix) {
-            return number
-                .parse::<u64>()
-                .ok()
-                .and_then(|number| number.checked_mul(multiplier));
+    quantity(value, 0).or_else(|| {
+        let number = value.strip_suffix('K')?;
+        quantity(&format!("{number}k"), 0)
+    })
+}
+
+/// A Kubernetes resource quantity in units of `10^scale`, rounded up; `None` when it is
+/// not a quantity, is zero or does not fit in a `u64`.
+///
+/// The grammar (`k8s.io/apimachinery/pkg/api/resource`) is `<sign><number><suffix>`: a
+/// number such as `1`, `1.5`, `1.` or `.5`; a binary suffix `Ki Mi Gi Ti Pi Ei`, a
+/// decimal one `m "" k M G T P E`, or an exponent `e<n>` / `E<n>`. Negative quantities
+/// are refused: these are sizes. The value is computed exactly, not in floating point.
+fn quantity(value: &str, scale: i32) -> Option<u64> {
+    let unsigned = value.strip_prefix('+').unwrap_or(value);
+    let number_len = unsigned
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(unsigned.len());
+    let (number, suffix) = unsigned.split_at(number_len);
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+    if (whole.is_empty() && fraction.is_empty()) || fraction.contains('.') {
+        return None;
+    }
+    let mantissa: u128 = format!("{whole}{fraction}").parse().ok()?;
+    let mut exponent = -i32::try_from(fraction.len()).ok()?;
+    let mut binary = 0u32;
+    match suffix {
+        "" => {}
+        "m" => exponent -= 3,
+        "k" => exponent += 3,
+        "M" => exponent += 6,
+        "G" => exponent += 9,
+        "T" => exponent += 12,
+        "P" => exponent += 15,
+        "E" => exponent += 18,
+        "Ki" => binary = 10,
+        "Mi" => binary = 20,
+        "Gi" => binary = 30,
+        "Ti" => binary = 40,
+        "Pi" => binary = 50,
+        "Ei" => binary = 60,
+        _ => {
+            let power = suffix.strip_prefix(['e', 'E'])?;
+            if !power
+                .trim_start_matches(['+', '-'])
+                .chars()
+                .all(|c| c.is_ascii_digit())
+            {
+                return None;
+            }
+            exponent = exponent.checked_add(power.parse::<i32>().ok()?)?;
         }
     }
-    value.parse::<u64>().ok()
+    let value = mantissa.checked_mul(1u128 << binary)?;
+    let exponent = exponent.checked_sub(scale)?;
+    let scaled = if exponent >= 0 {
+        value.checked_mul(10u128.checked_pow(exponent.unsigned_abs())?)?
+    } else {
+        match 10u128.checked_pow(exponent.unsigned_abs()) {
+            Some(divisor) => value.div_ceil(divisor),
+            // The divisor exceeds any u128 value: a non-zero value rounds up to 1.
+            None => u128::from(value > 0),
+        }
+    };
+    u64::try_from(scaled).ok().filter(|scaled| *scaled > 0)
 }
 
 #[cfg(test)]
@@ -182,6 +225,55 @@ mod tests {
         assert_eq!(parse_cpu_millis("1"), Some(1000));
         assert_eq!(parse_cpu_millis("250m"), Some(250));
         assert_eq!(parse_memory_bytes("1Gi"), Some(1024 * 1024 * 1024));
+    }
+
+    #[test]
+    fn quantities_follow_the_kubernetes_grammar() {
+        assert_eq!(parse_memory_bytes("512k"), Some(512_000));
+        assert_eq!(parse_memory_bytes("1.5Gi"), Some(1_610_612_736));
+        assert_eq!(parse_memory_bytes("1Pi"), Some(1 << 50));
+        assert_eq!(parse_memory_bytes("1Ei"), Some(1 << 60));
+        assert_eq!(parse_memory_bytes("1e3"), Some(1000));
+        assert_eq!(parse_memory_bytes("1E3"), Some(1000));
+        assert_eq!(parse_memory_bytes("2E"), Some(2_000_000_000_000_000_000));
+        assert_eq!(parse_memory_bytes("+128Mi"), Some(128 << 20));
+        assert_eq!(parse_memory_bytes("16Ei"), None, "overflows u64");
+        assert_eq!(parse_cpu_millis("1.5"), Some(1500));
+        assert_eq!(parse_cpu_millis(".5"), Some(500));
+        assert_eq!(parse_cpu_millis("2."), Some(2000));
+        assert_eq!(parse_cpu_millis("1e-3"), Some(1));
+        // Finer than a millicore rounds up, as Kubernetes does: never 0 (`--cpus 0` is
+        // unlimited for Docker).
+        assert_eq!(parse_cpu_millis("0.0001"), Some(1));
+        assert_eq!(parse_cpu_millis("100.5m"), Some(101));
+        for zero in ["0", "0m", "0.0", "0Gi"] {
+            assert_eq!(parse_cpu_millis(zero), None, "{zero}");
+            assert_eq!(parse_memory_bytes(zero), None, "{zero}");
+        }
+        for bad in ["", ".", "-1", "1.2.3", "1e", "1KiB", "inf", "NaN", "1 Gi", "0x10", "1_000"] {
+            assert_eq!(parse_cpu_millis(bad), None, "{bad}");
+            assert_eq!(parse_memory_bytes(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn validation_refuses_what_kubernetes_refuses() {
+        let with_memory = |memory: &str| WorkerResources {
+            limits: WorkerResourceQuantities {
+                memory: Some(memory.into()),
+                cpu: None,
+            },
+            ..Default::default()
+        };
+        for bad in ["512K", " 1Gi", "1Gi ", "0", "-1Gi"] {
+            assert_eq!(with_memory(bad).validate().len(), 1, "{bad:?}");
+        }
+        for good in ["512k", "1.5Gi", "1Pi", "1e9", "256Mi"] {
+            assert!(with_memory(good).validate().is_empty(), "{good:?}");
+        }
+        // Profiles stored when validation took `512K` keep their Docker limit.
+        assert_eq!(parse_memory_bytes("512K"), Some(512_000));
+        assert_eq!(parse_memory_bytes(" 1Gi "), Some(1 << 30));
     }
 
     #[test]
