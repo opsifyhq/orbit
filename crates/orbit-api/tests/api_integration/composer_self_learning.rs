@@ -103,11 +103,19 @@ async fn composer_model_json_is_untrusted_and_invalid_json_falls_back() {
     assert_eq!(body["rendered"]["files"], json!({}));
 }
 
+/// The self-learning setting is one row for the whole database. Tests that change it
+/// run one at a time.
+fn self_learning_setting() -> &'static tokio::sync::Mutex<()> {
+    static GUARD: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    GUARD.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 #[tokio::test]
 async fn self_learning_settings_default_off_and_validate() {
     let Some(app) = test_app(true).await else {
         return;
     };
+    let _guard = self_learning_setting().lock().await;
     let (status, body) = send(&app.router, get("/api/v1/settings/self-learning")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["enabled"], false);
@@ -200,4 +208,90 @@ async fn unreadable_provider_credential_stops_the_model_call() {
             .await;
     assert!(result.is_err(), "{result:?}");
     assert_eq!(calls.load(Ordering::SeqCst), 0, "nothing was sent");
+}
+
+/// An instruction change applied to a skill without review is audited as it is for an
+/// agent: the proposal and the applied version.
+#[tokio::test]
+async fn auto_applied_skill_changes_are_audited() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let _guard = self_learning_setting().lock().await;
+    let slug = format!("triage-{}", Uuid::now_v7().simple());
+    let skill = app
+        .store
+        .create_skill(
+            app.org_id,
+            &slug,
+            "Triage",
+            "Triage issues",
+            "Read the issue first.",
+            &json!({}),
+        )
+        .await
+        .unwrap();
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/agents/{}/executions", app.agent_id))
+        .header("content-type", "application/json")
+        .header("idempotency-key", Uuid::now_v7().to_string())
+        .body(Body::from(json!({ "task": "triage" }).to_string()))
+        .unwrap();
+    let (status, body) = send(&app.router, request).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let execution_id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    // Enough tokens for a signal, and the skill the run used.
+    sqlx::query(
+        "UPDATE executions SET status = 'succeeded', finished_at = now(), skills = $2, \
+         usage = $3 WHERE id = $1",
+    )
+    .bind(execution_id)
+    .bind(vec![slug.clone()])
+    .bind(json!({ "totalTokens": 5000 }))
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    let execution = app
+        .store
+        .get_execution(app.org_id, execution_id)
+        .await
+        .unwrap();
+    app.store
+        .set_platform_setting(
+            "self_learning",
+            &json!({ "enabled": true, "mode": "auto_apply_instructions", "resources": ["skill"] }),
+            None,
+        )
+        .await
+        .unwrap();
+    let result = orbit_api::self_learning::analyze_execution_now(&app.state, &execution).await;
+    let _ = app.store.delete_platform_setting("self_learning").await;
+    assert_eq!(result, Ok("applied"));
+    let applied = app.store.get_skill(app.org_id, skill.id).await.unwrap();
+    assert!(applied.version > skill.version);
+    let actions: Vec<(String, Value)> = sqlx::query_as(
+        "SELECT action, metadata FROM audit_logs WHERE org_id = $1 \
+         AND action LIKE 'self_learning.proposal_%' AND metadata->>'resourceId' = $2",
+    )
+    .bind(app.org_id)
+    .bind(skill.id.to_string())
+    .fetch_all(app.store.pool())
+    .await
+    .unwrap();
+    let mut names: Vec<&str> = actions.iter().map(|(action, _)| action.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "self_learning.proposal_applied",
+            "self_learning.proposal_created"
+        ]
+    );
+    let (_, metadata) = actions
+        .iter()
+        .find(|(action, _)| action == "self_learning.proposal_applied")
+        .unwrap();
+    assert_eq!(metadata["resourceType"], "skill");
+    assert_eq!(metadata["version"], json!(applied.version));
 }

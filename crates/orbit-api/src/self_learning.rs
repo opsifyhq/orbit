@@ -522,6 +522,11 @@ async fn create_proposal_for_skill(
         provider_id: settings.provider_id,
         model: settings.model.as_deref(),
     }).await.map_err(|e| e.to_string())?;
+    audit_system(state, execution.org_id, "self_learning.proposal_created", Some(self_proposal.id), json!({
+        "resourceType": "skill", "resourceId": skill.id, "sourceExecutionId": execution.id,
+        "baseVersion": skill.version, "estimatedToolCallsSaved": signals.estimated_tool_calls_saved(),
+        "estimatedTokensSaved": signals.estimated_tokens_saved(), "confidence": "medium", "risk": "low"
+    })).await;
     if settings.mode == "auto_apply_instructions" {
         if let Some(approver) = approver_for(state, execution.org_id, execution.requested_by).await
         {
@@ -542,12 +547,13 @@ async fn create_proposal_for_skill(
                 .await
             {
                 Ok((_, written)) => {
+                    audit_system(state, execution.org_id, "self_learning.proposal_applied", Some(self_proposal.id), json!({"resourceType":"skill","resourceId":skill.id,"version":written.version,"mode":"auto_apply_instructions"})).await;
                     return Ok(Some((
                         self_proposal.id,
                         skill.version,
                         Some(written.version),
                         None,
-                    )))
+                    )));
                 }
                 Err(error) => return Err(format!("auto-apply failed: {error}")),
             }

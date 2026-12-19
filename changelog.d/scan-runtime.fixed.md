@@ -13,3 +13,7 @@
 - The Exchange connector's catalog description names sending, replying,
   forwarding, marking and moving mail, which it offers besides searching and
   reading.
+- Self-learning writes the `self_learning.proposal_created` and
+  `self_learning.proposal_applied` audit entries for skill proposals too, as it
+  already did for agents, so an instruction change applied to a skill without
+  review appears in the audit log.
