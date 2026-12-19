@@ -47,3 +47,5 @@
 - The worker launch list pages in the database over the launches the caller may see:
   launches past the newest hundred are reachable, a team member sees their team's
   launches however many others exist, and `total` counts the visible launches.
+- The self-learning and auto mode settings answer a storage failure while loading their
+  provider as a storage error, not as a 422 "provider not found".

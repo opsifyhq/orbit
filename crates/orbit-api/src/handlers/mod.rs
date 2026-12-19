@@ -135,7 +135,11 @@ pub(crate) async fn settings_provider(
         .store
         .get_provider(auth.org_id, provider_id)
         .await
-        .map_err(|_| issue("provider not found"))?;
+        .map_err(|error| match error {
+            orbit_store::StoreError::NotFound(_) => issue("provider not found"),
+            // A storage outage is not the caller's mistake.
+            error => error.into(),
+        })?;
     if stored != Some(provider_id) {
         crate::access::AccessScope::load(state, auth)
             .await?

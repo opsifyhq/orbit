@@ -335,11 +335,14 @@ pub async fn test_auto_mode(
         .store
         .get_provider(auth.org_id, provider_id)
         .await
-        .map_err(|_| {
-            ApiError::validation(vec![ValidationIssue::new(
-                "providerId",
-                "provider not found",
-            )])
+        .map_err(|error| match error {
+            orbit_store::StoreError::NotFound(_) => {
+                ApiError::validation(vec![ValidationIssue::new(
+                    "providerId",
+                    "provider not found",
+                )])
+            }
+            error => error.into(),
         })?;
     let credential = match &provider.secret_ref {
         Some(reference) => state
