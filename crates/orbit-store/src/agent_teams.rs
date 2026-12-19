@@ -590,6 +590,10 @@ impl Store {
 
     /// Running team runs that were started for a piece of work which is settled or
     /// gone: nothing follows them, and while they stand the team counts as busy.
+    ///
+    /// The work id is compared as a uuid, so the primary key finds the work. Only the
+    /// text a uuid prints as is cast, which is what the text comparison matched before;
+    /// any other value matches no work and cannot fail the query.
     pub async fn team_work_runs_without_work(&self, limit: i64) -> StoreResult<Vec<TeamRun>> {
         Ok(sqlx::query_as::<_, TeamRun>(
             "SELECT r.* FROM team_runs r \
@@ -597,7 +601,10 @@ impl Store {
                    AND jsonb_exists(r.input, 'workContract') \
                    AND r.input->'payload'->>'workId' IS NOT NULL \
                    AND NOT EXISTS (SELECT 1 FROM work_items w \
-                       WHERE w.id::text = r.input->'payload'->>'workId' AND w.state <> 'settled') \
+                       WHERE w.id = CASE WHEN r.input->'payload'->>'workId' \
+                               ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' \
+                             THEN (r.input->'payload'->>'workId')::uuid END \
+                         AND w.state <> 'settled') \
                  ORDER BY r.created_at LIMIT $1",
         )
         .bind(limit.clamp(1, 500))

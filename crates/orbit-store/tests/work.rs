@@ -809,6 +809,52 @@ async fn attempted_work_lists_open_attempts_with_their_runs() {
     );
 }
 
+/// Team runs started for work that is settled or gone are found by the work's id. A
+/// run whose work id is not one still counts as having no work, and the query does
+/// not fail on it.
+#[tokio::test]
+async fn team_runs_whose_work_ended_are_found_by_the_work_id() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let store = &world.store;
+    let team = store
+        .create_agent_team(world.org, "work", "", &json!({}), None)
+        .await
+        .unwrap();
+    let active = world.queued(3).await;
+    assert_eq!(world.claim("a", 60).await.unwrap().item.id, active.id);
+    let settled = world.queued(3).await;
+    let settled = store
+        .cancel_work(world.org, settled.id, None, None)
+        .await
+        .unwrap();
+    assert_eq!(settled.state, "settled");
+    let run_for = |work_id: String| async move {
+        let input = json!({"workContract": {}, "payload": {"workId": work_id}});
+        let key = format!("work:{}", Uuid::now_v7());
+        store
+            .create_team_run_with_key(world.org, team.id, &input, None, Some(&key))
+            .await
+            .unwrap()
+            .id
+    };
+    let following = run_for(active.id.to_string()).await;
+    let ended = run_for(settled.id.to_string()).await;
+    let gone = run_for(Uuid::now_v7().to_string()).await;
+    let malformed = run_for("not-a-work-id".into()).await;
+    let listed: Vec<Uuid> = store
+        .team_work_runs_without_work(500)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|run| run.org_id == world.org)
+        .map(|run| run.id)
+        .collect();
+    assert_eq!(listed, vec![ended, gone, malformed]);
+    assert!(!listed.contains(&following));
+}
+
 #[tokio::test]
 async fn cancelling_retrying_and_reopening_follow_the_attempt() {
     let Some(world) = world().await else {
