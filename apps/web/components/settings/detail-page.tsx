@@ -6,6 +6,7 @@ import { Callout } from "@/components/ui/callout";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useMe } from "@/lib/queries";
+import { hasPermission } from "@/lib/access";
 
 /** A settings sub-page with its own URL: permission check, title and a way back. */
 export function SettingsDetailPage({
@@ -23,7 +24,7 @@ export function SettingsDetailPage({
 }) {
   const me = useMe();
   if (me.isLoading) return <Skeleton className="h-64 rounded-xl" />;
-  if (!me.data?.permissions.includes(permission)) {
+  if (!hasPermission(me.data?.permissions, permission)) {
     return (
       <Callout tone="neutral" title="Nothing to show">
         Your role cannot view this page. Ask an owner if you need access.

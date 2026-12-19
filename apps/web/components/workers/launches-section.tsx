@@ -17,6 +17,7 @@ import { launchErrorParts } from "@/lib/worker-launches";
 import { errorMessage } from "@orbit/api-client";
 
 import { ImageRef, isActive, launchStatusMeta, targetLabel } from "./shared";
+import { hasPermission } from "@/lib/access";
 
 /** The launcher's error as one sentence, with its own words a click away. */
 function LaunchError({ error }: { error: string }) {
@@ -67,7 +68,7 @@ function LaunchRow({
   onDelete: () => void;
 }) {
   const active = isActive(item);
-  const canRestore = Boolean(item.archivedAt) && Boolean(permissions?.includes("settings:write"));
+  const canRestore = Boolean(item.archivedAt) && hasPermission(permissions, "settings:write");
   const end = launchEndActions(item, permissions);
   const relaunchRequired = item.relaunchRequired;
   // Launches of one profile share its name; the start time tells them apart.

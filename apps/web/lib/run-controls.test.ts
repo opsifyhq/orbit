@@ -31,3 +31,9 @@ test("history and archived split the full launch list", () => {
   assert.deepEqual(launchesForView(launches, "archived").map((l) => l.id), ["b"]);
   assert.deepEqual(launchesForView(launches, "active").map((l) => l.id), ["a", "b", "c"]);
 });
+
+test("the `*` wildcard grants stop, archive and delete", () => {
+  // A custom role or API token may hold `*`; `/me` then returns ["*"].
+  assert.equal(canStopTeamRun("running", ["*"]), true);
+  assert.deepEqual(launchEndActions({ status: "stopped" }, ["*"]), { archive: true, remove: true });
+});

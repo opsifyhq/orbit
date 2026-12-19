@@ -15,6 +15,7 @@ import { Select } from "@/components/ui/select";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { PageHeader } from "@/components/ui/page-header";
+import { hasPermission } from "@/lib/access";
 
 /**
  * Read one GitLab issue through a connection, as the GitHub guide does for GitHub:
@@ -69,8 +70,8 @@ export default function GitlabGuide() {
   const reader = agents.data?.items.find(
     (a) => connection && (a.labels as Record<string, string>)?.gitlabIssueReader === connection.id,
   );
-  const mayCreate = me.data?.permissions.includes("agents:write");
-  const mayRun = me.data?.permissions.includes("executions:create");
+  const mayCreate = hasPermission(me.data?.permissions, "agents:write");
+  const mayRun = hasPermission(me.data?.permissions, "executions:create");
   const execution = useExecution(run || undefined);
   const result = (
     execution.data?.output as {

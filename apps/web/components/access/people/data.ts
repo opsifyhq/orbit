@@ -78,7 +78,7 @@ export function usePeoplePermissions() {
     myRole: me.data?.user.role,
     permissions,
     canManage,
-    canView: canManage || permissions.includes("members:read"),
+    canView: canManage || hasPermission(permissions, "members:read"),
     isOwner: me.data?.user.role === "owner",
   };
 }
