@@ -12,7 +12,8 @@
 - Worker profile CPU and memory sizes follow the Kubernetes quantity grammar: `512k`,
   `1.5Gi`, `1Pi` and `1e3` are accepted, `512K` (which Kubernetes refuses) is not, and a
   CPU size below a millicore rounds up to `1m` instead of becoming `0`, which Docker
-  reads as no limit.
+  reads as no limit. **Upgrade:** save a worker profile again with a valid size if it
+  stores one that is no longer accepted, such as `512K`.
 - A schedule trigger's task (20,000) and a harness provider name (120) are limited in
   characters, as the messages and the web form say, not in bytes, so non-ASCII text
   the form accepts is no longer refused by the API.
