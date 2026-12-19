@@ -248,12 +248,10 @@ from the tools workers report: `git`, `curl`, `gh`, `glab`, `rg`, `jq`, `yq`, `n
 - **The screens say what is missing.**
   - A queued run whose matching live workers all lack a tool shows "No worker has the
     tools this run needs" and names them.
-  - The worker editor's Extra command-line tools group warns when a skill on the
-    profile, or an agent it is limited to, needs a tool the profile does not add. For a
+  - The worker editor's Extra command-line tools group warns when an agent the profile
+    is limited to, or a skill on that agent, needs a tool the profile does not add. For a
     profile with its own image it only asks you to check, since ORBIT cannot see what the
     image holds until a worker reports it.
-- **Skills on a worker profile are not part of the copy.** Which profile takes a run is
-  not known when the run is created, so the editor warning covers them.
 
 > **Warning:** infrastructure tools act with any credential the worker holds (an
 > environment mapping or a harness auth Secret), outside connector capabilities and

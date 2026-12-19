@@ -234,7 +234,7 @@ approvals UI is still being finished.
 | Bundled files → New file `scripts/check.txt` | Path error: scripts must end in an allowed extension |
 | Upload a PNG and a `.py` | The PNG is refused (“not a text file”), the `.py` is added |
 | Create | Opens `/skills/<id>`; its SKILL.md frontmatter has `name: <slug>` and the description from the form |
-| Skill page | Formatted / SKILL.md views, bundled files expand to their contents, **Used by** lists agents, teams and worker profiles with links |
+| Skill page | Formatted / SKILL.md views, bundled files expand to their contents, **Used by** lists agents and teams with links |
 | A skill whose SKILL.md name or description differs (e.g. imported or older) | Warning on the skill page; Edit shows what Save will change; one Save fixes it and keeps other frontmatter keys |
 | Delete a skill an agent uses | The confirmation names the agent; afterwards Agent Studio shows “A selected skill no longer exists” with a remove button, and the agent page marks it missing |
 | Run an agent with the skill | Script is materialized and executable in the workspace |
