@@ -21,3 +21,22 @@
   if it is still open. Only an operator's cancel still waits.
 - Settled schedule occurrences are deleted after 30 days. Every scheduled firing
   added one, and none was ever removed.
+- Renaming a provider also updates the workflow nodes of Agent Teams that name it.
+  Before, those nodes kept the old name and their runs failed.
+- An environment mapping that an Agent Team or worker profile uses can no longer be
+  deleted; the delete returns `409` and lists them. A provider can no longer be
+  deleted while an environment mapping or worker profile names its stored
+  credential.
+- Pausing or retiring a responsibility while one of its occurrences is being
+  dispatched no longer starts that occurrence's work. It is recorded as skipped.
+- The connection usage list (`GET /api/v1/connections/usage`) and the connection
+  delete check name the responsibilities that act through a connection.
+- An agent can no longer be deleted permanently while one of its executions is
+  queued, running or awaiting approval.
+- Two owners deactivating or demoting each other at the same time can no longer
+  leave the organization without an active owner, and the last active owner can no
+  longer be given another role.
+- An intake source whose stored descriptor this release cannot read can be paused
+  again.
+- Team leads with team isolation off find their team's private resources in lists,
+  as they already could open them by id ([ADR 0011](docs/decisions/0011-multi-team-access-model.md)).
