@@ -1146,8 +1146,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * What uses each connection: agents, agent teams, environment mappings and worker
-         *     profiles, matched as the delete check matches them. Lists only connections the caller
+         * What uses each connection: agents, agent teams, environment mappings, worker profiles
+         *     and responsibilities, matched as the delete check matches them. Lists only connections the caller
          *     can view, names only users the caller can view (and has the read permission for), and
          *     counts the rest in `hidden`.
          */
@@ -4250,7 +4250,10 @@ export interface components {
             kind: string;
             /** Format: uuid */
             orgId: string;
-            /** @description Agent: the proposed `AgentDefinition`. Skill: `{ name, description, content, files }`. */
+            /**
+             * @description Agent: the proposed `AgentDefinition`. Skill:
+             *     `{ name, description, content, files, requiredTools }`.
+             */
             proposed: unknown;
             reason: string;
             /** Format: uuid */
@@ -4438,7 +4441,7 @@ export interface components {
         ConnectionUser: {
             /** Format: uuid */
             id: string;
-            /** @description `agent`, `agent_team`, `environment` or `worker_profile`. */
+            /** @description `agent`, `agent_team`, `environment`, `worker_profile` or `responsibility`. */
             kind: string;
             name: string;
         };
