@@ -225,14 +225,6 @@ fn credential_header(name: &str) -> bool {
 /// any name, at any depth. Numbers and flags under such a name (`skip_special_tokens`,
 /// `stop_token_ids`) are model parameters, not credentials.
 fn credential_param(value: &serde_json::Value) -> Option<String> {
-    fn has_text(value: &serde_json::Value) -> bool {
-        match value {
-            serde_json::Value::String(_) => true,
-            serde_json::Value::Array(items) => items.iter().any(has_text),
-            serde_json::Value::Object(map) => map.values().any(has_text),
-            _ => false,
-        }
-    }
     fn find(value: &serde_json::Value, path: &str) -> Option<String> {
         match value {
             serde_json::Value::Object(map) => map.iter().find_map(|(key, value)| {
@@ -241,7 +233,7 @@ fn credential_param(value: &serde_json::Value) -> Option<String> {
                 } else {
                     format!("{path}.{key}")
                 };
-                if crate::portable::sensitive_key(key) && has_text(value) {
+                if crate::portable::sensitive_key(key) && crate::portable::holds_text(value) {
                     Some(path)
                 } else {
                     find(value, &path)

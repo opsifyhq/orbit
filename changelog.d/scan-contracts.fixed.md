@@ -31,3 +31,6 @@
 - Writing a responsibility version refuses a cadence with a seconds or year field, as
   triggers and teams do; versions already stored with one keep running, at most once a
   minute.
+- Exports and import reports keep numbers and flags whose names look like credentials,
+  such as a provider's `skip_special_tokens: false` or `stop_token_ids` request
+  parameters; only such keys that hold text are removed.

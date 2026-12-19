@@ -561,8 +561,19 @@ pub fn secret_like_value(text: &str) -> bool {
     false
 }
 
-/// Remove sensitive keys and secret-looking values from `value`, recording the
-/// JSON path of everything removed in `removed`.
+/// True when `value` is text or contains text at any depth. A credential is text, so a
+/// number or flag under a credential-like name (`skip_special_tokens`) is not one.
+pub(crate) fn holds_text(value: &Value) -> bool {
+    match value {
+        Value::String(_) => true,
+        Value::Array(items) => items.iter().any(holds_text),
+        Value::Object(map) => map.values().any(holds_text),
+        _ => false,
+    }
+}
+
+/// Remove sensitive keys that hold text and secret-looking values from `value`,
+/// recording the JSON path of everything removed in `removed`.
 pub fn strip_secrets(value: &mut Value, path: &str, removed: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
@@ -573,7 +584,7 @@ pub fn strip_secrets(value: &mut Value, path: &str, removed: &mut Vec<String>) {
                 } else {
                     format!("{path}.{key}")
                 };
-                if sensitive_key(&key) {
+                if sensitive_key(&key) && map.get(&key).is_some_and(holds_text) {
                     map.remove(&key);
                     removed.push(child_path);
                 } else if let Some(child) = map.get_mut(&key) {
@@ -851,6 +862,46 @@ mod tests {
         assert_eq!(value["hook"], "[redacted]");
         assert!(removed.contains(&"nested.password".to_string()));
         assert!(removed.contains(&"list[0].value".to_string()));
+    }
+
+    /// A credential is text: numbers and flags under a credential-like name are model
+    /// parameters and survive an export, as provider validation accepts them.
+    #[test]
+    fn credential_named_numbers_and_flags_are_kept() {
+        let mut value = serde_json::json!({
+            "requestParams": {
+                "skip_special_tokens": false,
+                "stop_token_ids": [128001, 128009],
+                "tokenTtl": 3600,
+                "api_key": "abc",
+                "auth": { "token": "x" },
+                "apiKey": { "value": "abc" },
+                "note": "sk-live-value"
+            }
+        });
+        let mut removed = Vec::new();
+        strip_secrets(&mut value, "", &mut removed);
+        let params = &value["requestParams"];
+        assert_eq!(params["skip_special_tokens"], false);
+        assert_eq!(
+            params["stop_token_ids"],
+            serde_json::json!([128001, 128009])
+        );
+        assert_eq!(params["tokenTtl"], 3600);
+        assert!(params.get("api_key").is_none());
+        assert!(params["auth"].get("token").is_none());
+        assert!(params.get("apiKey").is_none());
+        assert_eq!(params["note"], "[redacted]");
+        removed.sort();
+        assert_eq!(
+            removed,
+            [
+                "requestParams.apiKey",
+                "requestParams.api_key",
+                "requestParams.auth.token",
+                "requestParams.note"
+            ]
+        );
     }
 
     #[test]
