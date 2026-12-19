@@ -144,3 +144,60 @@ async fn self_learning_settings_default_off_and_validate() {
     // Reset the org-wide setting for shared test databases.
     let _ = app.store.delete_platform_setting("self_learning").await;
 }
+
+/// A provider credential that cannot be decrypted stops a one-shot model call. The
+/// request is not sent without it, where the provider would only answer 401.
+#[tokio::test]
+async fn unreadable_provider_credential_stops_the_model_call() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let mock = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move || {
+            let seen = seen.clone();
+            async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                axum::Json(json!({"choices": [{"message": {"content": "{}"}}]}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let reference = format!("secret://provider/{}", Uuid::now_v7());
+    app.store
+        .put_secret(
+            Some(app.org_id),
+            &reference,
+            &orbit_security::SecretValue::new("sk-test-not-real"),
+            "test provider key",
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE secrets SET ciphertext = 'not-a-ciphertext' WHERE reference = $1")
+        .bind(&reference)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let provider = app
+        .store
+        .create_provider(
+            app.org_id,
+            &format!("unreadable-{}", Uuid::now_v7()),
+            "openai_compatible",
+            &json!({ "baseUrl": format!("http://{addr}/v1") }),
+            Some(&reference),
+            true,
+        )
+        .await
+        .unwrap();
+    let result =
+        orbit_api::model_client::call_model(&app.state, &provider, "m", "system", "user", 5, 16)
+            .await;
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "nothing was sent");
+}

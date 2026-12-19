@@ -44,14 +44,16 @@ pub async fn call_model(
     if base.is_empty() {
         return Err("provider has no baseUrl".into());
     }
+    // A credential that cannot be read stops the call: sent without it, the request
+    // would only come back as a 401 that hides the cause.
     let credential = match &provider.secret_ref {
-        Some(reference) => state
-            .store
-            .get_secret_value(reference)
-            .await
-            .ok()
-            .flatten()
-            .map(|value| value.expose().to_string()),
+        Some(reference) => match state.store.get_secret_value(reference).await {
+            Ok(value) => value.map(|value| value.expose().to_string()),
+            Err(error) => {
+                tracing::warn!(provider_id = %provider.id, %error, "model provider credential could not be read");
+                return Err("provider credential could not be read".into());
+            }
+        },
         None => None,
     };
     let (url, body, protocol) = match kind {
@@ -158,7 +160,19 @@ pub async fn call_model(
     if text.trim().is_empty() {
         return Err("model returned no text".into());
     }
-    let tokens = value
+    Ok(ModelReply {
+        text,
+        tokens: usage_tokens(&value),
+        latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        request_id,
+        protocol,
+    })
+}
+
+/// Tokens a provider reports for one call: `usage.total_tokens`, or input plus output
+/// tokens; 0 when it reports none.
+pub(crate) fn usage_tokens(value: &Value) -> i64 {
+    value
         .pointer("/usage/total_tokens")
         .and_then(Value::as_i64)
         .or_else(|| {
@@ -172,14 +186,7 @@ pub async fn call_model(
                 .unwrap_or(0);
             (input + output > 0).then_some(input + output)
         })
-        .unwrap_or(0);
-    Ok(ModelReply {
-        text,
-        tokens,
-        latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        request_id,
-        protocol,
-    })
+        .unwrap_or(0)
 }
 
 /// Remove NUL, truncate long strings, and redact credential-looking object keys before

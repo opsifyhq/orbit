@@ -7,3 +7,6 @@
 - A GitHub issue whose labels differ in case from the work source's labels (for
   example `Ready` and `ready`) is claimed instead of being marked unclear when an
   interrupted claim is checked again.
+- The composer and self-learning model calls stop with "provider credential could
+  not be read" when a provider's stored key cannot be decrypted, instead of calling
+  the provider without a key.

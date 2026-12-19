@@ -1,3 +1,4 @@
+use crate::work_sources::encode_segment;
 use orbit_security::AuthConfig;
 
 pub const DEFAULT_ANON_RATE_LIMIT_PER_MINUTE: u32 = 120;
@@ -215,31 +216,14 @@ fn compose_database_url(
         return None;
     }
     let credentials = match password.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(password) => format!("{}:{}", percent_encode(user), percent_encode(password)),
-        None => percent_encode(user),
+        Some(password) => format!("{}:{}", encode_segment(user), encode_segment(password)),
+        None => encode_segment(user),
     };
     Some(format!(
         "postgres://{credentials}@{host}:{port}/{}?sslmode={}",
-        percent_encode(database),
-        percent_encode(ssl_mode)
+        encode_segment(database),
+        encode_segment(ssl_mode)
     ))
-}
-
-/// Percent-encode a URL user-info/path component (RFC 3986 unreserved set kept as-is).
-fn percent_encode(value: &str) -> String {
-    use std::fmt::Write;
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                encoded.push(byte as char);
-            }
-            _ => {
-                let _ = write!(encoded, "%{byte:02X}");
-            }
-        }
-    }
-    encoded
 }
 
 /// `ORBIT_METRICS_TOKEN`: unset leaves `/metrics` open, a value requires it. A variable

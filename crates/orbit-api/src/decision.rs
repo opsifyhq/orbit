@@ -279,7 +279,7 @@ pub async fn request_decision(call: &DecisionCall<'_>) -> Result<DecisionResult,
     }
     let value: Value =
         serde_json::from_str(&text).map_err(|_| "endpoint returned invalid JSON".to_string())?;
-    let tokens = extract_tokens(&value);
+    let tokens = crate::model_client::usage_tokens(&value);
     let (raw_decision, reason, risk) = match call.protocol {
         DecisionProtocol::OpenAiCompatible => parse_openai_response(&value)?,
         DecisionProtocol::SystemOne => parse_system_one_response(&value)?,
@@ -335,33 +335,8 @@ fn parse_system_one_response(value: &Value) -> Result<(String, String, String), 
     ))
 }
 
-fn extract_tokens(value: &Value) -> i64 {
-    value
-        .pointer("/usage/total_tokens")
-        .and_then(Value::as_i64)
-        .or_else(|| {
-            let input = value
-                .pointer("/usage/input_tokens")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            let output = value
-                .pointer("/usage/output_tokens")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            (input + output > 0).then_some(input + output)
-        })
-        .unwrap_or(0)
-}
-
 fn parse_decision_json_or_word(content: &str) -> Result<(String, String, String), String> {
-    let trimmed = content.trim();
-    let unfenced = trimmed
-        .strip_prefix("```json")
-        .or_else(|| trimmed.strip_prefix("```"))
-        .and_then(|value| value.strip_suffix("```"))
-        .map(str::trim)
-        .unwrap_or(trimmed);
-    let value: Value = serde_json::from_str(unfenced)
+    let value = crate::model_client::extract_json_text(content)
         .map_err(|_| "model did not return strict JSON".to_string())?;
     let decision = value
         .get("decision")
