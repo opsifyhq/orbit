@@ -625,6 +625,86 @@ async fn a2a_publishes_cards_and_maps_tasks_to_executions() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+/// A task id names its agent or team: `agent:<A>:<run>` reaches only runs of A. A forged
+/// id with another agent's run is not found, so a published agent cannot be used to read
+/// (or cancel) the runs of a private one.
+#[tokio::test]
+async fn a2a_task_ids_reach_only_runs_of_their_own_agent_or_team() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let published = app.agent_id;
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agents/{published}/a2a"),
+            json!({ "enabled": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let private = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    make_private(&app.store, app.org_id, "agents", private, owner.id).await;
+    let hidden_run = seed_execution(&app.store, app.org_id, private).await;
+    let forged = format!("agent:{published}:{hidden_run}");
+
+    let member = operator(&app, "a2a-forger@test.local").await;
+    let member_token = token_for(&app.store, app.org_id, member.id, "a2a").await;
+    for token in [member_token.as_str(), "test-token"] {
+        for method in ["tasks/get", "tasks/resubscribe", "tasks/cancel"] {
+            let (status, body) = send(
+                &app.router,
+                auth_post(
+                    &format!("/a2a/agents/{published}"),
+                    token,
+                    json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": { "id": forged } }),
+                ),
+            )
+            .await;
+            assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+            assert!(!body.to_string().contains("seeded"), "{method}: {body}");
+        }
+    }
+    let untouched = app
+        .store
+        .get_execution(app.org_id, hidden_run)
+        .await
+        .unwrap();
+    assert_eq!(untouched.status, "queued");
+
+    // Team task ids are bound to their team the same way.
+    let published_team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{published_team}/a2a"),
+            json!({ "enabled": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let other_team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let other_run = start_run(&app, other_team).await;
+    let before = app.store.get_team_run(app.org_id, other_run).await.unwrap();
+    for method in ["tasks/get", "tasks/cancel"] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                &format!("/a2a/teams/{published_team}"),
+                json!({
+                    "jsonrpc": "2.0", "id": 2, "method": method,
+                    "params": { "id": format!("team:{published_team}:{other_run}") }
+                }),
+            ),
+        )
+        .await;
+        assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    }
+    let after = app.store.get_team_run(app.org_id, other_run).await.unwrap();
+    assert_eq!(after.status, before.status, "{after:?}");
+}
+
 #[tokio::test]
 async fn a_claude_code_agent_can_start_an_execution() {
     let Some(app) = test_app(true).await else {

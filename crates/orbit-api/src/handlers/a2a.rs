@@ -272,6 +272,13 @@ async fn rpc(
     body: Value,
     version: &'static str,
 ) -> Result<Response, ApiError> {
+    // Every method answers with the task, so the caller needs the permission that reads
+    // the run through the REST API.
+    auth.require(if kind == "agent" {
+        Permission::ExecutionsRead
+    } else {
+        Permission::HarnessesRead
+    })?;
     let id = body.get("id").cloned().unwrap_or(Value::Null);
     let method = body.get("method").and_then(Value::as_str).unwrap_or("");
     let params = body.get("params").cloned().unwrap_or(Value::Null);
@@ -507,6 +514,7 @@ async fn cancel(
     }
     if task_kind == "agent" {
         let _ = published_agent(state, auth, resource_id).await?;
+        let _ = agent_task_execution(state, auth, resource_id, run_id).await?;
         let _ = crate::handlers::executions::cancel_execution(
             State(state.clone()),
             Extension(auth.clone()),
@@ -515,6 +523,7 @@ async fn cancel(
         .await?;
     } else {
         let _ = published_team(state, auth, resource_id).await?;
+        let _ = team_task_run(state, auth, resource_id, run_id).await?;
         let _ = crate::handlers::teams::cancel_run(
             State(state.clone()),
             Extension(auth.clone()),
@@ -536,27 +545,42 @@ async fn task(
         return Err(ApiError::not_found("task"));
     }
     if task_kind == "agent" {
-        let agent = published_agent(state, auth, resource_id).await?;
-        let access = crate::access::AccessScope::load(state, auth).await?;
-        access.require_view(
-            "agent",
-            agent.owner_user_id,
-            agent.owner_team_id,
-            &agent.visibility,
-        )?;
-        let execution = state.store.get_execution(auth.org_id, run_id).await?;
+        let _ = published_agent(state, auth, resource_id).await?;
+        let execution = agent_task_execution(state, auth, resource_id, run_id).await?;
         Ok(execution_task(&execution, task_id))
     } else {
-        let team = published_team(state, auth, resource_id).await?;
-        let access = crate::access::AccessScope::load(state, auth).await?;
-        access.require_view(
-            "agent team",
-            team.owner_user_id,
-            team.owner_team_id,
-            &team.visibility,
-        )?;
-        let run = state.store.get_team_run(auth.org_id, run_id).await?;
+        let _ = published_team(state, auth, resource_id).await?;
+        let run = team_task_run(state, auth, resource_id, run_id).await?;
         Ok(team_task(&run, task_id))
+    }
+}
+
+/// The execution an agent task id names, if it is a run of that agent. Any other run,
+/// whether it exists or not, is not found: the caller may not be allowed to see it.
+async fn agent_task_execution(
+    state: &AppState,
+    auth: &AuthContext,
+    agent_id: Uuid,
+    run_id: Uuid,
+) -> Result<ExecutionRecord, ApiError> {
+    match state.store.get_execution(auth.org_id, run_id).await {
+        Ok(execution) if execution.agent_id == agent_id => Ok(execution),
+        Ok(_) | Err(orbit_store::StoreError::NotFound(_)) => Err(ApiError::not_found("task")),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The run a team task id names, if it is a run of that team.
+async fn team_task_run(
+    state: &AppState,
+    auth: &AuthContext,
+    team_id: Uuid,
+    run_id: Uuid,
+) -> Result<TeamRun, ApiError> {
+    match state.store.get_team_run(auth.org_id, run_id).await {
+        Ok(run) if run.team_id == team_id => Ok(run),
+        Ok(_) | Err(orbit_store::StoreError::NotFound(_)) => Err(ApiError::not_found("task")),
+        Err(error) => Err(error.into()),
     }
 }
 
