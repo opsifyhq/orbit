@@ -95,9 +95,10 @@ The table applies as written only when a resource has no owning team or strict t
 isolation is off. With isolation on (the default), the owning team decides whatever the
 visibility: every member of that team sees the resource, Managers and Contributors can use
 it, and members of other teams do not see it even when it is `org`. New resources belong to
-the **Default** team unless you choose another, and every user joins Default, so a
-`private` resource owned by Default is still visible to everyone in it. With isolation off,
-the owning team's Managers also see the resource whatever its visibility. See
+the **Default** team unless you choose another (environment mappings start with no owning
+team), and every user joins Default, so a `private` resource owned by Default is still
+visible to everyone in it. With isolation off, the owning team's Managers also see the
+resource whatever its visibility. See
 [strict team isolation](access-teams.md#strict-team-isolation).
 
 `GET/PATCH /api/v1/sharing/{resource}/{id}` reads and changes sharing; mutations require

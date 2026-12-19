@@ -43,9 +43,10 @@ The table applies as written only when a resource has no owning team or
 [strict team isolation](#strict-team-isolation) is off. With isolation on (the default),
 the owning team decides whatever the visibility: every member of that team sees the
 resource, Managers and Contributors can use it, and other teams do not see it. New
-resources belong to the **Default** team unless you choose another, and every user joins
-Default, so `private` narrows nothing for a Default-owned resource. With isolation off, the
-owning team's Managers also see the resource whatever its visibility.
+resources belong to the **Default** team unless you choose another (environment mappings
+start with no owning team), and every user joins Default, so `private` narrows nothing for
+a Default-owned resource. With isolation off, the owning team's Managers also see the
+resource whatever its visibility.
 
 A team worker only claims executions whose agent is `org`-visible or owned by its team.
 Execution context, events, cancellation and approvals use the same rule.
