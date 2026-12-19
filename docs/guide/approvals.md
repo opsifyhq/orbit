@@ -190,8 +190,11 @@ require a fresh request and may require a new execution.
 
 The broker commits the reviewed tree with its expected parent and updates the
 named ref conditionally. It pushes the full reviewed SHA. Push review requires
-a local remote-tracking ref for the configured base (default `main`). A PR
-requires permission to read the head and base on the same GitHub repository.
+a local remote-tracking ref for the branch the checkout was cloned from: a team
+repository's own `branch`, the run's branch when the run has no repository list,
+else the remote's default branch as the clone recorded it (`origin/HEAD`), else
+`main`. A PR without a `base` targets that branch. A PR requires permission to
+read the head and base on the same GitHub repository.
 GitHub accepts mutable branch names when creating a PR. The worker checks
 both revisions immediately before submission and checks the response.
 A server-side race can still create an unexpected PR. A mismatch is an

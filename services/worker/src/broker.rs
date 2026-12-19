@@ -164,17 +164,22 @@ impl BrokerState {
     }
 
     /// The branch the checkout at `root` is based on when a call names none: the branch
-    /// it was made from (the repository's own, then the run's), else the remote's
-    /// default branch as the clone recorded it, else `main`.
+    /// it was cloned from, else the remote's default branch as the clone recorded it,
+    /// else `main`. As [`crate::git::checkout_workspace`] clones: a team repository from
+    /// its own branch only, and the run's branch only when the run has no repository
+    /// list. A team repository without a branch is a clone of the default branch, which
+    /// has no other remote branch to compare with or target.
     async fn checkout_base(
         &self,
         root: &std::path::Path,
         spec: Option<&crate::git::RepoSpec>,
     ) -> String {
-        match spec
-            .and_then(|spec| spec.branch.clone())
-            .or_else(|| crate::git::input_string(&self.execution.input, "branch"))
-        {
+        let cloned = if self.repo_specs.is_empty() {
+            crate::git::input_string(&self.execution.input, "branch")
+        } else {
+            spec.and_then(|spec| spec.branch.clone())
+        };
+        match cloned.filter(|branch| !branch.is_empty()) {
             Some(branch) => branch,
             None => crate::git::review::default_base(root, &self.cancel).await,
         }
@@ -5541,6 +5546,98 @@ mod tests {
                 assert_eq!(approval["action"]["arguments"]["base"], "trunk");
             }
         }
+    }
+
+    /// A team repository without a branch of its own is cloned from the remote's default
+    /// branch, whatever branch the run names. A pull request without a base and a
+    /// reviewed push are based on what the clone used, not on the run's branch, which
+    /// the shallow clone does not have.
+    #[tokio::test]
+    async fn a_team_repository_without_a_branch_is_based_on_what_its_clone_used() {
+        let workspace = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(workspace.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "trunk"]);
+        std::fs::write(workspace.path().join("a"), "a").unwrap();
+        git(&["add", "a"]);
+        git(&["commit", "-qm", "a"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        default_branch_trunk(workspace.path(), &base);
+        git(&["checkout", "-qb", "orbit/issue-12"]);
+        std::fs::write(workspace.path().join("a"), "b").unwrap();
+        git(&["commit", "-qam", "b"]);
+        // A team with `branch: develop` and one repository without a branch.
+        let team = json!({"payload": {"branch": "develop",
+            "repositories": [{"repository": "acme/app"}]}});
+        for level in [3, 4] {
+            let (handle, api, github, _) =
+                start_github_broker_with(workspace.path(), team.clone(), Vec::new(), level).await;
+            api.quick.store(true, std::sync::atomic::Ordering::SeqCst);
+            github.branches.lock().unwrap().extend([
+                ("trunk".to_owned(), PR_BASE.to_owned()),
+                ("orbit/issue-12".to_owned(), PR_HEAD.to_owned()),
+            ]);
+            let created = broker_call(
+                &handle,
+                "github_pulls_create",
+                json!({"title": "Fix", "head": "orbit/issue-12"}),
+            )
+            .await;
+            assert_eq!(created["isError"], false, "level {level}: {created}");
+            assert_eq!(
+                github.pulls.lock().unwrap()[0]["base"],
+                "trunk",
+                "level {level}"
+            );
+            if level == 3 {
+                // The stand-in refuses the push itself; the review is what is checked.
+                broker_call(
+                    &handle,
+                    "github_repo_push",
+                    json!({"branch": "orbit/issue-12"}),
+                )
+                .await;
+                let approvals = api.approvals.lock().unwrap();
+                let push = approvals
+                    .iter()
+                    .find(|a| a["action"]["capability"] == "repo.push")
+                    .expect("the push was not reviewed");
+                assert_eq!(
+                    (
+                        &push["action"]["proposal"]["base"],
+                        &push["action"]["proposal"]["baseSha"]
+                    ),
+                    (&json!("trunk"), &json!(base))
+                );
+            }
+        }
+        // A repository with a branch of its own is cloned from it, and based on it.
+        let own = json!({"payload": {"branch": "develop",
+            "repositories": [{"repository": "acme/app", "branch": "release"}]}});
+        let (handle, api, github, _) =
+            start_github_broker_with(workspace.path(), own, Vec::new(), 4).await;
+        api.quick.store(true, std::sync::atomic::Ordering::SeqCst);
+        github.branches.lock().unwrap().extend([
+            ("release".to_owned(), PR_BASE.to_owned()),
+            ("orbit/issue-12".to_owned(), PR_HEAD.to_owned()),
+        ]);
+        let created = broker_call(
+            &handle,
+            "github_pulls_create",
+            json!({"title": "Fix", "head": "orbit/issue-12"}),
+        )
+        .await;
+        assert_eq!(created["isError"], false, "{created}");
+        assert_eq!(github.pulls.lock().unwrap()[0]["base"], "release");
     }
 
     /// The same for a GitLab merge request that names no target branch, for the run's

@@ -13,11 +13,15 @@
   can be reviewed when the run names no branch: the change is compared with the
   remote's default branch instead of a `main` the shallow checkout does not have.
 - A GitHub pull request without a `base` and a GitLab merge request without a
-  `targetBranch` target the branch the run's checkout of that repository is based on
-  (its configured branch, the run's branch, then the remote's default branch) instead
-  of `main`. The worker writes that branch into the call, so the reviewer, the write
-  receipt and the code host all see it. A repository the run has not checked out
-  still gets `main`.
+  `targetBranch` target the branch the run's checkout of that repository was cloned
+  from (a team repository's own `branch`, the run's branch when the run has no
+  repository list, else the remote's default branch) instead of `main`. The worker
+  writes that branch into the call, so the reviewer, the write receipt and the code
+  host all see it. A repository the run has not checked out still gets `main`.
+- A reviewed push of a team repository without a `branch` of its own is compared with
+  the remote's default branch, from which the repository was cloned, instead of the
+  team's `branch`, which the shallow clone does not have and which made the review
+  evidence incomplete.
 - The Start work issue lookup works with GitHub Enterprise connections. It required
   the issue's web address to be on `github.com` and refused every issue of another
   instance.
