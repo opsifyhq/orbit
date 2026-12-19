@@ -66,7 +66,13 @@ async fn decide() -> anyhow::Result<()> {
         .unwrap_or_else(|| json!({}));
     let origin = tool.starts_with("mcp__orbit__").then_some("orbit");
 
-    let response = orbit_security::client_with_custom_ca(POLICY_TIMEOUT)
+    // The broker listens on loopback. A proxy set for the harness's own traffic must not
+    // receive the broker token or the tool arguments.
+    let client = orbit_security::client_builder_with_custom_ca(POLICY_TIMEOUT)
+        .no_proxy()
+        .build()
+        .context("could not build the HTTP client for the policy broker")?;
+    let response = client
         .post(format!("{}/policy", broker_url.trim_end_matches('/')))
         .bearer_auth(token)
         .json(&json!({

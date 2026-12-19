@@ -43,7 +43,11 @@ pub async fn run() -> anyhow::Result<()> {
         .map_err(|_| anyhow::anyhow!("ORBIT_BROKER_URL is required"))?;
     let token = std::env::var("ORBIT_BROKER_TOKEN")
         .map_err(|_| anyhow::anyhow!("ORBIT_BROKER_TOKEN is required"))?;
-    let client = orbit_security::client_with_custom_ca(Duration::from_secs(60 * 30));
+    // The broker listens on loopback. A proxy set for the harness's own traffic must not
+    // receive the broker token or the tool arguments.
+    let client = orbit_security::client_builder_with_custom_ca(Duration::from_secs(60 * 30))
+        .no_proxy()
+        .build()?;
 
     let stdin = tokio::io::stdin();
     let mut lines = BufReader::new(stdin).lines();
