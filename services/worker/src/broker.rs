@@ -4841,18 +4841,30 @@ mod tests {
     }
 
     /// GitHub and GitLab both serve `issues.list`. An audit row names the connection
-    /// of the tool that ran, not the first binding with a capability of that name.
+    /// of the tool that ran, not the first binding with a capability of that name, for
+    /// a call that succeeds (`tool.call.executed`) and one that fails
+    /// (`tool.call.failed`).
     #[tokio::test]
     async fn audit_rows_name_the_connection_of_the_tool_that_ran() {
+        // One stand-in for both hosts: the issues of `acme/app` are listed, anything
+        // else is not found.
+        let app = Router::new().fallback(|uri: axum::http::Uri| async move {
+            let path = uri.path();
+            if path == "/repos/acme/app/issues" || path == "/api/v4/projects/acme%2Fapp/issues" {
+                Json(json!([])).into_response()
+            } else {
+                StatusCode::NOT_FOUND.into_response()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let capabilities = json!([{ "id": "issues.list", "effect": "read" }]);
-        let (github_id, github) = connection_record(
-            "github",
-            json!({ "baseUrl": "http://127.0.0.1:9" }),
-            capabilities.clone(),
-        );
+        let (github_id, github) =
+            connection_record("github", json!({ "baseUrl": url }), capabilities.clone());
         let (gitlab_id, gitlab) = connection_record(
             "gitlab",
-            json!({ "baseUrl": "http://127.0.0.1:9/api/v4" }),
+            json!({ "baseUrl": format!("{url}/api/v4") }),
             capabilities,
         );
         let (client, api) = spawn_control_plane(github).await;
@@ -4890,16 +4902,29 @@ mod tests {
             ("gitlab_issues_list", gitlab_id),
             ("github_issues_list", github_id),
         ] {
-            broker_call(
-                &handle,
-                tool,
-                json!({ "repository": "acme/app", "project": "acme/app" }),
-            )
-            .await;
-            let audits = std::mem::take(&mut *api.audits.lock().unwrap());
-            assert!(!audits.is_empty(), "{tool}: no audit row");
-            for row in audits {
-                assert_eq!(row["connectionId"], json!(id), "{tool}: {row}");
+            for (repository, action) in [
+                ("acme/app", "tool.call.executed"),
+                ("acme/gone", "tool.call.failed"),
+            ] {
+                let answer = broker_call(
+                    &handle,
+                    tool,
+                    json!({ "repository": repository, "project": repository }),
+                )
+                .await;
+                assert_eq!(
+                    answer["isError"],
+                    action == "tool.call.failed",
+                    "{tool} {repository}: {answer}"
+                );
+                let audits = std::mem::take(&mut *api.audits.lock().unwrap());
+                assert!(
+                    audits.iter().any(|row| row["action"] == action),
+                    "{tool} {repository}: no {action} row in {audits:?}"
+                );
+                for row in audits {
+                    assert_eq!(row["connectionId"], json!(id), "{tool}: {row}");
+                }
             }
         }
     }
