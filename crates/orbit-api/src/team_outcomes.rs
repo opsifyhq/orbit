@@ -26,8 +26,10 @@ pub(crate) struct WorkSourceConnector {
 /// After this long, give up retrying source-side side effects (labels/comments) and just
 /// close the queue item, so a permanently broken connection cannot pin it `running`.
 const OUTCOME_RETRY_WINDOW_SECS: i64 = 3600;
-/// How long a caller waits for another caller's outcome lease before leaving it.
-const OUTCOME_WAIT_MS: u64 = 20_000;
+/// How long an operator's cancel waits for another caller's outcome lease before leaving
+/// the run to the outcome reconciler. Other callers do not wait: the reconciler's next
+/// pass applies what they leave.
+const CANCEL_OUTCOME_WAIT_MS: u64 = 20_000;
 
 /// Apply a terminal run's outcome to the queue item and its source issue.
 ///
@@ -47,7 +49,7 @@ pub(crate) async fn close_queue_loop(
     _output: Option<&Value>,
     error: Option<&str>,
 ) -> anyhow::Result<()> {
-    close_queue_loop_inner(state, run, status, error, true).await
+    close_queue_loop_inner(state, run, status, error, true, 0).await
 }
 
 /// An operator cancelled the run: mirror the `cancelled` outcome to the source issue
@@ -55,7 +57,10 @@ pub(crate) async fn close_queue_loop(
 /// are logged, not returned: the item then stays `running` next to a terminal run, which
 /// is what `reconcile_team_outcomes` retries.
 pub(crate) async fn close_cancelled_queue_loop(state: &AppState, run: &TeamRun, reason: &str) {
-    if let Err(error) = close_queue_loop_inner(state, run, "cancelled", Some(reason), false).await {
+    let wait_ms = CANCEL_OUTCOME_WAIT_MS;
+    if let Err(error) =
+        close_queue_loop_inner(state, run, "cancelled", Some(reason), false, wait_ms).await
+    {
         tracing::warn!(%error, run_id = %run.id, "could not apply the cancelled outcome yet; it is retried");
     }
 }
@@ -68,7 +73,7 @@ pub(crate) async fn close_queue_loop_without_retry(
     status: &str,
     error: Option<&str>,
 ) -> anyhow::Result<()> {
-    close_queue_loop_inner(state, run, status, error, false).await
+    close_queue_loop_inner(state, run, status, error, false, 0).await
 }
 
 #[derive(Default)]
@@ -124,20 +129,23 @@ pub(crate) async fn github_outcome(
 /// One caller at a time per run, on the run as it is now: a second caller then finds
 /// the verification, the decision and the closed item of the first, instead of reading
 /// GitHub or commenting a second time. The lease holds no database connection. A
-/// caller that cannot get it in time leaves the run to the outcome reconciler.
+/// caller that cannot get it within `wait_ms` leaves the run to the outcome reconciler,
+/// which lists every terminal run whose item is still open. The durable "without retry"
+/// check in `apply_outcome_once` (#394) gives the reconciler the caller's decision.
 async fn close_queue_loop_inner(
     state: &AppState,
     run: &TeamRun,
     status: &str,
     error: Option<&str>,
     retry_allowed: bool,
+    wait_ms: u64,
 ) -> anyhow::Result<()> {
     let mut waited = 0;
     let lease = loop {
         if let Some(lease) = state.store.claim_team_run_outcome(run.id).await? {
             break lease;
         }
-        if waited >= OUTCOME_WAIT_MS {
+        if waited >= wait_ms {
             tracing::debug!(run_id = %run.id, "another caller is applying this run's outcome");
             return Ok(());
         }

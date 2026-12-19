@@ -2138,6 +2138,74 @@ async fn a_legacy_gitlab_completion_note_repeats_no_link_from_the_output() {
     assert_eq!(item.status, "succeeded");
 }
 
+/// A pass that finds the run's outcome lease taken returns at once and leaves the run
+/// to a later pass, instead of holding the outcome reconciler for up to 20 seconds.
+#[tokio::test]
+async fn an_outcome_pass_does_not_wait_for_another_callers_lease() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let gitlab = GitlabIntentFixture::start().await;
+    let project = GitlabIntentFixture::PROJECT;
+    let (team, _) = gitlab.team(&app, None).await;
+    let (status, body, item) = run_queue_item(
+        &app,
+        team,
+        &format!("{project}#33"),
+        json!({"task": "do it"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let run: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    app.store
+        .finish_team_run(run, "succeeded", Some(&json!({"summary": "done"})), None)
+        .await
+        .unwrap()
+        .unwrap();
+    let lease = app
+        .store
+        .claim_team_run_outcome(run)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        reconcile_own_outcomes(&app),
+    )
+    .await
+    .expect("the pass waited for another caller's lease")
+    .unwrap();
+    let status = |item: Uuid| {
+        let app = &app;
+        async move {
+            app.store
+                .get_team_queue_item(app.org_id, item)
+                .await
+                .unwrap()
+                .status
+        }
+    };
+    assert_eq!(status(item).await, "running");
+    let notes = || {
+        gitlab
+            .writes()
+            .into_iter()
+            .filter(|(_, path, _)| path.ends_with("/issues/33/notes"))
+            .count()
+    };
+    assert_eq!(notes(), 0);
+
+    // The holder is gone: the next pass applies the outcome.
+    assert!(app
+        .store
+        .release_team_run_outcome(run, lease)
+        .await
+        .unwrap());
+    reconcile_own_outcomes(&app).await.unwrap();
+    assert_eq!(status(item).await, "succeeded");
+    assert_eq!(notes(), 1);
+}
+
 /// While the label writes of a completed run without a delivery policy fail, each
 /// attempt writes the labels again but posts no completion comment. The comment is
 /// posted once, when the code host accepts labels again.
