@@ -120,7 +120,31 @@ impl WorkerResources {
         }
         issues
     }
+
+    /// [`Self::validate`] for a worker that runs on `target` (`local`, `docker` or
+    /// `kubernetes`). A Docker worker's CPU limit becomes `--cpus`, which Docker refuses
+    /// below [`DOCKER_MIN_CPU_MILLIS`], so such a limit is refused when the profile is
+    /// saved instead of when a worker is launched.
+    pub fn validate_for_target(&self, target: &str) -> Vec<String> {
+        let mut issues = self.validate();
+        if target == "docker"
+            && self
+                .limits
+                .cpu
+                .as_deref()
+                .and_then(parse_cpu_millis)
+                .is_some_and(|millis| millis < DOCKER_MIN_CPU_MILLIS)
+        {
+            issues.push(
+                "resources.limits.cpu must be at least 10m (0.01 CPU) for a docker worker".into(),
+            );
+        }
+        issues
+    }
 }
+
+/// The smallest CPU limit Docker accepts: `--cpus 0.01`. Kubernetes takes less.
+pub const DOCKER_MIN_CPU_MILLIS: u64 = 10;
 
 /// Parse a Kubernetes CPU quantity into millicores, rounded up like Kubernetes does
 /// (`0.0001` is `1m`). `None` for zero, which Docker would read as "no limit".
@@ -205,6 +229,48 @@ fn quantity(value: &str, scale: i32) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Docker refuses `--cpus` below 0.01; Kubernetes takes `1m`.
+    #[test]
+    fn docker_workers_need_a_cpu_limit_of_at_least_10m() {
+        let with_limit = |cpu: &str| WorkerResources {
+            limits: WorkerResourceQuantities {
+                cpu: Some(cpu.into()),
+                memory: None,
+            },
+            ..Default::default()
+        };
+        for cpu in ["1m", "9m", "0.0001", "0.009"] {
+            let issues = with_limit(cpu).validate_for_target("docker");
+            assert!(
+                issues
+                    .iter()
+                    .any(|issue| issue.contains("resources.limits.cpu")),
+                "{cpu}: {issues:?}"
+            );
+            for target in ["kubernetes", "local"] {
+                assert!(
+                    with_limit(cpu).validate_for_target(target).is_empty(),
+                    "{cpu} on {target}"
+                );
+            }
+        }
+        for cpu in ["10m", "0.01", "1"] {
+            assert!(
+                with_limit(cpu).validate_for_target("docker").is_empty(),
+                "{cpu}"
+            );
+        }
+        // A request is not a Docker limit.
+        let request = WorkerResources {
+            requests: WorkerResourceQuantities {
+                cpu: Some("1m".into()),
+                memory: None,
+            },
+            ..Default::default()
+        };
+        assert!(request.validate_for_target("docker").is_empty());
+    }
 
     #[test]
     fn validates_and_orders_quantities() {
