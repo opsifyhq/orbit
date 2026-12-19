@@ -7575,6 +7575,58 @@ async fn rotating_a_credential_keeps_the_mappings_that_alias_it() {
     assert_eq!(value(old_provider_ref).await, None);
 }
 
+/// A probe stores the models it found only on the provider it probed: an edit that lands
+/// while the probe runs keeps its base URL and model, and the old endpoint's catalog is
+/// not written over it.
+#[tokio::test]
+async fn a_probe_does_not_revert_an_edit_made_while_it_ran() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let provider = app
+        .store
+        .create_provider(
+            app.org_id,
+            &format!("racing-probe-{}", Uuid::now_v7()),
+            "openai_compatible",
+            &json!({ "baseUrl": format!("http://{address}/v1"), "model": "m1" }),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    let edited = json!({ "baseUrl": "http://192.0.2.10/v1", "model": "m9" });
+    let (store, org_id, provider_id, during) =
+        (app.store.clone(), app.org_id, provider.id, edited.clone());
+    let models = axum::Router::new().route(
+        "/v1/models",
+        axum::routing::get(move || {
+            let (store, during) = (store.clone(), during.clone());
+            async move {
+                // Someone saves a new endpoint while ORBIT waits for this answer.
+                store
+                    .update_provider(org_id, provider_id, None, Some(&during), None, None)
+                    .await
+                    .unwrap();
+                axum::Json(json!({ "data": [{ "id": "m1" }, { "id": "m2" }] }))
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, models).await.unwrap() });
+
+    let path = format!("/api/v1/providers/{}", provider.id);
+    let (status, body) = send(&app.router, post(&format!("{path}/test"), json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true, "{body}");
+    let (status, after) = send(&app.router, get(&path)).await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert_eq!(after["config"]["baseUrl"], edited["baseUrl"], "{after}");
+    assert_eq!(after["config"]["model"], "m9", "{after}");
+    assert!(after["config"]["settings"]["models"].is_null(), "{after}");
+}
+
 /// A user with a custom role that can create teams (settings:write) and read agents, but
 /// manages no agent.
 async fn team_author_without_manage(app: &TestApp) -> String {

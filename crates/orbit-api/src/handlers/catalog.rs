@@ -485,25 +485,27 @@ pub async fn probe_provider(
     }
 
     // Persist discovered models so agent/worker selectors can use them without a manual
-    // catalog edit. Keep any existing settings/catalog merge semantics.
+    // catalog edit. Only `settings.models` is written, and only while the provider still
+    // has the endpoint and credential that were probed: an edit saved during the probe
+    // keeps its values.
     if options.save_models.unwrap_or(true) && result.ok && !result.models.is_empty() {
-        let mut config = provider.config.clone();
-        if !config.is_object() {
-            config = serde_json::json!({});
-        }
-        if !config
-            .get("settings")
-            .is_some_and(|value| value.is_object())
-        {
-            config["settings"] = serde_json::json!({});
-        }
-        config["settings"]["models"] = serde_json::json!(result.models);
-        if let Err(error) = state
+        match state
             .store
-            .update_provider(auth.org_id, provider_id, None, Some(&config), None, None)
+            .set_probed_provider_models(
+                auth.org_id,
+                provider_id,
+                &provider.config,
+                provider.secret_ref.as_deref(),
+                &serde_json::json!(result.models),
+            )
             .await
         {
-            tracing::warn!(%error, "failed to persist probed provider models");
+            Ok(true) => {}
+            Ok(false) => tracing::info!(
+                %provider_id,
+                "provider changed while it was probed; the probed models were not stored"
+            ),
+            Err(error) => tracing::warn!(%error, "failed to persist probed provider models"),
         }
     }
     Ok(Json(result))
