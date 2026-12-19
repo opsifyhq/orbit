@@ -6,3 +6,6 @@
   an agent that still has one is refused until then).
 - An agent whose stored definition has a legacy `harness` without `config` opens again
   in the web app; it used to show "This agent's configuration cannot be shown".
+- Connector manifests name OAuth 2 authentication `oauth2`, as clients send it; it was
+  serialized as `o_auth2` and a manifest that said `oauth2` did not parse. The old
+  spelling is still read.

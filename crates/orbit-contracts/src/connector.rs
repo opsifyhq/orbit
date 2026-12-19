@@ -29,6 +29,9 @@ pub fn github_pull_url<'a>(repository: &str, url: &'a str) -> Option<&'a str> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthMethod {
+    /// snake_case would make this `o_auth2`; manifests and clients use `oauth2`. Rows
+    /// stored with the old spelling still read.
+    #[serde(rename = "oauth2", alias = "o_auth2")]
     OAuth2,
     ApiToken,
     Basic,
@@ -157,6 +160,24 @@ pub struct GitlabIssueLookup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oauth2_uses_the_wire_name_clients_send() {
+        assert_eq!(
+            serde_json::to_value(AuthMethod::OAuth2).unwrap(),
+            serde_json::json!("oauth2")
+        );
+        for name in ["oauth2", "o_auth2"] {
+            assert_eq!(
+                serde_json::from_value::<AuthMethod>(serde_json::json!(name)).unwrap(),
+                AuthMethod::OAuth2
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(AuthMethod::ApiToken).unwrap(),
+            serde_json::json!("api_token")
+        );
+    }
 
     #[test]
     fn x_posts_create_schema_requires_text_and_allows_replies() {
