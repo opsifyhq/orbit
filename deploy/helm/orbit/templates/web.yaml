@@ -75,9 +75,6 @@ spec:
                   name: {{ include "orbit.secretName" . }}
                   key: dev-token
             {{- end }}
-            {{- if .Values.web.extraEnv }}
-            {{- toYaml .Values.web.extraEnv | nindent 12 }}
-            {{- end }}
           volumeMounts:
             {{- if .Values.caCertificates.enabled }}
             - name: ca-bundle

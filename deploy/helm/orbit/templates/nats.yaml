@@ -44,7 +44,8 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       securityContext:
-        runAsNonRoot: {{ .Values.nats.runAsNonRoot | default true }}
+        {{- /* Always true: nats.runAsNonRoot is accepted for compatibility but cannot turn it off. */}}
+        runAsNonRoot: true
         runAsUser: {{ .Values.nats.runAsUser | default 1000 }}
         runAsGroup: {{ .Values.nats.runAsGroup | default 1000 }}
         fsGroup: {{ .Values.nats.fsGroup | default 1000 }}

@@ -490,7 +490,8 @@ nats:
   storage: 2Gi
   storageClassName: ""
   # The upstream image defaults to root, so pin the unprivileged `nats` user (1000).
-  # The data directory must be writable by that user or by `fsGroup`.
+  # The data directory must be writable by that user or by `fsGroup`. NATS always runs
+  # as non-root; `runAsNonRoot` is kept for compatibility and `false` is ignored.
   runAsNonRoot: true
   runAsUser: 1000
   runAsGroup: 1000
