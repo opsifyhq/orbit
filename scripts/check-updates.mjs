@@ -50,7 +50,9 @@ await safely("worker-tools:yq", async () => consider("yq (worker tool)", version
 await safely("worker-tools:helm", async () => consider("Helm (worker tool)", versions.workerTools.helm.version, await github("helm/helm"), toolNote));
 await safely("worker-tools:tofu", async () => consider("OpenTofu (worker tool)", versions.workerTools.tofu.version, await github("opentofu/opentofu"), toolNote));
 await safely("worker-tools:kubectl", async () => consider("kubectl (worker tool)", versions.workerTools.kubectl.version, (await (await get("https://dl.k8s.io/release/stable.txt")).text()).trim(), toolNote));
-await safely("helm", async () => consider("Helm", versions.helm, await github("helm/helm"), "setup-helm action version"));
+// versions.json `helm` is the azure/setup-helm action version the workflows pin, not a Helm
+// release (the Helm binary CI uses is set per job; the worker tool is workerTools.helm).
+await safely("setup-helm", async () => consider("azure/setup-helm action", versions.helm, await github("Azure/setup-helm"), "update versions.json helm and the pinned action SHA in .github/workflows"));
 const rust = await (await get("https://static.rust-lang.org/dist/channel-rust-stable.toml")).text();
 const stable = /\[pkg\.rust\]\nversion = "([0-9.]+)/.exec(rust)?.[1];
 consider("Rust", versions.rust, stable, "bump rust-toolchain.toml and Docker builder together");
