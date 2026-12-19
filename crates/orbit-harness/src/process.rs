@@ -51,6 +51,31 @@ pub(crate) fn checked_session_ref<'a>(
     }
 }
 
+/// Why a setting cannot be the value of a flag that goes into argv as an argument of its
+/// own (`--agent <value>`, `--model <value>`): a value that starts with `-` would be read
+/// as a flag of the CLI's own, such as OpenCode's `--auto`. `None` when it can.
+pub(crate) fn flag_value_issue(value: &str) -> Option<&'static str> {
+    value
+        .trim_start()
+        .starts_with('-')
+        .then_some("must not start with '-' (the CLI would read it as a flag)")
+}
+
+/// `value` when it can follow `flag` as its own argument ([`flag_value_issue`]).
+pub(crate) fn checked_flag_value<'a>(
+    value: &'a str,
+    flag: &str,
+    harness: &str,
+) -> Result<&'a str, HarnessError> {
+    match flag_value_issue(value) {
+        None => Ok(value),
+        Some(issue) => Err(HarnessError::new(
+            HarnessErrorKind::InvalidConfig,
+            format!("the {harness} {flag} value {issue}"),
+        )),
+    }
+}
+
 /// SIGTERM grace before the group is SIGKILLed.
 const TERM_GRACE: Duration = Duration::from_secs(3);
 /// How long a harness may take to exit after closing stdout.

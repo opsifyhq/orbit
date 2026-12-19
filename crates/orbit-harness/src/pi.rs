@@ -8,7 +8,8 @@ use serde_json::{json, Value};
 use tokio::process::Command;
 
 use crate::process::{
-    checked_session_ref, emit, truncate, truncate_json, Ending, Next, SupervisedChild,
+    checked_flag_value, checked_session_ref, emit, flag_value_issue, truncate, truncate_json,
+    Ending, Next, SupervisedChild,
 };
 use crate::process_env::child_environment;
 use crate::prompt::build_run_prompt;
@@ -115,7 +116,8 @@ impl PiSettings {
         }
     }
 
-    /// Fails when the session to resume is not an id (`checked_session_ref`): it is a
+    /// Fails when the session to resume is not an id (`checked_session_ref`), or when the
+    /// model, thinking level or a skill starts with `-` (`checked_flag_value`): each is a
     /// separate argument, so a value such as `--tools` would be read as a flag.
     pub fn cli_args(
         &self,
@@ -139,10 +141,17 @@ impl PiSettings {
         ];
         if let Some(model) = model {
             args.push("--model".to_string());
-            args.push(model.to_string());
+            args.push(checked_flag_value(model, "--model", "Pi")?.to_string());
         }
         args.push("--thinking".to_string());
-        args.push(self.thinking.clone().unwrap_or_else(|| "low".into()));
+        args.push(
+            checked_flag_value(
+                self.thinking.as_deref().unwrap_or("low"),
+                "--thinking",
+                "Pi",
+            )?
+            .to_string(),
+        );
         if autonomy <= AutonomyLevel::RECOMMEND {
             // Read-only tools only; no shell, edit or write at L1/L2.
             args.push("--tools".to_string());
@@ -160,7 +169,7 @@ impl PiSettings {
         }
         for skill in &self.skills {
             args.push("--skill".to_string());
-            args.push(skill.clone());
+            args.push(checked_flag_value(skill, "--skill", "Pi")?.to_string());
         }
         if let Some(session) = session_ref.filter(|value| !value.trim().is_empty()) {
             args.push("--session".to_string());
@@ -958,6 +967,15 @@ impl HarnessAdapter for PiHarnessAdapter {
                 for (idx, skill) in settings.skills.iter().enumerate() {
                     if let Err(message) = crate::paths::validate_relative_subpath(skill) {
                         report.push(format!("skills[{idx}]"), message);
+                    } else if let Some(issue) = flag_value_issue(skill) {
+                        report.push(format!("skills[{idx}]"), issue);
+                    }
+                }
+                // The model selector follows `--model` in argv.
+                for (field, value) in [("provider", &settings.provider), ("model", &settings.model)]
+                {
+                    if let Some(issue) = value.as_deref().and_then(flag_value_issue) {
+                        report.push(field, issue);
                     }
                 }
                 if let Some(thinking) = &settings.thinking {
@@ -1102,6 +1120,67 @@ mod tests {
                 .unwrap();
             let tools = args.windows(2).find(|w| w[0] == "--tools").unwrap();
             assert_eq!(tools[1], "read,grep,find,ls,codemode,mcp__orbit__*");
+        }
+    }
+
+    /// The model, thinking level and skills each follow their flag as an argument of their
+    /// own, so a value that starts with `-` is refused, at run time and when saved.
+    #[tokio::test]
+    async fn flag_values_cannot_be_read_as_flags() {
+        let cli = |settings: &PiSettings, model: Option<&str>| {
+            settings.cli_args(
+                "task",
+                AutonomyLevel::RECOMMEND,
+                None,
+                model,
+                "",
+                Path::new("sessions"),
+            )
+        };
+        let ok = PiSettings {
+            skills: vec!["skills/review".into()],
+            ..Default::default()
+        };
+        let args = cli(&ok, Some("corp/m")).unwrap();
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "--skill" && w[1] == "skills/review"));
+        let error = cli(&ok, Some("--tools")).unwrap_err();
+        assert_eq!(error.kind, HarnessErrorKind::InvalidConfig);
+        for settings in [
+            PiSettings {
+                thinking: Some("--tools".into()),
+                ..Default::default()
+            },
+            PiSettings {
+                skills: vec!["--tools".into()],
+                ..Default::default()
+            },
+        ] {
+            let error = cli(&settings, None).unwrap_err();
+            assert_eq!(error.kind, HarnessErrorKind::InvalidConfig, "{settings:?}");
+        }
+
+        let adapter = PiHarnessAdapter;
+        for (field, settings) in [
+            ("model", serde_json::json!({ "model": "--tools" })),
+            (
+                "provider",
+                serde_json::json!({ "provider": "-p", "model": "m" }),
+            ),
+            ("skills[0]", serde_json::json!({ "skills": ["--tools"] })),
+        ] {
+            let report = adapter
+                .validate_config(&HarnessConfig {
+                    kind: HarnessKind::Pi,
+                    settings,
+                })
+                .await;
+            assert!(
+                report.issues.iter().any(|issue| issue.path == field),
+                "{field}: {:?}",
+                report.issues
+            );
         }
     }
 

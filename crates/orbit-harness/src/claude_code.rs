@@ -32,7 +32,8 @@ use tokio::process::Command;
 
 use crate::paths;
 use crate::process::{
-    checked_session_ref, emit, truncate, truncate_json, Ending, Next, SupervisedChild,
+    checked_flag_value, checked_session_ref, emit, truncate, truncate_json, Ending, Next,
+    SupervisedChild,
 };
 use crate::process_env::child_environment;
 use crate::prompt::build_run_prompt;
@@ -383,12 +384,13 @@ impl ClaudeSettings {
         }
         if let Some(model) = model.filter(|value| !value.trim().is_empty()) {
             args.push("--model".into());
-            args.push(model.rsplit('/').next().unwrap_or(model).to_string());
+            let model = model.rsplit('/').next().unwrap_or(model);
+            args.push(checked_flag_value(model, "--model", "Claude Code")?.to_string());
         }
         for tool in &self.allowed_tools {
             if !tool.trim().is_empty() {
                 args.push("--allowedTools".into());
-                args.push(tool.clone());
+                args.push(checked_flag_value(tool, "--allowedTools", "Claude Code")?.to_string());
             }
         }
         // A web tool the worker profile switches off does not exist for the run, in
@@ -1155,6 +1157,30 @@ mod tests {
         // No session: nothing is resumed.
         let args = settings.cli_args("task", "sys", Some("  "), None).unwrap();
         assert!(!args.iter().any(|arg| arg.starts_with("--resume")));
+    }
+
+    /// The model and each allowed tool follow their flag as an argument of their own, so
+    /// a value that starts with `-` is refused.
+    #[test]
+    fn model_and_allowed_tools_cannot_be_read_as_flags() {
+        let settings = ClaudeSettings {
+            allowed_tools: vec!["Bash(git:*)".into()],
+            ..Default::default()
+        };
+        let args = settings
+            .cli_args("task", "sys", None, Some("anthropic/claude-x"))
+            .unwrap();
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "--model" && w[1] == "claude-x"));
+        assert!(settings
+            .cli_args("task", "sys", None, Some("--bare"))
+            .is_err());
+        let settings = ClaudeSettings {
+            allowed_tools: vec!["--dangerously-skip-permissions".into()],
+            ..Default::default()
+        };
+        assert!(settings.cli_args("task", "sys", None, None).is_err());
     }
 
     #[test]

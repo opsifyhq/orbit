@@ -42,3 +42,9 @@
   validation error for it. Both used to leave out `--cpus` or `--memory`, so the worker
   ran without that limit. **Upgrade:** a profile with such a stored limit fails to launch
   on Docker until it is saved with a valid quantity.
+- The OpenCode, Pi and Claude Code adapters refuse a value that starts with `-` where it
+  follows a flag as an argument of its own: the OpenCode agent and model, the Pi model,
+  thinking level and skills, and the Claude Code model and allowed tools. An agent's
+  harness settings could hold `--auto` as its OpenCode agent, which the CLI read as its
+  own flag and so turned on auto-approval at an autonomy level that must not have it.
+  Saving such settings now reports the field.

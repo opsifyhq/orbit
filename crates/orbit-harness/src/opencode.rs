@@ -8,7 +8,8 @@ use serde_json::{json, Value};
 use tokio::process::Command;
 
 use crate::process::{
-    checked_session_ref, emit, truncate, truncate_json, Ending, Next, SupervisedChild,
+    checked_flag_value, checked_session_ref, emit, flag_value_issue, truncate, truncate_json,
+    Ending, Next, SupervisedChild,
 };
 use crate::process_env::child_environment;
 use crate::prompt::build_run_prompt;
@@ -151,8 +152,9 @@ impl OpenCodeSettings {
         }
     }
 
-    /// Fails when the session to resume is not an id (`checked_session_ref`): it is a
-    /// separate argument, so a value such as `--auto` would be read as a flag.
+    /// Fails when the session to resume is not an id (`checked_session_ref`), or when the
+    /// agent or model starts with `-` (`checked_flag_value`): each is a separate argument,
+    /// so a value such as `--auto` would be read as a flag.
     pub fn cli_args(
         &self,
         prompt: &str,
@@ -171,11 +173,11 @@ impl OpenCodeSettings {
         }
         if let Some(agent) = &self.agent {
             args.push("--agent".to_string());
-            args.push(agent.clone());
+            args.push(checked_flag_value(agent, "--agent", "OpenCode")?.to_string());
         }
         if let Some(model) = model {
             args.push("--model".to_string());
-            args.push(model.to_string());
+            args.push(checked_flag_value(model, "--model", "OpenCode")?.to_string());
         }
         if let Some(session) = session_ref.filter(|value| !value.trim().is_empty()) {
             args.push("--session".to_string());
@@ -1549,6 +1551,16 @@ impl HarnessAdapter for OpenCodeHarnessAdapter {
                         report.push("workspaceSubdir", message);
                     }
                 }
+                // The agent and the model selector each follow a flag in argv.
+                for (field, value) in [
+                    ("agent", &settings.agent),
+                    ("provider", &settings.provider),
+                    ("model", &settings.model),
+                ] {
+                    if let Some(issue) = value.as_deref().and_then(flag_value_issue) {
+                        report.push(field, issue);
+                    }
+                }
             }
             Err(err) => report.push("config", err.message),
         }
@@ -2215,6 +2227,68 @@ mod config_tests {
         }
         let args = settings.cli_args("task", Some("  "), None, level).unwrap();
         assert!(!args.contains(&"--session".to_string()));
+    }
+
+    /// The agent and the model each follow their flag as an argument of their own, so a
+    /// value that starts with `-` (`--auto` would turn on auto-approval) is refused, at
+    /// run time and when the agent is saved.
+    #[tokio::test]
+    async fn agent_and_model_values_cannot_be_read_as_flags() {
+        let level = AutonomyLevel::RECOMMEND;
+        let named = OpenCodeSettings {
+            agent: Some("build".into()),
+            ..Default::default()
+        };
+        let args = named
+            .cli_args("task", None, Some("corp/model-a"), level)
+            .unwrap();
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "--agent" && w[1] == "build"));
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "--model" && w[1] == "corp/model-a"));
+        for agent in ["--auto", " -x"] {
+            let settings = OpenCodeSettings {
+                agent: Some(agent.into()),
+                ..Default::default()
+            };
+            let error = settings.cli_args("task", None, None, level).unwrap_err();
+            assert_eq!(error.kind, HarnessErrorKind::InvalidConfig, "{agent}");
+        }
+        let error = named
+            .cli_args("task", None, Some("--auto"), level)
+            .unwrap_err();
+        assert_eq!(error.kind, HarnessErrorKind::InvalidConfig);
+
+        let adapter = OpenCodeHarnessAdapter;
+        for (field, settings) in [
+            ("agent", serde_json::json!({ "agent": "--auto" })),
+            ("model", serde_json::json!({ "model": "--auto" })),
+            (
+                "provider",
+                serde_json::json!({ "provider": "-p", "model": "m" }),
+            ),
+        ] {
+            let report = adapter
+                .validate_config(&HarnessConfig {
+                    kind: HarnessKind::OpenCode,
+                    settings,
+                })
+                .await;
+            assert!(
+                report.issues.iter().any(|issue| issue.path == field),
+                "{field}: {:?}",
+                report.issues
+            );
+        }
+        let report = adapter
+            .validate_config(&HarnessConfig {
+                kind: HarnessKind::OpenCode,
+                settings: serde_json::json!({ "agent": "build", "model": "a-b" }),
+            })
+            .await;
+        assert!(report.issues.is_empty(), "{:?}", report.issues);
     }
 
     #[test]
