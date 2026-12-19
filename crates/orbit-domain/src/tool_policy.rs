@@ -6,6 +6,9 @@
 //! grants authoritative while allowing argument-level restrictions (paths, shell
 //! commands, connections) on top.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock, PoisonError};
+
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -364,13 +367,13 @@ fn matches(rule: &ToolPolicyRule, call: &ToolCall) -> bool {
         let hit = if pattern.is_empty() {
             fail_closed
         } else {
-            match Regex::new(pattern) {
-                Ok(regex) => match argument_command(&call.arguments) {
+            match command_pattern(pattern) {
+                Some(regex) => match argument_command(&call.arguments) {
                     Some(command) => regex.is_match(&command),
                     None => fail_closed,
                 },
                 // A rule that cannot be evaluated must not silently stop restricting.
-                Err(_) => fail_closed,
+                None => fail_closed,
             }
         };
         if !hit {
@@ -379,6 +382,28 @@ fn matches(rule: &ToolPolicyRule, call: &ToolCall) -> bool {
     }
     true
 }
+
+/// The compiled `commandRegex`, kept so a rule's pattern is not compiled again for every
+/// tool call. `None` for a pattern that does not compile (also cached). The cache is
+/// cleared when it reaches [`MAX_CACHED_PATTERNS`], so it stays small.
+fn command_pattern(pattern: &str) -> Option<Regex> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Regex>>>> = OnceLock::new();
+    let mut cache = CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(compiled) = cache.get(pattern) {
+        return compiled.clone();
+    }
+    let compiled = Regex::new(pattern).ok();
+    if cache.len() >= MAX_CACHED_PATTERNS {
+        cache.clear();
+    }
+    cache.insert(pattern.to_string(), compiled.clone());
+    compiled
+}
+
+const MAX_CACHED_PATTERNS: usize = 256;
 
 const COMMAND_KEYS: [&str; 7] = [
     "command",
@@ -895,6 +920,32 @@ mod tests {
         fields.sort_unstable();
         assert_eq!(keys, fields);
         assert_eq!(ToolPolicyMatcher::from_value_strict(&value).unwrap(), full);
+    }
+
+    #[test]
+    fn compiled_command_patterns_are_reused_and_bounded() {
+        assert!(command_pattern("^git status$").is_some_and(|r| r.is_match("git status")));
+        assert!(command_pattern("^git status$").is_some_and(|r| !r.is_match("git push")));
+        assert!(command_pattern("([").is_none());
+        assert!(command_pattern("([").is_none());
+        for index in 0..(MAX_CACHED_PATTERNS + 10) {
+            assert!(command_pattern(&format!("^cmd{index}$")).is_some());
+        }
+        // An uncompilable stored pattern keeps a deny rule restrictive on every call.
+        let deny = rule(
+            "bad",
+            ToolPolicyAction::Deny,
+            ToolPolicyMatcher {
+                command_regex: Some("([".into()),
+                ..Default::default()
+            },
+        );
+        for _ in 0..2 {
+            assert!(matches(
+                &deny,
+                &call("Bash", serde_json::json!({ "command": "ls" }))
+            ));
+        }
     }
 
     #[test]
