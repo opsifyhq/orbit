@@ -1245,17 +1245,22 @@ async fn resolve_team_env(
             )
             .collect();
         for connection_id in connection_ids {
-            let Ok(row) = store
+            // A connection or secret that is gone gives no variable; any other failure
+            // fails the request (storage errors stay transient), never a shorter list
+            // that starts the run without its token (#436).
+            let row = match store
                 .get_connection_with_connector(org_id, connection_id)
                 .await
-            else {
-                continue;
+            {
+                Ok(row) => row,
+                Err(StoreError::NotFound(_)) => continue,
+                Err(error) => return Err(error.into()),
             };
             let Some(reference) = row.connection.credential_ref.as_deref() else {
                 continue;
             };
             require_principal_can_use_connection(access, &row.connection)?;
-            let Ok(Some(secret)) = store.get_secret_value_for_org(org_id, reference).await else {
+            let Some(secret) = store.get_secret_value_for_org(org_id, reference).await? else {
                 continue;
             };
             let token = secret.expose().to_string();
@@ -3058,7 +3063,13 @@ fn require_loaded_policies(
 ) -> Result<Vec<ToolPolicyRule>, ApiError> {
     loaded.map_err(|error| {
         tracing::error!(%error, %execution_id, "failed to load tool policies; refusing to build context");
-        ApiError::internal("failed to load tool policies; run not started")
+        // Built from the store error so a storage blip stays transient: the claim then
+        // hands the run back to the queue instead of failing it for good (#436).
+        let mut refused = ApiError::from(error);
+        refused.status = StatusCode::INTERNAL_SERVER_ERROR;
+        refused.code = "internal";
+        refused.message = "failed to load tool policies; run not started".into();
+        refused
     })
 }
 
@@ -3566,6 +3577,21 @@ mod fail_closed_tests {
         )
         .unwrap_err();
         assert_eq!(error.status, axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!error.is_transient());
+        assert!(!error.message.contains("boom"), "{}", error.message);
         assert!(require_loaded_policies(Uuid::nil(), Ok(Vec::new())).is_ok());
+    }
+
+    /// A storage blip stays transient, so the claim hands the run back to the queue
+    /// instead of failing it for good (#436).
+    #[test]
+    fn a_transient_policy_load_failure_stays_transient() {
+        let error = require_loaded_policies(
+            Uuid::nil(),
+            Err(orbit_store::StoreError::Database(sqlx::Error::PoolTimedOut)),
+        )
+        .unwrap_err();
+        assert_eq!(error.status, axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(error.is_transient());
     }
 }

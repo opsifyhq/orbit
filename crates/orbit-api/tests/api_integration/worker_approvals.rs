@@ -3768,6 +3768,42 @@ async fn worker_credentials_follow_the_principals_access_and_the_runs_end() {
     share_org(&app, "connections", connection.id).await;
     let (status, body) = send(&app.router, lease()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+
+    // A credential that cannot be read fails the context instead of starting the run
+    // without its GH_TOKEN.
+    let pool = raw_pool().await;
+    let (ciphertext,): (String,) =
+        sqlx::query_as("SELECT ciphertext FROM secrets WHERE org_id = $1 AND reference = $2")
+            .bind(app.org_id)
+            .bind(&reference)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let set_ciphertext = |value: String| {
+        let pool = pool.clone();
+        let org_id = app.org_id;
+        let reference = reference.clone();
+        async move {
+            sqlx::query("UPDATE secrets SET ciphertext = $3 WHERE org_id = $1 AND reference = $2")
+                .bind(org_id)
+                .bind(reference)
+                .bind(value)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    set_ciphertext("not-a-ciphertext".into()).await;
+    let (status, body) = send(&app.router, context()).await;
+    assert_envelope(status, &body, StatusCode::INTERNAL_SERVER_ERROR, "internal");
+    set_ciphertext(ciphertext).await;
+    let (status, body) = send(&app.router, context()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["env"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["envVar"] == "GH_TOKEN" && item["value"] == "gh-lease-token"));
     app.store
         .request_execution_cancel(app.org_id, execution.id)
         .await
