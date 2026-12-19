@@ -99,30 +99,34 @@ pub async fn get_oidc(
     Extension(auth): Extension<AuthContext>,
 ) -> Result<Json<OidcSettings>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
-    let value = state
-        .store
-        .get_platform_setting("oidc")
-        .await?
-        .unwrap_or_else(|| serde_json::json!({}));
-    let settings: OidcSettings = serde_json::from_value(value).unwrap_or(OidcSettings {
-        issuer: String::new(),
-        client_id: String::new(),
-        redirect_uri: String::new(),
-        scopes: "openid profile email".into(),
-        audience: String::new(),
-        jwks_url: String::new(),
-        auto_provision: true,
-        default_role: "viewer".into(),
-        role_claim: "groups".into(),
-        email_claim: "email".into(),
-        group_roles: Default::default(),
-        team_groups: Default::default(),
-        auto_create_teams: false,
-        require_mapped_group: false,
-        sync_roles: false,
-        require_verified_email: orbit_security::DEFAULT_REQUIRE_VERIFIED_EMAIL,
-    });
-    Ok(Json(settings))
+    let stored = state.store.get_platform_setting("oidc").await?;
+    Ok(Json(oidc_settings_or_defaults(stored)))
+}
+
+/// The stored OIDC settings, or the defaults when nothing is stored or the stored value
+/// does not parse. Every field has a serde default, so parsing `{}` in place of "nothing
+/// stored" gave empty scopes and claims and `autoProvision: false`, not these defaults.
+fn oidc_settings_or_defaults(stored: Option<serde_json::Value>) -> OidcSettings {
+    stored
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_else(|| OidcSettings {
+            issuer: String::new(),
+            client_id: String::new(),
+            redirect_uri: String::new(),
+            scopes: "openid profile email".into(),
+            audience: String::new(),
+            jwks_url: String::new(),
+            auto_provision: true,
+            default_role: "viewer".into(),
+            role_claim: "groups".into(),
+            email_claim: "email".into(),
+            group_roles: Default::default(),
+            team_groups: Default::default(),
+            auto_create_teams: false,
+            require_mapped_group: false,
+            sync_roles: false,
+            require_verified_email: orbit_security::DEFAULT_REQUIRE_VERIFIED_EMAIL,
+        })
 }
 
 /// Validate OIDC settings. Returns field-level issues; `None`-free means valid.
@@ -772,6 +776,35 @@ pub async fn update_work(
     )
     .await;
     Ok(Json(body))
+}
+
+#[cfg(test)]
+mod oidc_defaults_tests {
+    use super::oidc_settings_or_defaults;
+
+    #[test]
+    fn nothing_stored_reads_as_the_defaults() {
+        let settings = oidc_settings_or_defaults(None);
+        assert_eq!(settings.scopes, "openid profile email");
+        assert!(settings.auto_provision);
+        assert_eq!(settings.default_role, "viewer");
+        assert_eq!(settings.role_claim, "groups");
+        assert_eq!(settings.email_claim, "email");
+        assert_eq!(
+            settings.require_verified_email,
+            orbit_security::DEFAULT_REQUIRE_VERIFIED_EMAIL
+        );
+        let stored = oidc_settings_or_defaults(Some(serde_json::json!({
+            "issuer": "https://idp.example.test",
+            "scopes": "openid",
+        })));
+        assert_eq!(stored.issuer, "https://idp.example.test");
+        assert_eq!(stored.scopes, "openid");
+        assert_eq!(
+            oidc_settings_or_defaults(Some(serde_json::json!("not settings"))).scopes,
+            "openid profile email"
+        );
+    }
 }
 
 #[cfg(test)]

@@ -16,3 +16,6 @@
 - `GH_HOST` for a worker's `gh` CLI follows the shared code host rules: a connection on
   `https://api.github.com` gives `github.com` (it gave `api.github.com`), and a GitHub
   Enterprise base written with `:443` no longer keeps the port.
+- `GET /api/v1/settings/oidc` returns the defaults (scopes `openid profile email`,
+  auto-provisioning on, claims `groups` and `email`) when no OIDC settings are stored,
+  instead of empty values.
