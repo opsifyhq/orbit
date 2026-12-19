@@ -34,6 +34,7 @@ import type {
   AuditLogPage,
 } from "./types";
 import { AUDIT_PAGE_SIZE, auditNextCursor } from "./audit";
+import { fetchEventPages, type EventPages } from "./execution-event-pages";
 import {
   getAgentTeam,
   getTeamRun,
@@ -403,20 +404,20 @@ export function useExecution(id: string | undefined) {
   });
 }
 
-/** The API's shared page limit; asking for more returns 400. */
-const EXECUTION_EVENTS_LIMIT = 500;
-
+/** Every event of a run, read page by page; `complete` is false if reading stopped early. */
 export function useExecutionEvents(id: string | undefined, options?: { enabled?: boolean }) {
-  return useQuery<{ items: ExecutionEventRecord[] }>({
+  return useQuery<EventPages<ExecutionEventRecord>>({
     queryKey: queryKeys.executionEvents(id ?? ""),
-    queryFn: async () =>
-      unwrap(
-        await api.GET("/api/v1/executions/{execution_id}/events", {
-          params: {
-            path: { execution_id: id! },
-            query: { limit: EXECUTION_EVENTS_LIMIT },
-          },
-        }),
+    queryFn: () =>
+      fetchEventPages(async (afterSeq, limit) =>
+        unwrap(
+          await api.GET("/api/v1/executions/{execution_id}/events", {
+            params: {
+              path: { execution_id: id! },
+              query: { afterSeq, limit },
+            },
+          }),
+        ),
       ),
     enabled: Boolean(id) && (options?.enabled ?? true),
   });

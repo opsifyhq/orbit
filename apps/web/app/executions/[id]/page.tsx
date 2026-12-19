@@ -112,9 +112,11 @@ function ExecutionDetail() {
     ? isTerminalStatus(executionQuery.data.status)
     : false;
   const live = useExecutionStream(executionId, {
-    // A finished run needs no live connection. This also prevents a reconnect loop when
-    // the event history request fails and the stream has no cursor to resume from.
-    enabled: !eventsQuery.isLoading && !terminalFromRest,
+    // A finished run needs no live connection, unless its history was too long to read
+    // in full: then the stream replays the rest and closes. Staying off when the history
+    // request fails prevents a reconnect loop with no cursor to resume from.
+    enabled:
+      !eventsQuery.isLoading && (!terminalFromRest || eventsQuery.data?.complete === false),
     afterSeq: fetchedThrough,
   });
   const workers = useWorkers();
