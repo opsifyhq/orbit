@@ -44,3 +44,6 @@
 - Testing a provider stores the models it found only while the provider still has the
   endpoint and credential that were tested, and writes nothing else, so an edit saved
   during the test is no longer reverted.
+- The worker launch list pages in the database over the launches the caller may see:
+  launches past the newest hundred are reachable, a team member sees their team's
+  launches however many others exist, and `total` counts the visible launches.

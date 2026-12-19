@@ -2728,6 +2728,143 @@ async fn startup_reconciliation_reaps_expired_leases_but_not_live_ones() {
     assert!(live.error.is_none());
 }
 
+/// The launch list pages in the database over the launches the caller may see: older
+/// launches past the first hundred are reachable, a team member sees their team's
+/// launches however many other teams started since, and `total` counts what the caller
+/// may see.
+#[tokio::test]
+async fn worker_launch_list_pages_over_the_visible_launches() {
+    let _serial = WORKER_LAUNCH_COUNT_LOCK.lock().await;
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let mut members = Vec::new();
+    let mut profiles = Vec::new();
+    for slug in ["launch-red", "launch-blue"] {
+        let suffix = Uuid::now_v7().simple().to_string();
+        let team = access_team(&app, &format!("{slug}-{suffix}")).await;
+        let member = app
+            .store
+            .ensure_user(
+                app.org_id,
+                &format!("{slug}-{suffix}@example.test"),
+                slug,
+                UserRole::Viewer,
+            )
+            .await
+            .unwrap();
+        app.store
+            .upsert_team_member(team, member.id, "member")
+            .await
+            .unwrap();
+        let profile = app
+            .store
+            .create_worker_profile(
+                app.org_id,
+                &format!("{slug} worker {suffix}"),
+                "mock",
+                "local",
+                "process",
+                "orbit-worker",
+                "test",
+                "all",
+                &[],
+                None,
+                None,
+                None,
+                &json!({}),
+                &json!({}),
+                &json!({}),
+                false,
+                false,
+                false,
+                false,
+                &json!({}),
+            )
+            .await
+            .unwrap();
+        app.store
+            .set_resource_visibility(
+                app.org_id,
+                "worker_profiles",
+                profile.id,
+                "team",
+                Some(team),
+            )
+            .await
+            .unwrap();
+        members.push(token_for(&app.store, app.org_id, member.id, slug).await);
+        profiles.push(profile);
+    }
+    // Red's five launches are older than blue's 120 (single-execution launches, so a
+    // profile may have many live ones).
+    for (profile, count) in [(&profiles[0], 5), (&profiles[1], 120)] {
+        for index in 0..count {
+            app.store
+                .create_worker_launch(
+                    app.org_id,
+                    profile.id,
+                    &format!("{} {index}", profile.name),
+                    "local",
+                    "orbit-worker:test",
+                    None,
+                    None,
+                    true,
+                )
+                .await
+                .unwrap();
+        }
+    }
+    let list = |token: String, query: String| {
+        let router = app.router.clone();
+        async move {
+            let (status, body) = send(
+                &router,
+                auth_get(&format!("/api/v1/worker-launches?{query}"), &token),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body
+        }
+    };
+    let names = |body: &Value| -> Vec<String> {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let red = list(members[0].clone(), "includeInactive=true".into()).await;
+    assert_eq!(red["total"], 5, "{red}");
+    assert_eq!(names(&red).len(), 5);
+    assert!(names(&red)
+        .iter()
+        .all(|name| name.starts_with(&profiles[0].name)));
+
+    // Blue pages through all 120 of its launches and sees no other team's.
+    let mut seen = std::collections::BTreeSet::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let query = match &cursor {
+            Some(cursor) => format!("includeInactive=true&limit=50&cursor={cursor}"),
+            None => "includeInactive=true&limit=50".into(),
+        };
+        let page = list(members[1].clone(), query).await;
+        assert_eq!(page["total"], 120, "{page}");
+        for name in names(&page) {
+            assert!(name.starts_with(&profiles[1].name), "{name}");
+            assert!(seen.insert(name), "a launch was listed twice");
+        }
+        match page["nextCursor"].as_str() {
+            Some(next) => cursor = Some(next.to_string()),
+            None => break,
+        }
+    }
+    assert_eq!(seen.len(), 120);
+}
+
 #[tokio::test]
 async fn worker_launches_follow_profile_visibility() {
     let _serial = WORKER_LAUNCH_COUNT_LOCK.lock().await;

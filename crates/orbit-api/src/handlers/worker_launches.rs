@@ -25,13 +25,13 @@ pub struct LaunchLogs {
 }
 
 /// A launch is exactly as visible as the worker profile it was launched from. Launches
-/// whose profile no longer exists are visible to owners/admins only.
+/// whose profile no longer exists (`None`) are visible to owners/admins only. The launch
+/// list applies the same rule in SQL (`list_visible_worker_launches`).
 fn launch_visible(
     access: &crate::access::AccessScope,
-    profiles: &std::collections::HashMap<Uuid, orbit_store::WorkerProfile>,
-    launch: &WorkerLaunch,
+    profile: Option<&orbit_store::WorkerProfile>,
 ) -> bool {
-    match profiles.get(&launch.profile_id) {
+    match profile {
         Some(profile) => access.can_view(
             profile.owner_user_id,
             profile.owner_team_id,
@@ -70,15 +70,7 @@ async fn visible_launch(
         Err(orbit_store::StoreError::NotFound(_)) => None,
         Err(error) => return Err(error.into()),
     };
-    let visible = match &profile {
-        Some(profile) => access.can_view(
-            profile.owner_user_id,
-            profile.owner_team_id,
-            &profile.visibility,
-        ),
-        None => access.is_privileged(),
-    };
-    if !visible {
+    if !launch_visible(&access, profile.as_ref()) {
         return Err(ApiError::not_found("worker launch"));
     }
     Ok((launch, access, profile))
@@ -141,28 +133,33 @@ pub async fn list_launches(
     Query(query): Query<WorkerLaunchesQuery>,
 ) -> Result<Json<Page<WorkerLaunch>>, ApiError> {
     auth.require(Permission::HarnessesRead)?;
-    let launches = if query.include_inactive {
-        state.store.list_worker_launches(auth.org_id, None).await?
-    } else {
-        state.store.list_active_worker_launches(auth.org_id).await?
-    };
+    let page = query.page();
+    let limit = page.limit(100)?;
+    let offset = page.offset()?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
-    let profiles = state
+    // Paged in the database over the launches the caller may see, so older launches
+    // and a team's own launches are reachable however many others exist.
+    let (launches, total) = state
         .store
-        .list_worker_profiles(auth.org_id, None)
-        .await?
-        .into_iter()
-        .map(|profile| (profile.id, profile))
-        .collect();
-    let launches: Vec<WorkerLaunch> = launches
-        .into_iter()
-        .filter(|launch| launch_visible(&access, &profiles, launch))
-        .collect();
+        .list_visible_worker_launches(
+            auth.org_id,
+            Some(&access.store_access()),
+            query.include_inactive,
+            i64::try_from(limit).unwrap_or(i64::MAX),
+            i64::try_from(offset).unwrap_or(i64::MAX),
+        )
+        .await?;
     // Each refresh is a launcher call with its own timeout; run them together so a slow or
     // unreachable launcher costs one timeout, not one per launch (#306).
-    let refreshed =
+    let items =
         futures::future::join_all(launches.into_iter().map(|launch| refresh(&state, launch))).await;
-    Ok(Json(Page::from_window(refreshed, &query.page(), 100)?))
+    let next = offset + items.len();
+    Ok(Json(Page {
+        next_cursor: (i64::try_from(next).unwrap_or(i64::MAX) < total)
+            .then(|| crate::paging::encode_cursor(next)),
+        items,
+        total,
+    }))
 }
 
 #[utoipa::path(get, path = "/api/v1/worker-launches/{launch_id}", tag = "workers", responses((status = 200, body = WorkerLaunch)))]

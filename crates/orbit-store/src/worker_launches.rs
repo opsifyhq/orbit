@@ -199,6 +199,70 @@ impl Store {
         .await?)
     }
 
+    /// One page of the launches `access` may see, newest first, and how many there are.
+    /// A launch is as visible as its worker profile (the standard predicate of
+    /// [`crate::access::binds`]); a launch whose profile is gone only to privileged
+    /// callers. Without `include_inactive`, only live launches that are not archived.
+    pub async fn list_visible_worker_launches(
+        &self,
+        org_id: Uuid,
+        access: Option<&crate::access::ResourceAccess>,
+        include_inactive: bool,
+        limit: i64,
+        offset: i64,
+    ) -> StoreResult<(Vec<WorkerLaunch>, i64)> {
+        let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
+        let total: i64 = sqlx::query_scalar(
+            r#"
+            SELECT COUNT(*) FROM worker_launches l
+            LEFT JOIN worker_profiles p ON p.id = l.profile_id AND p.org_id = l.org_id
+            WHERE l.org_id = $1
+              AND ($6::bool
+                   OR (l.archived_at IS NULL AND l.status IN ('pending', 'starting', 'running')))
+              AND ($2::bool OR (p.id IS NOT NULL AND (p.owner_user_id = $3
+                   OR CASE WHEN $5::bool AND p.owner_team_id IS NOT NULL
+                        THEN p.owner_team_id = ANY($4)
+                        ELSE p.visibility = 'org'
+                             OR (p.visibility = 'team' AND p.owner_team_id = ANY($4)) END)))
+            "#,
+        )
+        .bind(org_id)
+        .bind(privileged)
+        .bind(user_id)
+        .bind(&team_ids)
+        .bind(isolation)
+        .bind(include_inactive)
+        .fetch_one(&self.pool)
+        .await?;
+        let launches = sqlx::query_as::<_, WorkerLaunch>(
+            r#"
+            SELECT l.* FROM worker_launches l
+            LEFT JOIN worker_profiles p ON p.id = l.profile_id AND p.org_id = l.org_id
+            WHERE l.org_id = $1
+              AND ($6::bool
+                   OR (l.archived_at IS NULL AND l.status IN ('pending', 'starting', 'running')))
+              AND ($2::bool OR (p.id IS NOT NULL AND (p.owner_user_id = $3
+                   OR CASE WHEN $5::bool AND p.owner_team_id IS NOT NULL
+                        THEN p.owner_team_id = ANY($4)
+                        ELSE p.visibility = 'org'
+                             OR (p.visibility = 'team' AND p.owner_team_id = ANY($4)) END)))
+            ORDER BY l.created_at DESC, l.id DESC
+            LIMIT $7 OFFSET $8
+            "#,
+        )
+        .bind(org_id)
+        .bind(privileged)
+        .bind(user_id)
+        .bind(&team_ids)
+        .bind(isolation)
+        .bind(include_inactive)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok((launches, total))
+    }
+
     /// Archive terminal worker launches whose last activity predates `cutoff`.
     pub async fn archive_worker_launches_before(
         &self,
