@@ -32,7 +32,16 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { useConnections, useConnectors, useDefaultHarness, useProviders, useSkills, useMeta } from "@/lib/queries";
+import {
+  useConnections,
+  useConnectors,
+  useDefaultHarness,
+  useHarnesses,
+  useProviders,
+  useSkills,
+  useMeta,
+} from "@/lib/queries";
+import { takesPlatformModels } from "@/lib/model-management";
 import { HARNESS_NAMES } from "@/lib/harness-names";
 import type { AgentDefinition } from "@orbit/contracts";
 import {
@@ -264,6 +273,16 @@ export function AgentForm({
   }, [selectedProviderRecord]);
 
   const harness = definition.spec.harness;
+  // Runs use the agent's legacy harness, else the installation default unless a run picks
+  // another. A harness that cannot take an ORBIT provider (its descriptor says so) gets its
+  // runs refused while ORBIT manages the model.
+  const harnesses = useHarnesses();
+  const { defaultHarness } = useDefaultHarness();
+  const runHarness = harness?.type ?? defaultHarness;
+  const platformRefused = !takesPlatformModels(runHarness, harnesses.data);
+  // Only the agent's own stored harness rules the option out: the installation default can
+  // still be replaced by another harness when a run starts.
+  const platformUnavailable = platformRefused && Boolean(harness);
 
   function updateSpec(patch: Partial<AgentDefinition["spec"]>) {
     setDefinition((current) => ({
@@ -763,7 +782,9 @@ export function AgentForm({
               htmlFor="agent-management"
               hint={
                 spec.model.management === "harness"
-                  ? "The harness owns the provider list and credentials."
+                  ? platformUnavailable
+                    ? `The harness owns the provider list and credentials. ${brandName(runHarness)} signs in with its own account, so it cannot use an ORBIT provider.`
+                    : "The harness owns the provider list and credentials."
                   : "ORBIT resolves the provider endpoint and injects the credential at run time."
               }
             >
@@ -780,7 +801,10 @@ export function AgentForm({
                 }
               >
                 <option value="harness">The harness</option>
-                <option value="platform">ORBIT provider</option>
+                {/* Stays selectable away from: an agent saved with it can switch to the harness. */}
+                <option value="platform" disabled={platformUnavailable}>
+                  {platformUnavailable ? `ORBIT provider (not on ${brandName(runHarness)})` : "ORBIT provider"}
+                </option>
               </Select>
             </Field>
 
@@ -855,7 +879,7 @@ export function AgentForm({
                         );
                       })}
                     </optgroup>
-                    <optgroup label="API key stored in ORBIT">
+                    <optgroup label="API key stored in ORBIT" disabled={platformUnavailable}>
                       {platformProviders.map((provider) => (
                         <option key={provider.id} value={provider.name}>
                           {provider.name}
@@ -914,6 +938,13 @@ export function AgentForm({
               </Field>
             </div>
 
+            {spec.model.management === "platform" && platformRefused ? (
+              <Callout tone="warning" title={`${brandName(runHarness)} cannot use an ORBIT provider`}>
+                {harness
+                  ? "It signs in with its own account, so runs on this agent's stored harness are refused while ORBIT manages the model. Choose the harness above, or clear the legacy harness and run the agent on one that takes ORBIT providers."
+                  : "It signs in with its own account, so runs on the installation default harness are refused while ORBIT manages the model. Choose the harness above, or pick a harness that takes ORBIT providers when you start a run."}
+              </Callout>
+            ) : null}
             {spec.model.management === "platform" && platformProviders.length === 0 ? (
               <Callout tone="warning" title="No ORBIT providers yet">
                 Add an ORBIT-managed provider under Model providers.

@@ -23,3 +23,6 @@
   states a count taken from a capped list.
 - The worker bootstrap dialog no longer asks for a database, NATS or master key, which
   workers do not use.
+- Agent Studio no longer offers an ORBIT provider for an agent whose stored harness cannot
+  use one (Claude Code), and warns when an agent's ORBIT-managed model would be refused on
+  its harness or the installation default.
