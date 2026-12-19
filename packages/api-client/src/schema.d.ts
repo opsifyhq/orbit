@@ -5228,8 +5228,8 @@ export interface components {
         HarnessSpec: {
             /**
              * @description Harness-specific configuration. Validated by the adapter, opaque to the core.
-             *     Left out when not given (it is never written as `null`, which clients read as an
-             *     object).
+             *     `null` when not given, and written so: leaving it out would change the stored
+             *     checksum of every such spec. Clients read a `null` as `{}`.
              */
             config?: unknown;
             executionMode?: components["schemas"]["ExecutionMode"];
@@ -8040,7 +8040,8 @@ export interface components {
             /**
              * @description Glob against path-like arguments (`path`, `file_path`, `paths`, `cwd`, …). Deny and
              *     require-approval rules match when any path matches, or when no path can be
-             *     extracted (fail closed); allow rules only when every path matches.
+             *     extracted (fail closed); allow rules only when every path matches, including
+             *     paths under other path-named keys such as `notebook_path`.
              * @default null
              */
             pathGlob: string | null;
