@@ -4,8 +4,11 @@
   launched worker and its token to another host. The API refuses these names when a
   profile is saved, the launcher refuses them at launch, and in a worker pod the
   launcher's entries now follow the profile's. **Upgrade:** a stored profile that sets
-  one of these names (also `HOME` or `ORBIT_WORKSPACE_ROOT`) fails to launch until the
-  variable is removed from it.
+  one of these names (also `HOME` or `ORBIT_WORKSPACE_ROOT`) fails to launch, with an
+  error naming the variable, until the variable is removed from it. Such a profile can
+  still be edited: an edit that keeps its env (the web form sends every stored name)
+  keeps the variable, and saving the env without it removes it. A new value for one of
+  these names is refused.
 - The OpenCode and Pi adapters refuse a session to resume that is not a session id
   (letters, digits, `-` and `_`, starting with a letter or digit), as the Claude Code
   adapter already did. The caller of the API supplies it, and the CLI read a value such

@@ -108,8 +108,10 @@ const RESERVED_WORKER_ENV: [&str; 12] = [
 ];
 
 /// Merge the requested `env` onto what is stored. Strings replace, `null` keeps the stored
-/// value, names that are not sent are dropped. Names the launcher sets are refused. Errors
-/// name the variable, never a value.
+/// value, names that are not sent are dropped. A value for a name the launcher sets is
+/// refused; one stored before that rule is kept by `null`, so the profile stays editable
+/// (the launcher refuses to launch it until the name is dropped). Errors name the
+/// variable, never a value.
 pub(crate) fn merge_profile_env(
     existing: Option<&serde_json::Value>,
     requested: &serde_json::Value,
@@ -137,14 +139,13 @@ pub(crate) fn merge_profile_env(
             ));
             continue;
         }
-        if RESERVED_WORKER_ENV.contains(&name.as_str()) {
-            issues.push(ValidationIssue::new(
-                field,
-                "is set by the worker launcher and cannot be set by a profile",
-            ));
-            continue;
-        }
         match value {
+            serde_json::Value::String(_) if RESERVED_WORKER_ENV.contains(&name.as_str()) => {
+                issues.push(ValidationIssue::new(
+                    field,
+                    "is set by the worker launcher and cannot be set by a profile",
+                ));
+            }
             serde_json::Value::String(text) => {
                 merged.insert(name.clone(), serde_json::Value::String(text.clone()));
             }
@@ -1455,7 +1456,9 @@ mod profile_env_tests {
 
     /// A profile may not set a variable the launcher sets for its workers: one such
     /// as `ORBIT_API_URL` would send the worker and its token to another host. The error
-    /// names the variable, never the value, and a stored value cannot be kept either.
+    /// names the variable, never the value. A value stored before this rule is kept by
+    /// `null` (an edit sends every stored name so), so the profile can still be edited;
+    /// the launcher refuses to launch it until the variable is removed.
     #[test]
     fn refuses_the_launchers_worker_variables() {
         for name in [
@@ -1471,8 +1474,16 @@ mod profile_env_tests {
             let rendered = format!("{error:?}");
             assert!(rendered.contains(&format!("env.{name}")), "{rendered}");
             assert!(!rendered.contains("elsewhere.example.test"), "{rendered}");
-            let stored = json!({ name: "x" });
-            assert!(merge_profile_env(Some(&stored), &json!({ name: null })).is_err());
+            let stored = json!({ name: "x", "OK": "y" });
+            assert_eq!(
+                merge_profile_env(Some(&stored), &json!({ name: null, "OK": null })).unwrap(),
+                stored
+            );
+            assert!(merge_profile_env(Some(&stored), &json!({ name: "z" })).is_err());
+            assert_eq!(
+                merge_profile_env(Some(&stored), &json!({ "OK": null })).unwrap(),
+                json!({ "OK": "y" })
+            );
         }
         let tuning = json!({ "ORBIT_WORKER_INSTANCES": "2", "ORBIT_LOG_FORMAT": "json" });
         assert_eq!(merge_profile_env(None, &tuning).unwrap(), tuning);
