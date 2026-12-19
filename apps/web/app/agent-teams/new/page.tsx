@@ -11,12 +11,14 @@ import { TeamForm } from "@/components/teams/team-form";
 import { PageHeader } from "@/components/ui/page-header";
 import { queryKeys } from "@/lib/queries";
 import { createAgentTeam, type TeamInput } from "@/lib/teams";
+import { validationDetails } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
 
 export default function NewAgentTeamPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [submitting, setSubmitting] = useState(false);
+  const [serverIssues, setServerIssues] = useState<Array<{ path: string; message: string }>>([]);
   const [returnToWork, setReturnToWork] = useState(false);
   const [prefill, setPrefill] = useState<{ name?: string; description?: string; instructions?: string; mode?: "pipeline" | "native" | "workflow"; agentIds?: string[] } | undefined>();
   useEffect(() => {
@@ -32,6 +34,7 @@ export default function NewAgentTeamPage() {
 
   async function handleSubmit(input: TeamInput, commitAccess: CommitAccess) {
     setSubmitting(true);
+    setServerIssues([]);
     try {
       const team = await createAgentTeam(input);
       const accessSaved = await commitAccess(team.id);
@@ -47,7 +50,9 @@ export default function NewAgentTeamPage() {
         router.push(`/work?createdTeam=${team.id}`);
       } else if (outcome.href) router.push(outcome.href);
     } catch (error) {
-      toast.error(errorMessage(error));
+      const details = validationDetails(error);
+      setServerIssues(details);
+      toast.error(details.length > 1 ? "Fix the highlighted sections" : errorMessage(error));
     } finally {
       setSubmitting(false);
     }
@@ -60,7 +65,7 @@ export default function NewAgentTeamPage() {
         title="New agent team"
         description="Choose the agents, how they work together and the goal they share. Everything after Agents is optional."
       />
-      <TeamForm key={prefill ? "composer-team" : "new-team"} initial={prefill} submitLabel="Create agent team" submitting={submitting} onSubmit={handleSubmit} cancelHref={returnToWork ? "/work" : "/agent-teams"} />
+      <TeamForm key={prefill ? "composer-team" : "new-team"} initial={prefill} submitLabel="Create agent team" submitting={submitting} onSubmit={handleSubmit} cancelHref={returnToWork ? "/work" : "/agent-teams"} serverIssues={serverIssues} />
     </div>
   );
 }

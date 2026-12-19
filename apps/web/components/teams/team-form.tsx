@@ -3,7 +3,7 @@
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { ArrowDown, ArrowUp, ChevronLeft, Plus, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Plus, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -24,7 +24,6 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
-import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Checkbox, CheckboxField } from "@/components/ui/checkbox";
 import { ChoiceCard } from "@/components/ui/choice-card";
 import { Disclosure } from "@/components/ui/disclosure";
@@ -45,6 +44,14 @@ import {
 } from "@/lib/queries";
 import type { TeamAutonomy, TeamInput, TeamModel, TeamStepInput, TeamTrigger } from "@/lib/teams";
 import { autonomyDraft, teamAutonomyInput, type TeamApprovalChoice } from "@/lib/team-autonomy";
+import {
+  TEAM_LIMITS,
+  parseLabels,
+  parseTeamNumbers,
+  sourceNumbersFrom,
+  teamSectionOfPath,
+  type SourceNumbers,
+} from "@/lib/team-draft";
 import type { AgentTeam, TeamRepository, WorkSource } from "@/lib/types";
 import { cn, plural } from "@/lib/utils";
 
@@ -128,6 +135,8 @@ interface Draft {
   workerProfileId: string;
   autoLaunch: boolean;
   timeout: string;
+  /** The work source's numbers as typed; converted and checked on save. */
+  sourceNumbers: SourceNumbers;
   autonomyMode: "follow_primary" | "fixed";
   autonomyLevel: string;
   autonomyApproval: TeamApprovalChoice;
@@ -160,6 +169,7 @@ function draftFrom(team?: AgentTeam): Draft {
     workerProfileId: definition?.workerProfileId ?? "",
     autoLaunch: definition?.autoLaunch ?? false,
     timeout: definition?.timeoutSeconds ? String(definition.timeoutSeconds) : "",
+    sourceNumbers: sourceNumbersFrom(definition?.workSource),
     autonomyMode: autonomyDraft(definition?.autonomy).mode,
     autonomyLevel: autonomyDraft(definition?.autonomy).level,
     autonomyApproval: autonomyDraft(definition?.autonomy).approval,
@@ -175,8 +185,13 @@ function cleanModel(model: TeamModel | null | undefined): TeamModel | null {
   return { ...model, provider, model: name };
 }
 
+function draftNumbers(draft: Draft) {
+  return parseTeamNumbers(draft.timeout, draft.sourceNumbers, Boolean(draft.workSource?.enabled));
+}
+
 function toInput(draft: Draft): TeamInput {
   const workflow = draft.workflow ? cleanWorkflow(draft.workflow) : null;
+  const { timeoutSeconds, ...sourceNumbers } = draftNumbers(draft).values;
   return {
     // A workflow names its agents on its steps; the API derives the agent list from it.
     workflow: draft.mode === "workflow" ? workflow : workflow && !workflowIssues(workflow).length ? workflow : null,
@@ -186,7 +201,7 @@ function toInput(draft: Draft): TeamInput {
     instructions: draft.instructions,
     repository: draft.repository.trim() || null,
     branch: draft.branch.trim() || null,
-    workSource: draft.workSource,
+    workSource: draft.workSource ? { ...draft.workSource, ...sourceNumbers } : null,
     triggers: draft.triggers,
     repositories: draft.repositories,
     workerProfileId: draft.workerProfileId || null,
@@ -196,7 +211,7 @@ function toInput(draft: Draft): TeamInput {
     harness: draft.harness || null,
     connectionIds: draft.connectionIds,
     envMappingIds: draft.envMappingIds,
-    timeoutSeconds: draft.timeout ? Number(draft.timeout) : null,
+    timeoutSeconds,
     autonomy: teamAutonomyInput(draft.autonomyMode, draft.autonomyLevel, draft.autonomyApproval) satisfies TeamAutonomy | null,
     steps:
       draft.mode === "workflow"
@@ -215,12 +230,15 @@ function FormSection({
   active,
   go,
   description,
+  keepMounted,
   children,
 }: {
   id: SectionId;
   active: SectionId;
   go: (id: SectionId) => void;
   description: string;
+  /** Hide instead of unmounting, for a section whose own state Save still reads. */
+  keepMounted?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -230,6 +248,7 @@ function FormSection({
       title={SECTION_TITLES[id]}
       description={description}
       onGo={go}
+      keepMounted={keepMounted}
       {...sectionNeighbours(SECTION_ORDER, SECTION_TITLES, id)}
     >
       {children}
@@ -279,6 +298,7 @@ export function TeamForm({
   submitting,
   onSubmit,
   cancelHref,
+  serverIssues = [],
 }: {
   team?: AgentTeam;
   /** Prefill from the guided composer; still reviewed and saved normally. */
@@ -287,6 +307,8 @@ export function TeamForm({
   submitting?: boolean;
   onSubmit: ResourceSubmit<TeamInput>;
   cancelHref: string;
+  /** What the API refused on the last save, placed in the section that shows it. */
+  serverIssues?: Array<{ path: string; message: string }>;
 }) {
   const agents = useAllAgents();
   const skills = useSkills();
@@ -377,9 +399,37 @@ export function TeamForm({
     issues.push({ section: "repository", message: "Choose the connection the work source polls." });
   if (draft.workSource?.enabled && draft.workSource.provider === "gitlab" && draft.workSource.boardId != null)
     issues.push({ section: "repository", message: "Remove the board from the work source. Issues are selected with labels." });
+  const numberErrors = draftNumbers(draft).errors;
+  for (const [field, label] of [
+    ["maxItems", "Max items"],
+    ["maxAttempts", "Max attempts"],
+    ["pollSeconds", "Poll every"],
+  ] as const) {
+    const error = numberErrors[field];
+    if (error) issues.push({ section: "repository", message: `${label}: ${error}` });
+  }
+  if (numberErrors.timeout) issues.push({ section: "worker", message: `Timeout: ${numberErrors.timeout}` });
   const [showIssues, setShowIssues] = useState(false);
   const [revealProblem, setRevealProblem] = useState(0);
-  const issueCount = (id: SectionId) => (showIssues ? issues.filter((issue) => issue.section === id).length : 0);
+  // What the API refused stays listed until the draft changes or the next save.
+  const [refused, setRefused] = useState<Issue[]>([]);
+  useEffect(() => {
+    if (!serverIssues.length) return;
+    const placed = serverIssues.map((issue) => ({ section: teamSectionOfPath(issue.path), message: issue.message }));
+    setRefused(placed);
+    setShowIssues(true);
+    go(placed[0].section);
+    // Keyed on the server answer alone: only a new one re-opens a section.
+  }, [serverIssues]);
+  useEffect(() => setRefused([]), [draft]);
+  const shownIssues = [...issues, ...refused];
+  const issueCount = (id: SectionId) => (showIssues ? shownIssues.filter((issue) => issue.section === id).length : 0);
+  // A box's own error shows after a save attempt, like the section's list.
+  const numberError = (field: keyof typeof numberErrors) => (showIssues ? numberErrors[field] : undefined);
+  const setSourceNumber = (field: keyof SourceNumbers, value: string) =>
+    setDraft((current) => ({ ...current, sourceNumbers: { ...current.sourceNumbers, [field]: value } }));
+  // Ready labels keep what is typed (commas, spaces) while the box has focus.
+  const [labelsText, setLabelsText] = useState<string | null>(null);
 
   // ------------------------------------------------------------------ sections
   // One section on screen at a time; the URL hash remembers which.
@@ -482,10 +532,10 @@ export function TeamForm({
   );
 
   const sectionIssues = (id: SectionId) =>
-    showIssues && issues.some((issue) => issue.section === id) ? (
+    showIssues && shownIssues.some((issue) => issue.section === id) ? (
       <Callout tone="danger" title="Fix before saving">
         <ul className="list-disc space-y-0.5 pl-4">
-          {issues
+          {shownIssues
             .filter((issue) => issue.section === id)
             .map((issue) => (
               <li key={issue.message}>{issue.message}</li>
@@ -507,9 +557,9 @@ export function TeamForm({
         <aside className="hidden lg:sticky lg:top-6 lg:block">
           {sectionNav}
           <div className="mt-4 space-y-2 border-t pt-4">
-            {showIssues && issues.length ? (
+            {showIssues && shownIssues.length ? (
               <p className="text-[13px] text-destructive" role="status">
-                {issues.length} {issues.length === 1 ? "issue needs" : "issues need"} fixing.
+                {shownIssues.length} {shownIssues.length === 1 ? "issue needs" : "issues need"} fixing.
               </p>
             ) : null}
             <Button onClick={() => void submit()} loading={submitting} size="lg" className="w-full">
@@ -967,41 +1017,46 @@ export function TeamForm({
                   >
                     <Input
                       id="ws-labels"
-                      value={(source.labels ?? []).join(",")}
-                      onChange={(event) =>
-                        patchWorkSource({
-                          labels: event.target.value.split(",").map((label) => label.trim()).filter(Boolean),
-                        })
-                      }
+                      value={labelsText ?? (source.labels ?? []).join(", ")}
+                      onChange={(event) => {
+                        setLabelsText(event.target.value);
+                        patchWorkSource({ labels: parseLabels(event.target.value) });
+                      }}
+                      onBlur={() => setLabelsText(null)}
                       placeholder="agent-ready"
                     />
                   </Field>
                   <div className="grid gap-4 sm:col-span-2 sm:grid-cols-3">
-                    <Field label="Max items" htmlFor="ws-max-items">
+                    <Field label="Max items" htmlFor="ws-max-items" error={numberError("maxItems")}>
                       <Input
                         id="ws-max-items"
                         type="number"
-                        min={1}
-                        value={source.maxItems ?? 5}
-                        onChange={(event) => patchWorkSource({ maxItems: Number(event.target.value) })}
+                        inputMode="numeric"
+                        min={TEAM_LIMITS.maxItems.min}
+                        max={TEAM_LIMITS.maxItems.max}
+                        value={draft.sourceNumbers.maxItems}
+                        onChange={(event) => setSourceNumber("maxItems", event.target.value)}
                       />
                     </Field>
-                    <Field label="Max attempts" htmlFor="ws-max-attempts">
+                    <Field label="Max attempts" htmlFor="ws-max-attempts" error={numberError("maxAttempts")}>
                       <Input
                         id="ws-max-attempts"
                         type="number"
-                        min={1}
-                        value={source.maxAttempts ?? 1}
-                        onChange={(event) => patchWorkSource({ maxAttempts: Number(event.target.value) })}
+                        inputMode="numeric"
+                        min={TEAM_LIMITS.maxAttempts.min}
+                        max={TEAM_LIMITS.maxAttempts.max}
+                        value={draft.sourceNumbers.maxAttempts}
+                        onChange={(event) => setSourceNumber("maxAttempts", event.target.value)}
                       />
                     </Field>
-                    <Field label="Poll every (seconds)" htmlFor="ws-poll">
+                    <Field label="Poll every (seconds)" htmlFor="ws-poll" error={numberError("pollSeconds")}>
                       <Input
                         id="ws-poll"
                         type="number"
-                        min={10}
-                        value={source.pollSeconds ?? 60}
-                        onChange={(event) => patchWorkSource({ pollSeconds: Number(event.target.value) })}
+                        inputMode="numeric"
+                        min={TEAM_LIMITS.pollSeconds.min}
+                        value={draft.sourceNumbers.pollSeconds}
+                        onChange={(event) => setSourceNumber("pollSeconds", event.target.value)}
                       />
                     </Field>
                   </div>
@@ -1191,11 +1246,19 @@ export function TeamForm({
                   ) : null}
                 </Select>
               </Field>
-              <Field label="Timeout (seconds)" htmlFor="team-timeout" optional hint="Per step. Empty uses each agent's limit.">
+              <Field
+                label="Timeout (seconds)"
+                htmlFor="team-timeout"
+                optional
+                hint="Per step, up to 86,400 (24 hours). Empty uses each agent's limit."
+                error={numberError("timeout")}
+              >
                 <Input
                   id="team-timeout"
                   type="number"
-                  min={0}
+                  inputMode="numeric"
+                  min={TEAM_LIMITS.timeoutSeconds.min}
+                  max={TEAM_LIMITS.timeoutSeconds.max}
                   value={draft.timeout}
                   onChange={(event) => set("timeout", event.target.value)}
                 />
@@ -1265,25 +1328,20 @@ export function TeamForm({
           </FormSection>
 
           {/* Kept mounted while other sections are open, so access edits survive until Save. */}
-          <Card id="section-access-control" className="scroll-mt-20" hidden={active !== "access-control"}>
-            <CardHeader>
-              <h2 className="text-[15px] font-semibold leading-6">{SECTION_TITLES["access-control"]}</h2>
-              <p className="text-[13px] text-muted-foreground">Who can see, run and change this team. Saved together with the team.</p>
-            </CardHeader>
-            <CardContent className="space-y-5">
-              <ResourceAccessFields
-                ref={accessRef}
-                resource="agent_teams"
-                resourceId={team?.id}
-                onDirtyChange={setAccessDirty}
-              />
-              <div className="flex items-center justify-between gap-3 border-t pt-4">
-                <Button type="button" variant="ghost" onClick={() => go("worker")}>
-                  <ChevronLeft /> {SECTION_TITLES.worker}
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
+          <FormSection
+            id="access-control"
+            active={active}
+            go={go}
+            keepMounted
+            description="Who can see, run and change this team. Saved together with the team."
+          >
+            <ResourceAccessFields
+              ref={accessRef}
+              resource="agent_teams"
+              resourceId={team?.id}
+              onDirtyChange={setAccessDirty}
+            />
+          </FormSection>
         </div>
       </div>
 
