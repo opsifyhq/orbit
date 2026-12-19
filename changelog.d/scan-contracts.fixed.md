@@ -18,3 +18,8 @@
   the form accepts is no longer refused by the API.
 - A skill imported without a slug gets one derived the same way everywhere, at most 48
   characters long; a long skill name produced a slug that the import then refused.
+- A run of an agent with platform model management on Claude Code, which cannot take
+  a platform provider, is refused with a validation error on `spec.model.management`
+  instead of silently using the Claude Code CLI's default model.
+  **Upgrade:** set such agents' model management to `harness`, or run them on
+  OpenCode or Pi.
