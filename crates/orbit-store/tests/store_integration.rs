@@ -346,6 +346,68 @@ async fn execution_lifecycle_and_events() {
     assert!(summary.executions_24h >= 1);
 }
 
+/// The dashboard counts an enabled trigger only for a caller who can see what it runs,
+/// as the trigger list shows it: a spec-managed or API-created trigger keeps the
+/// organization's visibility after its agent or team goes private.
+#[tokio::test]
+async fn dashboard_counts_only_triggers_of_agents_and_teams_the_caller_sees() {
+    use orbit_store::access::ResourceAccess;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, owner) = seed_org(&store).await;
+    let other = store
+        .ensure_user(
+            org,
+            "dashboard-other@test.local",
+            "Other",
+            UserRole::Operator,
+        )
+        .await
+        .unwrap()
+        .id;
+    let (agent, _) = store
+        .create_agent(org, Some(owner), &definition("Counted"))
+        .await
+        .unwrap();
+    let team = store
+        .create_agent_team(org, "Counted team", "", &serde_json::json!({}), Some(owner))
+        .await
+        .unwrap();
+    store
+        .create_team_trigger(
+            org,
+            team.id,
+            "schedule",
+            serde_json::json!({ "cron": "0 * * * *", "task": "t" }),
+            true,
+        )
+        .await
+        .unwrap();
+    let count = |user| {
+        let store = &store;
+        async move {
+            store
+                .dashboard_summary(org, Some(&ResourceAccess::new(user, false, vec![])))
+                .await
+                .unwrap()
+                .enabled_triggers
+        }
+    };
+    assert_eq!((count(owner).await, count(other).await), (2, 2));
+    for table in ["agents", "agent_teams"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET visibility = 'private', owner_user_id = $2 WHERE id = $1"
+        )))
+        .bind(if table == "agents" { agent.id } else { team.id })
+        .bind(owner)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+    assert_eq!((count(owner).await, count(other).await), (2, 0));
+}
+
 /// Every API request authenticates its token, so its use is written at most once a
 /// minute, as a worker token's is (#447).
 #[tokio::test]
