@@ -1246,6 +1246,16 @@ async fn call_tool(
         )
             .into_response();
     }
+    // A push uses the credential and allowlist of the connection the repository was
+    // checked out through. Policy evaluated this binding, so it must be that one.
+    if tool.capability == "repo.push" {
+        let requested = call.arguments.get("repository").and_then(Value::as_str);
+        if let Ok((_, id, _)) = state.repo_target(requested, connection.id) {
+            if id != connection.id {
+                return tool_error(&state, tool, &call.arguments, FOREIGN_CHECKOUT).await;
+            }
+        }
+    }
     let mut reviewed = None;
     if decision == PolicyDecision::RequireApproval {
         let proposal=match github_proposal::prepare(&state,tool,&call.arguments).await{
@@ -1427,6 +1437,9 @@ async fn call_tool(
                     return tool_error(&state, tool, &call.arguments, &error).await;
                 }
             };
+        if tool.capability == "repo.push" && connection_id != connection.id {
+            return tool_error(&state, tool, &call.arguments, FOREIGN_CHECKOUT).await;
+        }
         let outcome = if tool.capability == "repo.commit" {
             let message = call
                 .arguments
@@ -2616,6 +2629,8 @@ async fn report_outcome(state: &BrokerState, arguments: &Value) -> axum::respons
     )
     .await
 }
+
+const FOREIGN_CHECKOUT: &str = "This repository was checked out through another connection. Push it with the repo.push tool of that connection's binding.";
 
 async fn tool_error(
     state: &BrokerState,
@@ -3949,6 +3964,10 @@ mod tests {
     #[derive(Default)]
     struct MockControlPlane {
         connection: Value,
+        /// Other connections by id. Any id not listed is answered with `connection`.
+        connections: std::sync::Mutex<std::collections::HashMap<Uuid, Value>>,
+        /// The connection ids the broker leased, in order.
+        leased: std::sync::Mutex<Vec<Uuid>>,
         events: std::sync::Mutex<Vec<Value>>,
         audits: std::sync::Mutex<Vec<Value>>,
         /// Bodies of the approvals the broker asked for.
@@ -4065,8 +4084,13 @@ mod tests {
         StatusCode::NO_CONTENT
     }
 
-    async fn control_plane_connection(State(api): State<Arc<MockControlPlane>>) -> Json<Value> {
-        Json(api.connection.clone())
+    async fn control_plane_connection(
+        State(api): State<Arc<MockControlPlane>>,
+        axum::extract::Path(id): axum::extract::Path<Uuid>,
+    ) -> Json<Value> {
+        api.leased.lock().unwrap().push(id);
+        let other = api.connections.lock().unwrap().get(&id).cloned();
+        Json(other.unwrap_or_else(|| api.connection.clone()))
     }
 
     async fn control_plane_event(
@@ -4785,6 +4809,21 @@ mod tests {
         Arc<MockGithub>,
         ExecutionRecord,
     ) {
+        start_github_broker_with(workspace, json!({}), Vec::new()).await
+    }
+
+    /// [`start_github_broker`] for a run with this input, whose control plane also
+    /// serves `others` (connections the agent is not bound to).
+    async fn start_github_broker_with(
+        workspace: &std::path::Path,
+        input: Value,
+        others: Vec<(Uuid, Value)>,
+    ) -> (
+        BrokerHandle,
+        Arc<MockControlPlane>,
+        Arc<MockGithub>,
+        ExecutionRecord,
+    ) {
         let github = Arc::new(MockGithub::default());
         *github.head_repository.lock().unwrap() = "acme/app".into();
         let app = Router::new()
@@ -4821,6 +4860,7 @@ mod tests {
             { "id": "repo.push", "effect": "external_side_effect" }
         ]);
         let (client, control_plane) = spawn_control_plane(connection).await;
+        control_plane.connections.lock().unwrap().extend(others);
         let spec: AgentSpec = serde_json::from_value(json!({
             "instructions": { "system": "test" },
             "connectors": [{
@@ -4831,7 +4871,8 @@ mod tests {
             "autonomy": { "level": 4, "approvalMode": "auto" }
         }))
         .unwrap();
-        let execution = broker_execution();
+        let mut execution = broker_execution();
+        execution.input = input;
         let handle = start_with_http(
             client,
             &spec,
@@ -5000,6 +5041,87 @@ mod tests {
                 .load(std::sync::atomic::Ordering::SeqCst),
             0
         );
+    }
+
+    /// A push is made through the binding whose policy allowed it. A team repository
+    /// checked out through another connection (a GitLab project, or another GitHub
+    /// connection) is not pushed with that connection's credential under the GitHub
+    /// binding's autonomy: nothing is recorded, leased or sent.
+    #[tokio::test]
+    async fn a_push_goes_only_through_the_binding_the_policy_evaluated() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let workspace = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(workspace.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(workspace.path().join("a"), "a").unwrap();
+        git(&["add", "a"]);
+        git(&["commit", "-qm", "a"]);
+        // The host of the other connection: counts every request and refuses it.
+        let reached = Arc::new(AtomicUsize::new(0));
+        let counter = reached.clone();
+        let app = Router::new().fallback(move || {
+            counter.fetch_add(1, SeqCst);
+            async { StatusCode::FORBIDDEN }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let other_host = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        for (slug, repository, config) in [
+            (
+                "gitlab",
+                "acme/platform/app",
+                json!({"baseUrl": format!("{other_host}/api/v4"), "cloneBaseUrl": other_host,
+                    "allowedProjects": ["acme/platform/app"]}),
+            ),
+            (
+                "github",
+                "acme/other",
+                json!({"baseUrl": other_host, "cloneBaseUrl": other_host,
+                    "allowedRepositories": ["acme/other"]}),
+            ),
+        ] {
+            let (other_id, mut other) = connection_record(
+                slug,
+                config,
+                json!([{ "id": "repo.push", "effect": "external_side_effect" }]),
+            );
+            other["credential"]["value"] = json!("other-connection-credential");
+            let input = json!({"payload": {"repositories": [
+                {"connectionId": other_id, "repository": repository}
+            ]}});
+            let (handle, api, github, _) =
+                start_github_broker_with(workspace.path(), input, vec![(other_id, other)]).await;
+            let pushed = broker_call(
+                &handle,
+                "github_repo_push",
+                json!({"branch": "orbit/issue-12"}),
+            )
+            .await;
+            assert_eq!(pushed["isError"], true, "{slug}: {pushed}");
+            assert_eq!(reached.load(SeqCst), 0, "{slug}: the other host was contacted");
+            assert_eq!(
+                github.git_requests.load(SeqCst),
+                0,
+                "{slug}: the bound host was contacted"
+            );
+            assert!(
+                api.receipts.lock().unwrap().is_empty(),
+                "{slug}: a write was recorded"
+            );
+            assert!(
+                !api.leased.lock().unwrap().contains(&other_id),
+                "{slug}: the other connection was leased"
+            );
+        }
     }
 
     /// A GitLab stand-in that counts what reaches it (#697): one project in a
