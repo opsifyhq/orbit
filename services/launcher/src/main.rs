@@ -483,16 +483,32 @@ fn valid_env_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// Worker-profile env as validated key/value pairs (`env` is an optional JSON object).
+/// Worker-profile env as validated key/value pairs (`env` is an optional JSON object of
+/// strings; anything else, which an older API could store, fails the launch).
 /// A profile may not set the launcher's own worker variables, and while the launcher
 /// hands on an outbound policy, it may not set the policy variables either.
 fn profile_env(
     request: &LaunchRequest,
     outbound_env: &[(String, String)],
 ) -> anyhow::Result<Vec<(String, String)>> {
-    let Ok(env) = serde_json::from_value::<BTreeMap<String, String>>(request.env.clone()) else {
-        return Ok(Vec::new());
-    };
+    let mut env = BTreeMap::new();
+    match &request.env {
+        Value::Null => {}
+        Value::Object(map) => {
+            for (key, value) in map {
+                // Name the variable only: the value may be a credential.
+                let Value::String(value) = value else {
+                    anyhow::bail!(
+                        "worker profile env value for '{key}' is not a string; save the profile again with a string value"
+                    );
+                };
+                env.insert(key.clone(), value.clone());
+            }
+        }
+        _ => anyhow::bail!(
+            "worker profile env is not an object of variable names to string values; save the profile again"
+        ),
+    }
     for key in env.keys() {
         anyhow::ensure!(
             valid_env_name(key),
@@ -1791,6 +1807,26 @@ mod credential_tests {
         assert!(EnvFile::write(bad_value.launch_id, &env).is_err());
         let bad_name = request(json!({ "A B": "x" }), None);
         assert!(docker_secret_env(&bad_name, &[]).is_err());
+    }
+
+    /// Profile env that is not a map of names to strings (an older API stored the request
+    /// as sent) fails the launch instead of starting a worker without any of it. The error
+    /// names the variable, never a value.
+    #[test]
+    fn profile_env_that_is_not_a_string_map_fails_the_launch() {
+        let number = request(json!({ "OK": "x", "PORT": 8080917 }), None);
+        let error = docker_secret_env(&number, &[]).unwrap_err().to_string();
+        assert!(error.contains("PORT"), "{error}");
+        assert!(!error.contains("8080917"), "{error}");
+        assert!(kubernetes_env(&number, "orbit-worker-x-env", &[]).is_err());
+        let list = request(json!(["A=secret-in-a-list"]), None);
+        let error = docker_secret_env(&list, &[]).unwrap_err().to_string();
+        assert!(!error.contains("secret-in-a-list"), "{error}");
+        // No env at all is fine.
+        for empty in [Value::Null, json!({})] {
+            let secret = docker_secret_env(&request(empty, None), &[]).unwrap();
+            assert_eq!(secret.len(), 1, "only the worker token");
+        }
     }
 
     /// Debug output of a launch request names the profile env variables and shows that a

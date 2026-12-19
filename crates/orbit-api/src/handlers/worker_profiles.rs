@@ -149,9 +149,14 @@ pub(crate) fn merge_profile_env(
                 merged.insert(name.clone(), serde_json::Value::String(text.clone()));
             }
             serde_json::Value::Null => match stored.and_then(|map| map.get(name)) {
-                Some(kept) => {
+                // Older releases stored env as sent, so a kept value may not be a string.
+                Some(kept @ serde_json::Value::String(_)) => {
                     merged.insert(name.clone(), kept.clone());
                 }
+                Some(_) => issues.push(ValidationIssue::new(
+                    field,
+                    "the stored value is not a string; send a string value",
+                )),
                 None => issues.push(ValidationIssue::new(
                     field,
                     "no stored value to keep; send a string value",
@@ -1444,5 +1449,19 @@ mod profile_env_tests {
         }
         let tuning = json!({ "ORBIT_WORKER_INSTANCES": "2", "ORBIT_LOG_FORMAT": "json" });
         assert_eq!(merge_profile_env(None, &tuning).unwrap(), tuning);
+    }
+
+    /// An older release stored env as sent. A stored value that is not a string cannot be
+    /// kept with `null` (the launcher refuses it); a string replaces it.
+    #[test]
+    fn a_stored_value_that_is_not_a_string_cannot_be_kept() {
+        let stored = json!({ "PORT": 8080917, "OK": "x" });
+        let error =
+            merge_profile_env(Some(&stored), &json!({ "PORT": null, "OK": null })).unwrap_err();
+        let rendered = format!("{error:?}");
+        assert!(rendered.contains("env.PORT"), "{rendered}");
+        assert!(!rendered.contains("8080917"), "{rendered}");
+        let fixed = merge_profile_env(Some(&stored), &json!({ "PORT": "8080", "OK": null }));
+        assert_eq!(fixed.unwrap(), json!({ "PORT": "8080", "OK": "x" }));
     }
 }

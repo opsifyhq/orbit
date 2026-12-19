@@ -5,3 +5,7 @@
 - When the API applies the JetStream size cap and duplicate window to an existing stream,
   it keeps the stream's other settings, such as replicas and retention age. It used to
   reset them to the defaults.
+- A worker launch fails with an error naming the variable when the profile's stored env
+  is not a map of names to strings, which releases before #203 could store. The launcher
+  used to drop all of that profile's env without a word. Saving such a profile no longer
+  keeps a stored value that is not a string; send a string for it.
