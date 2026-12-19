@@ -596,8 +596,10 @@ executions still `dispatched` to that worker, marked `retryable: true`, audits
 
 `HarnessError { kind, message, retryable, details }` where `kind ∈ {invalid_config,
 unauthorized, unavailable, unsupported, timeout, cancelled, execution_failed, protocol,
-internal}`. Workers map `retryable` errors to bounded retries with exponential backoff;
-non-retryable errors move the execution to `failed` immediately.
+internal}`. The worker runs the adapter once. Any error ends the execution (`cancelled`
+and `timeout` as `cancelled` and `timed_out`, every other kind as `failed`), and
+`retryable` is reported in the execution's `error` as a hint; nothing retries on it
+automatically.
 
 ## Placement and worker targets
 
@@ -653,7 +655,8 @@ currently `scaffolded`.
 - `pi` — **available**, tested against Pi **1.5.2**:
   - `pi --print --mode json`, session capture/resume, JSON event mapping,
     cancellation/timeout and trusted `--append-system-prompt`
-  - platform-enforced read-only tool allowlist (`read,grep,find,ls`) at autonomy L1/L2
+  - platform-enforced read-only tool allowlist at autonomy L1/L2: `read,grep,find,ls,codemode`,
+    plus `mcp__orbit__*` when the broker bridge is configured (see "Autonomy baseline" below)
   - **platform providers supported**: endpoint and leased credential injected as
     `OPENAI_API_KEY` / `OPENAI_BASE_URL`, with `--provider orbit-platform` when a platform model
     is selected (`supports_platform_providers=true`)
@@ -836,7 +839,10 @@ harness tool call ──► worker broker /policy or /tools/call
   agent. Agents inherit org rules; agent rules are added, not replaced.
 - `evaluate_tool_call` (`crates/orbit-domain/src/tool_policy.rs`) combines the platform
   decision with matching rules. Platform denial always wins; rules can only make the
-  decision stricter. With no matching rule the platform decision is also the default.
+  decision stricter. With no matching rule the platform decision is also the default,
+  with one exception: in a Claude Code run, a native tool ORBIT does not know needs
+  approval where the platform would allow it, and only an `allow` rule that names the
+  tool removes that approval (`evaluate_native_call` in `services/worker/src/broker.rs`).
 - Matchers are AND-combined: tool glob, capability glob, effect, connection, path glob
   (lexically normalized, component-suffix aware) and command regex. Empty matchers match
   every call and are useful for a default `require_approval`.
@@ -846,7 +852,8 @@ harness tool call ──► worker broker /policy or /tools/call
   L3/Auto writes wait for approval; L1/L2 deny writes. Add an explicit
   `require_approval` rule to make a specific native tool ask again.
 - The worker receives the effective rules in `WorkerExecutionContext.tool_policies` and
-  starts the broker when rules exist even if the agent has no connector binding.
+  hands them to the broker, which it starts for every OpenCode, Pi and Claude Code
+  execution, with or without rules or a connector binding.
 - `POST /policy` on the loopback broker (bearer: execution-scoped broker token) is the
   adapter hook for native tools: request `{ tool, arguments, argumentsHash? }` (legacy
   `capability`/`effect`/`connection` are ignored; the effect is derived from the tool name,
@@ -870,8 +877,8 @@ harness tool call ──► worker broker /policy or /tools/call
 What is enforced for native tools today:
 
 - The worker starts the broker for every execution of a harness with native tools
-  (OpenCode, Pi), whether or not the agent has connector tools or there are tool policy
-  rules; only the mock harness runs without one. The OpenCode adapter writes a plugin
+  (OpenCode, Pi, Claude Code), whether or not the agent has connector tools or there are
+  tool policy rules; only the mock harness runs without one. The OpenCode adapter writes a plugin
   (`.opencode/plugins/orbit-policy.ts`) and the Pi adapter an extension
   (`.pi/extensions/orbit-policy.ts`). Both call `POST /policy` before **every** tool call,
   including tools they do not know by name, and block the call on any deny, error or
