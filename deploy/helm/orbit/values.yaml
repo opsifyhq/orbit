@@ -266,9 +266,15 @@ outbound:
   # Comma-separated hostnames, IPs or CIDRs exempt from the block, e.g. "ollama.internal,10.0.0.0/8".
   allowedHosts: ""
 
-# Optional NetworkPolicy restricting ingress to the launcher (port 8090) to the API pods
-# and, with a dedicated `monitoring.port`, the metrics port to `monitoring.allowFrom`.
-# Off by default because it needs a CNI that enforces NetworkPolicy. Egress is untouched.
+# Optional NetworkPolicies, off by default because they need a CNI that enforces them.
+# Ingress: the launcher (port 8090), the bundled PostgreSQL and NATS accept connections
+# only from the API pods; with a dedicated `monitoring.port`, the metrics port only from
+# `monitoring.allowFrom`; workers accept none. Egress is restricted too: workers (fixed
+# and launched) reach only DNS, orbit-api, `worker.egressCidrs` minus
+# `worker.egressExcept`, and `worker.extraEgress`; the API reaches only DNS, the bundled
+# database, NATS and launcher, and `api.extraEgress`, so list there the model providers
+# and connection hosts the API calls itself. Launcher and web egress follow
+# `launcher.restrictEgress` and `web.restrictEgress` below.
 networkPolicy:
   enabled: false
   worker:

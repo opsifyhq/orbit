@@ -257,7 +257,9 @@ The disconnected profile sets all three from the bundle; see
 | `externalDatabase.sslMode` | `require` | `sslmode` for the composed URL |
 | `nats.enabled` | `true` | bundled NATS JetStream |
 | `nats.storage` / `.storageClassName` | `2Gi` / `""` | |
-| `externalNats.enabled` / `.url` | `false` / `""` | required when enabled |
+| `externalNats.enabled` | `false` | use an external NATS instead of the bundled one (disable `nats.enabled`) |
+| `externalNats.url` | `""` | credential-free `nats://host:port`. With `enabled`, set exactly one of `url` or `existingSecret` |
+| `externalNats.existingSecret` / `.urlKey` | `""` / `url` | Secret holding the whole connection URL (credentials included) under `urlKey`; needs `enabled` and a non-empty `urlKey` |
 | `secrets.databaseUrl` | `""` | overrides the computed database URL |
 
 ### External PostgreSQL (CNPG and other operators)

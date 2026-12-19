@@ -272,7 +272,9 @@ With `secrets.existingSecret`, add the `pi-worker-token` key to that Secret and 
 `values.yaml` bundles PostgreSQL and NATS for test clusters (single replica, PVC-backed).
 Production uses `values-prod.example.yaml`: external PostgreSQL/NATS, OIDC, TLS and an
 externally managed Secret with `database-url` and `master-key`. The bundled PostgreSQL
-runs with the capabilities its entrypoint needs to chown its data directory; it is not a
+runs as a non-root user (UID, GID and `fsGroup` 999 unless `postgresql.runAsUser`,
+`runAsGroup` or `fsGroup` say otherwise) with every capability dropped and no privilege
+escalation, so its data directory must be writable by that user or group; it is not a
 production-grade database deployment.
 
 For a cluster with no route to the internet, see
