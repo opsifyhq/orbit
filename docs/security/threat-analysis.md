@@ -51,9 +51,10 @@ the API or the cluster.
 - A profile's `authSecretName` must match the installer's allowlist
   (`ORBIT_WORKER_AUTH_SECRETS`, Helm `launcher.authSecrets`), checked by the API on
   save and again by the launcher, so a profile editor cannot mount ORBIT's own Secrets.
-  Binding a new auth Secret to a profile takes an Owner or Admin; other editors may only
-  keep, clear or reuse a Secret already bound to a profile they manage, so one team
-  cannot mount another team's harness credentials.
+  Binding a new auth Secret to a profile needs `settings:write` and the owner or admin
+  role, so in practice an Owner (the built-in Admin lacks `settings:write`); other editors
+  may only keep, clear or reuse a Secret already bound to a profile they manage, so one
+  team cannot mount another team's harness credentials.
 - The launcher's Role cannot be scoped by name, so admission policies
   (`launcher.admissionPolicy.enabled`, Kubernetes 1.30+) limit its ServiceAccount to
   `orbit-worker-<launch>` workloads and Opaque `-env` Secrets, and refuse pods that
@@ -83,8 +84,10 @@ actions.
   capability. Paths are lexically normalised before matching so `../` cannot bypass a
   `secrets/**` rule, and command rules use regexes validated at write time. Native tools
   with no matching rule follow the platform decision (L1/L2 deny writes, L3 requires
-  approval, L4 allows allowlisted actions). Rule management requires `settings:write`
-  and is audited.
+  approval, L4 allows allowlisted actions), with one exception: in a Claude Code run, a
+  native tool ORBIT does not know needs approval where the platform would allow it, until
+  an `allow` rule that names the tool matches it. Rule management requires
+  `settings:write` and is audited.
 - Policy loading fails closed: a tool policy that cannot be loaded stops the run, an
   unparseable rule denies instead of being skipped, `deny` and `require_approval` rules
   match even when no path can be extracted, and an unknown capability gets no grant.
@@ -160,7 +163,7 @@ or at a host they control to collect the stored credential.
 `crates/orbit-security/src/http.rs` provides `check_outbound_url` (literal hosts and
 resolved addresses) and a DNS-guarded HTTP client that applies the same policy to every
 lookup and refuses cross-host redirects. Every call site that uses a URL from stored or
-user-supplied config is covered:
+user-supplied config is listed here with how it is checked:
 
 | Call site | URL source | Checked? |
 |---|---|---|
@@ -174,6 +177,12 @@ user-supplied config is covered:
 | Kubernetes client (`crates/orbit-kubernetes/src/lib.rs`) | API server / kubeconfig `server` | Yes, before each request; only Kubernetes `Status` messages are forwarded, never other response bodies |
 | X context hydration (`services/worker/src/connectors.rs`) | connection `baseUrl` | Yes, on each hydration |
 | GitHub, GitLab and X broker clients (`services/worker/src/{github,gitlab,x}.rs`, using the client from `services/worker/src/broker.rs`) | connection `baseUrl` | Yes: the guarded client checks DNS on every request; the base URL is also checked when the connection is saved |
+| Exchange and S3 connection test (`probe_connection`, `crates/orbit-api/src/handlers/catalog.rs`; clients in `crates/orbit-exchange` and `crates/orbit-s3`) | connection `ewsUrl` or S3 `endpoint` | Yes, before each request, and the guarded client checks DNS on every request |
+| Exchange and S3 broker clients (`services/worker/src/broker.rs`, `services/worker/src/s3.rs`) | connection `ewsUrl` or S3 `endpoint` | Yes, before each request, under the worker's outbound policy from its environment, and the guarded client checks DNS on every request |
+| One-shot model calls (`call_model`, `crates/orbit-api/src/model_client.rs`), used by the composer and the self-learning optimizer | provider `baseUrl` | Yes, before each call, and the guarded client checks DNS on the request |
+| Tool-call decision model (`crates/orbit-api/src/decision.rs`) | the decision provider's `baseUrl` | Yes, before each call, and the guarded client checks DNS on the request |
+| S3 output delivery (`crates/orbit-api/src/output_delivery.rs`, client in `crates/orbit-s3`) | output `endpoint` | Yes, before each request, and the guarded client checks DNS on every request |
+| SMTP output delivery (`crates/orbit-api/src/output_delivery.rs`, `crates/orbit-api/src/smtp_output.rs`) | output `host` and `port` | The host is checked before each send, then the mail library resolves it again to connect: the connection is not pinned to the address that was checked, so a DNS answer that changes in between is not caught |
 | Worker git clone/push (`services/worker/src/git.rs`) | connection `cloneBaseUrl`, else the origin of `baseUrl`; the public host only when the connection names no instance | Checked when the connection is saved, not again at use time (the request is made by the `git` binary) |
 
 The remaining HTTP callers use operator-supplied internal URLs, not agent-editable
