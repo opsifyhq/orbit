@@ -2108,6 +2108,32 @@ mod tests {
         }
     }
 
+    /// A 409 for another reason (the run neither ended nor was asked to stop, such as
+    /// a disabled provider) fails the run once, with the refusal and one error event.
+    #[tokio::test]
+    async fn a_context_refused_for_another_reason_fails_the_run_once() {
+        let api = FakeApi::default();
+        let state = serve(api.clone()).await;
+        run_single_until(
+            state,
+            Uuid::now_v7(),
+            std::future::pending(),
+            Duration::from_secs(1),
+        )
+        .await
+        .expect("the refusal is reported, not returned");
+        let completes = api.completes.lock().unwrap();
+        assert_eq!(completes.len(), 1, "{completes:?}");
+        assert_eq!(completes[0]["status"], "failed");
+        assert!(completes[0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("already ended"));
+        let events = api.events.lock().unwrap();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["kind"], "error");
+    }
+
     fn refused_execution() -> ExecutionRecord {
         let now = chrono::Utc::now();
         serde_json::from_value(serde_json::json!({
