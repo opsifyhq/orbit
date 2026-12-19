@@ -212,11 +212,14 @@ export function listTeamQueue(teamId: string): Promise<TeamQueueItem[]> {
   );
 }
 
+/** A queue item as `enqueue` returns it: `created` is false when its key was already queued. */
+export type EnqueuedItem = components["schemas"]["EnqueuedItem"];
+
 export function enqueueTeamItems(
   teamId: string,
   items: Array<{ externalKey: string; repository?: string; payload?: Record<string, unknown> }>,
-): Promise<TeamQueueItem[]> {
-  return request<TeamQueueItem[]>(`/api/v1/agent-teams/${teamId}/queue`, {
+): Promise<EnqueuedItem[]> {
+  return request<EnqueuedItem[]>(`/api/v1/agent-teams/${teamId}/queue`, {
     method: "POST",
     body: JSON.stringify({ items }),
   });
