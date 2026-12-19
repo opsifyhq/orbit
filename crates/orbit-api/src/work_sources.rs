@@ -225,12 +225,31 @@ pub fn validate_work_source(source: &WorkSourceDefinition) -> Vec<ValidationIssu
     issues
 }
 
+/// Whether `name` is a repository name the worker checks out (its
+/// `git::valid_repository_name`): `owner/repo`, or a GitLab project path with
+/// subgroups (`group/subgroup/project`), each segment a plain name. The connector is
+/// not known here, so a GitHub name with more than two segments is refused only at
+/// checkout.
+fn checkout_repository_name(name: &str) -> bool {
+    let segments: Vec<&str> = name.split('/').collect();
+    segments.len() >= 2
+        && !name.starts_with('-')
+        && segments.iter().all(|segment| {
+            !segment.is_empty()
+                && !matches!(*segment, "." | "..")
+                && segment
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+}
+
 pub fn validate_repositories(repositories: &[RepositorySpec]) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for (index, repository) in repositories.iter().enumerate() {
-        let name = repository.repository.trim();
-        if name.is_empty() || name.chars().any(char::is_whitespace) || !name.contains('/') {
+        // The name is stored and sent to the worker as given, so it is checked untrimmed.
+        let name = repository.repository.as_str();
+        if !checkout_repository_name(name) {
             issues.push(ValidationIssue::new(
                 "repositories.repository",
                 format!("repository {} must be owner/repo", index + 1),
@@ -295,7 +314,8 @@ fn shared_directories(repositories: &[RepositorySpec]) -> Vec<ValidationIssue> {
                 &repositories[index].repository,
                 &repositories[other].repository,
             );
-            // Reported above: an empty name, or the same repository twice.
+            // Reported above: a name or path that leaves no directory (such as `acme/`),
+            // or the same repository twice.
             if first.is_empty() || second.is_empty() || a.trim().eq_ignore_ascii_case(b.trim()) {
                 continue;
             }
@@ -1406,6 +1426,52 @@ mod tests {
                     .any(|issue| issue.message.contains("unsafe workspace path")),
                 "{unsafe_path} was accepted"
             );
+        }
+    }
+
+    /// A repository name must be one the worker checks out (`git::valid_repository_name`):
+    /// `owner/repo`, or a GitLab project path with subgroups, each segment a plain name.
+    /// `acme/` used to pass because it contains a slash, and its default directory is
+    /// empty, so the workspace directory check skipped it as well.
+    #[test]
+    fn repository_names_are_what_the_worker_checks_out() {
+        let spec = |repository: &str| RepositorySpec {
+            connection_id: None,
+            repository: repository.into(),
+            path: String::new(),
+            primary: false,
+            branch: None,
+        };
+        let refused = |repository: &str| {
+            validate_repositories(&[spec(repository), spec("partner/web")])
+                .iter()
+                .any(|issue| {
+                    issue.path == "repositories.repository" && issue.message.contains("owner/repo")
+                })
+        };
+        for name in [
+            "acme/",
+            "/app",
+            "acme//app",
+            "acme",
+            "",
+            " acme/app",
+            "acme/app ",
+            "acme/../app",
+            "acme/./app",
+            "-acme/app",
+            "acme/app?x=1",
+            "acme/app name",
+        ] {
+            assert!(refused(name), "{name:?} was accepted");
+        }
+        for name in [
+            "acme/app",
+            "acme/app.v2",
+            "acme/platform/app",
+            "Acme-1/my_app",
+        ] {
+            assert!(!refused(name), "{name:?} was refused");
         }
     }
 

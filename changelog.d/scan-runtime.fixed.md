@@ -27,3 +27,6 @@
 - Saving a team refuses a repository workspace path that starts with `\` or
   contains `:`, which workers refuse at checkout, so the problem no longer shows
   only when a run starts.
+- Saving a team refuses a repository name that workers do not check out, such as
+  `acme/`, `acme//app` or a name with spaces or `?`. A name is `owner/repo`, or a
+  GitLab project path with subgroups, made of letters, digits, `-`, `_` and `.`.
