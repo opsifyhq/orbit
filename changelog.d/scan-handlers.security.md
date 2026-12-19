@@ -18,3 +18,6 @@
 - Rerunning a team run and verifying its delivery check the caller's use of the team
   first: a run of a team the caller cannot see is not found, instead of answering
   whether it is active (or using up a recorded recovery resolution).
+- Validation errors of PATCH requests (outputs, worker profiles, roles, access teams,
+  environment mappings and agent teams) name the kind of a wrongly typed value instead
+  of echoing the value, which may be a credential put in the wrong field.

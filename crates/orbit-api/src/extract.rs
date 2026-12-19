@@ -49,7 +49,7 @@ where
 /// serde quotes the offending value (`invalid type: string "sk-…", expected u32`,
 /// `unknown variant `x``). A client may have put a credential in the wrong field, and
 /// rule 4 says such values never come back, so keep the kind of value and drop the value.
-fn redact_values(message: &str) -> String {
+pub(crate) fn redact_values(message: &str) -> String {
     static QUOTED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let quoted = QUOTED.get_or_init(|| {
         regex::Regex::new(r#"^(invalid (?:type|value): [a-z ]+?) (?:"(?:[^"\\]|\\.)*"|`[^`]*`|\S+)(,|$)|^(unknown variant) `[^`]*`"#)

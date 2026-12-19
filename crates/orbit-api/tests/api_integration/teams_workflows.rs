@@ -89,6 +89,32 @@ async fn team_and_run_harness_names_are_validated_when_given() {
     assert!(runs.is_empty(), "{runs:?}");
 }
 
+/// A wrongly typed value in a team PATCH may be a credential put in the wrong field:
+/// the error names its kind, not the value.
+#[tokio::test]
+async fn team_patch_errors_do_not_echo_values() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/agent-teams/{team_id}"),
+            json!({ "autoLaunch": "sk-misplaced-value" }),
+        ),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    assert!(!body.to_string().contains("sk-misplaced-value"), "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "autoLaunch", "{body}");
+}
+
 #[tokio::test]
 async fn a2a_publishes_and_runs_team_tasks() {
     let Some(app) = test_app(true).await else {

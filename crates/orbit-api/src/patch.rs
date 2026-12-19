@@ -41,7 +41,10 @@ pub fn merge_patch(stored: Value, patch: Value, extra_keys: &[&str]) -> Result<V
 /// Deserialize a merged patch into a request DTO, with a readable field-level error.
 pub fn parse_patch<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, ApiError> {
     serde_json::from_value(value).map_err(|error| {
-        ApiError::validation(vec![ValidationIssue::new("body", error.to_string())])
+        ApiError::validation(vec![ValidationIssue::new(
+            "body",
+            crate::extract::redact_values(&error.to_string()),
+        )])
     })
 }
 
@@ -77,6 +80,18 @@ mod tests {
         let stored = json!({ "name": "old", "enabled": true });
         assert!(merge_patch(stored.clone(), json!({ "typo": true }), &[]).is_err());
         assert!(merge_patch(stored, json!([]), &[]).is_err());
+    }
+
+    /// A value in the wrong field may be a credential: the error names the kind of
+    /// value, never the value (rule 4).
+    #[test]
+    fn a_wrongly_typed_value_is_not_echoed() {
+        let stored = json!({ "name": "old", "enabled": true });
+        let merged = merge_patch(stored, json!({ "enabled": "sk-not-a-bool" }), &[]).unwrap();
+        let error = parse_patch::<Request>(merged).unwrap_err();
+        let text = format!("{} {:?}", error.message, error.details);
+        assert!(!text.contains("sk-not-a-bool"), "{text}");
+        assert!(text.contains("invalid type: string"), "{text}");
     }
 
     #[test]

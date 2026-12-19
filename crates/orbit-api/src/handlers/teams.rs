@@ -966,8 +966,10 @@ fn merge_team_patch(
                 } else {
                     path
                 };
+                // The kind of value, never the value: it may be a credential.
                 return Err(ApiError::validation(vec![ValidationIssue::new(
-                    path, message,
+                    path,
+                    crate::extract::redact_values(&message),
                 )]));
             }
         }
