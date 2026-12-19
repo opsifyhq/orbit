@@ -4260,6 +4260,65 @@ async fn worker_env_refuses_a_mapping_it_cannot_resolve() {
     assert!(!body.to_string().contains("soon-deleted-value"));
 }
 
+/// A disabled profile's token gets nothing from the worker API, its environment secrets
+/// included: disabling does not revoke the token, so the profile check has to.
+#[tokio::test]
+async fn worker_env_refuses_a_disabled_profile() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let secret_ref = format!("test/env-disabled-{}", Uuid::now_v7());
+    app.store
+        .put_secret(
+            Some(app.org_id),
+            &secret_ref,
+            &orbit_security::SecretValue::new("disabled-profile-value"),
+            "t",
+        )
+        .await
+        .unwrap();
+    let (status, created) = send(
+        &app.router,
+        post(
+            "/api/v1/worker-profiles",
+            json!({
+                "name": format!("env-disabled-{}", Uuid::now_v7()),
+                "harnessKind": "mock",
+                "envMappings": [{ "envVar": "DISABLED_TOKEN", "secretKey": secret_ref }],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap();
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/worker-profiles/{id}/enable"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, token) = send(
+        &app.router,
+        post(&format!("/api/v1/worker-profiles/{id}/token"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{token}");
+    let token = token["token"].as_str().unwrap().to_string();
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/worker-profiles/{id}/disable"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(
+        &app.router,
+        worker_request("GET", "/api/v1/worker/env", &token, None),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    assert!(!body.to_string().contains("disabled-profile-value"));
+}
+
 #[tokio::test]
 async fn worker_profile_tools_come_from_the_catalog_and_the_installer_policy() {
     let Some(app) = test_app(true).await else {

@@ -1,0 +1,7 @@
+- An A2A task id reaches only runs of the agent or team it names: `tasks/get`,
+  `tasks/resubscribe` and `tasks/cancel` with another resource's run answer not found,
+  and A2A calls need the permission that reads the run through the REST API.
+- An API token that holds only part of its owner's role can no longer create a token
+  with the `*` scope, which would have held the whole role.
+- A disabled worker profile's token no longer receives the profile's environment
+  secrets from `GET /api/v1/worker/env`.

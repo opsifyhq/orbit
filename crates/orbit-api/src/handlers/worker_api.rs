@@ -3312,15 +3312,9 @@ pub async fn resolve_env(
 ) -> Result<Json<Vec<ResolvedEnv>>, ApiError> {
     // A failed lookup is an error, never a shorter list (#436): the worker retries a
     // storage error and fails the run on a mapping that cannot be resolved, instead of
-    // starting it without the variable.
-    let profile = match auth.profile_id {
-        Some(id) => match state.store.get_worker_profile(auth.org_id, id).await {
-            Ok(profile) => Some(profile),
-            Err(StoreError::NotFound(_)) => None,
-            Err(error) => return Err(error.into()),
-        },
-        None => None,
-    };
+    // starting it without the variable. A disabled or deleted profile gets nothing, as
+    // on every other worker route.
+    let profile = active_profile(&state, &auth).await?;
     let mappings = match &profile {
         Some(profile) => profile_env_mappings(&state, profile).await?,
         None => Vec::new(),
