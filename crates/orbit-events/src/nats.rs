@@ -47,6 +47,20 @@ fn stream_config(name: &str, max_bytes: i64) -> jetstream::stream::Config {
     }
 }
 
+/// The update for a stream whose limits differ from `desired`: the stream's own config
+/// with only the size cap and duplicate window replaced, so replicas, retention age and
+/// storage an operator set are kept.
+fn stream_update(
+    current: jetstream::stream::Config,
+    desired: &jetstream::stream::Config,
+) -> jetstream::stream::Config {
+    jetstream::stream::Config {
+        max_bytes: desired.max_bytes,
+        duplicate_window: desired.duplicate_window,
+        ..current
+    }
+}
+
 /// `ORBIT_NATS_STREAM_MAX_BYTES`, or the default. `-1` removes the cap.
 fn configured_stream_max_bytes() -> i64 {
     std::env::var("ORBIT_NATS_STREAM_MAX_BYTES")
@@ -107,7 +121,10 @@ impl NatsEventBus {
                 if info.config.max_bytes != desired.max_bytes
                     || info.config.duplicate_window != desired.duplicate_window =>
             {
-                if let Err(error) = js.update_stream(desired).await {
+                if let Err(error) = js
+                    .update_stream(stream_update(info.config.clone(), &desired))
+                    .await
+                {
                     tracing::warn!(stream = %stream_name, %error, "could not apply JetStream stream limits");
                 } else {
                     tracing::info!(stream = %stream_name, max_bytes, "applied JetStream stream limits");
@@ -227,6 +244,27 @@ impl EventBus for NatsEventBus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Applying the cap and duplicate window keeps what an operator set on the stream
+    /// (replicas, retention age, storage): only the two limits change.
+    #[test]
+    fn a_stream_update_changes_only_the_limits() {
+        let current = jetstream::stream::Config {
+            name: "orbit".into(),
+            subjects: vec!["orbit.>".into()],
+            num_replicas: 3,
+            max_age: Duration::from_secs(30 * 24 * 3600),
+            storage: jetstream::stream::StorageType::Memory,
+            ..Default::default()
+        };
+        let desired = stream_config("orbit", 4096);
+        let update = stream_update(current, &desired);
+        assert_eq!(update.max_bytes, 4096);
+        assert_eq!(update.duplicate_window, STREAM_DUPLICATE_WINDOW);
+        assert_eq!(update.num_replicas, 3);
+        assert_eq!(update.max_age, Duration::from_secs(30 * 24 * 3600));
+        assert_eq!(update.storage, jetstream::stream::StorageType::Memory);
+    }
 
     #[tokio::test]
     async fn ack_success_is_ok() {
