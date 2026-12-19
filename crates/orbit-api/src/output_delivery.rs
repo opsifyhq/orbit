@@ -148,21 +148,20 @@ pub async fn send(
                 message,
                 retryable: false,
             })?;
-        // Resolve the SMTP host through the same outbound guard as HTTP destinations.
-        orbit_security::check_outbound_url(
-            &format!("https://{}:{}/", settings.host, settings.port),
-            &state.outbound,
-        )
-        .await
-        .map_err(|error| SendError {
-            status: None,
-            message: format!("SMTP host refused: {error}"),
-            retryable: false,
-        })?;
+        // Resolve the SMTP host through the same outbound guard as HTTP destinations,
+        // once: the connection goes to the vetted addresses.
+        let addresses =
+            crate::smtp_output::vetted_addresses(&settings.host, settings.port, &state.outbound)
+                .await
+                .map_err(|error| SendError {
+                    status: None,
+                    message: format!("SMTP host refused: {error}"),
+                    retryable: false,
+                })?;
         let settings_for_send = settings.clone();
         let text = text.to_string();
         tokio::task::spawn_blocking(move || {
-            crate::smtp_output::send(&settings_for_send, &credential, &text)
+            crate::smtp_output::send(&settings_for_send, &credential, &text, &addresses)
         })
         .await
         .map_err(|error| SendError {
