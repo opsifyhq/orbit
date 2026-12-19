@@ -461,7 +461,8 @@ impl ClaudeCodeHarnessAdapter {
 
     async fn probe(&self, settings: &ClaudeSettings) -> Result<String, HarnessError> {
         let mut command = Command::new(settings.binary());
-        command.arg("--version");
+        // A probe that times out is dropped; the CLI must not outlive it.
+        command.arg("--version").kill_on_drop(true);
         command
             .env_clear()
             .envs(child_environment(std::env::vars_os(), std::iter::empty()));

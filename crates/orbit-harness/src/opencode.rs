@@ -230,8 +230,10 @@ impl OpenCodeHarnessAdapter {
     pub async fn probe(&self, settings: &OpenCodeSettings) -> Result<String, HarnessError> {
         let candidate = settings.binary();
         let mut command = Command::new(candidate);
+        // A probe that times out is dropped; the CLI must not outlive it.
         command
             .arg("--version")
+            .kill_on_drop(true)
             .env_clear()
             .envs(child_environment(std::env::vars_os(), std::iter::empty()));
         command.stdout(Stdio::piped());
