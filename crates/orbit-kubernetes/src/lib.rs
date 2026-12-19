@@ -23,6 +23,9 @@ pub struct KubernetesClientConfig {
     timeout: std::time::Duration,
     /// The outbound policy, read from the environment when the connection is parsed.
     policy: orbit_security::OutboundPolicy,
+    /// Built on first use and shared by later requests and clones (connection pool, TLS
+    /// setup); see [`Self::client`].
+    http: std::sync::OnceLock<reqwest::Client>,
 }
 
 /// Names the credentials it holds, never their values.
@@ -190,6 +193,7 @@ impl KubernetesClientConfig {
             max_log_bytes,
             timeout: std::time::Duration::from_secs(timeout),
             policy: orbit_security::OutboundPolicy::from_env(),
+            http: std::sync::OnceLock::new(),
         })
     }
 
@@ -234,8 +238,12 @@ impl KubernetesClientConfig {
     /// A client bound to the platform's outbound policy: loopback, link-local and
     /// cloud-metadata addresses (and private ranges when `ORBIT_OUTBOUND_ALLOW_PRIVATE` is
     /// false) are refused at DNS resolution, and redirects to another host are not
-    /// followed (#321).
+    /// followed (#321). Built once per connection; a build error is returned again on the
+    /// next call.
     fn client(&self) -> Result<reqwest::Client, String> {
+        if let Some(client) = self.http.get() {
+            return Ok(client.clone());
+        }
         let mut builder = orbit_security::guard_client_builder(
             reqwest::Client::builder().timeout(self.timeout),
             self.policy.clone(),
@@ -250,7 +258,8 @@ impl KubernetesClientConfig {
                 .map_err(|error| format!("invalid client certificate/key: {error}"))?;
             builder = builder.identity(identity);
         }
-        builder.build().map_err(|error| error.to_string())
+        let client = builder.build().map_err(|error| error.to_string())?;
+        Ok(self.http.get_or_init(|| client).clone())
     }
 
     async fn request(
@@ -1000,6 +1009,18 @@ users:
         assert!(parsed.identity_pem.is_some());
         let key = format!("{:?}", parsed.identity_pem.as_ref().unwrap());
         assert!(!format!("{parsed:?}").contains(&key));
+    }
+
+    /// One HTTP client per connection, shared by its requests and by clones.
+    #[test]
+    fn the_http_client_is_built_once() {
+        let config = json!({ "authMode": "service_account", "apiServer": "https://cluster" });
+        let client =
+            KubernetesClientConfig::from_connection(&config, Some("token".into())).unwrap();
+        assert!(client.http.get().is_none());
+        client.client().unwrap();
+        assert!(client.http.get().is_some());
+        assert!(client.clone().http.get().is_some());
     }
 
     /// Debug output names the credentials it holds, never their values.
