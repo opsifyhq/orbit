@@ -141,20 +141,28 @@ impl Store {
         Ok(row.map(|(permissions,)| permissions))
     }
 
+    /// Give a user a built-in or custom role by name. Demoting the last active owner is
+    /// refused with a `Conflict`.
     pub async fn set_user_role_name(
         &self,
         org_id: Uuid,
         user_id: Uuid,
         role: &str,
     ) -> StoreResult<crate::models::User> {
-        sqlx::query_as::<_, crate::models::User>(
+        let mut tx = self.pool.begin().await?;
+        if role != "owner" {
+            crate::identity::keep_an_active_owner(&mut tx, org_id, user_id).await?;
+        }
+        let user = sqlx::query_as::<_, crate::models::User>(
             "UPDATE users SET role = $3, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING *",
         )
         .bind(org_id)
         .bind(user_id)
         .bind(role)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?
-        .ok_or_else(|| StoreError::NotFound("user".into()))
+        .ok_or_else(|| StoreError::NotFound("user".into()))?;
+        tx.commit().await?;
+        Ok(user)
     }
 }

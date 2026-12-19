@@ -6994,6 +6994,88 @@ async fn agent_delete_refuses_while_an_execution_is_active() {
     store.delete_agent(org, agent.id).await.unwrap();
 }
 
+/// An organization keeps an active owner: the last one can be neither demoted nor
+/// deactivated, and two owners removing each other at once leave one of them.
+#[tokio::test]
+async fn the_last_active_owner_is_kept() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, owner) = seed_org(&store).await;
+    let last = |result: Result<orbit_store::User, orbit_store::StoreError>| match result {
+        Err(orbit_store::StoreError::Conflict(message)) => message,
+        other => panic!("expected a conflict, got {other:?}"),
+    };
+    assert_eq!(
+        last(store.set_user_role_name(org, owner, "admin").await),
+        "the organization needs at least one active owner"
+    );
+    assert_eq!(
+        last(store.set_user_status(org, owner, "disabled").await),
+        "the organization needs at least one active owner"
+    );
+    let kept = store.get_user(org, owner).await.unwrap();
+    assert_eq!(
+        (kept.role.as_str(), kept.status.as_str()),
+        ("owner", "active")
+    );
+    // Staying an owner, or becoming active, is never refused.
+    store.set_user_role_name(org, owner, "owner").await.unwrap();
+    store.set_user_status(org, owner, "active").await.unwrap();
+
+    // With a second owner, one may go; a disabled owner does not count.
+    let second = store
+        .ensure_user(org, "second-owner@test.local", "Second", UserRole::Owner)
+        .await
+        .unwrap()
+        .id;
+    store
+        .set_user_status(org, second, "disabled")
+        .await
+        .unwrap();
+    last(store.set_user_role_name(org, owner, "operator").await);
+    store
+        .set_user_role_name(org, second, "viewer")
+        .await
+        .unwrap();
+    store
+        .set_user_role_name(org, second, "owner")
+        .await
+        .unwrap();
+    store.set_user_status(org, second, "active").await.unwrap();
+    store.set_user_role_name(org, owner, "admin").await.unwrap();
+    store.set_user_role_name(org, owner, "owner").await.unwrap();
+
+    // Each removes the other at the same moment: one change wins.
+    for _ in 0..10 {
+        let (a, b) = tokio::join!(
+            store.set_user_status(org, owner, "disabled"),
+            store.set_user_status(org, second, "disabled")
+        );
+        assert!(a.is_ok() != b.is_ok(), "{a:?} {b:?}");
+        let active: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM users WHERE org_id = $1 AND role = 'owner' AND status = 'active'",
+        )
+        .bind(org)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(active, 1);
+        store.set_user_status(org, owner, "active").await.unwrap();
+        store.set_user_status(org, second, "active").await.unwrap();
+        let (a, b) = tokio::join!(
+            store.set_user_role_name(org, owner, "admin"),
+            store.set_user_role_name(org, second, "admin")
+        );
+        assert!(a.is_ok() != b.is_ok(), "{a:?} {b:?}");
+        store.set_user_role_name(org, owner, "owner").await.unwrap();
+        store
+            .set_user_role_name(org, second, "owner")
+            .await
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn claims_require_the_workers_advertised_connectors() {
     let Some(store) = test_store().await else {

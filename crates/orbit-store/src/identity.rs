@@ -11,6 +11,31 @@ pub const EMAIL_LINKED_ELSEWHERE: &str = "this email is already linked to anothe
 pub const EMAIL_NOT_VERIFIED: &str =
     "this email is not verified by the identity provider, so it cannot be linked to an existing user";
 
+/// Why a change that would leave the organization without an active owner is refused.
+const LAST_ACTIVE_OWNER: &str = "the organization needs at least one active owner";
+
+/// Refuse to take `user_id` out of the active owners when no other active owner is left.
+/// The active owners' rows are locked, in id order, until the change commits: two owners
+/// removing each other at the same moment would otherwise each see the other still in
+/// place, and both changes would go through.
+pub(crate) async fn keep_an_active_owner(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org_id: Uuid,
+    user_id: Uuid,
+) -> StoreResult<()> {
+    let owners: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM users WHERE org_id = $1 AND role = 'owner' AND status = 'active' \
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(org_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    if owners == [user_id] {
+        return Err(StoreError::Conflict(LAST_ACTIVE_OWNER.into()));
+    }
+    Ok(())
+}
+
 impl Store {
     // ---------------------------------------------------------------- organizations
 
@@ -285,31 +310,28 @@ impl Store {
 
     /// Activate or deactivate a user (`active` / `disabled`). A disabled user is refused at
     /// sign-in, on every API request and when a background run would act as them.
+    /// Deactivating the last active owner is refused with a `Conflict`.
     pub async fn set_user_status(
         &self,
         org_id: Uuid,
         user_id: Uuid,
         status: &str,
     ) -> StoreResult<User> {
-        sqlx::query_as::<_, User>(
+        let mut tx = self.pool.begin().await?;
+        if status != "active" {
+            keep_an_active_owner(&mut tx, org_id, user_id).await?;
+        }
+        let user = sqlx::query_as::<_, User>(
             "UPDATE users SET status = $3, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING *",
         )
         .bind(org_id)
         .bind(user_id)
         .bind(status)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?
-        .ok_or_else(|| StoreError::NotFound("user".into()))
-    }
-
-    /// Active owners of an organisation; deactivating or demoting the last one is refused.
-    pub async fn count_active_owners(&self, org_id: Uuid) -> StoreResult<i64> {
-        Ok(sqlx::query_scalar(
-            "SELECT COUNT(*) FROM users WHERE org_id = $1 AND role = 'owner' AND status = 'active'",
-        )
-        .bind(org_id)
-        .fetch_one(&self.pool)
-        .await?)
+        .ok_or_else(|| StoreError::NotFound("user".into()))?;
+        tx.commit().await?;
+        Ok(user)
     }
 
     // ----------------------------------------------------------------- api tokens

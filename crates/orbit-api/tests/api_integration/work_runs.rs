@@ -4635,6 +4635,16 @@ async fn owner_loss_during_agent_and_team_runs_stops_work_without_retry() {
     let execution = runs_of(&app, duty.agent).await[0].0;
     let (token, worker_id) = worker(&app, "disabled-owner").await;
     assert_eq!(claim_as(&app, &token, &worker_id).await, Some(execution));
+    // Another owner stays: the last active owner cannot be deactivated.
+    app.store
+        .ensure_user(
+            app.org_id,
+            "second-owner@test.local",
+            "Second owner",
+            UserRole::Owner,
+        )
+        .await
+        .unwrap();
     app.store
         .set_user_status(app.org_id, owner.id, "disabled")
         .await
