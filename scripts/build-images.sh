@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
 # Build ORBIT images for the cluster architecture (linux/amd64).
-# Usage: REGISTRY=192.168.1.201:5000 TAG=0.1.0 ./scripts/build-images.sh
+# Usage: REGISTRY=registry.example.com:5000 [TAG=<version>] ./scripts/build-images.sh
+# TAG defaults to the chart appVersion, which the chart and scripts/deploy.sh use too.
 set -euo pipefail
 
-REGISTRY="${REGISTRY:-192.168.1.201:5000}"
-TAG="${TAG:-0.1.0}"
+REGISTRY="${REGISTRY:?set REGISTRY to the registry (and repository prefix) to tag the images for, e.g. registry.example.com:5000}"
 PLATFORM="${PLATFORM:-linux/amd64}"
 
 cd "$(dirname "$0")/.."
+
+TAG="${TAG:-$(awk '/^appVersion:/ {gsub(/[",]/, "", $2); print $2; exit}' deploy/helm/orbit/Chart.yaml)}"
+if [[ -z "${TAG}" ]]; then
+  echo "ERROR: set TAG, or check appVersion in deploy/helm/orbit/Chart.yaml." >&2
+  exit 1
+fi
 
 echo "==> Building ORBIT images for ${PLATFORM}, registry ${REGISTRY}, tag ${TAG}"
 

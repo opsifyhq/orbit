@@ -1,8 +1,11 @@
 SHELL := /bin/bash
-REGISTRY ?= 192.168.1.201:5000
+# images, push and deploy need explicit targets: REGISTRY, and for deploy KUBE_CONTEXT
+# (plus INGRESS_HOST with the default values.yaml). The scripts refuse to run without them.
+REGISTRY ?=
 TAG ?= $(shell awk '/^appVersion:/ {gsub(/[",]/, "", $$2); print $$2; exit}' deploy/helm/orbit/Chart.yaml)
 NAMESPACE ?= orbit
-KUBE_CONTEXT ?= microk8s
+KUBE_CONTEXT ?=
+INGRESS_HOST ?=
 VALUES ?= deploy/helm/orbit/values.yaml
 API_URL ?= http://localhost:8080
 
@@ -31,9 +34,9 @@ help:
 	@echo "  test-db        Rust tests including PostgreSQL integration tests"
 	@echo "  fmt/clippy     Rust formatting and lint gate"
 	@echo "  typecheck      TypeScript typecheck for the web app"
-	@echo "  images         Build linux/amd64 images for $(REGISTRY) tag $(TAG)"
-	@echo "  push           Push images to $(REGISTRY)"
-	@echo "  deploy         helm upgrade orbit ($(KUBE_CONTEXT), $(NAMESPACE), $(VALUES))"
+	@echo "  images         Build linux/amd64 images: REGISTRY=<registry> [TAG=$(TAG)]"
+	@echo "  push           Push images: REGISTRY=<registry> [TAG=$(TAG)]"
+	@echo "  deploy         helm upgrade orbit: KUBE_CONTEXT=<context> REGISTRY=<registry> INGRESS_HOST=<host> ($(NAMESPACE), $(VALUES))"
 	@echo "  helm-lint      helm lint + template validation"
 	@echo "  smoke-k8s      End-to-end smoke test against $(API_URL)"
 	@echo "OrbStack test environment (docs/development/orbstack.md)"
@@ -133,7 +136,8 @@ push:
 	REGISTRY=$(REGISTRY) TAG=$(TAG) ./scripts/push-images.sh
 
 deploy:
-	REGISTRY=$(REGISTRY) TAG=$(TAG) NAMESPACE=$(NAMESPACE) KUBE_CONTEXT=$(KUBE_CONTEXT) VALUES=$(VALUES) ./scripts/deploy.sh
+	REGISTRY=$(REGISTRY) TAG=$(TAG) NAMESPACE=$(NAMESPACE) KUBE_CONTEXT=$(KUBE_CONTEXT) \
+	  INGRESS_HOST=$(INGRESS_HOST) VALUES=$(VALUES) ./scripts/deploy.sh
 
 smoke-k8s:
 	API_URL=$(API_URL) ./scripts/smoke-k8s.sh
