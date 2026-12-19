@@ -361,7 +361,14 @@ export default function WorkPage() {
         router.push(`/executions/${result.id}`);
       } else {
         const { startTeamRun } = await import("@/lib/teams");
-        const result = await startTeamRun(who, task.trim(), repository.trim() || undefined, false, harness || undefined);
+        const result = await startTeamRun(
+          who,
+          task.trim(),
+          repository.trim() || undefined,
+          false,
+          harness || undefined,
+          runKey.current,
+        );
         toast.success("Team run started");
         router.push(`/agent-teams/runs/${result.run.id}`);
       }
