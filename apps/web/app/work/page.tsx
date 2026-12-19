@@ -698,7 +698,7 @@ export default function WorkPage() {
               <p className="text-[13px] text-muted-foreground">
                 To run a team on a schedule, add one under Triggers in{" "}
                 {who ? (
-                  <Link href={`/agent-teams/${who}/edit#triggers`} className="font-medium text-primary underline-offset-4 hover:underline">
+                  <Link href={`/agent-teams/${who}/edit#triggers`} onClick={saveWorkDraft} className="font-medium text-primary underline-offset-4 hover:underline">
                     the team&apos;s Team Studio
                   </Link>
                 ) : (
