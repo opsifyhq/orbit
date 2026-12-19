@@ -236,10 +236,13 @@ pub fn validate_repositories(repositories: &[RepositorySpec]) -> Vec<ValidationI
                 format!("repository {} must be owner/repo", index + 1),
             ));
         }
-        if repository
-            .path
-            .split('/')
-            .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+        // An empty path means the default directory (see `shared_directories`), as it
+        // does for the worker; only a path that is given has to stay inside the workspace.
+        if !repository.path.is_empty()
+            && repository
+                .path
+                .split('/')
+                .any(|segment| segment.is_empty() || segment == "." || segment == "..")
         {
             issues.push(ValidationIssue::new(
                 "repositories.path",
@@ -1364,6 +1367,32 @@ mod tests {
             spec("partner/web", "partner/web"),
         ])
         .is_empty());
+    }
+
+    /// The team form sends an empty path for a repository whose path field was left
+    /// blank, and a request may leave it out. Either means the default directory the
+    /// worker uses: the workspace root for a single repository, otherwise the last
+    /// segment of the repository's name.
+    #[test]
+    fn repositories_without_a_path_use_the_default_directory() {
+        let without_path: Vec<RepositorySpec> = serde_json::from_value(serde_json::json!([
+            { "repository": "acme/web", "path": "", "primary": true, "connectionId": null },
+            { "repository": "acme/api" }
+        ]))
+        .unwrap();
+        assert!(validate_repositories(&without_path[..1]).is_empty());
+        assert!(validate_repositories(&without_path).is_empty());
+        // A path that is given must still stay inside the workspace.
+        for unsafe_path in ["/abs", "lib/", "a//b", "./lib", "../escape", "lib/../.."] {
+            let mut repositories = without_path.clone();
+            repositories[1].path = unsafe_path.into();
+            assert!(
+                validate_repositories(&repositories)
+                    .iter()
+                    .any(|issue| issue.message.contains("unsafe workspace path")),
+                "{unsafe_path} was accepted"
+            );
+        }
     }
 
     #[test]

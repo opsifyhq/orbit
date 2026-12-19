@@ -20,3 +20,6 @@
 - Saving a team refuses repositories that would share a workspace directory (the
   same path, compared without case, or one path inside another) and names both.
   Workers refuse such a checkout, so the problem showed only when a run started.
+- Saving a team accepts a repository with an empty or missing workspace path, which
+  the team form sends when the path field is left blank. It uses the default
+  directory, as workers already did, instead of being refused as an unsafe path.
