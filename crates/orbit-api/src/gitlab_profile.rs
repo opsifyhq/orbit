@@ -27,12 +27,13 @@ struct Recent(Mutex<HashMap<String, (Instant, bool)>>);
 
 impl Recent {
     /// The observation made under `key` within [`OBSERVATION_TTL`] of `now`, or the
-    /// result of `observe`, which is then kept.
+    /// result of `observe`. Only a completed observation (`Some`) is kept: a read that
+    /// failed does not qualify, and the next decision reads again.
     async fn or_observe(
         &self,
         key: String,
         now: Instant,
-        observe: impl std::future::Future<Output = bool>,
+        observe: impl std::future::Future<Output = Option<bool>>,
     ) -> bool {
         let fresh = |at: &Instant| now.saturating_duration_since(*at) < OBSERVATION_TTL;
         if let Some((at, seen)) = self.0.lock().ok().and_then(|map| map.get(&key).copied()) {
@@ -40,7 +41,9 @@ impl Recent {
                 return seen;
             }
         }
-        let seen = observe.await;
+        let Some(seen) = observe.await else {
+            return false;
+        };
         if let Ok(mut map) = self.0.lock() {
             map.retain(|_, (at, _)| fresh(at));
             map.insert(key, (now, seen));
@@ -160,16 +163,13 @@ async fn qualify(
             }
             response.json::<Value>().await.ok()
         };
-        let Some(version) = read(format!("{base}/version")).await else {
-            return false;
-        };
-        let Some(project) = read(format!("{base}/projects/{target}")).await else {
-            return false;
-        };
-        matches_project(&version, &project, path, id)
+        // `None`: GitLab could not be read, which says nothing about the project.
+        let version = read(format!("{base}/version")).await?;
+        let project = read(format!("{base}/projects/{target}")).await?;
+        Some(matches_project(&version, &project, path, id))
     };
     if !recently {
-        return observe.await;
+        return observe.await.unwrap_or(false);
     }
     // The credential is part of the key: a replaced token is asked again.
     let credential = {
@@ -218,7 +218,7 @@ mod tests {
         let calls = AtomicUsize::new(0);
         let observe = || async {
             calls.fetch_add(1, Ordering::SeqCst);
-            true
+            Some(true)
         };
         let start = Instant::now();
         assert!(recent.or_observe("a".into(), start, observe()).await);
@@ -237,6 +237,18 @@ mod tests {
                 .await
         );
         assert_eq!(calls.load(Ordering::SeqCst), 3, "read again once expired");
+        // A read that failed counts as not qualified and is not kept.
+        let failed = || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            None
+        };
+        assert!(!recent.or_observe("c".into(), start, failed()).await);
+        assert!(recent.or_observe("c".into(), start, observe()).await);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            5,
+            "a failed read is not reused"
+        );
     }
 
     #[test]
