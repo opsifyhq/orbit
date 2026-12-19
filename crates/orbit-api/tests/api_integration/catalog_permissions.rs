@@ -6600,6 +6600,66 @@ async fn connection_usage_matches_the_delete_check() {
     }
     assert_eq!(row["hidden"], if duty_named { 1 } else { 2 }, "{row}");
 
+    // A responsibility is read with `agents:read`: its owner sees it named with a role
+    // that may read connections and agents but not harnesses, whatever the isolation.
+    let role = format!("Duty reader {}", Uuid::now_v7());
+    app.store
+        .create_custom_role(
+            app.org_id,
+            &role,
+            &["connections:read".into(), "agents:read".into()],
+        )
+        .await
+        .unwrap();
+    let carol = app
+        .store
+        .ensure_user(
+            app.org_id,
+            "carol-usage@test.local",
+            "Carol",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, carol.id, &role)
+        .await
+        .unwrap();
+    app.store
+        .upsert_team_member(owner_team, carol.id, "member")
+        .await
+        .unwrap();
+    app.store
+        .create_responsibility(
+            app.org_id,
+            Some(carol.id),
+            &orbit_store::responsibilities::NewResponsibilityVersion {
+                name: "Carol duty",
+                owner_user_id: carol.id,
+                agent_id: Some(shared_agent),
+                agent_team_id: None,
+                cadence: Some(("0 * * * *", None)),
+                spec: &duty_spec,
+                digest: "digest-1",
+            },
+        )
+        .await
+        .unwrap();
+    let carol_token = token_for(&app.store, app.org_id, carol.id, "carol-usage").await;
+    let (status, usage) = send(
+        &app.router,
+        auth_get("/api/v1/connections/usage", &carol_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{usage}");
+    let row = usage
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["connectionId"] == connection_id.as_str())
+        .unwrap_or_else(|| panic!("{usage}"));
+    assert!(row.to_string().contains("Carol duty"), "{row}");
+
     // A failed test keeps its reason; a passing one clears it.
     let connection_uuid: Uuid = connection_id.parse().unwrap();
     app.store
