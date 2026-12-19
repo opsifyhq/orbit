@@ -855,6 +855,14 @@ pub async fn update_profile(
         .store
         .get_worker_profile(auth.org_id, profile_id)
         .await?;
+    // Access first: a profile the caller cannot see is not found, whatever the patch.
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    access.require_manage(
+        "worker profile",
+        existing.owner_user_id,
+        existing.owner_team_id,
+        &existing.visibility,
+    )?;
     let mut attached_before: Vec<Uuid> = state
         .store
         .list_worker_profile_env_mappings(profile_id)
@@ -873,13 +881,6 @@ pub async fn update_profile(
     validate_auth_secret_name(body.auth_secret_name.as_deref())?;
     validate_inline_env_mappings(&body.env_mappings)?;
     let tools = validate_profile_tools(&body.tools)?;
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
-    access.require_manage(
-        "worker profile",
-        existing.owner_user_id,
-        existing.owner_team_id,
-        &existing.visibility,
-    )?;
     require_tool_grant(&access, &existing.tools, &tools)?;
     require_auth_secret_binding(
         &state,

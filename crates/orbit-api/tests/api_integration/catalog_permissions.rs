@@ -4136,29 +4136,37 @@ async fn settings_write_has_a_ceiling_for_toggles_and_access_teams() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // Mallory is not a lead of Team A: she cannot rename or delete it.
+    // Mallory is not in Team A: to her it does not exist, as in the team list.
     let team_path = format!("/api/v1/teams/{}", fx.team_a);
-    let (status, body) = send(
-        &app.router,
+    let rename = || {
         auth_patch(
             &team_path,
             m,
             json!({ "name": "Taken", "slug": format!("taken-{}", Uuid::now_v7()) }),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    let (status, body) = send(
-        &app.router,
+        )
+    };
+    let delete = || {
         Request::builder()
             .method("DELETE")
             .uri(&team_path)
             .header("authorization", format!("Bearer {m}"))
             .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+            .unwrap()
+    };
+    let (status, body) = send(&app.router, rename()).await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    let (status, body) = send(&app.router, delete()).await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+
+    // As a member who is not a lead she still cannot rename or delete it.
+    app.store
+        .upsert_team_member(fx.team_a, fx.mallory.id, "member")
+        .await
+        .unwrap();
+    let (status, body) = send(&app.router, rename()).await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    let (status, body) = send(&app.router, delete()).await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
 
     // As a lead she can rename her own team.
     app.store
@@ -7774,6 +7782,82 @@ async fn a_provider_with_a_missing_credential_is_not_probed() {
     .await;
     assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+/// A patch to a worker profile the caller cannot see is not found, even when the patch
+/// itself is invalid: validation does not run before the access check.
+#[tokio::test]
+async fn an_invalid_patch_to_a_hidden_worker_profile_is_not_found() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let alice = operator(&app, &format!("alice-{}@example.test", Uuid::now_v7())).await;
+    let writer = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("profile-writer-{}@example.test", Uuid::now_v7()),
+            "Writer",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let role = format!("Profile writer {}", Uuid::now_v7());
+    app.store
+        .create_custom_role(
+            app.org_id,
+            &role,
+            &["settings:read".to_string(), "settings:write".to_string()],
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, writer.id, &role)
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, writer.id, "profile-writer").await;
+    let profile = app
+        .store
+        .create_worker_profile(
+            app.org_id,
+            &format!("hidden worker {}", Uuid::now_v7()),
+            "mock",
+            "local",
+            "process",
+            "orbit-worker",
+            "0.1.0",
+            "all",
+            &[],
+            None,
+            None,
+            None,
+            &json!({}),
+            &json!([]),
+            &json!({}),
+            false,
+            false,
+            true,
+            true,
+            &json!({}),
+        )
+        .await
+        .unwrap();
+    make_private(
+        &app.store,
+        app.org_id,
+        "worker_profiles",
+        profile.id,
+        alice.id,
+    )
+    .await;
+    let path = format!("/api/v1/worker-profiles/{}", profile.id);
+    for patch in [
+        json!({ "agentScope": 7 }),
+        json!({ "nativeToolPermissions": { "bash": "sometimes" } }),
+    ] {
+        let (status, body) = send(&app.router, auth_patch(&path, &token, patch)).await;
+        assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    }
 }
 
 /// A user with a custom role that can create teams (settings:write) and read agents, but

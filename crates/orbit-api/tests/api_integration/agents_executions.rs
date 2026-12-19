@@ -1927,3 +1927,36 @@ async fn owned_triggers_need_manage_on_the_trigger_itself() {
     let (status, body) = send(&app.router, auth_delete(&path, &bob_token)).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 }
+
+/// Starting a run of an agent the caller cannot see is not found, whether or not the
+/// agent is archived: the archived state is not revealed before the access check.
+#[tokio::test]
+async fn running_a_hidden_archived_agent_is_not_found() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let alice = operator(&app, &format!("alice-{}@example.test", Uuid::now_v7())).await;
+    let bob = operator(&app, &format!("bob-{}@example.test", Uuid::now_v7())).await;
+    let agent_id = create_demo_agent(&app.store, app.org_id, alice.id).await;
+    make_private(&app.store, app.org_id, "agents", agent_id, alice.id).await;
+    sqlx::query("UPDATE agents SET status = 'archived' WHERE id = $1")
+        .bind(agent_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let path = format!("/api/v1/agents/{agent_id}/executions");
+    let bob_token = token_for(&app.store, app.org_id, bob.id, "bob").await;
+    let (status, body) = send(
+        &app.router,
+        auth_post(&path, &bob_token, json!({ "task": "run" })),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    let alice_token = token_for(&app.store, app.org_id, alice.id, "alice").await;
+    let (status, body) = send(
+        &app.router,
+        auth_post(&path, &alice_token, json!({ "task": "run" })),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::BAD_REQUEST, "bad_request");
+}

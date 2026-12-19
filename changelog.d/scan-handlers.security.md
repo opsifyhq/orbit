@@ -60,3 +60,7 @@
   answered generically.
 - The execution event stream's `error` event carries the error envelope's message, not
   the storage error's text.
+- Running an archived agent, patching a worker profile, and renaming or deleting an
+  access team check access first: a caller who cannot see the agent, profile or team
+  gets 404 instead of an answer that reveals its state (archived, a validation error,
+  or 403 for a team they are not in).

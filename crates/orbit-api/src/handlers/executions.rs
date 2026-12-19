@@ -249,9 +249,6 @@ pub async fn execute_agent(
     auth.require(Permission::ExecutionsCreate)?;
 
     let agent = state.store.get_agent(auth.org_id, agent_id).await?;
-    if agent.status == "archived" {
-        return Err(ApiError::bad_request("archived agents cannot be executed"));
-    }
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     access.require_use(
         "agent",
@@ -259,6 +256,11 @@ pub async fn execute_agent(
         agent.owner_team_id,
         &agent.visibility,
     )?;
+    // Only after the access check: someone who cannot see the agent learns nothing
+    // about it, archived or not.
+    if agent.status == "archived" {
+        return Err(ApiError::bad_request("archived agents cannot be executed"));
+    }
     let version = state.store.get_current_version(auth.org_id, &agent).await?;
     let spec = parse_spec(&version)?;
     let task = if body.task.trim().is_empty() {

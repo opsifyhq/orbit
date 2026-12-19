@@ -57,7 +57,13 @@ async fn load_visible_team(
 }
 
 /// Team membership and access changes are reserved for leads and org owners/admins.
-fn require_team_manage(access: &AccessScope, team_id: Uuid) -> Result<(), ApiError> {
+/// Renaming or deleting a team also needs `settings:write`, checked by its handler, so
+/// there `refusal` names an Owner (the built-in Admin lacks `settings:write`).
+fn require_team_manage(
+    access: &AccessScope,
+    team_id: Uuid,
+    refusal: &'static str,
+) -> Result<(), ApiError> {
     if access.is_privileged()
         || access
             .teams
@@ -66,11 +72,14 @@ fn require_team_manage(access: &AccessScope, team_id: Uuid) -> Result<(), ApiErr
     {
         Ok(())
     } else {
-        Err(ApiError::forbidden(
-            "only team leads and organization owners/admins can change team access",
-        ))
+        Err(ApiError::forbidden(refusal))
     }
 }
+
+const MEMBERS_REFUSAL: &str =
+    "only team leads and organization owners/admins can change team access";
+/// Renaming or deleting a team changes who can see and use its resources (#324).
+const TEAM_REFUSAL: &str = "only an Owner or the team's leads can change or delete a team";
 
 fn validated(body: &TeamRequest) -> Result<(String, String), ApiError> {
     let name = body.name.trim().to_string();
@@ -161,29 +170,6 @@ pub async fn create(
     Ok((StatusCode::CREATED, Json(team)))
 }
 
-/// Renaming or deleting a team changes who can see and use its resources. On top of
-/// `settings:write`, the caller must be an Owner or one of the team's leads, not just
-/// anyone with `settings:write` (#324); the built-in Admin lacks `settings:write`.
-async fn require_team_admin(
-    state: &AppState,
-    auth: &AuthContext,
-    team_id: Uuid,
-) -> Result<(), ApiError> {
-    let access = crate::access::AccessScope::load(state, auth).await?;
-    if access.is_privileged()
-        || access
-            .teams
-            .get(&team_id)
-            .is_some_and(|role| role == "lead")
-    {
-        Ok(())
-    } else {
-        Err(ApiError::forbidden(
-            "only an Owner or the team's leads can change or delete a team",
-        ))
-    }
-}
-
 #[utoipa::path(patch, path = "/api/v1/teams/{team_id}", tag = "teams", request_body = TeamRequest, responses((status = 200, body = AccessTeam)))]
 pub async fn update(
     State(state): State<AppState>,
@@ -193,8 +179,9 @@ pub async fn update(
 ) -> Result<Json<AccessTeam>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     state.require_feature(orbit_security::FEATURE_TEAMS)?;
-    let existing = state.store.get_access_team(auth.org_id, team_id).await?;
-    require_team_admin(&state, &auth, team_id).await?;
+    // A team the caller is not in is not found, as everywhere else (`load_visible_team`).
+    let (existing, access) = load_visible_team(&state, &auth, team_id).await?;
+    require_team_manage(&access, team_id, TEAM_REFUSAL)?;
     let merged = merge_patch(
         serde_json::json!({ "name": existing.name, "slug": existing.slug }),
         patch,
@@ -233,8 +220,8 @@ pub async fn delete(
 ) -> Result<StatusCode, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     state.require_feature(orbit_security::FEATURE_TEAMS)?;
-    let team = state.store.get_access_team(auth.org_id, team_id).await?;
-    require_team_admin(&state, &auth, team_id).await?;
+    let (team, access) = load_visible_team(&state, &auth, team_id).await?;
+    require_team_manage(&access, team_id, TEAM_REFUSAL)?;
     if team.slug == "default" {
         return Err(ApiError::conflict("the Default team cannot be deleted"));
     }
@@ -273,7 +260,7 @@ pub async fn add_member(
 ) -> Result<Json<TeamMember>, ApiError> {
     auth.require(Permission::MembersRead)?;
     let (_, access) = load_visible_team(&state, &auth, team_id).await?;
-    require_team_manage(&access, team_id)?;
+    require_team_manage(&access, team_id, MEMBERS_REFUSAL)?;
     state.require_feature(orbit_security::FEATURE_TEAMS)?;
     // `load_visible_team` checked the team; the target must be a user of this
     // organization.
@@ -302,7 +289,7 @@ pub async fn remove_member(
 ) -> Result<StatusCode, ApiError> {
     auth.require(Permission::MembersRead)?;
     let (_, access) = load_visible_team(&state, &auth, team_id).await?;
-    require_team_manage(&access, team_id)?;
+    require_team_manage(&access, team_id, MEMBERS_REFUSAL)?;
     state.require_feature(orbit_security::FEATURE_TEAMS)?;
     state.store.remove_team_member(team_id, user_id).await?;
     audit::record(
@@ -420,7 +407,7 @@ pub async fn resources(
                 env_mappings: counts.env_mappings,
             },
             org_visible_count: counts.org_visible,
-            can_manage_team: require_team_manage(&access, team_id).is_ok(),
+            can_manage_team: require_team_manage(&access, team_id, MEMBERS_REFUSAL).is_ok(),
         },
     }))
 }
