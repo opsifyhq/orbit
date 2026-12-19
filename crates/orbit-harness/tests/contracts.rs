@@ -200,6 +200,30 @@ async fn opencode_preflight_reports_unavailable_binary() {
     assert!(!health.healthy);
 }
 
+/// `stepDelayMs` sets the pause before each of the mock's three steps.
+#[tokio::test]
+async fn the_mock_waits_step_delay_ms_between_steps() {
+    let registry = HarnessRegistry::builtin();
+    let adapter = registry.require(HarnessKind::Mock).unwrap();
+    let mut elapsed = Vec::new();
+    for delay in [0, 300] {
+        let mut request = orbit_harness::testing::execution_request(adapter.as_ref(), "hello");
+        request.harness_config = serde_json::json!({ "stepDelayMs": delay });
+        let started = std::time::Instant::now();
+        let outcome = adapter.execute(request).await.unwrap();
+        assert_eq!(outcome.status, orbit_domain::ExecutionStatus::Succeeded);
+        elapsed.push(started.elapsed());
+    }
+    assert!(
+        elapsed[1] >= std::time::Duration::from_millis(900),
+        "{elapsed:?}"
+    );
+    assert!(
+        elapsed[0] < std::time::Duration::from_millis(600),
+        "{elapsed:?}"
+    );
+}
+
 /// A continuous runtime resumes from the session of its previous run, so a run that
 /// is cancelled must still say which session it started.
 #[tokio::test]

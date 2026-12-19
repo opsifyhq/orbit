@@ -17,13 +17,14 @@ use orbit_domain::{
 /// flow (queue → dispatch → events → terminal state) can be exercised without credentials.
 #[derive(Debug, Clone)]
 pub struct MockHarnessAdapter {
+    /// The pause before each step when the harness config sets no `stepDelayMs`.
     pub step_delay: Duration,
 }
 
 impl Default for MockHarnessAdapter {
     fn default() -> Self {
         Self {
-            step_delay: Duration::from_millis(150),
+            step_delay: Duration::from_millis(50),
         }
     }
 }
@@ -73,8 +74,14 @@ impl MockHarnessAdapter {
     async fn run(
         request: ExecutionRequest,
         session: std::sync::Arc<std::sync::OnceLock<String>>,
+        step_delay: Duration,
     ) -> Result<ExecutionOutcome, HarnessError> {
         let started = Instant::now();
+        let step_delay = request
+            .harness_config
+            .get("stepDelayMs")
+            .and_then(serde_json::Value::as_u64)
+            .map_or(step_delay, |ms| Duration::from_millis(ms.min(10_000)));
         let task = request.input.task.trim().to_string();
         let task_is_empty = task.is_empty();
         let session_ref = request
@@ -153,7 +160,7 @@ impl MockHarnessAdapter {
         .iter()
         .enumerate()
         {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(step_delay).await;
             Self::emit(
                 &request.events,
                 HarnessEvent::log(LogLevel::Info, format!("{}. {}", index + 1, step)),
@@ -235,7 +242,7 @@ impl HarnessAdapter for MockHarnessAdapter {
         let pause = request.pause.clone();
 
         let session = std::sync::Arc::new(std::sync::OnceLock::new());
-        let future = Self::run(request, session.clone());
+        let future = Self::run(request, session.clone(), self.step_delay);
         tokio::pin!(future);
 
         let outcome = tokio::select! {

@@ -47,3 +47,6 @@
   left out of the original value. A value shortened twice used to report only the bytes
   removed the second time, and shortening kept re-reading the whole input up to 64 times
   when it could not get any shorter.
+- The mock harness applies `stepDelayMs` (the pause before each of its three steps, 50 ms
+  when unset). The setting was accepted and validated but never read. The seeded demo
+  agents set 120 ms, so their mock runs take about a fifth of a second longer.
