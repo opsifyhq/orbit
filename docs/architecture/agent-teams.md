@@ -74,7 +74,7 @@ The team `definition` (`TeamDefinition` in `crates/orbit-api/src/team_runs.rs`):
 | `repository`, `branch`, `repositories[]` | checkout settings (see Model) |
 | `workSource` | automatic issue discovery (see Work source and queue) |
 | `workerProfileId`, `autoLaunch` | when `autoLaunch` is true, the API launches a worker from the profile for each step's execution |
-| `timeoutSeconds` | wall-clock timeout per step, 1 to 86400, default 3600 |
+| `timeoutSeconds` | wall-clock timeout per step, 1 to 86400; when empty, each step uses its agent's own timeout (`spec.resources.timeoutSeconds`), but at least 3600 |
 
 ## Attaching a connection
 
@@ -517,7 +517,7 @@ synchronization on both code hosts" in the ADR.
 
 ## Closing the loop
 
-When a team run terminates (`teams::advance`), the outcome is mirrored to the source
+When a team run terminates (`team_runs::advance`), the outcome is mirrored to the source
 issue through the connector:
 
 | Outcome | Labels | Comment |

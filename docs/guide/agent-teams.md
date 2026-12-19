@@ -15,8 +15,9 @@ An Agent Team coordinates several agents for one outcome. Teams have three modes
   a team-level model override. A step has no instructions of its own: each agent's own
   instructions define its role, and the team's shared instructions go to every step.
 - Shared instructions (the goal), skills, connections and environment mappings
-- `harness` for the team's steps, `timeoutSeconds` per step (one hour when empty), and
-  an optional `workerProfileId` with `autoLaunch` for automatic worker launch
+- `harness` for the team's steps, `timeoutSeconds` per step (when empty, each step uses its
+  agent's own timeout, but at least one hour), and an optional `workerProfileId` with
+  `autoLaunch` for automatic worker launch
 - Optional **work source**: GitHub or GitLab provider, connection, labels, claim, done and
   failed labels, `maxItems` (1-100, the issues one poll may queue), `maxAttempts` (1-10),
   `pollSeconds` (60 by default, at least 5) and `autoRun`. Issues are queued oldest first. GitHub needs `repository` (owner/repo); GitLab needs a
@@ -314,8 +315,10 @@ lists the runs of one team, and `GET /api/v1/team-runs` lists runs across teams.
 
 Agent Teams are shareable resources (separate from access teams). They carry
 `ownerUserId`, `ownerTeamId` and `visibility` (`private | team | org`). Team lists, team
-runs and run detail are filtered by the owning team, and starting a run requires
-`executions:create` and view access. Creating, updating and deleting a team requires the
+runs and run detail are filtered by the owning team. Starting a run requires
+`executions:create` and **use** of the team, its step agents (with the connections and
+provider their specs name), the team's connections and its skills; view alone is not
+enough. Creating, updating and deleting a team requires the
 `settings:write` permission (owners, or a custom role that has it) as well as manage access;
 Admin and Operator roles do not have `settings:write` ([roles](rbac.md)).
 

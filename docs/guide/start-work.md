@@ -66,8 +66,10 @@ fires.
 Open **When** and choose one of these:
 
 - **Now**: runs once, as soon as you start it.
-- **On a schedule**: repeats. Schedules belong to one agent, so this is disabled for an
-  agent team ("Schedules are set per agent, not per team").
+- **On a schedule**: repeats. This page schedules agents only, so the option is disabled
+  for an agent team ("Schedules are set per agent, not per team"). Teams have schedules
+  too: add one in the team's **Triggers** section (see
+  [Scheduled runs](agent-teams.md#scheduled-runs)).
 - **On an event** and **From a connector** are shown disabled ("Not available yet").
   Event and webhook triggers can be saved on an agent, but nothing fires them yet; see
   [Agents](agents.md#triggers).
